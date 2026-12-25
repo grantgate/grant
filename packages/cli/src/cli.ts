@@ -83,7 +83,8 @@ Usage: grant <command> [options]
 
 Commands:
   run finish --status <status> [--note <text>] [--link <label>=<url>]...
-                     Report the result of a run. Reads GRANT_CONTEXT.
+                     Report the result of a run. Reads GRANT_CONTEXT. A run whose result
+                     comes from its provider or from a person only notes it.
                      <status>: success, failure or cancelled (GitHub's job.status),
                      or succeeded, failed, cancelled.
   run event [--note <text>] [--link <label>=<url>]...
@@ -454,8 +455,8 @@ export async function runCli(
             error.code === 'run.invalid_transition'
         ) {
             if (command === 'run finish') {
-                // The run takes no result any more (the provider's status may have ended it first, or a person
-                // cancelled it): not this step's failure. The message says which.
+                // The report did not end the run: it takes its result from its provider or a person, or it
+                // had ended already. Not this step's failure. The message says which.
                 io.err(`Grant did not end the run: ${error.message}`)
                 return 0
             }

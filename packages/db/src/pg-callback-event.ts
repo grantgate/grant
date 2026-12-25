@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { type CallbackEventEvidence, type CallbackEventOutcome, EVENTS_GRACE_MS } from '@grantgate/core'
+import {
+    CALLBACK_MISMATCH,
+    type CallbackEventEvidence,
+    type CallbackEventOutcome,
+    type CallbackMismatch,
+    EVENTS_GRACE_MS
+} from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { limitWriteWaits, pgCallbackScope } from './pg-callback-result.ts'
 import type { PgDb } from './pg-store.ts'
@@ -8,6 +14,7 @@ import {
     CallbackResultBusyError,
     isPgWriteBusy,
     prepareCallbackEvent,
+    prepareCallbackMismatch,
     sqlState
 } from './run-callback-result.ts'
 
@@ -67,6 +74,45 @@ export async function appendPgCallbackEvent(
     } catch (error) {
         if (isPgWriteBusy(error)) throw new CallbackResultBusyError()
         // The driver error can quote the credential hash and the payload: pass on its SQLSTATE only.
+        const state = sqlState(error)
+        const code = state === undefined ? '' : ` (SQLSTATE ${state})`
+        throw new Error(`Could not add the callback event${code}. Retry or contact an administrator.`)
+    }
+}
+
+/** As `recordCallbackMismatch`. */
+export async function recordPgCallbackMismatch(db: PgDb, input: CallbackMismatch): Promise<boolean> {
+    const evidence = prepareCallbackMismatch(input)
+    if (!evidence) return false
+    const { runId, orgId, reported } = evidence
+    try {
+        return await db.transaction(
+            async (tx) => {
+                await limitWriteWaits(tx)
+                // Held until the commit, so that the next writer's statement sees this one's event.
+                const locked = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM run WHERE id = ${runId}::uuid AND org_id = ${orgId}::uuid FOR UPDATE`)
+                if (!locked.rows.length) return false
+                const written = await tx.execute<{ id: string }>(sql`
+                    INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
+                    SELECT org_id, id, 'error', jsonb_build_object('during', 'callback',
+                        'code', ${CALLBACK_MISMATCH}::text, 'reported', ${reported}::text, 'provider', status),
+                        'system', pg_catalog.clock_timestamp()
+                    FROM run
+                    WHERE id = ${runId}::uuid
+                        AND status COLLATE "C" IN ('succeeded', 'failed', 'cancelled')
+                        AND status COLLATE "C" <> ${reported}::text
+                        AND result ->> 'providerStatus' IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM run_event AS told WHERE told.run_id = run.id
+                            AND told.type COLLATE "C" = 'error'
+                            AND told.payload ->> 'code' = ${CALLBACK_MISMATCH}::text)
+                    RETURNING id`)
+                return written.rows.length > 0
+            },
+            { isolationLevel: 'read committed' }
+        )
+    } catch (error) {
+        if (isPgWriteBusy(error)) throw new CallbackResultBusyError()
         const state = sqlState(error)
         const code = state === undefined ? '' : ` (SQLSTATE ${state})`
         throw new Error(`Could not add the callback event${code}. Retry or contact an administrator.`)

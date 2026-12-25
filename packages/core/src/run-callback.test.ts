@@ -1247,6 +1247,156 @@ describe('appendRunEventByCallback through the guarded writer', () => {
     })
 })
 
+describe('finish on a run of result mode provider_status', () => {
+    beforeEach(() => {
+        ports.resultMode = async () => 'provider_status'
+    })
+    const report = (status: FinishInput['status'] = 'succeeded') =>
+        finish({ runId: 'r1', token: 'tok-1', status, note: 'deployed' })
+    const stored = () => {
+        const run = runs.runs.get('r1')
+        if (!run) throw new Error('test run not found')
+        return run
+    }
+    /** As the reconciler ends a run: with the provider's own word in its result. */
+    const providerEnded = (status: 'succeeded' | 'failed' | 'cancelled') =>
+        Object.assign(stored(), {
+            status,
+            finishedAt: clock.now(),
+            result: { conclusion: status, providerStatus: status }
+        })
+    const mismatches = () => runs.events.filter(({ payload }) => payload?.code === 'CALLBACK_MISMATCH')
+    const noted = (status: string) => ({ type: 'callback_event', payload: { status, note: 'deployed' } })
+    const disagreement = {
+        kind: 'mismatch',
+        operation: 'finish',
+        runId: 'r1',
+        reported: 'succeeded',
+        provider: 'failed'
+    }
+
+    it.each(['succeeded', 'failed', 'cancelled'] as const)(
+        'notes a %s report and ends nothing',
+        async (to) => {
+            expect(await report(to)).toEqual({
+                ok: false,
+                status: 409,
+                code: 'run.invalid_transition',
+                title: 'The provider says how this run went',
+                detail: 'Run #1 is running. Grant takes how this run went from its provider, so what you reported did not end it. It is noted on the run.'
+            })
+            expect(stored()).toMatchObject({ status: 'running', version: 1, result: null })
+            expect(runs.events).toMatchObject([noted(to)])
+        }
+    )
+
+    // Moved to running without the provider's id for it, nothing would ever ask the provider about it.
+    it('leaves a run not known to have started to the search for it', async () => {
+        Object.assign(stored(), { status: 'queued', dispatchUncertain: true })
+
+        expect(await report()).toMatchObject({ ok: false, status: 409 })
+
+        expect(stored()).toMatchObject({ status: 'queued', dispatchUncertain: true, version: 1 })
+        expect(runs.events).toMatchObject([noted('succeeded')])
+    })
+
+    it.each([
+        ['timed_out', { error: { code: 'run_timed_out', message: 'late' } }],
+        ['dispatch_failed', { error: { code: 'correlation_timeout', message: 'not found' } }]
+    ] as const)('only notes a report that would replace %s', async (status, result) => {
+        Object.assign(stored(), { status, result, finishedAt: clock.now() })
+
+        for (const to of ['succeeded', 'cancelled'] as const) {
+            expect(await report(to)).toMatchObject({
+                ok: false,
+                detail: `Run #1 is ${status}. It has ended, so what you reported was only noted on it.`
+            })
+        }
+
+        expect(stored()).toMatchObject({ status, result })
+        expect(runs.events).toMatchObject([noted('succeeded'), noted('cancelled')])
+    })
+
+    it('says once that a report after the end disagrees with the provider', async () => {
+        providerEnded('failed')
+
+        expect(await report()).toMatchObject({
+            ok: false,
+            detail: 'Run #1 is failed. It has ended, so what you reported was only noted on it.'
+        })
+        expect(await report()).toMatchObject({ ok: false, status: 409 })
+
+        expect(stored()).toMatchObject({ status: 'failed', version: 1 })
+        expect(mismatches()).toMatchObject([
+            { type: 'error', actor: 'system', payload: { reported: 'succeeded', provider: 'failed' } }
+        ])
+        expect(issues.splice(0)).toEqual([disagreement])
+    })
+
+    it('keeps a report that agrees with the provider, and says nothing of it', async () => {
+        providerEnded('cancelled')
+
+        await report('cancelled')
+
+        expect(runs.events).toMatchObject([noted('cancelled')])
+    })
+
+    it('sees an end that was written while the report was', async () => {
+        const append = runs.appendCallbackEvent
+        runs.appendCallbackEvent = async (input) => {
+            const outcome = await append(input)
+            providerEnded('failed')
+            return outcome
+        }
+
+        expect(await report()).toMatchObject({ ok: false, status: 409 })
+
+        expect(mismatches()).toHaveLength(1)
+        expect(issues.splice(0)).toEqual([disagreement])
+    })
+
+    it('answers as noted when the disagreement cannot be recorded', async () => {
+        const error = new Error('connection lost')
+        providerEnded('failed')
+        runs.recordCallbackMismatch = async () => {
+            throw error
+        }
+
+        expect(await report()).toMatchObject({ ok: false, status: 409 })
+
+        expect(runs.events).toMatchObject([noted('succeeded')])
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation: 'finish', runId: 'r1', error }])
+    })
+
+    it('answers a run its provider ended without asking again when the mode cannot be read', async () => {
+        const error = new Error('unverified')
+        providerEnded('failed')
+        ports.resultMode = async () => {
+            throw error
+        }
+
+        expect(await report()).toMatchObject({
+            ok: false,
+            status: 409,
+            detail: 'Run #1 is failed. Its result was already recorded, so this one was ignored.'
+        })
+
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: false }
+        ])
+    })
+
+    it('leaves a callback run its provider ended as it was', async () => {
+        ports.resultMode = async () => 'callback'
+        providerEnded('failed')
+
+        expect(await report()).toMatchObject({ ok: false, status: 409 })
+
+        expect(runs.events).toEqual([])
+    })
+})
+
 describe('finish on a run of result mode manual', () => {
     beforeEach(() => {
         ports.resultMode = async () => 'manual'
@@ -1299,8 +1449,8 @@ describe('finish on a run of result mode manual', () => {
         }
     )
 
-    it('leaves a report of every other result mode to end the run', async () => {
-        for (const mode of ['provider_status', 'callback', 'fire_and_forget', undefined] as const) {
+    it('leaves a report of a run no one else decides to end it', async () => {
+        for (const mode of ['callback', 'fire_and_forget', undefined] as const) {
             Object.assign(stored(), { status: 'running', result: null })
             ports.resultMode = async () => mode
 

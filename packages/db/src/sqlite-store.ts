@@ -24,7 +24,7 @@ import type { RunWorkStore } from './run-work.ts'
 import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { authUser } from './schema/sqlite-auth.ts'
-import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
+import { appendSqliteCallbackEvent, recordSqliteCallbackMismatch } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult, commitSqliteCallbackStart } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
@@ -504,6 +504,7 @@ export function createSqliteStore(
         commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
         commitCallbackStart: (input) => commitSqliteCallbackStart(driver, input),
         appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input),
+        recordCallbackMismatch: (input) => recordSqliteCallbackMismatch(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {
             if (![orgId, projectId, revisionId].every(isUuid)) return undefined
             const [row] = await db

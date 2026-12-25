@@ -1021,6 +1021,77 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
             }
         }
     )
+
+    describe('a disagreement between a workflow and its provider', () => {
+        /** A run ended as `status`; with `providerStatus`, as the reconciler ends one. */
+        async function ended(status: 'succeeded' | 'failed' | 'cancelled', providerStatus?: string) {
+            const { runId, orgId } = await prepare()
+            const result = { conclusion: status, ...(providerStatus && { providerStatus }) }
+            expect(
+                await store.transition({
+                    id: runId,
+                    from: ['running'],
+                    to: status,
+                    now: clock.now(),
+                    patch: { result }
+                })
+            ).toBe(true)
+            return { runId, orgId, reported: 'succeeded' as const }
+        }
+        const told = async (runId: string) =>
+            (await store.listRunEvents(runId)).filter(({ type }) => type === 'error')
+
+        it('is put on the timeline once, with the two statuses', async () => {
+            const input = await ended('failed', 'failure')
+
+            expect(await store.recordCallbackMismatch(input)).toBe(true)
+            expect(await store.recordCallbackMismatch(input)).toBe(false)
+            expect(await store.recordCallbackMismatch({ ...input, reported: 'cancelled' })).toBe(false)
+
+            const events = await told(input.runId)
+            expect(events).toMatchObject([{ actor: 'system', fromStatus: null, toStatus: null }])
+            expect(events[0]?.payload).toEqual({
+                during: 'callback',
+                code: 'CALLBACK_MISMATCH',
+                reported: 'succeeded',
+                provider: 'failed'
+            })
+            expect(events[0]?.createdAt.getTime()).toBeGreaterThan(0)
+        })
+
+        it('is told to one of two writers at once', async () => {
+            const input = await ended('cancelled', 'cancelled')
+
+            const answers = await Promise.all([
+                store.recordCallbackMismatch(input),
+                store.recordCallbackMismatch(input)
+            ])
+
+            expect(answers.sort()).toEqual([false, true])
+            expect(await told(input.runId)).toHaveLength(1)
+        })
+
+        it('is not told of a run its provider did not end another way', async () => {
+            const agreed = await ended('succeeded', 'success')
+            const byItsOwnReport = await ended('failed')
+            const failed = await ended('failed', 'failure')
+            const running = await prepare()
+            const none = [
+                agreed,
+                byItsOwnReport,
+                { runId: running.runId, orgId: running.orgId, reported: 'succeeded' as const },
+                { ...failed, orgId: ids.next() },
+                { ...failed, runId: ids.next() },
+                { ...failed, runId: 'not-an-id' },
+                { ...failed, reported: 'timed_out' as 'failed' }
+            ]
+
+            for (const input of none) expect(await store.recordCallbackMismatch(input)).toBe(false)
+            for (const { runId } of [agreed, byItsOwnReport, failed, running]) {
+                expect(await told(runId)).toEqual([])
+            }
+        })
+    })
 })
 
 it('recognizes PostgreSQL contention without treating ordinary failures as busy', () => {

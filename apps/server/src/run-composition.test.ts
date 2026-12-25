@@ -97,6 +97,31 @@ describe('a GitHub run', () => {
         })
         expect(await startRun(grant)).toMatchObject({ http: 201 })
     })
+
+    it.each(['before', 'after'] as const)(
+        'keeps the provider’s word over a report sent %s it, and says once that they differ',
+        async (when) => {
+            await publishFor('github')
+            const grant = server()
+            const runId = await started(grant)
+            await grant.work()
+            const report = async () =>
+                expect(await workflow(grant, ['finish', '--status', 'success'])).toMatchObject({ code: 0 })
+
+            if (when === 'before') await report()
+            expect(await run(runId)).toMatchObject({ status: 'running' })
+            github.updateRun(github.runs[0]?.id as number, { status: 'completed', conclusion: 'failure' })
+            lookIsDue()
+            await grant.scan()
+            if (when === 'after') await report()
+            await report()
+
+            expect(await run(runId)).toMatchObject({ status: 'failed' })
+            expect(logs.map(({ fields }) => fields).filter((fields) => 'reported' in fields)).toEqual([
+                { code: 'CALLBACK_MISMATCH', runId, reported: 'succeeded', provider: 'failed' }
+            ])
+        }
+    )
 })
 
 describe('a run a person finishes', () => {

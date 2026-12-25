@@ -7,7 +7,7 @@ import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { appendPgCallbackEvent } from './pg-callback-event.ts'
+import { appendPgCallbackEvent, recordPgCallbackMismatch } from './pg-callback-event.ts'
 import { commitPgCallbackResult, commitPgCallbackStart } from './pg-callback-result.ts'
 import {
     lockMatchingProjectMember,
@@ -458,6 +458,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         commitCallbackResult: (input) => commitPgCallbackResult(db, input),
         commitCallbackStart: (input) => commitPgCallbackStart(db, input),
         appendCallbackEvent: (input) => appendPgCallbackEvent(db, input),
+        recordCallbackMismatch: (input) => recordPgCallbackMismatch(db, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             // A concurrent sweep can commit after this statement takes its snapshot but before it

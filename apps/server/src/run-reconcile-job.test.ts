@@ -10,7 +10,7 @@ import {
     type ExternalRef
 } from '@grantgate/connector-sdk'
 import { authenticateRunToken, finishRunByCallback } from '@grantgate/core'
-import { runJobKey } from '@grantgate/db'
+import { LOCK_SECONDS, runJobKey } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner } from './jobs.ts'
 import {
@@ -35,7 +35,9 @@ import {
     everythingKept,
     github,
     issued,
+    later,
     log,
+    logs,
     type Provider,
     queueClock,
     queuedFor,
@@ -141,6 +143,14 @@ function cancelByHand(runId: string) {
     )
     return answer(post(app, requester, `/${runId}/cancel`, { confirmMayStillBeRunning: true }))
 }
+
+const mismatches = async (runId: string) =>
+    (await store.listRunEvents(runId))
+        .filter(({ payload }) => payload.code === 'CALLBACK_MISMATCH')
+        .map(({ payload }) => payload)
+
+/** The log lines that say a workflow and its provider differ. */
+const warned = () => logs.filter(({ fields }) => 'reported' in fields).map(({ fields }) => fields)
 
 /** The action's lock is held only while its run is active. */
 const startsAgain = async (http = 201) => expect(await answer(start())).toMatchObject({ http })
@@ -248,28 +258,96 @@ describe('a running run on GitHub', () => {
         })
     })
 
-    it('still takes the workflow’s report after it was timed out', async () => {
+    it('notes a report that comes after it was timed out, and stays timed out', async () => {
         const runId = await sent('github')
         pastTimeLimit()
         await reconcile()
         expect(await run(runId)).toMatchObject({ status: 'timed_out' })
 
-        expect(await report(runId, 'succeeded')).toMatchObject({ ok: true })
+        expect(await report(runId, 'succeeded')).toMatchObject({ ok: false, status: 409 })
 
-        expect(await run(runId)).toMatchObject({ status: 'succeeded', result: { conclusion: 'succeeded' } })
+        expect(await run(runId)).toMatchObject({ status: 'timed_out' })
+        expect((await eventsOf(runId)).at(-1)?.[0]).toBe('callback_event')
+        expect(await mismatches(runId)).toEqual([])
     })
 
-    it('keeps the report that was recorded while GitHub was asked, and writes nothing over it', async () => {
+    it('ends as GitHub says whatever was reported while it was asked, and says once that they differ', async () => {
         const runId = await sent('github')
         conclude('failure')
 
         await reconcile(before(async () => void (await report(runId, 'succeeded'))))
 
-        expect(await run(runId)).toMatchObject({ status: 'succeeded', result: { conclusion: 'succeeded' } })
-        const changes = (await store.listRunEvents(runId)).map(({ toStatus }) => toStatus)
-        expect(changes).toContain('succeeded')
-        expect(changes).not.toContain('failed')
+        expect(await run(runId)).toMatchObject({ status: 'failed', result: { conclusion: 'failed' } })
+        expect(await mismatches(runId)).toEqual([
+            { during: 'callback', code: 'CALLBACK_MISMATCH', reported: 'succeeded', provider: 'failed' }
+        ])
+        expect(warned()).toEqual([
+            { code: 'CALLBACK_MISMATCH', runId, reported: 'succeeded', provider: 'failed' }
+        ])
+        // The same report again is noted, and the disagreement is not said twice.
+        expect(await report(runId, 'succeeded')).toMatchObject({ ok: false, status: 409 })
+        expect(await mismatches(runId)).toHaveLength(1)
         expect(await reconcile()).toBe(0)
+    })
+
+    it('says nothing of a report that GitHub then agrees with', async () => {
+        const runId = await sent('github')
+        conclude('success')
+
+        await reconcile(before(async () => void (await report(runId, 'succeeded'))))
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded' })
+        expect([await mismatches(runId), warned()]).toEqual([[], []])
+    })
+
+    const lost = async () => {
+        throw new Error('connection lost')
+    }
+    /** What a first delivery leaves when the run is ended and the comparison never happens. */
+    it.each([
+        ['comparing fails', () => reconcile({ store: { ...store, recordCallbackMismatch: lost } })],
+        [
+            'the reply to the write that ended it is lost',
+            () =>
+                reconcile({
+                    store: {
+                        ...store,
+                        transition: async (...args: Parameters<typeof store.transition>) => {
+                            await store.transition(...args)
+                            return lost()
+                        }
+                    }
+                })
+        ],
+        [
+            'the process stops between the two writes',
+            async () => {
+                await runReconcileScan({ store, ids }).run(queueClock.now())
+                const [job] = await store.claimJobs('stopped', 1, queueClock.now(), ['run.reconcile'])
+                if (!job) throw new Error('no job was queued')
+                const died = handler({ store: { ...store, listRunEvents: lost } })
+                await expect(died(job, { signal: new AbortController().signal })).rejects.toThrow()
+                // Nothing records how it went: the claim lapses, and another worker takes the job.
+                later((LOCK_SECONDS + 1) * 1000)
+            }
+        ]
+    ])('says that they differ on the next delivery when %s', async (_case, first) => {
+        const runId = await sent('github')
+        conclude('failure')
+        await report(runId, 'succeeded')
+
+        await first()
+
+        expect(await run(runId)).toMatchObject({ status: 'failed' })
+        expect(await mismatches(runId)).toEqual([])
+        expect((await reconcileJobs()).map(({ status }) => status)).not.toContain('succeeded')
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile' AND status = 'pending'`)
+
+        await reconcile()
+
+        expect(await mismatches(runId)).toMatchObject([{ reported: 'succeeded', provider: 'failed' }])
+        expect(warned()).toHaveLength(1)
+        expect(await reconcileJobs()).toMatchObject([{ status: 'succeeded', attempts: 2 }])
     })
 
     it('waits out a rate limit at its time limit, and takes the success GitHub then reports', async () => {
@@ -302,13 +380,15 @@ describe('a running run on GitHub', () => {
         expect(await run(runId)).toMatchObject({ status: 'succeeded' })
     })
 
-    it('refuses the report that comes after the provider’s word', async () => {
+    it('notes a report that comes after GitHub’s word, which stands', async () => {
         const runId = await sent('github')
         conclude('failure')
         await reconcile()
 
         expect(await report(runId, 'succeeded')).toMatchObject({ status: 409 })
+
         expect(await run(runId)).toMatchObject({ status: 'failed' })
+        expect(await mismatches(runId)).toMatchObject([{ reported: 'succeeded', provider: 'failed' }])
     })
 
     it('is settled once when two workers hold the same job', async () => {

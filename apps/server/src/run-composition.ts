@@ -13,6 +13,7 @@ import { logFields } from './error-text.ts'
 import type { JobHandler } from './jobs.ts'
 import { runDispatchHandler } from './run-dispatch-job.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
+import { warnOfMismatch } from './run-mismatch.ts'
 import { runReconcileHandler } from './run-reconcile-job.ts'
 import { RUN_RECONCILE_JOB, runReconcileScan } from './run-reconcile-scan.ts'
 import type { ScheduledTask } from './scheduler.ts'
@@ -65,6 +66,8 @@ export function composeRuns(options: RunCompositionOptions): RunComposition {
                       clock: { now: () => store.databaseTime() },
                       // For the operator only: the caller has its own answer.
                       onResultIssue(issue) {
+                          if (issue.kind === 'mismatch') return warnOfMismatch(log, issue)
+
                           const { kind, operation, runId } = issue
 
                           log.warn(

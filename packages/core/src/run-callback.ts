@@ -3,13 +3,16 @@
 // only credential: it is checked against the stored hash in constant time, and it works for this one run
 // only, until it expires.
 
-import type { ResultMode } from '@grantgate/config-model'
+import type { ResultMode, RunStatus } from '@grantgate/config-model'
 import type { RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
 import { redactSecrets } from './redact.ts'
 
 /** Statuses a workflow may report with `finish`. */
 export const CALLBACK_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
 export type CallbackStatus = (typeof CALLBACK_STATUSES)[number]
+
+/** The code of the timeline event that says a workflow and its provider disagree about a run. */
+export const CALLBACK_MISMATCH = 'CALLBACK_MISMATCH'
 
 /** `events` still works this long after the run finished, for logs that arrive late (12 §9). */
 export const EVENTS_GRACE_MS = 15 * 60_000
@@ -121,6 +124,18 @@ export interface GuardedCallbackResults {
      * rolled back.
      */
     appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
+    /**
+     * Adds the one `CALLBACK_MISMATCH` event a run gets, to the run of this organization that its provider
+     * ended otherwise than `reported`. True only for the caller whose write added it. Errors as above.
+     */
+    recordCallbackMismatch(input: CallbackMismatch): Promise<boolean>
+}
+
+/** A workflow's word on a run that its provider ended in another way. */
+export interface CallbackMismatch {
+    runId: string
+    orgId: string
+    reported: CallbackStatus
 }
 
 /**
@@ -147,6 +162,17 @@ export type CallbackResultIssue =
      * checked: a logger must treat it as untrusted.
      */
     | { kind: 'unread'; operation: CallbackOperation; runId: string; error: unknown; recorded: boolean }
+    /**
+     * `finish` reported another result than the provider's, which stands (D-13.12): the workflow and its
+     * provider disagree, or someone else holds the run token. Said once for a run.
+     */
+    | {
+          kind: 'mismatch'
+          operation: CallbackOperation
+          runId: string
+          reported: CallbackStatus
+          provider: RunStatus
+      }
 
 /** Which callback route an issue came from, or `authenticate`: the token check ahead of both. */
 type CallbackOperation = 'authenticate' | 'finish' | 'events'
@@ -318,6 +344,11 @@ const lostDispatch = (run: RunDetail) =>
 
 type CallbackFrom = CallbackResultEvidence['from']
 
+/** The run ended as its provider said: the reconciler keeps the provider's own word with the result. */
+export const endedByProvider = ({ status, result }: RunDetail) =>
+    (status === 'succeeded' || status === 'failed' || status === 'cancelled') &&
+    result?.providerStatus !== undefined
+
 const cancelledUnconfirmed = (run: RunDetail) =>
     run.status === 'cancelled' && run.result?.error?.code === CANCELLED_UNCONFIRMED
 
@@ -382,8 +413,10 @@ export async function finishRunByCallback(
                 attempt === 0 ? 'Its result was already recorded, so this one was ignored.' : RECORDED_FIRST
             )
 
-        // A timed-out run takes no `cancelled`, but one a person finishes still has that report noted.
-        if (!from && run.status !== 'timed_out') {
+        // A run its provider ended takes no result, but what its workflow says of it is kept and compared.
+        const byProvider = !from && endedByProvider(run)
+        // A timed-out run takes no `cancelled`, but some runs still have that report noted.
+        if (!from && !byProvider && run.status !== 'timed_out') {
             return cancelledUnconfirmed(run) ? noteFinish(ports, run, input.status, details) : ignored()
         }
         // Read only where it matters: a run with a result of its own is answered without it.
@@ -392,6 +425,8 @@ export async function finishRunByCallback(
                 admitted = { mode: await ports.resultMode({ orgId, id }) }
             } catch (error) {
                 report(ports, { kind: 'unread', operation: 'finish', runId: id, error, recorded: false })
+                // Its result stands either way, so the report is not asked for again.
+                if (byProvider) return ignored()
                 return {
                     ok: false,
                     status: 503,
@@ -399,6 +434,9 @@ export async function finishRunByCallback(
                     detail: `Grant could not check how run #${run.number} is finished. Nothing was recorded; send it again.`
                 }
             }
+        }
+        if (admitted.mode === 'provider_status') {
+            return reportBesideProvider(ports, run, input.status, details)
         }
         if (admitted.mode === 'manual') {
             return reportToPerson(ports, run, input.status, details, credentialValid)
@@ -503,6 +541,59 @@ export async function finishRunByCallback(
         status: 503,
         code: 'run.busy',
         detail: `Run #${run.number} kept changing while Grant recorded the result. Nothing was recorded; send it again.`
+    }
+}
+
+/**
+ * `finish` on a run of result mode `provider_status` ends nothing: the provider's word stands (D-13.12), since
+ * a run token can be read by others than the workflow. The report is kept on the run. One that was not known
+ * to have started stays so: the search for it is what finds the run Grant then asks the provider about.
+ */
+async function reportBesideProvider(
+    ports: CallbackPorts,
+    judged: GuardedRunDetail,
+    status: CallbackStatus,
+    details: EventInput
+): Promise<CallbackResult> {
+    const noted = await addReport(ports, judged, details, status)
+    if (!noted.ok) return noted
+
+    // Read after the note: whoever ended the run without seeing it is seen here.
+    let run = judged
+    try {
+        run = (await ports.results.getRunDetail(judged.id)) ?? judged
+    } catch (error) {
+        report(ports, { kind: 'unread', operation: 'finish', runId: judged.id, error, recorded: true })
+    }
+
+    if (endedByProvider(run) && run.status !== status) {
+        const { id: runId, orgId } = run
+
+        try {
+            if (await ports.results.recordCallbackMismatch({ runId, orgId, reported: status })) {
+                report(ports, {
+                    kind: 'mismatch',
+                    operation: 'finish',
+                    runId,
+                    reported: status,
+                    provider: run.status
+                })
+            }
+        } catch (error) {
+            report(ports, { kind: 'unconfirmed', operation: 'finish', runId, error })
+        }
+    }
+
+    if (run.status !== 'queued' && run.status !== 'running') {
+        return conflict(run, 'It has ended, so what you reported was only noted on it.')
+    }
+
+    return {
+        ...conflict(
+            run,
+            'Grant takes how this run went from its provider, so what you reported did not end it. It is noted on the run.'
+        ),
+        title: 'The provider says how this run went'
     }
 }
 
