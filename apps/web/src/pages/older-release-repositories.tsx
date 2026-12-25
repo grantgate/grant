@@ -371,20 +371,20 @@ function ArtifactFields({
 
     const types = announced(config.data)
     // What is saved for a type that is gone, or that takes nothing from the API now, stays in sight.
-    const published = new Map(
-        list(config.data?.document.releaseTypes).map((type) => [
-            String(type.id),
-            String(type.name ?? type.id)
-        ])
-    )
+    const published = new Map(list(config.data?.document.releaseTypes).map((type) => [String(type.id), type]))
     const stale = Object.keys(chosen)
         .filter((id) => !types.some((type) => type.id === id))
-        .map((id) => ({ id, name: published.get(id) ?? id, fields: [] }))
+        .map((id) => ({ id, name: String(published.get(id)?.name ?? id), fields: [] }))
     /** Why a saved field is not among those to choose from. */
-    const why = (id: string) =>
-        published.has(id) && !types.some((type) => type.id === id)
-            ? 'this type takes nothing from the API'
+    const why = (id: string, field: string) => {
+        const type = published.get(id)
+
+        if (type && !types.some((each) => each.id === id)) return 'this type takes nothing from the API'
+
+        return list(type?.fields).some((each) => each.key === field)
+            ? 'not text, a URL or an image reference'
             : 'not in the project'
+    }
 
     return (
         <>
@@ -420,7 +420,7 @@ function ArtifactFields({
                             ))}
                             {value && !type.fields.some((field) => field.key === value) && (
                                 <option value={value}>
-                                    {value} ({why(type.id)})
+                                    {value} ({why(type.id, value)})
                                 </option>
                             )}
                         </select>

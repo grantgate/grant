@@ -5,7 +5,7 @@
 import { z } from 'zod'
 import { exportEnvelopeSchema } from './export.ts'
 import type { Segment } from './issues.ts'
-import { projectConfigSchema, SCHEMA_VERSION } from './schema.ts'
+import { EXECUTOR_CONFIG_KEYS, projectConfigSchema, SCHEMA_VERSION } from './schema.ts'
 
 export const PROJECT_CONFIG_SCHEMA_ID = `https://docs.grantgate.dev/schema/project-config.v${SCHEMA_VERSION}.json`
 
@@ -45,6 +45,7 @@ let shapes: { document: Shape; export: Shape } | undefined
  * Which segments of a pointer into a project file are the schema's own words at that place: a field there, or
  * a key of a record over fixed names. Any other was written by a user, and may be a value that is not to be
  * shown. An index is no word. `file` says what the pointer starts at: a document, or an export around one.
+ * Where a value may take several shapes, a word of any of them counts: it is still the schema's.
  */
 export function schemaWords(pointer: readonly Segment[], file: 'document' | 'export'): boolean[] {
     // An export holds its document as any object: what may stand there is the document's to say.
@@ -61,8 +62,15 @@ export function schemaWords(pointer: readonly Segment[], file: 'document' | 'exp
         return branches ? branches.flatMap(open) : [shape]
     }
     let here = open(root)
+    // An executor's config is its connector's to describe, so the walk knows nothing under it by itself.
+    const configKeys: readonly unknown[] = Object.values(EXECUTOR_CONFIG_KEYS)
+    const inConfig =
+        file === 'document' &&
+        pointer[0] === 'actions' &&
+        pointer[2] === 'executor' &&
+        pointer[3] === 'config'
 
-    return pointer.map((segment) => {
+    return pointer.map((segment, position) => {
         const under: Shape[] = []
         let word = false
 
@@ -81,6 +89,6 @@ export function schemaWords(pointer: readonly Segment[], file: 'document' | 'exp
         }
         here = under
 
-        return word
+        return word || (inConfig && position === 4 && configKeys.includes(segment))
     })
 }

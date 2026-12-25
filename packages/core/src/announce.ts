@@ -11,7 +11,7 @@ import {
     narrowedFields,
     type ReleaseStatus,
     type ReleaseType,
-    unsentFields
+    takesSent
 } from '@grantgate/config-model'
 import type {
     Clock,
@@ -190,29 +190,40 @@ type TagRead = Pick<AnnounceInput, 'releaseTypes' | 'source' | 'tag' | 'typeId' 
 type RefusedTypes = Extract<TypeMatch, { reason: 'source_not_accepted' }>['types']
 
 /**
- * What a sender that no release type takes can do about it. Only sources that something can send are offered:
- * an `api` or `manual` one that names a repository or a workflow takes nothing, and nothing sends the other
- * kinds to whoever announces or creates a release by hand.
+ * What a sender that no release type takes can do about it. Only sources that something can send are offered,
+ * the `api` and `manual` ones that name nothing: another takes nothing, or is of a kind nothing sends.
  */
 function sourceHint(sent: TagSource, types: RefusedTypes): string {
     const { kind } = sent
+    const usable = (source: TagSource) => takesSent(source, 'api') || takesSent(source, 'manual')
     const offered = types.flatMap(({ type, sources }) => {
-        const usable = sources.filter((source) =>
-            isSentKind(source.kind) ? unsentFields(source).length === 0 : !isSentKind(kind)
-        )
-        const from = usable.map(({ conclusion, ...source }) =>
+        const from = sources.filter(usable).map((source) =>
             // Nothing sent says how a build ended, unless this sender did.
-            describeSource(isSentKind(source.kind) && !sent.conclusion ? source : { ...source, conclusion })
+            describeSource(
+                sent.conclusion && source.kind === kind
+                    ? { kind, conclusion: source.conclusion }
+                    : { kind: source.kind }
+            )
         )
 
         return from.length > 0 ? [`${type} from ${from.join(' or ')}`] : []
     })
+    const taken = offered.length > 0 ? `They take: ${offered.join('; ')}. ` : ''
 
     // Adding a source of this kind would create nothing: Grant does not detect releases from it yet.
     if (!isSentKind(kind)) {
-        const taken = offered.length > 0 ? `They take: ${offered.join('; ')}. ` : ''
+        const ways = [
+            ['api', 'announce them through `api`'],
+            ['manual', 'create them by hand']
+        ] as const
+        const open = ways.flatMap(([way, how]) =>
+            types.some(({ sources }) => sources.some((source) => takesSent(source, way))) ? [how] : []
+        )
+        const instead =
+            open.join(', or ') ||
+            "add the source `api`, with no `source` or `workflow`, to a release type's detection sources to announce them, or `manual` to create them by hand"
 
-        return `${taken}Grant does not detect releases from ${kind} yet, so adding it to a release type creates nothing.`
+        return `${taken}Grant does not detect releases from ${kind} yet: ${instead}.`
     }
 
     // A source of the sender's own kind is likely the one meant to take it.
@@ -238,7 +249,7 @@ function sourceHint(sent: TagSource, types: RefusedTypes): string {
     const added = `the source \`${kind}\`, with no \`source\` or \`workflow\`,`
 
     return offered.length > 0
-        ? `They take: ${offered.join('; ')}. Send from one of these, or add ${added} to a release type's detection sources.`
+        ? `${taken}Send from one of these, or add ${added} to a release type's detection sources.`
         : `Add ${added} to a release type's detection sources.`
 }
 

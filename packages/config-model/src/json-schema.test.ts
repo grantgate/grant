@@ -80,6 +80,13 @@ describe('the words of the schema along a pointer', () => {
         ['actions.0.mapping.workflow.label', 'actions.?.mapping.?.?'],
         ['actions.0.mapping.a.0.b', 'actions.?.mapping.?.?.?'],
         ['actions.0.executor.config.workflow.name', 'actions.?.executor.config.?.?'],
+        // The config keys that checks here point at.
+        ['actions.0.executor.config.repo', 'actions.?.executor.config.repo'],
+        ['actions.0.executor.config.items.1', 'actions.?.executor.config.items.?'],
+        ['actions.0.executor.config.items.1.repo', 'actions.?.executor.config.items.?.?'],
+        ['actions.0.mapping.repo', 'actions.?.mapping.?'],
+        // A word of another branch of a union counts: a health check that is `none` names no application.
+        ['environments.0.health.kind', 'environments.?.health.kind'],
         // A word of the schema elsewhere is not one here.
         ['project.license', 'project.?'],
         ['document.project', '?.?'],
@@ -94,6 +101,7 @@ describe('the words of the schema along a pointer', () => {
         ['metadata.requires.connectors.0', 'metadata.requires.connectors.?'],
         ['placeholders.workflow.options', 'placeholders.?.options'],
         ['document.actions.0.mapping.kind', 'document.actions.?.mapping.?'],
+        ['document.actions.0.executor.config.repo', 'document.actions.?.executor.config.repo'],
         ['releaseTypes', '?']
     ])('reads %s of an export', (pointer, shown) => {
         expect(words(pointer, 'export')).toBe(shown)

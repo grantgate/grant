@@ -117,8 +117,14 @@ describe('grant project validate', () => {
 
     it.each([
         [
-            'a key of a mapping',
-            { mapping: { workflow: { label: 'x'.repeat(10_001), constructor: 1 } } },
+            'a reserved key of a mapping',
+            { mapping: { workflow: { constructor: 1 } } },
+            {},
+            '$.actions[0].mapping.[key].[key]'
+        ],
+        [
+            'the key of a mapping value that is too long',
+            { mapping: { workflow: { label: 'x'.repeat(10_001) } } },
             {},
             '$.actions[0].mapping.[key].[key]'
         ],
@@ -141,6 +147,19 @@ describe('grant project validate', () => {
 
         expect(err).toContain(`at ${shown}`)
         expect(err).not.toMatch(/workflow|license|label|constructor/)
+    })
+
+    it('names the config keys that the checks themselves point at', async () => {
+        const action = {
+            ...document.actions[0],
+            executor: { kind: 'manual.checklist', config: { items: [{ id: 'one' }, { id: 'one' }] } }
+        }
+        await writeFile(path, JSON.stringify({ ...document, actions: [action] }))
+        expect((await validate()).err).toContain('error CFG-105 at $.actions[0].executor.config.items[1]')
+
+        const placed = { ...action, executor: { kind: 'manual.checklist', config: { repo: '\u0024{REPO}' } } }
+        await writeFile(path, JSON.stringify({ ...exported, document: { ...document, actions: [placed] } }))
+        expect((await validate()).err).toContain('at $.document.actions[0].executor.config.repo')
     })
 
     it('rejects undeclared export placeholders and newer export versions', async () => {
