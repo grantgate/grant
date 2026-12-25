@@ -519,6 +519,35 @@ describe('release cards', () => {
         ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
     })
 
+    it('carries what is recommended, with a credential in a rule’s reason hidden', () => {
+        const config = configOf()
+        const token = `ghp_${'a'.repeat(36)}`
+        const recommendation = {
+            name: 'Deploy · Staging',
+            actionId: 'deploy',
+            actionLabel: 'Deploy',
+            environmentId: 'staging',
+            environmentName: 'Staging',
+            reason: `Built with ${token}`
+        }
+        const input = (recommendations?: (typeof recommendation)[]) =>
+            releaseCardInput({
+                release: release(),
+                config,
+                project,
+                event: 'release.ready',
+                channel: config.channels[0] as ProjectConfig['channels'][0],
+                revision: 7,
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z'),
+                recommendations
+            })
+
+        expect(input().context.recommendations).toEqual([])
+        expect(input([recommendation]).context.recommendations).toMatchObject([{ name: 'Deploy · Staging' }])
+        expect(JSON.stringify(input([recommendation]).context.recommendations)).not.toContain(token)
+    })
+
     it('gives the branch a ref names, and none for a tag build', () => {
         const config = configOf()
         const branch = (ref: string | null) => releaseNamespace(release({ ref }), config).commit.branch

@@ -48,11 +48,13 @@ import type {
     ConnectionStore,
     JobFailure,
     JobRow,
+    ProjectRow,
     ReleaseStore,
     RunStore
 } from '@grantgate/db'
 import { errorFields, logFields, withCode } from './error-text.ts'
 import { DeferJob, failureOf, type JobHandler, PermanentJobError } from './jobs.ts'
+import { releaseRecommendations } from './release-recommendations.ts'
 
 /** How long a card job holds a card: longer than a job's time (JOB_TIMEOUT_MS), so it never lapses mid-post. */
 export const CARD_LEASE_MS = 90_000
@@ -186,7 +188,7 @@ type Outcome =
 interface Routed {
     releaseId: string
     event: CardEvent
-    project: { id: string; slug: string; name: string }
+    project: ProjectRow
     config: ProjectConfig
     revision: number
     revisionId: string
@@ -670,7 +672,17 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             channel,
             revision: context.revision,
             baseUrl: options.baseUrl,
-            now: clock.now()
+            now: clock.now(),
+            // A release that failed has nothing to run.
+            recommendations:
+                event === 'release.ready'
+                    ? releaseRecommendations({
+                          release,
+                          config: context.config,
+                          project: context.project,
+                          now: clock.now()
+                      })
+                    : []
         })
         if (release.url && !input.urls.releaseNotes) {
             log.warn(

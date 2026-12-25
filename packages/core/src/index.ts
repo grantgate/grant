@@ -132,6 +132,7 @@ export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-free
 export { redactSecrets, storedText } from './redact.ts'
 export {
     type CardProject,
+    type CardRecommendation,
     projectNamespace,
     type RoutedChannels,
     releaseCardEvent,
