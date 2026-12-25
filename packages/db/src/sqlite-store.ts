@@ -3,7 +3,7 @@
 // two is how a group of statements is made atomic: a transaction on better-sqlite3, batch() on D1.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type { RunPatch } from '@grantgate/core'
+import type { OrgScope, RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
@@ -166,6 +166,12 @@ const ownedBy = (runId: string, token: string) =>
     sql`EXISTS (SELECT 1 FROM run WHERE id = ${runId} AND op_token = ${token})`
 
 const dedupeSkip = sql`ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running') DO NOTHING`
+const onConflict = (item: NewJob) =>
+    item.onDuplicate === 'skip'
+        ? dedupeSkip
+        : item.onDuplicate === 'once'
+          ? sql`ON CONFLICT (id) DO NOTHING`
+          : sql``
 
 /** INSERT INTO job SELECT … WHERE condition. Conflicts fail the group unless the job asks to skip. */
 export function jobIf(item: NewJob, condition: ReturnType<typeof sql>): Statement {
@@ -177,7 +183,7 @@ export function jobIf(item: NewJob, condition: ReturnType<typeof sql>): Statemen
             SELECT ${item.id}, ${item.orgId}, ${item.type}, ${JSON.stringify(item.payload)}, 'pending', ${item.priority ?? 0},
                    ${at}, ${item.maxAttempts ?? 5}, ${item.dedupeKey ?? null}, ${at}, ${at}
             WHERE ${condition}
-            ${item.onDuplicate === 'skip' ? dedupeSkip : sql``}`)
+            ${onConflict(item)}`)
 }
 
 interface RawJob {
@@ -930,6 +936,17 @@ export function createSqliteStore(
             return changes[0] === 1
         },
 
+        async hasOpenJob(scope: OrgScope, prefix: string) {
+            // A range over the index of open jobs by dedupe key: no key has a character above this one.
+            const rows = await db.all(sql`
+                SELECT 1 FROM job
+                WHERE ${jobOpenPredicate} AND dedupe_key >= ${prefix} AND dedupe_key < ${`${prefix}\u{10FFFF}`}
+                  AND org_id = ${scope.orgId}
+                LIMIT 1`)
+
+            return rows.length === 1
+        },
+
         async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
             // SQLite has one writer, so a single UPDATE … RETURNING is already exclusive.
             const at = iso(now)
@@ -987,6 +1004,15 @@ export function createSqliteStore(
                 UPDATE job SET status = 'pending', run_at = ${iso(runAt)}, attempts = attempts - 1,
                                locked_by = NULL, locked_until = NULL, updated_at = ${iso(now)}
                 WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return rows.length === 1
+        },
+
+        async amendJob(id: string, attempts: number, payload: unknown, now: Date) {
+            const rows = await db.all(sql`
+                UPDATE job SET payload = ${JSON.stringify(payload)}, updated_at = ${iso(now)}
+                WHERE id = ${id} AND status = 'running' AND attempts = ${attempts}
                 RETURNING id`)
 
             return rows.length === 1

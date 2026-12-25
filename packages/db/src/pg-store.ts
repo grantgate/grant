@@ -2,7 +2,7 @@
 // RunStore on Postgres. Atomic groups are transactions; winners are decided by RETURNING; job claims use
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
-import type { DispatchEvidence, RunPatch } from '@grantgate/core'
+import type { DispatchEvidence, OrgScope, RunPatch } from '@grantgate/core'
 import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
@@ -75,6 +75,12 @@ const runColumns = {
 }
 
 const dedupeSkip = sql`ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running') DO NOTHING`
+const onConflict = (item: NewJob) =>
+    item.onDuplicate === 'skip'
+        ? dedupeSkip
+        : item.onDuplicate === 'once'
+          ? sql`ON CONFLICT (id) DO NOTHING`
+          : sql``
 
 interface RawJob {
     id: string
@@ -131,7 +137,7 @@ export async function insertJob(tx: Tx, item: NewJob): Promise<number> {
         VALUES (${item.id}::uuid, ${item.orgId}::uuid, ${item.type}, ${JSON.stringify(item.payload)}::jsonb, 'pending',
                 ${item.priority ?? 0}, ${item.runAt}::timestamptz, ${item.maxAttempts ?? 5}, ${item.dedupeKey ?? null},
                 ${item.runAt}::timestamptz, ${item.runAt}::timestamptz)
-        ${item.onDuplicate === 'skip' ? dedupeSkip : sql``}`)
+        ${onConflict(item)}`)
 
     return result.rowCount ?? 0
 }
@@ -1017,6 +1023,21 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             return db.transaction(async (tx) => (await insertJob(tx, { onDuplicate: 'skip', ...item })) === 1)
         },
 
+        async hasOpenJob(scope: OrgScope, prefix: string) {
+            if (!isUuid(scope.orgId)) {
+                return false
+            }
+
+            // Read from the index of open jobs by dedupe key, which holds only those.
+            const result = await db.execute<{ id: string }>(sql`
+                SELECT id FROM job
+                WHERE ${jobOpenPredicate} AND starts_with(dedupe_key, ${prefix})
+                  AND org_id = ${scope.orgId}::uuid
+                LIMIT 1`)
+
+            return result.rows.length === 1
+        },
+
         async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
             const ofType = typeFilter(types)
 
@@ -1087,6 +1108,19 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 UPDATE job SET status = 'pending', run_at = ${runAt}::timestamptz, attempts = attempts - 1,
                                locked_by = NULL, locked_until = NULL, updated_at = ${now}::timestamptz
                 WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return result.rows.length === 1
+        },
+
+        async amendJob(id: string, attempts: number, payload: unknown, now: Date) {
+            if (!isUuid(id)) {
+                return false
+            }
+
+            const result = await db.execute<{ id: string }>(sql`
+                UPDATE job SET payload = ${JSON.stringify(payload)}::jsonb, updated_at = ${now}::timestamptz
+                WHERE id = ${id}::uuid AND status = 'running' AND attempts = ${attempts}
                 RETURNING id`)
 
             return result.rows.length === 1

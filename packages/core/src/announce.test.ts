@@ -2,7 +2,7 @@
 // Release ingest (.plan/09 §7.1) and re-announce semantics (.plan/10 §14), against an in-memory repository.
 
 import { describe, expect, it } from 'vitest'
-import { type AnnounceInput, announceRelease, MAX_ANNOUNCE_ATTEMPTS } from './announce.ts'
+import { type AnnounceInput, announceRelease, MAX_ANNOUNCE_ATTEMPTS, newCardJobKey } from './announce.ts'
 import type { ReleaseRecord, ReleaseWrite } from './ports.ts'
 import { memoryReleases, releaseType } from './releases.fixtures.ts'
 
@@ -92,6 +92,23 @@ describe('a first announce', () => {
         expect(s.write(0).jobs[1]).toMatchObject({
             dedupeKey: expect.stringMatching(/^release\.enrich:.+:1$/)
         })
+    })
+
+    it('tells the card job to post a new card when the announce asks for one', async () => {
+        const s = setup()
+
+        await s.announce({ newCard: true })
+        await s.announce({ newCard: true, url: 'https://ci.example.com/1' })
+
+        for (const write of [0, 1]) {
+            const [card] = s.write(write).jobs
+            expect(card?.payload).toEqual({ releaseId: s.stored().id, newCard: true })
+            // By which the release's other card jobs find it on its way.
+            expect(card?.dedupeKey).toBe(newCardJobKey(s.stored().id, card?.id as string))
+        }
+
+        // Enrichment is as for any announce.
+        expect(s.jobs(0)).toEqual(['notify.card', 'release.enrich'])
     })
 
     it('stores the commit SHA in lowercase', async () => {

@@ -331,6 +331,57 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
     }
     const rowOf = async (id: string) => (await store.listJobs()).find((item) => item.id === id)
 
+    scenario('adds a job only once by its id, while it is open and after', async () => {
+        const type = `once:${project}`
+        // Its dedupe key is there with it: skipped for the id, not refused for the key.
+        const item = job(ids.next(), { type, onDuplicate: 'once', dedupeKey: `once:${project}` })
+
+        expect(await store.enqueue(item)).toBe(true)
+        expect(await store.enqueue(item)).toBe(false)
+
+        clock.advance(1000)
+        const mine = await claimOne('w1', type)
+        expect(
+            await store.completeJob({ id: mine.id, worker: 'w1', attempts: mine.attempts }, clock.now())
+        ).toBe(true)
+
+        expect(await store.enqueue(item)).toBe(false)
+        expect((await rowOf(item.id))?.status).toBe('succeeded')
+    })
+
+    scenario('says whether an open job has a dedupe key that starts so', async () => {
+        const type = `open:${project}`
+        const prefix = `open:${project}:`
+        const item = job(ids.next(), { type, dedupeKey: `${prefix}one` })
+        const open = (orgId = org, start = prefix) => store.hasOpenJob({ orgId }, start)
+
+        expect(await open()).toBe(false)
+        await store.enqueue(item)
+        expect(await open()).toBe(true)
+        expect(await open(ids.next())).toBe(false)
+        expect(await open(org, `open:${project}x`)).toBe(false)
+
+        clock.advance(1000)
+        const mine = await claimOne('w1', type)
+        expect(await open()).toBe(true)
+        await store.completeJob({ id: mine.id, worker: 'w1', attempts: mine.attempts }, clock.now())
+        expect(await open()).toBe(false)
+    })
+
+    scenario('amends a job only while it runs that attempt', async () => {
+        const type = `amend:${project}`
+        const item = job(ids.next(), { type })
+        const amend = (attempts: number) => store.amendJob(item.id, attempts, { note: attempts }, clock.now())
+        await store.enqueue(item)
+
+        expect(await amend(0)).toBe(false)
+        clock.advance(1000)
+        const mine = await claimOne('w1', type)
+        expect(await amend(mine.attempts + 1)).toBe(false)
+        expect(await amend(mine.attempts)).toBe(true)
+        expect((await rowOf(item.id))?.payload).toEqual({ note: 1 })
+    })
+
     scenario('claims only the types asked for, and says whose job it is', async () => {
         const type = `health:${project}`
         const other = `other:${project}`
