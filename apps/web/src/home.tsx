@@ -2,8 +2,37 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
-import { api } from './api.ts'
+import { api, apiFor } from './api.ts'
+import { legacyReleaseKey, notTheirs } from './pages/older-release-route.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
+
+/**
+ * The settings of the older release route, for whom the server gives them: the owners of the one
+ * organization it serves. Anyone else is shown nothing, and told nothing.
+ */
+function OlderReleaseRouteLink({ organization, viewer }: { organization: string; viewer: string }) {
+    const settings = useQuery({
+        queryKey: legacyReleaseKey(organization, viewer),
+        queryFn: () => apiFor(organization, viewer).legacyRelease()
+    })
+
+    if (notTheirs(settings.error)) {
+        return null
+    }
+
+    if (!settings.data) {
+        return <ErrorNote error={settings.error} />
+    }
+
+    return (
+        <p>
+            <Link to="/older-release-route" className="underline">
+                Older release route
+            </Link>{' '}
+            for pipelines that still send the older release bot’s payload.
+        </p>
+    )
+}
 
 export function Home() {
     const queryClient = useQueryClient()
@@ -105,6 +134,9 @@ export function Home() {
                     </Link>{' '}
                     to GitHub, Google Chat and the other services Grant works with.
                 </p>
+            )}
+            {working && permissions.includes('org.manage') && (
+                <OlderReleaseRouteLink organization={working} viewer={user.id} />
             )}
             {working && permissions.includes('token.manage') && (
                 <p>

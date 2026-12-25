@@ -291,6 +291,20 @@ export interface Meta {
     auth?: { providers: LoginProvider[]; passkey: boolean }
 }
 
+export interface LegacyReleaseRepository {
+    project: string
+    /** For each release type, the field that takes the artifact. */
+    artifactField: Record<string, string>
+}
+
+/** The settings of the older release route. Of the secret, only that it is set. */
+export interface LegacyReleaseSettings {
+    repositories: Record<string, LegacyReleaseRepository>
+    /** False: what is saved cannot be read, and saving replaces it. */
+    readable: boolean
+    secret: { version: number; fingerprint: string; updatedAt: string } | null
+}
+
 export interface Me {
     user: { id: string; email: string; name: string; isInstanceAdmin: boolean }
     organizations: Array<{ id: string; name: string; slug: string }>
@@ -568,6 +582,13 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return { envelope: body, revision: Number.isInteger(revision) && revision > 0 ? revision : null }
         },
+        /** For the owners of the one organization the older release route serves (404, 403 otherwise). */
+        legacyRelease: () => call<LegacyReleaseSettings>(`${API_BASE_PATH}/legacy-release`),
+        setLegacyReleaseSecret: (value: string) =>
+            call<unknown>(`${API_BASE_PATH}/legacy-release/secret`, {
+                method: 'PUT',
+                body: JSON.stringify({ value })
+            }),
         /** The organization's connections, by name. */
         connections: async () =>
             (await call<{ items: ConnectionView[] }>(`${API_BASE_PATH}/connections`)).items,

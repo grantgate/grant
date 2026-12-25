@@ -192,7 +192,7 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             status: 422,
             code: 'validation.failed',
             title: 'Invalid settings',
-            detail: 'Fix what errors lists and save again.',
+            detail: 'Fix what is listed and save again.',
             errors
         })
 
