@@ -5,6 +5,7 @@
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
 import { type Issue, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
+import { nearestName } from './nearest.ts'
 import { defaultFills } from './release-type.ts'
 import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
 
@@ -34,6 +35,37 @@ interface Scope {
     inputs: ReadonlyMap<string, Action['inputs'][number]>
     /** Absent when the action lists no type there is, which is said of the list itself (CFG-204). */
     fields?: ReadonlyMap<string, Field>
+    suggest: Suggest
+}
+
+/** ` Did you mean `prefix.name`?` for the candidate nearest to `name`, or nothing. */
+type Suggest = (prefix: string, name: Segment, candidates: () => Iterable<string>) => string
+
+/** How many names are looked for: each search reads every candidate, and a document can misspell thousands. */
+const MAX_SUGGESTIONS = 20
+
+/** One action's suggestions, kept as its names are, and counted with every other's. */
+function suggester(budget: { left: number }): Suggest {
+    const found = new Map<string, string>()
+
+    return (prefix, name, candidates) => {
+        if (typeof name !== 'string' || name.length > MAX_NAME) return ''
+
+        const at = `${prefix}.${name}`
+        let said = found.get(at)
+
+        if (said === undefined) {
+            if (budget.left === 0) return ''
+            budget.left -= 1
+
+            const meant = nearestName(name, candidates())
+
+            said = meant ? ` Did you mean \`${prefix}.${meant}\`?` : ''
+            found.set(at, said)
+        }
+
+        return said
+    }
 }
 
 /** A name longer than any a project gives is not repeated: it may be a value pasted where a name belongs. */
@@ -68,10 +100,18 @@ const never = (part: Interpolation, what: string): Found | undefined =>
               message: `${what} Remove it, or give it a \`default\` filter.`
           }
 
-const unknown = (part: Interpolation) =>
-    missing(part, 'TPL-110', `There is no \`${written(part.path)}\``, 'Correct the name.')
+const unknown = (part: Interpolation, meant = '') =>
+    missing(part, 'TPL-110', `There is no \`${written(part.path)}\``, `Correct the name.${meant}`)
 
 const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(', ')
+
+/** The names to suggest of these: none that publishing then refuses. */
+const offered = (names: Readonly<Record<string, RunName>>) =>
+    Object.keys(names).filter((name) => names[name] !== 'unrecorded' && names[name] !== 'after_sending')
+
+/** The inputs a template can send: not a secret one. */
+const sendable = ({ inputs }: Scope) =>
+    [...inputs].flatMap(([key, { type }]) => (RUN_INPUT_NAMES[type] === null ? [] : key))
 
 const environmentless = (action: Action) => action.availability.environments.length === 0
 
@@ -93,7 +133,7 @@ function field(scope: Scope, part: Interpolation): Found | undefined {
             part,
             'CFG-210',
             `No release type of the action \`${action.id}\` has the field ${name}`,
-            'Add the field to a release type, or correct the name.'
+            `Add the field to a release type, or correct the name.${scope.suggest('release.fields', key, () => fields.keys())}`
         )
     }
     if (rest.length > 0 && !known.json) return unknown(part)
@@ -152,9 +192,13 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
         if (name === 'open') break
         if (name === 'fields') return field(scope, part)
         if (name === 'vars') {
-            const declared = typeof segment === 'string' && scope.vars.has(segment) && at === rest.length - 1
+            const last = at === rest.length - 1
 
-            return declared ? undefined : unknown(part)
+            if (typeof segment === 'string' && scope.vars.has(segment)) {
+                return last ? undefined : unknown(part)
+            }
+
+            return unknown(part, last ? scope.suggest('project.vars', segment, () => scope.vars) : '')
         }
         if (name === 'inputs') {
             const type = typeof segment === 'string' ? scope.inputs.get(segment)?.type : undefined
@@ -165,7 +209,7 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
                     part,
                     'CFG-209',
                     `Input \`${written([segment])}\` is not defined on action \`${scope.action.id}\``,
-                    'Add the input, or correct the name.'
+                    `Add the input, or correct the name.${scope.suggest('inputs', segment, () => sendable(scope))}`
                 )
             }
 
@@ -190,7 +234,10 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
         ) {
             name = name.keys[segment] as RunName
         } else {
-            return unknown(part)
+            const names = typeof name === 'object' && 'keys' in name && !absent ? name.keys : undefined
+            const prefix = written(part.path.slice(0, at + 1))
+
+            return unknown(part, names && scope.suggest(prefix, segment, () => offered(names)))
         }
 
         if (name === 'unrecorded') {
@@ -273,6 +320,31 @@ function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (def: Fiel
 }
 
 /**
+ * The context check's word on a namespace there is none of, with the one that was probably meant: `secrets`
+ * only where the setting may refer to one.
+ */
+export function withNamespaceHint(found: Issue, ast: TemplateAst, action: Action, secrets: boolean): Issue {
+    if (found.code !== 'TPL-110') return found
+
+    const part = ast.parts.find((each) => each.kind === 'interpolation' && each.range === found.range)
+
+    if (part?.kind !== 'interpolation') return found
+
+    const [namespace] = part.path
+
+    if (typeof namespace !== 'string' || namespace.length > MAX_NAME) return found
+    if (Object.hasOwn(RUN_NAMES, namespace)) return found
+
+    const meant = nearestName(namespace, [...Object.keys(RUN_NAMES), ...(secrets ? ['secrets'] : [])])
+    // No name under `environment` is one to offer an action that has none.
+    const refused = meant === 'environment' && part.path.length > 1 && environmentless(action)
+
+    return !meant || meant === namespace || refused
+        ? found
+        : { ...found, message: `${found.message}. Did you mean \`${meant}\`?` }
+}
+
+/**
  * What is wrong with the names one template of an action reads. `words` is the source of a text that must say
  * something: a checklist's item. What the project names is read once per action, however many templates
  * there are.
@@ -280,6 +352,7 @@ function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (def: Fiel
 export function runNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
     const scopes = new Map<Action, Scope>()
+    const searches = { left: MAX_SUGGESTIONS }
     // Each `default` is read once, however many actions allow its type.
     const filled = new Map<FieldDef, boolean>()
     const fills = (def: FieldDef) => {
@@ -302,6 +375,7 @@ export function runNameCheck(config: ProjectConfig) {
             scope = {
                 action,
                 vars,
+                suggest: suggester(searches),
                 inputs: new Map(action.inputs.map((input) => [input.key, input])),
                 ...(allowed.length > 0 && { fields: fieldsOf(allowed, fills) })
             }

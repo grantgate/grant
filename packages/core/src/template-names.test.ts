@@ -5,6 +5,7 @@ import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { parseTemplate, type TemplateAst } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
+import { RUN_NAMES, type RunName } from './run-names.ts'
 import { runNameCheck } from './template-names.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
@@ -424,5 +425,108 @@ describe('the names a run’s template reads', () => {
         for (let time = 0; time < 1000; time++) check(action, ast)
 
         expect(reads).toBe(once)
+    })
+})
+
+describe('the nearest name there is', () => {
+    it.each([
+        ['{{ release.tga }}', '`release.tag`'],
+        ['{{ release.Tag }}', '`release.tag`'],
+        ['{{ release.version.majr }}', '`release.version.major`'],
+        ['{{ release.verison.major }}', '`release.version`'],
+        ['{{ release.fields.iamge }}', '`release.fields.image`'],
+        ['{{ project.vars.region }}', '`project.vars.REGION`'],
+        ['{{ inputs.tikcet }}', '`inputs.ticket`'],
+        ["{{ inputs.tikcet | default('x') }}", '`inputs.ticket`'],
+        ['{{ input.ticket }}', '`inputs`'],
+        ['{{ realease.tag }}', '`release`']
+    ])('is suggested for %s', (source, name) => {
+        expect(said(source)).toContain(`Did you mean ${name}?`)
+    })
+
+    it.each([
+        // Nothing like it, or a name only as long as the edits it would take.
+        '{{ release.zzz }}',
+        '{{ release.fields.qqqqqq }}',
+        '{{ release.x }}',
+        '{{ elsewhere.tag }}',
+        // Not a name to correct: a value has nothing under it.
+        '{{ release.tag.lenght }}',
+        // A secret input cannot be sent, and a fact Grant does not record is no better a name.
+        '{{ inputs.api_ky }}',
+        '{{ release.changez }}',
+        // A variable's value is no name.
+        '{{ project.vars.eu }}'
+    ])('is not made up for %s', (source) => {
+        expect(said(source)).toBeDefined()
+        expect(said(source)).not.toContain('Did you mean')
+    })
+
+    it('offers `secrets` for a misspelling of it, where the setting may use one', () => {
+        const executor = {
+            connection: HTTP,
+            kind: 'http.request',
+            config: { path: '/deploy', headers: { Authorization: 'Bearer {{ secret.TOKEN }}' } }
+        }
+        const { errors } = checked({ executor })
+
+        expect(errors.map(({ message }) => message).join()).toContain('Did you mean `secrets`?')
+        expect(said('{{ secret.TOKEN }}')).not.toContain('Did you mean')
+    })
+
+    it.each([
+        ['with an environment', ['staging']],
+        ['with none', []]
+    ])('suggests only what publishing accepts, for an action %s', (_, environments) => {
+        const listed = (keys: Readonly<Record<string, RunName>>, prefix: string): string[] =>
+            Object.entries(keys).flatMap(([key, name]) => [
+                `${prefix}${key}`,
+                ...(typeof name === 'object' && 'keys' in name ? listed(name.keys, `${prefix}${key}.`) : [])
+            ])
+        // Each listed name with its last letter left off, and a namespace misspelt before a name of it.
+        const misspelt = [
+            ...listed(RUN_NAMES, '').map((name) => name.slice(0, -1)),
+            'enviroment.name',
+            'enviroment'
+        ]
+        const refused = misspelt.flatMap((typo) => {
+            const meant = /Did you mean `([^`]+)`/.exec(said(`{{ ${typo} }}`, { environments }) ?? '')?.[1]
+            const errors = meant ? mapped(`{{ ${meant} }}`, { environments }) : []
+
+            return errors.some((found) => found.startsWith('error')) ? [`${typo} -> ${meant}`] : []
+        })
+
+        expect(refused).toEqual([])
+    })
+
+    it('never names a header, whatever a template in one reads', () => {
+        const headers = { 'X-Ticket': '{{ release.fields.X_Ticket }}' }
+        const { errors } = checked({
+            executor: { connection: HTTP, kind: 'http.request', config: { path: '/deploy', headers } }
+        })
+
+        expect(errors.map(({ code }) => code)).toEqual(['CFG-210'])
+        expect(JSON.stringify(errors)).not.toContain('X-Ticket')
+    })
+
+    // Counted, not timed: each search reads every name the project has.
+    it('is looked for a few names only, so that a document full of misspelt ones stays linear', () => {
+        const { config } = parseConfig(documentOf())
+        const action = config?.actions[0]
+
+        if (!config || !action) throw new Error('The test document does not parse')
+
+        const check = runNameCheck(config)
+        const letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMOPQRSTUVWXYZ'
+        const suggested = () =>
+            [...letters]
+                .flatMap((letter) =>
+                    check(action, parseTemplate(`{{ project.vars.REGIO${letter} }}`).ast as TemplateAst)
+                )
+                .filter(({ message }) => message.includes('Did you mean')).length
+
+        expect(suggested()).toBe(20)
+        // Those found are kept, and no more are looked for.
+        expect(suggested()).toBe(20)
     })
 })
