@@ -108,6 +108,23 @@ describe('a running run the provider is asked about', () => {
         }
     )
 
+    it.each([
+        ['as it started', 0, 0],
+        ['while it ran', 40_000, 40_000],
+        ['just now', 60_000, 60_000],
+        ['before it started', -1, 60_000],
+        ['later than now', 60_001, 60_000],
+        ['at no time at all', Number.NaN, 60_000]
+    ])('ends at the provider’s time of finishing, unless that is %s', async (_name, after, ends) => {
+        running()
+        const startedAt = clock.now().getTime()
+        clock.advance(60_000)
+
+        await reconcile(answers(() => said('succeeded', { finishedAt: new Date(startedAt + after) })))
+
+        expect(run()).toMatchObject({ finishedAt: new Date(startedAt + ends), updatedAt: clock.now() })
+    })
+
     it('keeps only what may be stored of what the provider says', async () => {
         running()
         const token = `ghp_${'a'.repeat(36)}`
@@ -690,6 +707,17 @@ describe('an uncertain dispatch', () => {
         expect(await reconcile(target, mode)).toEqual({ kind: ends })
 
         expect(run()).toMatchObject({ status: ends, externalRef: REF, dispatchUncertain: false })
+    })
+
+    it('ends a run found after it had finished at the provider’s time, not the search’s', async () => {
+        const sent = clock.now().getTime()
+        uncertain({ timeoutAt: at(60_000) })
+        clock.advance(120_000)
+        const done = said('succeeded', { finishedAt: new Date(sent + 30_000) })
+
+        await reconcile({ correlate: async () => REF, ...answers(() => done) })
+
+        expect(run()).toMatchObject({ startedAt: new Date(sent), finishedAt: new Date(sent + 30_000) })
     })
 
     it('says of a redirected dispatch what gave it away', async () => {

@@ -106,12 +106,15 @@ async function call<T>(calls: Calls, ask: () => Promise<T>): Promise<T> {
 }
 
 /** A report without whatever of it quotes a credential. Its status is one of a few fixed words. */
-function heard({ status, providerStatus, note, links }: StatusReport, { quoted }: Watch): ProviderStatus {
+function heard(report: StatusReport, { quoted }: Watch): ProviderStatus {
+    const { status, providerStatus, note, links, finishedAt } = report
+
     return {
         status,
         providerStatus: quoted(providerStatus) ? 'withheld' : providerStatus,
         ...(note !== undefined && !quoted(note) && { note }),
-        ...(links !== undefined && !quoted(links) && { links })
+        ...(links !== undefined && !quoted(links) && { links }),
+        ...(finishedAt !== undefined && { finishedAt })
     }
 }
 

@@ -33,8 +33,10 @@ function formatElapsed(durationSeconds: bigint, locale: Locale): string {
 }
 
 /**
- * The timing portion of a finished run's card context (08 §6). These timestamps measure Grant's
- * recorded elapsed time, not provider execution time. Missing or invalid timing stays absent.
+ * The timing portion of a finished run's card context (08 §6). These timestamps measure the time Grant
+ * records, which need not be how long the provider worked: a run starts when Grant sent it or heard that it had
+ * started, and finishes when Grant heard of that or, where the reconciler settled it, when the provider says it
+ * did. Missing or invalid timing stays absent.
  * Supply an already scoped, finished snapshot; this neither reads runs nor authorizes delivery.
  */
 export function finishedRunCardTiming(timing: Pick<RunDetail, 'startedAt' | 'finishedAt'>, locale: Locale) {

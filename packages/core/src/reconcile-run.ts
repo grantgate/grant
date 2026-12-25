@@ -40,6 +40,8 @@ export interface ProviderStatus {
     providerStatus: string
     note?: string
     links?: readonly RunLink[]
+    /** When the provider says the run finished. */
+    finishedAt?: Date
 }
 
 export interface ReconcileTarget {
@@ -128,7 +130,7 @@ const settles = (mode: ResultMode, said: ProviderStatus): said is Final =>
     (said.status === 'succeeded' && mode === 'provider_status')
 
 /** A report as it may be kept: its texts cut and cleaned, and only web links. */
-function kept({ status, providerStatus, note, links }: ProviderStatus): ProviderStatus {
+function kept({ status, providerStatus, note, links, finishedAt }: ProviderStatus): ProviderStatus {
     const web = links
         ?.filter(({ url }) => /^https?:\/\//i.test(url))
         .slice(0, 10)
@@ -138,7 +140,8 @@ function kept({ status, providerStatus, note, links }: ProviderStatus): Provider
         status,
         providerStatus: storedText(providerStatus, 200),
         ...(note && { note: storedText(note, 4000) }),
-        ...(web?.length && { links: web })
+        ...(web?.length && { links: web }),
+        ...(finishedAt && { finishedAt })
     }
 }
 
@@ -272,15 +275,18 @@ async function checkRunning(
 async function settle(
     ports: ReconcilePorts,
     run: RunDetail,
-    { status, providerStatus, note, links }: Final,
+    { status, providerStatus, note, links, finishedAt: said }: Final,
     at: Date
 ): Promise<ReconcileRunOutcome> {
-    const finishedAt = notBefore(at, run)
+    const now = notBefore(at, run)
+    // The provider's time where it can be the run's, between its start and now; else when Grant noticed.
+    const finishedAt =
+        said instanceof Date && run.startedAt && said >= run.startedAt && said <= at ? said : now
     const won = await ports.runs.transition({
         id: run.id,
         from: ['running'],
         to: status,
-        now: finishedAt,
+        now,
         expectedVersion: run.version,
         patch: {
             dispatchUncertain: false,
