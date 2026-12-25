@@ -33,7 +33,7 @@ import {
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
-import { runNameCheck } from './template-names.ts'
+import { runNameCheck, withNamespaceHint } from './template-names.ts'
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
@@ -287,7 +287,16 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             for (const found of checkTemplate(template.ast, expression.context, expression.target, {
                 secrets: expression.secrets ?? false
             })) {
-                add(expression.pointer, found, expression.held?.includes(found.code))
+                const said = expression.run
+                    ? withNamespaceHint(
+                          found,
+                          template.ast,
+                          expression.run.action,
+                          expression.secrets ?? false
+                      )
+                    : found
+
+                add(expression.pointer, said, expression.held?.includes(said.code))
             }
             // A name a published document may hold from before, so the new draft is to repair it.
             for (const found of expression.run

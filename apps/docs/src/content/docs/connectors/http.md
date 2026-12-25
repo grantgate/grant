@@ -33,7 +33,8 @@ they are. A `path` begins with a `/` of its own, not one from a template.
 The names a template reads are checked too, here and in the mapping. A misspelt input, release field or
 variable that no run could have is refused, and read through `default` it is a warning, since the template
 would always render that. A name that only some releases or runs have is a warning too. A value that is never
-known when a run is sent, such as `run.startedAt`, is refused unless read through `default`.
+known when a run is sent, such as `run.startedAt`, is refused unless read through `default`. When a name is
+close to one there is, the message suggests it.
 
 `auth` takes `type`, `secret`, `username` and `name` only, and whatever the type, a `secret` written there
 refers to a secret. Publishing warns of an `Authorization` or `Cookie` header that refers to no secret, since
