@@ -2,8 +2,8 @@
 // CardMessageStore on SQLite, shared by better-sqlite3 and D1 (.plan/10 §10.1). Nothing here may import Node
 // APIs: the D1 entry bundles this file for Workers.
 
-import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { type OrgScope, RELEASE_CARD_JOB, RUN_CARD_JOB, RUN_CARD_PRIORITY, runCardKey } from '@grantgate/core'
+import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
 import type {
     CardLease,
     CardMessageRow,
@@ -32,6 +32,37 @@ const toRow = ({
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt)
 })
+
+/**
+ * Queues a job for each card of `which` that its channel can edit, to draw it as things are now: the release's
+ * job for the release's own news, the run's job for a card that shows a run (`redraw`: it edits what is there
+ * and posts nothing), and the run's job for its approval card while the run still waits. Each job id is `seed`
+ * with its last 12 hex digits replaced by the card's place among them.
+ */
+export const sqliteRedraws = (which: SQL, seed: string, now: Date) => {
+    const at = now.toISOString()
+    const approval = sql`card_message.card_key = ${runCardKey('')} || card_message.run_id`
+    const channels = sql`json_array(card_message.channel_id)`
+
+    return sql`
+        INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
+        SELECT substr(${seed}, 1, 24) || printf('%012x', row_number() OVER (ORDER BY card_message.id)),
+               card_message.org_id,
+               CASE WHEN card_message.run_id IS NULL THEN ${RELEASE_CARD_JOB} ELSE ${RUN_CARD_JOB} END,
+               CASE WHEN card_message.run_id IS NULL
+                        THEN json_object('releaseId', card_message.release_id, 'channels', ${channels}, 'redraw', json('true'))
+                    WHEN ${approval} THEN json_object('runId', card_message.run_id, 'channels', ${channels})
+                    ELSE json_object('runId', card_message.run_id, 'channels', ${channels}, 'redraw', json('true'))
+               END,
+               'pending', CASE WHEN card_message.run_id IS NULL THEN 0 ELSE ${RUN_CARD_PRIORITY} END,
+               ${at}, 5, NULL, ${at}, ${at}
+        FROM card_message
+        WHERE ${which}
+          AND card_message.update_mode = 'in_place' AND card_message.platform_ref IS NOT NULL
+          AND coalesce(card_message.run_id, card_message.release_id) IS NOT NULL
+          AND (card_message.run_id IS NULL OR NOT (${approval})
+               OR EXISTS (SELECT 1 FROM run WHERE run.id = card_message.run_id AND run.status = 'awaiting_approval'))`
+}
 
 export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageStore {
     const { db } = driver
@@ -134,6 +165,13 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                         eq(cardMessage.leaseBy, holder)
                     )
                 )
+        },
+
+        async redrawIfRestored(scope: OrgScope, cardId: string, now: Date, jobSeed: string) {
+            const card = sql`card_message.id = ${cardId} AND card_message.org_id = ${sameId(scope.orgId)}
+                AND EXISTS (SELECT 1 FROM project WHERE id = card_message.project_id AND archived_at IS NULL)`
+
+            await db.run(sqliteRedraws(card, jobSeed, now))
         },
 
         async listCardMessages(scope: OrgScope, projectId: string, cardKey: string) {

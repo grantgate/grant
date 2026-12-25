@@ -2,8 +2,8 @@
 // CardMessageStore on Postgres (.plan/10 §10.1). Ids are uuid columns: anything else is not found, as on
 // SQLite and D1.
 
-import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { type OrgScope, RELEASE_CARD_JOB, RUN_CARD_JOB, RUN_CARD_PRIORITY, runCardKey } from '@grantgate/core'
+import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
 import type {
     CardLease,
     CardMessageRow,
@@ -30,6 +30,32 @@ const toRow = ({
     channelMode: row.channelMode as CardMessageRow['channelMode'],
     platformRef: row.platformRef as Record<string, string> | null
 })
+
+/** `sqliteRedraws` on Postgres. */
+export const pgRedraws = (which: SQL, seed: string, now: Date) => {
+    const approval = sql`card_message.card_key = ${runCardKey('')}::text || card_message.run_id::text`
+    const channels = sql`jsonb_build_array(card_message.channel_id)`
+
+    return sql`
+        INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
+        SELECT (substr(${seed}::text, 1, 24)
+                    || lpad(to_hex(row_number() OVER (ORDER BY card_message.id)), 12, '0'))::uuid,
+               card_message.org_id,
+               CASE WHEN card_message.run_id IS NULL THEN ${RELEASE_CARD_JOB}::text ELSE ${RUN_CARD_JOB}::text END,
+               CASE WHEN card_message.run_id IS NULL
+                        THEN jsonb_build_object('releaseId', card_message.release_id, 'channels', ${channels}, 'redraw', true)
+                    WHEN ${approval} THEN jsonb_build_object('runId', card_message.run_id, 'channels', ${channels})
+                    ELSE jsonb_build_object('runId', card_message.run_id, 'channels', ${channels}, 'redraw', true)
+               END,
+               'pending', CASE WHEN card_message.run_id IS NULL THEN 0 ELSE ${RUN_CARD_PRIORITY}::integer END,
+               ${now}::timestamptz, 5, NULL, ${now}::timestamptz, ${now}::timestamptz
+        FROM card_message
+        WHERE ${which}
+          AND card_message.update_mode = 'in_place' AND card_message.platform_ref IS NOT NULL
+          AND coalesce(card_message.run_id, card_message.release_id) IS NOT NULL
+          AND (card_message.run_id IS NULL OR NOT (${approval})
+               OR EXISTS (SELECT 1 FROM run WHERE run.id = card_message.run_id AND run.status = 'awaiting_approval'))`
+}
 
 export function createPgCardMessageStore(db: PgDb): CardMessageStore {
     return {
@@ -154,6 +180,26 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                         eq(cardMessage.leaseBy, holder)
                     )
                 )
+        },
+
+        async redrawIfRestored(scope: OrgScope, cardId: string, now: Date, jobSeed: string) {
+            if (!isUuid(scope.orgId) || !isUuid(cardId)) return
+
+            const card = sql`card_message.id = ${cardId}::uuid AND card_message.org_id = ${scope.orgId}::uuid`
+
+            await db.transaction(
+                async (tx) => {
+                    // Locked, and judged only then: a restore that is committing holds this row and is waited
+                    // for, and read committed reads the row as it left it. With `archived_at IS NULL` in the
+                    // WHERE, a project this statement still sees as archived would be passed over unwaited.
+                    // Nothing here or in a restore locks a card, so the two cannot deadlock.
+                    const held = await tx.execute<{ archived: boolean }>(sql`
+                        SELECT archived_at IS NOT NULL AS archived FROM project
+                        WHERE id = (SELECT project_id FROM card_message WHERE ${card}) FOR SHARE`)
+                    if (held.rows[0]?.archived === false) await tx.execute(pgRedraws(card, jobSeed, now))
+                },
+                { isolationLevel: 'read committed' }
+            )
         },
 
         async listCardMessages(scope: OrgScope, projectId: string, cardKey: string) {

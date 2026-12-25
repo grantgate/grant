@@ -105,7 +105,10 @@ export interface CardNotifier {
 export interface CardDeliveryOptions {
     store: Pick<ConnectionStore, 'getConnection'> &
         Pick<RunStore, 'enqueue' | 'amendJob'> &
-        Pick<CardMessageStore, 'markCardSend' | 'recordCardMessage' | 'releaseCardMessage'>
+        Pick<
+            CardMessageStore,
+            'markCardSend' | 'recordCardMessage' | 'releaseCardMessage' | 'redrawIfRestored'
+        >
     /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
     notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
     clock: Clock
@@ -204,6 +207,8 @@ interface Noted {
 /** What was sent, and is to be written down. */
 export interface Sent {
     ref: MessageRef | null
+    /** Drawn for an archived project, so with nothing to press. */
+    drawnArchived?: boolean
     record: Omit<CardRecord, 'id' | 'holder' | 'now'>
 }
 
@@ -517,12 +522,28 @@ export function cardDelivery(options: CardDeliveryOptions) {
             return { kind: 'unrecorded', channel, error }
         }
 
+        // Asked after the record: a restore made until then did not see this card.
+        // A job that stops between the two leaves the card as it was drawn.
+        if (sent.drawnArchived) await redrawIfRestored(scope, id, channel)
+
         if (anew) {
             const unnoted = 'could not note that a card was recorded, so a retry of its job ends as a failure'
             await noteAfter(anew, { recorded: true }, unnoted)
         }
 
         return { kind: 'done' }
+    }
+
+    /** The card is out and recorded either way: a failure here is said, and fails no job. */
+    async function redrawIfRestored(scope: { orgId: string }, cardId: string, channel: string) {
+        try {
+            await store.redrawIfRestored(scope, cardId, clock.now(), ids.next())
+        } catch (error) {
+            log.warn(
+                { cardId, channel, ...logFields(error) },
+                `a ${noun} drawn for an archived project could not be checked for a restore made meanwhile`
+            )
+        }
     }
 
     /** Records what was sent, trying the write again: the post must not be repeated. */

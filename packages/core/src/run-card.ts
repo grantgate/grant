@@ -42,6 +42,9 @@ export const builtAgain = (
 /** The job that shows a run as it stands on its cards. Its payload names the run. */
 export const RUN_CARD_JOB = 'notify.run_card'
 
+/** Behind every other job, so that a release's card never waits on the cards of runs. */
+export const RUN_CARD_PRIORITY = -1
+
 export interface CardPerson {
     /** Grant's user id; null when Grant no longer has the person. */
     id: string | null

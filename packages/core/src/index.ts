@@ -235,6 +235,7 @@ export {
     type CardPerson,
     cardKeyOf,
     RUN_CARD_JOB,
+    RUN_CARD_PRIORITY,
     type RunCardFacts,
     type RunCardPeople,
     type RunCardPlacement,
