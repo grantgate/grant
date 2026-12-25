@@ -9,7 +9,8 @@ import {
     type CalendarState,
     projectNamespace,
     type ReleaseRecord,
-    releaseNamespace
+    releaseNamespace,
+    UNRECORDED_RELEASE_FACTS
 } from '@grantgate/core'
 import type { GuardedCallbackResultStore, ProjectRow, RunRow } from '@grantgate/db'
 import type { Context } from 'hono'
@@ -144,18 +145,6 @@ export function inRunList(
     )
 }
 
-const unavailableReleaseFacts = new Set([
-    'deployments',
-    'succeededEnvironments',
-    'changes',
-    'changesTruncated',
-    'changedPaths',
-    'authors',
-    'pullRequests',
-    'buildUrl',
-    'commit.message'
-])
-
 /** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */
 export function runRuleContext({
     release,
@@ -175,10 +164,10 @@ export function runRuleContext({
     const { commit, version, ...releaseFields } = releaseNamespace(release, config)
     // Do not interpret unavailable history as an empty history, including in CEL presence checks.
     return {
-        unavailableReleaseFacts,
+        unavailableReleaseFacts: UNRECORDED_RELEASE_FACTS,
         release: {
             ...Object.fromEntries(
-                Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
+                Object.entries(releaseFields).filter(([key]) => !UNRECORDED_RELEASE_FACTS.has(key))
             ),
             type: release.releaseTypeId,
             status: release.status,
