@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // `deploy-result` of the older release route (.plan/15 §7.4): the repository names a project, the tag its
 // release, and the report goes to the run of it that `chooseRun` can name, on the guarded path of `finish`.
-// A report with no such run is kept on the release. The same report again adds nothing.
+// A report with no such run is kept on the release. The same report again adds nothing: for ever where its
+// run URL is that of one run alone, and for a while else, as another deploy can send the very same words.
 //
 // The secret that lets it in is held by pipelines, not by one run, so it is believed less than a run token:
 // it ends only a run whose action says its workflow reports, and on a protected environment only the run
@@ -28,7 +29,15 @@ import type { ConfigStore, ReleaseStore, RunReadStore, RunStore } from '@grantga
 import { type Answer, BUSY, notARelease, recorded, refused } from './legacy-release-answers.ts'
 import { type LegacyProjectStore, legacyProjects } from './legacy-release-project.ts'
 import { LEGACY_ACTOR } from './legacy-release-ready.ts'
-import { chooseRun, mayBeMeant, type RunReport, runUrlKey, type SentRun } from './legacy-release-run.ts'
+import {
+    chooseRun,
+    isOpen,
+    mayBeMeant,
+    type RunReport,
+    runsWithUrl,
+    runUrlKey,
+    type SentRun
+} from './legacy-release-run.ts'
 import { admittedTarget, readAdmittedRevision } from './run-dispatch-snapshot.ts'
 import { linkUrl, MAX_LINK_URL, MAX_NOTE_LENGTH } from './runs.ts'
 
@@ -38,6 +47,8 @@ const MAX_TITLE = 200
 const MAX_REQUESTER = 200
 /** Far more than any id or label of an action or environment. */
 const MAX_NAME = 200
+/** How long a report whose URL names no run is the same report when the same words come again. */
+const REPEAT_WINDOW_MS = 15 * 60_000
 
 /** GitHub's `job.status`, which the old payload carries. */
 const STATUSES: Record<string, CallbackStatus> = {
@@ -123,23 +134,25 @@ export function legacyDeployResult({
 }: LegacyDeployResultOptions & { callbacks: CallbackPorts }) {
     const projectOf = legacyProjects(store, clock)
 
-    type Sent = SentRun & { releaseId: string }
+    type Sent = SentRun & { releaseId: string; createdAt: Date }
 
     /** The sent runs of the releases, newest first in each. */
     async function sentRuns(orgId: string, projectId: string, releaseIds: string[]): Promise<Sent[]> {
         const rows = await Promise.all(
             releaseIds.map(async (releaseId) =>
-                (await store.listReportableRuns({ orgId }, releaseId, SENT_RUNS_MAX)).map(({ id }) => ({
-                    id,
+                (await store.listReportableRuns({ orgId }, releaseId, SENT_RUNS_MAX)).map((row) => ({
+                    ...row,
                     releaseId
                 }))
             )
         )
         const runs = await Promise.all(
-            rows.flat().map(async ({ id, releaseId }) => {
+            rows.flat().map(async ({ id, releaseId, createdAt }) => {
                 const run = await callbacks.results.getRunDetail(id)
 
-                return run?.orgId === orgId && run.projectId === projectId ? { run, releaseId } : undefined
+                return run?.orgId === orgId && run.projectId === projectId
+                    ? { run, releaseId, createdAt }
+                    : undefined
             })
         )
 
@@ -267,12 +280,27 @@ export function legacyDeployResult({
             Promise.all(releaseIds.map((id) => store.listReleaseEvents(scope, id)))
         ])
         const loaded = rows.map((sent, at): Sent => ({ ...sent, reported: ofRuns[at]?.some(isReport) }))
-        // A report once on a run or a release is not added to it again.
-        const takenSince = new Date(0)
-        const histories = [...ofRuns, ...ofReleases]
+        // Only a URL that one run has tells this deploy from another that sends the same words. What was kept
+        // for the release before Grant knew that URL is then not that run's: only its own history counts.
+        const [ownRun, ...others] = runsWithUrl(loaded, about)
+        const ownUrl = ownRun !== undefined && others.length === 0
+        const takenSince = ownUrl ? new Date(0) : new Date(now.getTime() - REPEAT_WINDOW_MS)
+        const histories = ownUrl ? [ofRuns[loaded.indexOf(ownRun)] ?? []] : [...ofRuns, ...ofReleases]
+        const before = histories.flatMap((events) => takes(events, kept.report, takenSince))
         const where = { project: project.slug, tag: tag.slice(0, 200) }
 
-        if (histories.some((events) => takes(events, kept.report, takenSince).length > 0)) {
+        if (before.length > 0) {
+            const at = Math.max(...before.map(({ createdAt }) => createdAt.getTime()))
+            const since = loaded.filter((sent) => sent.createdAt.getTime() > at && isOpen(sent, now))
+
+            // It may be that run's own result, in the words of the one before: someone has to see why it stays.
+            if (!ownUrl && since.length > 0) {
+                log.warn(
+                    { ...where, runs: since.map(({ run }) => run.id) },
+                    'a deploy result of the older release route repeats one taken in the last 15 minutes: it was not applied to a run opened since'
+                )
+            }
+
             return recorded('repeated')
         }
 
