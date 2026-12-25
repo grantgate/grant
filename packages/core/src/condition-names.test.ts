@@ -446,6 +446,102 @@ describe('`in` on what is no map and no list', () => {
     })
 })
 
+describe('a JSON field that a `default` can fill, which is then text', () => {
+    const defaulted = {
+        apiFields: [['meta', false, 'json', '{{ release.tag }}'] as Declared],
+        does: { warn: ['deploy', 'notify'] }
+    }
+
+    it('says why, and guards what is under it', () => {
+        const [message] = messages({
+            rule: 'has(release.fields.meta) && release.fields.meta.a == 1',
+            ...defaulted
+        })
+
+        expect(message).toContain('on release types `api`')
+        expect(message).toContain('a default is stored as text')
+        expect(message).not.toContain('does not always hold JSON')
+        expect(message).toContain('Guard it with `has(release.fields.meta.a)`.')
+    })
+
+    it('offers `has()` for `in`, which fails on text', () => {
+        const [message] = messages({
+            rule: 'has(release.fields.meta) && "a" in release.fields.meta',
+            ...defaulted
+        })
+
+        expect(message).toContain('a default is stored as text')
+        expect(message).toContain('use `has(release.fields.meta.a)`, which answers false on text')
+        expect(mended({ rule: '"a" in release.fields.meta', ...defaulted })).toBe(
+            'has(release.fields.meta) && has(release.fields.meta.a)'
+        )
+    })
+
+    it('says to drop the `default` where nothing can guard the name', () => {
+        const change = { rule: 'has(release.fields.meta) && "a-b" in release.fields.meta', ...defaulted }
+
+        expect(messages(change)[0]).toContain('Make the field JSON, with no `default`')
+    })
+})
+
+describe('a name that is there has a holder that is no null', () => {
+    const some = { does: { warn: ['deploy', 'notify'] } }
+
+    it.each(['has(environment.name) && environment.frozen', '!has(environment.name) || environment.frozen'])(
+        'vouches for the rest of them: %s',
+        (rule) => {
+            expect(found({ rule, ...some })).toEqual([])
+        }
+    )
+
+    it('says only of an `in` that it may fail, and not of what it vouches for', () => {
+        const rule = '"name" in environment ? environment.frozen : false'
+        const [message, ...others] = messages({ rule, ...some })
+
+        expect(others).toEqual([])
+        expect(message).toContain('Use `has(environment.name)`')
+    })
+})
+
+describe('what a finding says of where the condition is read', () => {
+    it('counts a number field only among the release types there', () => {
+        const count = {
+            webFields: [['count', true] as Declared],
+            apiFields: [['count', true, 'number'] as Declared]
+        }
+
+        expect(messages({ shown: '"x" in release.fields.count', ...count })[0]).toContain(
+            'release.fields.count.contains("x")'
+        )
+    })
+
+    it('names only the actions the rule applies to', () => {
+        const [message] = messages({
+            rule: 'release.nope == 1',
+            does: { disable: ['deploy', 'notify'] },
+            appliesTo: { environments: ['staging'] }
+        })
+
+        expect(message).toContain('`deploy` is disabled')
+        expect(message).not.toContain('notify')
+    })
+})
+
+describe('a position in a list', () => {
+    it.each([
+        'event.release.changes[0].sha == "x"',
+        'event.release.succeededEnvironments[0] == "staging"',
+        'event.release.authors[0].name == "x"'
+    ])('is an error where a release event always has the list empty: %s', (route) => {
+        expect(findings({ route })).toEqual(['error EXP-112'])
+        expect(messages({ route })[0]).toContain('A release event always has an empty')
+    })
+
+    it('is not judged in any other list', () => {
+        expect(found({ asked: 'actor.roles[9] == "a" || inputs.tags[9] == "a"' })).toEqual([])
+    })
+})
+
 /** The condition after doing what its first finding says, until nothing is found. */
 function mended(change: Change) {
     const key = (['shown', 'asked', 'rule', 'route'] as const).find((each) => change[each]) as 'shown'
@@ -559,11 +655,73 @@ describe('a route that fails', () => {
         )
     })
 
-    // routeEvent passes such a route over, as one about another kind of event.
-    it('holds back nothing where it reads into a part a release event lacks', () => {
-        const passed = 'event.environment.id == "x" || event.release.fields.note == "x"'
+    it('holds back as much where the route rules out the null before it reads', () => {
+        const guarded =
+            '(event.environment == null || event.environment.id == "x") && event.release.nope == 1'
 
-        expect(said({ route: passed, fallback: true, stop: true })).toContain('the route sends nowhere.')
+        expect(said({ route: guarded, fallback: true })).toContain('the default channel is not used')
+    })
+
+    // routeEvent passes such a route over, as one about another kind of event.
+    it.each([
+        'event.environment.id == "x"',
+        'event.environment["id"] == "x"',
+        'event["action"].id == "x"',
+        '"id" in event.action'
+    ])('holds back nothing where a part a release event lacks keeps it from matching: %s', (read) => {
+        const route = `${read} && event.release.fields.note == "x"`
+
+        expect(said({ route, fallback: true, stop: true })).toContain('the route sends nowhere.')
+    })
+
+    it('holds back where the route can match by something else', () => {
+        const route = 'event.environment.id == "x" || event.release.fields.note == "x"'
+
+        expect(said({ route, fallback: true })).toContain('the default channel is not used for that event.')
+    })
+
+    it('says nothing of a list position in a condition that can succeed without it', () => {
+        const guarded = 'size(event.release.changes) > 0 && event.release.changes[0].sha == "x"'
+
+        expect(found({ route: guarded })).toEqual([])
+    })
+
+    it('does not take what else is absent to make a guarded list position fail', () => {
+        const chosen =
+            'size(event.release.changes) > 0 ? event.release.changes[0].sha == "x" : project.vars.NOPE == "x"'
+
+        expect(messages({ route: chosen })).toEqual([expect.stringContaining('NOPE')])
+    })
+
+    // Neither says anything of how long the list is.
+    it.each([
+        'event.release.changes != null && event.release.changes[0].sha == "x"',
+        'has(event.release.changes) && event.release.changes[0].sha == "x"'
+    ])('does not take that for a guard of the position: %s', (route) => {
+        expect(found({ route })).toEqual([expect.objectContaining({ code: 'EXP-112' })])
+    })
+
+    it.each([
+        'event.release.status == "ready" && "a" in event.release.buildUrl',
+        '"a" in event.release.commit.message',
+        '"a" in event.release.deployments.staging.status'
+    ])('holds back nothing for what Grant does not record: %s', (route) => {
+        const said = messages({ route, fallback: true, stop: true }).join()
+
+        expect(said).not.toContain('not used')
+        expect(said).toContain('route')
+    })
+
+    it('warns of a list position where nothing looks at the list, though the condition can succeed', () => {
+        const route = 'event.release.tag == "v1" && event.release.changes[0].sha == "x"'
+
+        expect(found({ route })).toEqual([expect.objectContaining({ severity: 'warning', code: 'EXP-112' })])
+    })
+
+    it('takes a false `in` to show that what was looked in is no null', () => {
+        const rule = '"name" in environment ? true : environment.frozen'
+
+        expect(messages({ rule, does: { warn: ['deploy', 'notify'] } })).toHaveLength(1)
     })
 })
 

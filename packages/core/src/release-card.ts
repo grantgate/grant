@@ -4,7 +4,7 @@
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
 import type { CardEvent, Channel, ProjectConfig, ReleaseType } from '@grantgate/config-model'
-import { ExpressionError, evaluateCondition } from '@grantgate/expression'
+import { ExpressionError, evaluateCondition, nullRulesOutTrue } from '@grantgate/expression'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
@@ -33,6 +33,28 @@ export function projectNamespace(project: CardProject, config: ProjectConfig) {
     }
 }
 
+/** What Grant does not record of a release yet, which every release holds as null (07 D-07.16). */
+const unrecordedOf = (config: ProjectConfig) => ({
+    buildUrl: null,
+    commit: { message: null },
+    // Every environment of the project, with what is not known yet as null.
+    deployments: Object.fromEntries(
+        config.environments.map((environment) => [
+            environment.id,
+            { status: null, runNumber: null, finishedAt: null }
+        ])
+    )
+})
+
+/** What every release event holds as null, whatever its release: a publish judges a route by it. */
+export const releaseEventNulls = (config: ProjectConfig) => ({
+    environment: null,
+    action: null,
+    run: null,
+    actor: null,
+    release: unrecordedOf(config)
+})
+
 /**
  * The `release` namespace (07 §4.1). Every documented path is there (D-07.2): what the release row does not
  * hold yet (enrichment, deployments) is null or empty, so a condition such as `release.buildUrl == null`
@@ -41,6 +63,7 @@ export function projectNamespace(project: CardProject, config: ProjectConfig) {
 export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const sha = release.commitSha
+    const unrecorded = unrecordedOf(config)
 
     return {
         id: release.id,
@@ -51,7 +74,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         revision: release.revision,
         source: release.source,
         url: release.url,
-        buildUrl: null,
+        buildUrl: unrecorded.buildUrl,
         createdAt: release.createdAt,
         version: {
             raw: release.version.raw,
@@ -65,7 +88,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         commit: {
             sha,
             shortSha: sha ? sha.slice(0, 9) : null,
-            message: null,
+            message: unrecorded.commit.message,
             branch: branchOf(release.ref, release.tag)
         },
         fields: release.fields,
@@ -74,13 +97,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         changedPaths: [],
         authors: [],
         pullRequests: [],
-        // Every environment of the project, with what is not known yet as null (07 D-07.16).
-        deployments: Object.fromEntries(
-            config.environments.map((environment) => [
-                environment.id,
-                { status: null, runNumber: null, finishedAt: null }
-            ])
-        ),
+        deployments: unrecorded.deployments,
         succeededEnvironments: []
     }
 }
@@ -151,9 +168,10 @@ export interface RoutedChannels {
  *
  * A route that cannot be evaluated fails closed (07 §8): it sends nowhere, a failed `stop` route still stops
  * the routes after it (they were written to come after it only when it does not match), and with any route
- * failed there is no fallback to the default channel. A route that fails only because it reads into a part of
- * the event this kind of event does not have (`event.environment.id` of a release event, whose environment is
- * null) is about other events: it does not match, and is no failure.
+ * failed there is no fallback to the default channel. One failure is none: of a route that could not have
+ * matched anyway, the values that are null being what they are (`nullRulesOutTrue`), as
+ * `event.environment.id == "production"` of a release event, which has no environment. It is about other
+ * events, and only does not match.
  */
 export function routeEvent(config: ProjectConfig, activation: Record<string, unknown>): RoutedChannels {
     const ids: string[] = []
@@ -168,7 +186,8 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         } catch (error) {
             const refusal = asExpressionError(error)
 
-            if (readsAbsentPart(route.when, activation)) {
+            // Only the engine's failure is passed over: whatever else is thrown fails the route.
+            if (refusal && nullRulesOutTrue(route.when, 'routing.when', activation)) {
                 continue
             }
 
@@ -225,21 +244,8 @@ function asExpressionError(error: unknown): ExpressionError | undefined {
     }
 }
 
-/** The parts an event may lack (07 §4.8): a route reading into one is about another kind of event. */
+/** The parts an event may lack (07 §4.8): a release event holds each as null. */
 export const EVENT_PARTS: readonly string[] = ['environment', 'action', 'run', 'actor']
-
-/** Whether a route condition reads into one of these parts of an event. */
-export const readsInto = (when: string, parts: readonly string[]) =>
-    parts.some((part) => new RegExp(`\\bevent\\.${part}\\s*\\.`).test(when))
-
-const readsAbsentPart = (when: string, activation: Record<string, unknown>) => {
-    const event = activation.event as Record<string, unknown> | undefined
-
-    return readsInto(
-        when,
-        EVENT_PARTS.filter((part) => event?.[part] === null)
-    )
-}
 
 /**
  * The template for an event in a channel, most specific first (08 §7.0): event, channel and release type;

@@ -11,10 +11,21 @@
 // | routing[].when           | releaseEventNamespace, release-cards.ts | null or empty                       |
 //
 // `inputs[].default.expr` is not judged: nothing evaluates it.
+//
+// Nor are these, which are therefore never warned of: a position in a list (`changes[0]`), save in a list a
+// release event always has empty, and a namespace reached other than by its written name
+// (`dyn(environment)`, `size(environment)`, a computed key, a comprehension over it).
 
 import type { Action, ProjectConfig, ReleaseStatus, Rule } from '@grantgate/config-model'
-import { compileCel, type Issue, judgeNames, type NameRead, type PresenceOf } from '@grantgate/expression'
-import { EVENT_PARTS, readsInto } from './release-card.ts'
+import {
+    compileCel,
+    type Issue,
+    judgeNames,
+    type NameRead,
+    nullRulesOutTrue,
+    type PresenceOf
+} from '@grantgate/expression'
+import { EVENT_PARTS, releaseEventNulls } from './release-card.ts'
 import { defaultFills } from './release-type.ts'
 import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
 import {
@@ -26,6 +37,7 @@ import {
     offered,
     type Suggest,
     suggester,
+    textOn,
     written
 } from './template-names.ts'
 
@@ -43,8 +55,6 @@ interface Scope {
     shapes: Readonly<Record<string, RunName>>
     /** Of the release types a release here may be of; absent when there is none to judge by. */
     fields?: ReadonlyMap<string, Field>
-    /** The keys of fields that hold a number on some release type. */
-    numbers: ReadonlySet<string>
     /** The statuses it may have besides `ready`, in which a required field may be missing. */
     unready: readonly ReleaseStatus[]
     /** Of what is under `environment`: a run of an action without one has none. */
@@ -65,6 +75,8 @@ interface Absent {
     fix: string
     /** A name that is right, of a fact Grant does not record yet. */
     unrecorded?: boolean
+    /** A position in a list, which a guard the walk cannot read may keep the condition from. */
+    position?: true
 }
 
 const EVENT_KEYS = ['type', 'status', 'release', ...EVENT_PARTS]
@@ -145,6 +157,10 @@ function guard(scope: Scope, name: readonly Segment[], otherwise = ''): string {
     return otherwise
 }
 
+/** What to change where nothing in a condition can ask for a name under a field that may hold text. */
+const makeJson = ({ defaulted }: Field) =>
+    `Make the field JSON${defaulted.length > 0 ? ', with no `default`,' : ''} on every release type that has it.`
+
 /** `release.fields.<key>` and what follows it: `name` is the whole way to it, `below` the steps under it. */
 function fieldName(scope: Scope, name: readonly Segment[], below: number): Absent | undefined {
     const { fields, unready, place, suggest } = scope
@@ -165,11 +181,8 @@ function fieldName(scope: Scope, name: readonly Segment[], below: number): Absen
         if (!known?.json) return unknown(name, '', 'CFG-210')
 
         // What JSON holds is the project's own; only that it is JSON at all is looked at.
-        return below === 1 && known.scalar.length > 0
-            ? sometimes(
-                  `Field ${field} does not always hold JSON on release types ${listed(known.scalar)}, so nothing may stand under it`,
-                  'Make the field JSON on every release type that has it.'
-              )
+        return below === 1 && known.scalar.length + known.defaulted.length > 0
+            ? sometimes(`Field ${field} ${textOn(known)}`, makeJson(known))
             : undefined
     }
     if (!known) {
@@ -320,14 +333,20 @@ function noMap(
         const known = scope.fields?.get(field)
 
         // What JSON holds is the project's own.
-        if (!known || rest.length > 2 || (known.json && known.scalar.length === 0)) return undefined
-        if (!known.json) return single(!scope.numbers.has(field))
+        if (!known || rest.length > 2) return undefined
+        if (!known.json) return single(!known.number)
+        if (known.scalar.length + known.defaulted.length === 0) return undefined
+
+        const asked = typeof key === 'string' && short(key) ? `has(${code([...name, key])})` : undefined
 
         return {
             presence: 'sometimes',
             code: 'CFG-210',
-            cause: `Field \`${written([field])}\` does not always hold JSON on release types ${listed(known.scalar)}, and \`in\` fails on text`,
-            fix: 'Make the field JSON on every release type that has it.'
+            cause: `Field \`${written([field])}\` ${textOn(known)}, and \`in\` fails on text`,
+            fix:
+                asked && compiles(scope, asked)
+                    ? `Where it holds a map, use \`${asked}\`, which answers false on text.`
+                    : makeJson(known)
         }
     }
 
@@ -422,11 +441,24 @@ function lookup(
 
     // A secret input holds nothing a name could be under.
     let node: RunName = input ? (RUN_INPUT_NAMES[input.type] ?? 'value') : RUN_NAMES[namespace]
+    /** Whether what is looked into stands for a fact Grant does not record, so that a list of it is empty. */
+    let empty = false
 
     for (let at = input ? 1 : 0; at < rest.length; at++) {
         const segment = rest[at] as Segment
         const final = at === rest.length - 1
 
+        if (empty && typeof node === 'object' && 'list' in node && typeof segment === 'number') {
+            const list = written(name.slice(0, root + 1 + at))
+
+            return {
+                presence: 'never',
+                code: 'EXP-112',
+                cause: `A release event always has an empty \`${list}\`, as Grant does not record it yet`,
+                fix: 'Remove it.',
+                position: true
+            }
+        }
         if (node === 'open') return undefined
         if (node === 'vars') {
             if (typeof segment !== 'string' || !scope.vars.has(segment)) {
@@ -475,6 +507,7 @@ function lookup(
                 return unrecordedFact(scope, unrecorded, fact)
             }
             node = scope.shapes[fact] as RunName
+            empty = unrecorded === 'empty'
         }
     }
 
@@ -493,10 +526,13 @@ function lookup(
         : undefined
 }
 
-/** What a rule that cannot be evaluated does to the actions it names (`evaluateActionRules`). */
-function effects({ then }: Rule) {
-    const each = (ids: readonly string[], one: string, more: string) =>
-        ids.length > 0 ? [`${listed(ids)} ${ids.length > 1 ? more : one}`] : []
+/** What a rule that cannot be evaluated does to the actions it applies to (`evaluateActionRules`). */
+function effects({ then }: Rule, applied: ReadonlySet<string | undefined>) {
+    const each = (ids: readonly string[], one: string, more: string) => {
+        const named = ids.filter((id) => applied.has(id))
+
+        return named.length > 0 ? [`${listed(named)} ${named.length > 1 ? more : one}`] : []
+    }
 
     return [
         ...each([...new Set([...then.disable, ...then.hide])], 'is disabled', 'are disabled'),
@@ -509,11 +545,14 @@ function effects({ then }: Rule) {
 /** What follows `so this condition always fails` and `so this condition may fail`. */
 function consequences(config: ProjectConfig, place: ConditionPlace): [certain: string, possible: string] {
     switch (place.context) {
-        case 'rule.when':
+        case 'rule.when': {
+            const done = effects(place.rule, new Set(whereOf(config, place).map(({ action }) => action)))
+
             return [
-                ` and the rule fails closed for every release it applies to: ${effects(place.rule)}`,
-                `, and then the rule fails closed: ${effects(place.rule)}`
+                ` and the rule fails closed for every release it applies to: ${done}`,
+                `, and then the rule fails closed: ${done}`
             ]
+        }
         case 'action.visibleWhen':
             return [' and the action can never be shown', ', and then the action is hidden']
         case 'input.visibleWhen':
@@ -539,8 +578,8 @@ const DEFAULT = 'the default channel'
 
 /** What else gets nothing of an event whose route fails (routeEvent). */
 function heldBack(config: ProjectConfig, route: ProjectConfig['routing'][number]): string[] {
-    // Only release events are routed, and they pass over a route that reads into a part they lack.
-    if (readsInto(route.when, EVENT_PARTS)) return []
+    // Only release events are routed, and they pass over a route that could not match them anyway.
+    if (nullRulesOutTrue(route.when, 'routing.when', { event: releaseEventNulls(config) })) return []
 
     const followed = config.routing.indexOf(route) < config.routing.length - 1
 
@@ -550,8 +589,17 @@ function heldBack(config: ProjectConfig, route: ProjectConfig['routing'][number]
     ]
 }
 
+/** One place a condition is read: of an action there, or of a route. */
+interface Where {
+    /** Of a rule, the action it applies to. */
+    action?: string
+    types: readonly string[]
+    unready: readonly ReleaseStatus[]
+    environments: readonly string[]
+}
+
 /** Where a condition may be evaluated: the release types, statuses and environments of each action there. */
-function whereOf(config: ProjectConfig, place: ConditionPlace) {
+function whereOf(config: ProjectConfig, place: ConditionPlace): Where[] {
     if (place.context === 'routing.when') {
         return [{ types: config.releaseTypes.map(({ id }) => id), unready: ROUTED_UNREADY, environments: [] }]
     }
@@ -583,18 +631,13 @@ function whereOf(config: ProjectConfig, place: ConditionPlace) {
         const environments = within(action.availability.environments, appliesTo.environments)
         const nowhere = types.length === 0 || (appliesTo.environments.length > 0 && environments.length === 0)
 
-        return nowhere ? [] : [{ types, unready: unready(action), environments }]
+        return nowhere ? [] : [{ action: action.id, types, unready: unready(action), environments }]
     })
 }
 
 /** What is wrong with the names a condition that compiles reads. */
 export function conditionNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
-    const numbers = new Set(
-        config.releaseTypes.flatMap(({ fields }) =>
-            fields.flatMap(({ key, type }) => (type === 'number' ? [key] : []))
-        )
-    )
     const shapes = factShapes(config.environments)
     const searches = { left: MAX_SUGGESTIONS }
     const fields = new Map<string, ReadonlyMap<string, Field>>()
@@ -625,7 +668,6 @@ export function conditionNameCheck(config: ProjectConfig) {
             vars,
             shapes,
             ...(known && { fields: known }),
-            numbers,
             unready: [...new Set(where.flatMap(({ unready }) => unready))],
             environment: without === 0 ? 'always' : without === where.length ? 'never' : 'sometimes',
             inputs: new Map('action' in place ? place.action.inputs.map((input) => [input.key, input]) : []),
@@ -643,8 +685,16 @@ export function conditionNameCheck(config: ProjectConfig) {
         const keyOf = (path: readonly Segment[], lookedIn: boolean) => JSON.stringify([lookedIn, ...path])
         const judged = (unrecorded: Unrecorded) => {
             const absences = new Map<string, Absent>()
+            /** What is looked at as a whole, as a guard of a list position looks at its list. */
+            const whole = new Set<string>()
             const presenceOf: PresenceOf = (path, length, in_, notNull) => {
-                const absent = lookup(scope, unrecorded, path, length, in_, notNull)
+                // What a comprehension goes over is judged as the read of it.
+                if (in_ === 'range') return 'always'
+                // `has()` and a comparison with null say nothing of what a list holds.
+                const how = in_ === 'asked' ? undefined : in_
+                if (length === path.length && in_ !== 'asked') whole.add(JSON.stringify(path))
+
+                const absent = lookup(scope, unrecorded, path, length, how, notNull)
 
                 if (absent) absences.set(keyOf(path.slice(0, length), in_ === 'map'), absent)
 
@@ -657,7 +707,23 @@ export function conditionNameCheck(config: ProjectConfig) {
                 return { read, name, absent: absences.get(name) as Absent }
             })
 
-            return { fails, found }
+            // Whether the positions fail it by themselves, every other name taken to be there.
+            const positionsFail = judgeNames(source, place.context, (path, length, in_, notNull) =>
+                in_ !== 'range' &&
+                lookup(scope, unrecorded, path, length, in_ === 'asked' ? undefined : in_, notNull)?.position
+                    ? 'never'
+                    : 'always'
+            ).fails
+            // Said of a condition the position fails, and of one that does not look at the list otherwise:
+            // `size(list) > 0 && list[0]` is taken to be guarded, and so is any condition that looks at it.
+            const said = found.filter(
+                ({ read, absent }) =>
+                    !absent.position ||
+                    positionsFail ||
+                    !whole.has(JSON.stringify(read.path.slice(0, read.length - 1)))
+            )
+
+            return { fails, positionsFail, found: said }
         }
         const say = (
             { read, absent }: { read: NameRead; absent: Absent },
@@ -691,7 +757,13 @@ export function conditionNameCheck(config: ProjectConfig) {
         const said = ({ read, name }: { read: NameRead; name: string }) => `${read.asked} ${name}`
         const seen = new Set(now.found.map(said))
         const found = [
-            ...now.found.map((each) => say(each, now.fails, stops && !(later && each.absent.unrecorded))),
+            ...now.found.map((each) =>
+                say(
+                    each,
+                    each.absent.position ? now.positionsFail : now.fails,
+                    stops && !(later && each.absent.unrecorded)
+                )
+            ),
             // A name misspelt under such a fact, which only shows once the fact is looked into.
             ...(later?.found ?? [])
                 .filter((each) => each.read.presence === 'never' && !seen.has(said(each)))
