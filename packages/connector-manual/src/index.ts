@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-// The manual checklist connector (.plan/11 §19). The manifest comes first: it says what configuration may
-// expect of `manual.checklist`. The module that runs a checklist (its dispatch, tick and finish) is not
-// written yet, so the server does not offer this connector.
+// The manual checklist connector (.plan/11 §19): what configuration may expect of `manual.checklist`, and how
+// a run reads its settings. It calls no provider and needs no connection, so the server offers none for it.
 
 import { type ConnectorManifest, SDK_VERSION } from '@grantgate/connector-sdk'
+
+export {
+    type Checklist,
+    type ChecklistItem,
+    type ChecklistRead,
+    MAX_CHECKLIST_ITEMS,
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_ITEM_ID_LENGTH,
+    readChecklist
+} from './checklist.ts'
 
 export const manifest: ConnectorManifest = {
     id: 'manual',

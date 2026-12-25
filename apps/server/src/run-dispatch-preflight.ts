@@ -93,6 +93,7 @@ export type DispatchRefusalCode =
     | 'dispatch_rerun_not_allowed'
     // Found by the job that sends it, after the preflight let it through or gave no verdict.
     | 'dispatch_template_failed'
+    | 'dispatch_checklist_invalid'
     | 'dispatch_executor_unavailable'
     | 'dispatch_not_judged'
     | 'dispatch_gave_up'

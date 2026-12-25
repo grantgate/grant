@@ -19,6 +19,7 @@
         "@grantgate/connector-github": "workspace:*",
         "@grantgate/connector-google-chat": "workspace:*",
         "@grantgate/connector-http": "workspace:*",
+        "@grantgate/connector-manual": "workspace:*",
         "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/core": "workspace:*",
         "@grantgate/db": "workspace:*",
@@ -29,7 +30,6 @@
         "zod": "4.6.7"
     },
     "devDependencies": {
-        "@grantgate/cli": "workspace:*",
-        "@grantgate/connector-manual": "workspace:*"
+        "@grantgate/cli": "workspace:*"
     }
 }

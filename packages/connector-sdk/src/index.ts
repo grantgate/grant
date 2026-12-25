@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Contract between Grant and its connectors (.plan/11).
 
+export { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 export * from './crypto.ts'
 export { createFetchTransport } from './egress/fetch-transport.ts'
 export {
