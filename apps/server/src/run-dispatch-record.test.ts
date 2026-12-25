@@ -150,7 +150,8 @@ describe('the read after a claim whose write failed', () => {
                 },
                 appendRunEvent: async () => true,
                 transition: async () => {
-                    throw new Error('connection lost')
+                    const code = 'SQLITE_IOERR'
+                    throw Object.assign(new Error('connection lost: token=abc123'), { code })
                 }
             },
             { log: { error: (fields) => logged.push(fields) }, left: () => 0, pause: async () => {} }
@@ -167,7 +168,19 @@ describe('the read after a claim whose write failed', () => {
         expect(await runs.getRunDetail('r1')).toBeUndefined()
 
         expect(reads()).toBe(3)
-        expect(logged).toEqual([])
+        // The claim's own failure, and nothing of the reads that were tried again.
+        expect(logged).toHaveLength(1)
+    })
+
+    it('has the failure of the claim logged, by its class and code only', async () => {
+        const { claimed, logged } = unanswered(0)
+
+        await claimed()
+
+        expect(logged).toEqual([
+            { runId: 'r1', errorName: 'Error', causeName: undefined, code: 'SQLITE_IOERR' }
+        ])
+        expect(JSON.stringify(logged)).not.toMatch(/abc123|connection lost/)
     })
 
     it('is given up with the run in the log, and nothing of the failure', async () => {
@@ -176,7 +189,10 @@ describe('the read after a claim whose write failed', () => {
 
         await expect(runs.getRunDetail('r1')).rejects.toThrow('database is down')
 
-        expect(logged).toEqual([expect.objectContaining({ runId: 'r1' })])
+        expect(logged).toEqual([
+            expect.objectContaining({ runId: 'r1', code: 'SQLITE_IOERR' }),
+            expect.objectContaining({ runId: 'r1' })
+        ])
         expect(JSON.stringify(logged)).not.toContain('abc123')
     })
 

@@ -1341,6 +1341,28 @@ describe('a claim whose write is not answered', () => {
         expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, version: 1 })
     })
 
+    it('passes the error on and leaves the claim where the run is claimed with another token', async () => {
+        const other = 'b'.repeat(64)
+        let first = true
+        ports.runs = {
+            ...runs,
+            transition: async (change) => {
+                if (!first) return runs.transition(change)
+                first = false
+                // Another delivery's claim lands, and this one's write does not.
+                await runs.transition({ ...change, patch: { ...change.patch, callbackTokenHash: other } })
+                throw new Error('connection lost')
+            }
+        }
+
+        const { sent, outcome } = dispatch()
+
+        await expect(outcome).rejects.toThrow('connection lost')
+        expect(sent.dispatch).not.toHaveBeenCalled()
+        expect(run()).toMatchObject({ ...claimedOnly, callbackTokenHash: other, version: 2 })
+        expect(runs.events.map(({ type }) => type)).toEqual(['dispatch_attempt'])
+    })
+
     it('leaves the claim where the run cannot be read back', async () => {
         unanswered(true, async () => {
             throw new Error('database is down')

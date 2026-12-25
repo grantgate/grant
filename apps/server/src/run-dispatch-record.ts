@@ -74,7 +74,14 @@ export function recording(runs: RunRepository, { log, left, pause }: RecordingOp
                         claimed = change.expectedVersion + 1
                     return won
                 } catch (error) {
-                    unanswered ||= claim
+                    if (claim) {
+                        unanswered = true
+                        // Logged here: once the claim is given back, nothing else carries the failure.
+                        log.error(
+                            { runId: change.id, ...logFields(error) },
+                            'the write that claims a run before it is sent failed: nothing was sent, check the database'
+                        )
+                    }
                     throw error
                 }
             }
