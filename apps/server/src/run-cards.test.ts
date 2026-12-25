@@ -4,6 +4,7 @@ import { channelCardJobKey, newCardJobKey, RUN_CARD_JOB, releaseCardKey, runCard
 import type { CardRecord, JobRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DeferJob, PermanentJobError } from './jobs.ts'
+import { releaseCardHandler } from './release-cards.ts'
 import { type RunCardOptions, runCardHandler } from './run-cards.ts'
 import {
     answer,
@@ -862,6 +863,139 @@ describe('a card that says it already', () => {
             failPost = invalid()
             await expect(show(runId)).rejects.toMatchObject({ code: 'card_not_sent' })
         }
+
+        expect(sent).toEqual([])
+    })
+})
+
+/** The card job of the release, on the same store. */
+const releaseJob = (options: { runActions?: boolean } = {}) =>
+    releaseCardHandler({
+        ...options,
+        store,
+        notifierFor: () => ({ notifier, manifest }),
+        baseUrl: BASE,
+        clock,
+        ids,
+        wait: async () => {},
+        log: { warn: (_fields, message) => warnings.push(message) }
+    })(
+        {
+            id: ids.next(),
+            orgId,
+            type: 'notify.card',
+            payload: { releaseId },
+            attempts: 1,
+            createdAt: clock.now()
+        } as unknown as JobRow,
+        { signal: new AbortController().signal }
+    )
+
+describe('the release’s card job, on a card that shows a run', () => {
+    /** The release's card posted, and then taken by a run that started after that. */
+    async function shown() {
+        await releaseJob()
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        sent = []
+
+        return runId
+    }
+
+    it('leaves the run’s news there, which came later', async () => {
+        const runId = await shown()
+
+        await releaseJob()
+
+        expect(sent).toEqual([])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([{ runId, lastEvent: 'run.started' }])
+    })
+
+    it('draws the run’s card again as things are now', async () => {
+        const runId = await shown()
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+            cards: [
+                {
+                    event: 'run.started',
+                    channel: null,
+                    releaseTypes: [],
+                    updateMode: 'in_place',
+                    blocks: [{ type: 'header', title: 'Shipping {{ release.tag }}' }]
+                }
+            ]
+        })
+
+        await releaseJob()
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Shipping v1.2.0']])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([{ runId, lastEvent: 'run.started' }])
+    })
+
+    /** A newer build, announced `seconds` from now. */
+    const rebuilt = (seconds: number) => {
+        exec('UPDATE release SET revision = 2, row_version = row_version + 1 WHERE id = ?', releaseId)
+        releaseNews(after(seconds))
+    }
+
+    it('takes the card back for a build that is ready later than that', async () => {
+        await shown()
+        rebuilt(30)
+
+        await releaseJob()
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Release ready']])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([
+            { runId: null, lastEvent: 'release.ready' }
+        ])
+    })
+
+    it('does not bring back news of a run of the earlier build, however late that run ended', async () => {
+        const runId = await shown()
+        rebuilt(5)
+        // Ended after the newer build was announced, its job not yet run.
+        succeeded(runId, after(10))
+
+        await releaseJob()
+        await show(runId)
+        await releaseJob()
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([
+            ['update', 'Release ready'],
+            ['update', 'Approval needed: Ship'],
+            ['post', 'Ship succeeded: v1.2.0']
+        ])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([
+            { runId: null, lastEvent: 'release.ready' }
+        ])
+    })
+
+    it('has the next steps on the finished card it draws again, where runs are turned on', async () => {
+        const runId = await shown()
+        succeeded(runId)
+        await show(runId, { runActions: true })
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }]
+        })
+        sent = []
+
+        await releaseJob({ runActions: true })
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Ship succeeded: v1.2.0']])
+        expect(sent[0]?.card).toContain('"actionId":"ship"')
+    })
+
+    it('posts no older news beside a run’s card that may be there', async () => {
+        const runId = await approved()
+        started(runId)
+        failPost = new ConnectorError('timeout', 'No answer.', { retryable: true, sentToProvider: 'unknown' })
+        await show(runId)
+        sent = []
+
+        await releaseJob()
 
         expect(sent).toEqual([])
     })

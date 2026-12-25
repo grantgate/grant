@@ -29,7 +29,7 @@ import {
     uuidv7Generator,
     versionSortKey
 } from '@grantgate/core'
-import { type CardLease, type CardRecord, type JobRow, openSqlite, type Store } from '@grantgate/db'
+import { type CardLease, type CardRecord, type JobRow, openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
@@ -60,7 +60,7 @@ interface Sent {
 
 describe('release cards', () => {
     let dir: string
-    let store: Store
+    let store: ReturnType<typeof openSqlite>
     let project: string
     let sent: Sent[]
     let failNext: Error | undefined
@@ -304,6 +304,7 @@ describe('release cards', () => {
         const own = store
 
         return {
+            ...own,
             getRelease: (...args) => own.getRelease(...args),
             getProject: (...args) => own.getProject(...args),
             getPublished: (...args) => own.getPublished(...args),
