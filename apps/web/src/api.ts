@@ -329,6 +329,37 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/** What a chat link opens (`GET /api/v1/links/{token}`): what was pressed, as it stands now. */
+export interface LinkView {
+    link: { id: string; expiresAt: string }
+    organizationId: string
+    requester: { id: string; name: string; email: string }
+    project: { id: string; slug: string; name: string }
+    release: { id: string; tag: string; version: string; type: string; status: string; revision: number }
+    /** The release's revision the card showed. */
+    pressedRevision: number
+    configRevisionId: string | null
+    action: { id: string; label: string; style: string } | null
+    environment: { id: string; name: string; protected: boolean } | null
+    outdated: 'release_changed' | 'action_unavailable' | 'config_invalid' | null
+}
+
+export interface RunRequest {
+    releaseId: string
+    releaseRevision: number
+    actionId: string
+    environmentId: string | null
+    /** The published configuration's id. */
+    rev: string
+    reason?: string
+}
+
+export interface RunSummary {
+    id: string
+    number: number
+    status: string
+}
+
 /** 4xx answers that may pass when asked again: a timeout, and too many requests. */
 const PASSING = [408, 429]
 
@@ -650,6 +681,13 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                     cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
                 }`
             ),
+        openLink: (token: string) => call<LinkView>(`${API_BASE_PATH}/links/${encodeURIComponent(token)}`),
+        /** `key` stays the same for every try of one request, so that it starts one run. */
+        startRun: (request: RunRequest, key: string, confirm: string) =>
+            post<{ run: RunSummary }>(`${API_BASE_PATH}/runs`, request, {
+                'idempotency-key': key,
+                'x-grant-confirm': confirm
+            }),
         /** The organization the dashboard works in (09 D-09.7). */
         setActiveOrganization: (organizationId: string) =>
             post<{ activeOrganizationId: string }>(`${API_BASE_PATH}/me/active-org`, { organizationId }),

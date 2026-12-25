@@ -2,15 +2,33 @@
 // Sign in with a provider or a passkey (12 §4.1). A provider's error comes back as `?error=…`.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useRouter, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api } from '../api.ts'
 import { signInWithPasskey } from '../passkey.ts'
 import { signInErrorText } from '../sign-in-errors.ts'
 import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
 
+/**
+ * Where to go after signing in: a chat link's own page and nowhere else, as the address bar is anyone's to
+ * write.
+ */
+const returnPath = (next: unknown) =>
+    typeof next === 'string' && /^\/l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(next) ? next : '/'
+
+export function readLoginSearch(search: Record<string, unknown>): { next?: string; error?: string } {
+    const next = returnPath(search.next)
+
+    return {
+        ...(next !== '/' && { next }),
+        // What a provider's failed attempt comes back with.
+        ...(typeof search.error === 'string' && { error: search.error })
+    }
+}
+
 export function Login() {
-    const navigate = useNavigate()
+    const router = useRouter()
+    const next = returnPath((useSearch({ strict: false }) as { next?: unknown }).next)
     const queryClient = useQueryClient()
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(() => {
@@ -43,7 +61,10 @@ export function Login() {
                         busy={busy}
                         onPick={(provider) =>
                             run(async () => {
-                                window.location.assign(await api.signInUrl(provider, '/'))
+                                const failed =
+                                    next === '/' ? undefined : `/login?next=${encodeURIComponent(next)}`
+
+                                window.location.assign(await api.signInUrl(provider, next, failed))
                             })
                         }
                     />
@@ -56,7 +77,7 @@ export function Login() {
                                     // Forget everything cached before: the "nobody" Home saw before it sent us
                                     // here (or it sends us back), and anything of whoever used this tab before.
                                     await queryClient.resetQueries()
-                                    await navigate({ to: '/' })
+                                    router.history.push(next)
                                 })
                             }
                         >

@@ -7,7 +7,8 @@ import { Home } from './home.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { ImportProject } from './pages/import.tsx'
-import { Login } from './pages/login.tsx'
+import { ConfirmLink } from './pages/link.tsx'
+import { Login, readLoginSearch } from './pages/login.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
@@ -19,7 +20,14 @@ import './styles.css'
 
 const rootRoute = createRootRoute()
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
-const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
+const loginRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/login',
+    validateSearch: readLoginSearch,
+    component: Login
+})
+/** What a chat button's link opens (08 §10.2). */
+const linkRoute = createRoute({ getParentRoute: () => rootRoute, path: '/l/$token', component: ConfirmLink })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
 const connectionsRoute = createRoute({
@@ -74,6 +82,7 @@ const router = createRouter({
     routeTree: rootRoute.addChildren([
         homeRoute,
         loginRoute,
+        linkRoute,
         setupRoute,
         tokensRoute,
         connectionsRoute,

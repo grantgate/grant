@@ -105,6 +105,7 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
 
         return c.json({
             link: { id: link.id, expiresAt: link.expiresAt.toISOString() },
+            organizationId: link.orgId,
             requester: { id: session.user.id, name: session.user.name, email: session.user.email },
             project: { id: project.id, slug: project.slug, name: project.name },
             release: {
