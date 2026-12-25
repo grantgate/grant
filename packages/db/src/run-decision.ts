@@ -9,7 +9,7 @@ import {
     type RerunPolicy,
     type RunStatus
 } from '@grantgate/config-model'
-import type { OrgScope } from '@grantgate/core'
+import { CANCELLED_UNCONFIRMED, type OrgScope } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { approvalEligibilityParameters, type ObservedApprover } from './run-approval-eligibility.ts'
@@ -79,6 +79,11 @@ export interface EvaluatedCancellation {
     /** Project roles one of which must still be held, or null when membership is enough. */
     qualifyingRoles: readonly ProjectRole[] | null
     comment: string | null
+    /**
+     * The person said they checked the target and that the run may still be working: cancel a run that is
+     * marked as possibly sent, which without this is never cancelled.
+     */
+    mayStillBeRunning?: boolean
 }
 
 /** `stale`: the evidence no longer matches. `rerun`: it does, but the rerun rule now refuses the run. */
@@ -142,7 +147,10 @@ export interface RunDecisionStore {
     /**
      * A trusted caller must first find that the person asked for the run or may cancel another's. One write:
      * the run is cancelled with its event, and its pending dispatch job is dead. False: the run, the session
-     * or the access no longer match, or a dispatch has claimed the run. Errors as commitRunRejection.
+     * or the access no longer match, or a dispatch has claimed the run. With `mayStillBeRunning` it is the
+     * other way round about the claim: the run must be marked as possibly sent. That write clears the mark,
+     * records `cancelled_unconfirmed` as its result and keeps the run token for a late report. The caller
+     * judges that the send itself is over. Errors as commitRunRejection.
      */
     commitRunCancellation(scope: OrgScope, input: EvaluatedCancellation): Promise<boolean>
 }
@@ -367,11 +375,28 @@ export type PreparedDecision = NonNullable<
 >
 
 /** Why the dispatch job of a cancelled run is dead (JobFailure). */
-export const CANCELLED_JOB_ERROR = JSON.stringify({
+const CANCELLED_JOB_ERROR = JSON.stringify({
     code: 'run_cancelled',
     message: 'The run was cancelled before it was sent.',
     retryable: false
 })
+
+const CANCELLED_UNSURE_JOB_ERROR = JSON.stringify({
+    code: 'run_cancelled',
+    message: 'The run was cancelled. Whether it had been sent was not known.',
+    retryable: false
+})
+
+const cancelledUnsure = {
+    unconfirmed: true,
+    result: JSON.stringify({
+        error: {
+            code: CANCELLED_UNCONFIRMED,
+            message:
+                'Cancelled while Grant did not know whether the provider had started it. It may still be working there.'
+        }
+    })
+}
 
 /** Validate and capture what a cancellation was judged from, before the adapter waits for a write. */
 export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancellation) {
@@ -405,7 +430,13 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
         session,
         actor,
         jobKey: `run:${runId}:dispatch`,
-        payload: JSON.stringify({ cancelReason, ...(comment !== null && { comment }) })
+        ...(input.mayStillBeRunning === true ? cancelledUnsure : { unconfirmed: false, result: null }),
+        jobError: input.mayStillBeRunning === true ? CANCELLED_UNSURE_JOB_ERROR : CANCELLED_JOB_ERROR,
+        payload: JSON.stringify({
+            cancelReason,
+            ...(input.mayStillBeRunning === true && { confirmedMayStillBeRunning: true }),
+            ...(comment !== null && { comment })
+        })
     })
 }
 

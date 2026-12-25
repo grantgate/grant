@@ -673,6 +673,68 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         expect(await store.appendCallbackEvent(input)).toBe('late')
     })
 
+    /** Ends a run as a cancellation does, behind the store's back and long ago. */
+    const cancelled = (runId: string) => {
+        const at = ago(600).toISOString()
+        return write(sql`UPDATE run SET status = 'cancelled', finished_at = ${at}, updated_at = ${at}
+            WHERE id = ${runId}`)
+    }
+    const reported = async (runId: string) =>
+        (await store.listRunEvents(runId)).filter(
+            ({ type }) => type === 'callback_event' || type === 'late_update'
+        )
+
+    it.each([
+        ['a report of progress', {}, 'callback_event', { note: 'Done' }],
+        [
+            'what finish said',
+            { status: 'succeeded' as const },
+            'late_update',
+            { status: 'succeeded', note: 'Done' }
+        ]
+    ])(
+        'adds %s to a cancelled run however late, when asked to',
+        async (_what, afterCancel, type, payload) => {
+            const input = await prepare(undefined, 'queued')
+            await cancelled(input.runId)
+            // Unasked, the grace has long run out.
+            expect(await store.appendCallbackEvent(input)).toBe('late')
+            const before = await store.getRunDetail(input.runId)
+            expect(await store.appendCallbackEvent({ ...input, note: 'Done', afterCancel })).toBe('added')
+            expect(await reported(input.runId)).toMatchObject([
+                { type, actor: 'run_token', fromStatus: null, toStatus: null }
+            ])
+            expect((await reported(input.runId))[0]?.payload).toEqual(payload)
+            // It stays cancelled: neither the report nor a result changes the run.
+            expect(await store.commitCallbackResult(input)).toBe(false)
+            expect(await store.getRunDetail(input.runId)).toEqual(before)
+        }
+    )
+
+    it('adds nothing as after a cancellation to another run, credential or time', async () => {
+        const afterCancel = { status: 'succeeded' as const }
+        for (const status of ['queued', 'running', 'succeeded']) {
+            const input = await prepare()
+            await write(sql`UPDATE run SET status = ${status}, finished_at = ${ago(1).toISOString()}
+                WHERE id = ${input.runId}`)
+            expect(await store.appendCallbackEvent({ ...input, afterCancel })).toBe('refused')
+            expect(await reported(input.runId)).toEqual([])
+        }
+        const input = await prepare()
+        await cancelled(input.runId)
+        for (const mismatch of [
+            { hash: 'b'.repeat(64) },
+            { orgId: ids.next() },
+            { afterCancel: { status: 'timed_out' as never } }
+        ])
+            expect(await store.appendCallbackEvent({ ...input, afterCancel, ...mismatch })).toBe('refused')
+        const past = new Date('2000-01-01T00:00:00.000Z')
+        const lapsed = await prepare(new Date('2000-01-02T00:00:00.000Z'), 'queued', undefined, past)
+        await cancelled(lapsed.runId)
+        expect(await store.appendCallbackEvent({ ...lapsed, afterCancel })).toBe('refused')
+        expect([...(await reported(input.runId)), ...(await reported(lapsed.runId))]).toEqual([])
+    })
+
     it('refuses, running or long finished, anything but the current credential in its scope', async () => {
         const input = await prepare()
         for (const finished of [false, true]) {

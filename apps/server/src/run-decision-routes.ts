@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Approve or reject a run awaiting approval (09 §13.4, 12 §14): the approval that reaches the quorum queues
-// it, and one veto closes it and releases its lock. Or cancel a run that has not been sent to a provider.
+// it, and one veto closes it and releases its lock. Or cancel a run that has not been sent to a provider, or,
+// on the word of a person who checked the target, one that may have been: not until 60 seconds after its
+// claim, and what its workflow reports later is noted on it without reviving it.
 
 import type { Clock, IdGenerator, RunApprovalDecision } from '@grantgate/core'
 import type { RunCompletion, RunDecisionStore } from '@grantgate/db'
@@ -49,6 +51,8 @@ const comment = z
 const optionalComment = z.strictObject({ comment: comment.optional() })
 const rejectionBody = z.strictObject({ comment })
 const sendOptional = 'Send {} or {"comment": "…"}, with a comment of 1 to 2000 characters.'
+const cancellationBody = optionalComment.extend({ confirmMayStillBeRunning: z.boolean().optional() })
+const sendCancellation = `${sendOptional} For a run Grant may already have sent, add "confirmMayStillBeRunning": true.`
 
 type Noun = 'approval' | 'rejection' | 'cancellation'
 /** What tells the two decisions apart. The rest of the flow is one. */
@@ -337,13 +341,14 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
 
     const cancel = async (c: Context<Env>) => {
         const noun: Noun = 'cancellation'
-        const body = await readOptional(c, optionalComment)
-        if (!body.ok) return invalid(c, noun, sendOptional, body.issues)
+        const body = await readOptional(c, cancellationBody)
+        if (!body.ok) return invalid(c, noun, sendCancellation, body.issues)
         const runId = cursorUuid(c.req.param('runId'))
         if (!runId) return problem(c, runNotFound)
+        const { comment = null, confirmMayStillBeRunning } = body.value
 
         const evaluate = (access: OrgAccess) =>
-            evaluateRunCancellation(store, access, runId, body.value.comment ?? null)
+            evaluateRunCancellation(store, access, runId, comment, confirmMayStillBeRunning)
         const judge = async (access: OrgAccess): Promise<Judged> => {
             const judged = await evaluate(access)
             if (judged.kind === 'refused') return problem(c, judged.problem)

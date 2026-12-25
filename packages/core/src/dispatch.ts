@@ -55,8 +55,8 @@ interface DispatchFailure {
 
 /** The run's executor, bound to its request by the composition root. */
 export interface DispatchTarget {
-    /** `token` goes into grant_context; it is never logged. */
-    dispatch(token: string): Promise<DispatchAccepted>
+    /** `token` goes into grant_context; it is never logged. `claimedAt` is the database's time of the claim. */
+    dispatch(token: string, claimedAt: Date): Promise<DispatchAccepted>
     correlate?(since: Date): Promise<ExternalRunRef | undefined>
 }
 
@@ -328,7 +328,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     let accepted: DispatchAccepted
 
     try {
-        accepted = await target.dispatch(token)
+        accepted = await target.dispatch(token, now)
     } catch (error) {
         return handleFailure(ports, run, { attempt, limit, stopping: input.stopping }, error, now)
     }

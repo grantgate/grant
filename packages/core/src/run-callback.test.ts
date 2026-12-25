@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
     appendRunEventByCallback,
     authenticateRunToken,
+    CANCELLED_UNCONFIRMED,
     type CallbackEventEvidence,
     type CallbackResultEvidence,
     type CallbackResultIssue,
@@ -555,6 +556,90 @@ describe('finishRunByCallback from queued', () => {
         expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({ ok: true })
         expect(runs.events.at(-1)).toMatchObject({ fromStatus: 'running', toStatus: 'succeeded' })
         expect(runs.runs.get('r2')?.startedAt).toEqual(startedAt)
+    })
+})
+
+describe('callbacks on a run cancelled while it might still have been working', () => {
+    const cancelByHand = (code = CANCELLED_UNCONFIRMED) => {
+        const current = runs.runs.get('r1')
+        if (!current) throw new Error('test run not found')
+        runs.setStatus('r1', 'cancelled')
+        current.version++
+        current.finishedAt = clock.now()
+        current.result = { error: { code, message: 'Cancelled by a person.' } }
+    }
+    const report = { runId: 'r1', token: 'tok-1', status: 'succeeded' as const, note: 'shipped' }
+    const noted = {
+        ok: false,
+        status: 409,
+        code: 'run.invalid_transition',
+        detail: 'Run #1 is cancelled. It was cancelled while it might still have been working, and stays cancelled. What you reported is noted on it.'
+    }
+    const late = { type: 'late_update', payload: { status: 'succeeded', note: 'shipped' } }
+
+    it('keeps what finish reports, and leaves the run cancelled', async () => {
+        cancelByHand()
+        const before = { ...runs.runs.get('r1') }
+
+        expect(await finish(report)).toEqual(noted)
+
+        expect(runs.events).toMatchObject([late])
+        expect(runs.runs.get('r1')).toEqual(before)
+    })
+
+    it('keeps it when the cancellation lands between the read and the write', async () => {
+        runs.beforeCommit = () => {
+            runs.beforeCommit = undefined
+            cancelByHand()
+        }
+
+        expect(await finish(report)).toEqual(noted)
+
+        expect(runs.events).toMatchObject([late])
+    })
+
+    it('keeps it when the cancellation lands during the last attempt', async () => {
+        let writes = 0
+        runs.beforeCommit = (input) => {
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            if (++writes === 3) return cancelByHand()
+            current.version++
+            runs.setStatus('r1', input.from === 'running' ? 'queued' : 'running')
+        }
+
+        expect(await finish(report)).toEqual(noted)
+
+        expect(writes).toBe(3)
+        expect(runs.events).toMatchObject([late])
+    })
+
+    it('takes its events however late, where those of another cancelled run are too late', async () => {
+        cancelByHand()
+        clock.advance(EVENTS_GRACE_MS + 1)
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'still here' })).toMatchObject({ ok: true })
+        expect(runs.events).toMatchObject([{ type: 'callback_event', payload: { note: 'still here' } }])
+
+        cancelByHand('cancelled_otherwise')
+        clock.advance(EVENTS_GRACE_MS + 1)
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'late' })).toMatchObject({ status: 409 })
+        expect(await finish(report)).toMatchObject({ detail: expect.stringContaining('already recorded') })
+        expect(runs.events).toHaveLength(1)
+    })
+
+    it('asks for the report again where it could not be noted', async () => {
+        cancelByHand()
+        runs.appendCallbackEvent = async () => {
+            throw new Error('connection lost')
+        }
+
+        expect(await finish(report)).toMatchObject({
+            status: 503,
+            code: 'run.busy',
+            detail: 'Grant could not confirm that it noted the reported result on run #1. Send it again; it may then be noted twice.'
+        })
+
+        expect(issues.splice(0)).toMatchObject([{ kind: 'unconfirmed', operation: 'finish' }])
     })
 })
 

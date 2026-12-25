@@ -17,7 +17,7 @@ export async function appendPgCallbackEvent(
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { deadline, payload } = evidence
+    const { deadline, payload, type, afterCancel } = evidence
     const { credential, owned } = pgCallbackScope(evidence)
     const active = sql`(run.status COLLATE "C" IN ('queued', 'running'))`
     // The audit event of the current status holds the real completion sample: a guarded finish can push
@@ -45,12 +45,16 @@ export async function appendPgCallbackEvent(
                 const at = sql`${now}::timestamptz`
                 const since = sql`${at} - ${`${EVENTS_GRACE_MS} milliseconds`}::interval`
                 const current = sql`${credential} AND ${owned} AND ${at} < ${deadline}::timestamptz`
-                // An infinite or out of range completion is neither within the grace nor late.
+                // An infinite or out of range completion is neither within the grace nor late. A run cancelled
+                // while it might still have been working is reported to however late.
+                const open = afterCancel
+                    ? sql`run.status COLLATE "C" = 'cancelled'`
+                    : sql`(${active} OR (${completion} >= ${since}
+                        AND ${completion} < timestamptz '10000-01-01 00:00:00+00'))`
                 const written = await tx.execute<{ id: string }>(sql`
                     INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
-                    SELECT org_id, id, 'callback_event', ${payload}::jsonb, 'run_token', ${at}
-                    FROM run WHERE ${current} AND (${active} OR (${completion} >= ${since}
-                        AND ${completion} < timestamptz '10000-01-01 00:00:00+00'))
+                    SELECT org_id, id, ${type}::text, ${payload}::jsonb, 'run_token', ${at}
+                    FROM run WHERE ${current} AND ${open}
                     RETURNING id`)
                 if (written.rows.length) return 'added'
                 const late = await tx.execute<{ id: string }>(sql`

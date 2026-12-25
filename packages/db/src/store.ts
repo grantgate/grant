@@ -308,6 +308,8 @@ export interface GuardedCallbackResultStore {
      * `commitCallbackResult` records database times. `transition` stores what its caller passes: the grace
      * of a run it finished holds when that is `databaseTime`, as dispatch passes, and shifts with the
      * caller's skew otherwise.
+     * With `afterCancel`, for a run cancelled while it might still have been working, only a cancelled run takes
+     * it, however long ago it ended: as `late_update` when it carries the status `finish` reported.
      * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on
      * embedded SQLite (better-sqlite3), throw CallbackResultBusyError; after any other error the event may
      * or may not be stored. That includes D1 contention, as D1 errors carry no code. Use

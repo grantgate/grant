@@ -11,7 +11,6 @@ import { pgApprovalHistoryMatches } from './run-approval-history.ts'
 import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
 import { isPgWriteBusy, sqlState } from './run-callback-result.ts'
 import {
-    CANCELLED_JOB_ERROR,
     type EvaluatedCancellation,
     type PreparedDecision,
     prepareRunApproval,
@@ -70,7 +69,8 @@ async function cancel(db: PgDb, scope: OrgScope, input: EvaluatedCancellation): 
     const prepared = prepareRunCancellation(scope, input)
     if (!prepared) return false
     const { orgId, runId, projectId, runVersion, status, requesterActorId } = prepared
-    const { session, access, qualifyingRoles, actor, jobKey, payload } = prepared
+    const { session, access, qualifyingRoles, actor, jobKey, payload, unconfirmed, result, jobError } =
+        prepared
     const texts = [requesterActorId, access.orgRole, access.verifiedEmail]
     if (runVersion >= 2_147_483_647 || texts.some((value) => value !== null && !acceptsPgText(value)))
         return false
@@ -89,12 +89,16 @@ async function cancel(db: PgDb, scope: OrgScope, input: EvaluatedCancellation): 
         const sampled = sql`SELECT clock_timestamp() AS instant OFFSET 0`
         // Unlike a vote, this must also free the lock of a run with imported times.
         const finished = expiryTime(sql`date_trunc('milliseconds', ${instant})`)
+        const settled = unconfirmed
+            ? sql`, dispatch_uncertain = false, next_reconcile_at = NULL, result = ${result}::jsonb`
+            : sql``
         const update = await tx.execute<{ id: string }>(sql`
             UPDATE run SET status = 'cancelled', finished_at = ${finished}, updated_at = ${finished},
-                           version = version + 1
+                           version = version + 1${settled}
             FROM (${sampled}) AS decision_clock
             WHERE id = ${runId}::uuid AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
-                AND status = ${status} AND version = ${runVersion} AND NOT dispatch_uncertain
+                AND status = ${status} AND version = ${runVersion}
+                AND dispatch_uncertain = ${unconfirmed}
                 AND actor_id = ${requesterActorId} AND ${current}
             RETURNING id`)
         if (!update.rows.length) return false
@@ -105,7 +109,7 @@ async function cancel(db: PgDb, scope: OrgScope, input: EvaluatedCancellation): 
         if (event.rowCount !== 1) throw runDecisionFailure('cancellation')
         await tx.execute(sql`
             UPDATE job SET status = 'dead', finished_at = run.finished_at, updated_at = run.finished_at,
-                           last_error = ${CANCELLED_JOB_ERROR}::jsonb
+                           last_error = ${jobError}::jsonb
             FROM run WHERE run.id = ${runId}::uuid
                 AND job.dedupe_key = ${jobKey} AND job.status = 'pending'`)
         // A role or the session can lapse while the event and job are written.

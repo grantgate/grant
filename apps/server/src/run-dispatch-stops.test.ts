@@ -11,9 +11,10 @@ import {
     type DispatchResult
 } from '@grantgate/connector-sdk'
 import { FakeNetworkFailure } from '@grantgate/connector-sdk/testing'
+import { IN_FLIGHT_GRACE_MS } from '@grantgate/core'
 import { LOCK_SECONDS, type Transition } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DeferJob } from './jobs.ts'
+import { DeferJob, JOB_TIMEOUT_MS } from './jobs.ts'
 import { exec, setUp, store, tearDown } from './run-decision.fixtures.ts'
 import {
     actionFor,
@@ -464,6 +465,114 @@ describe('a stop seen before the claim', () => {
         }))
 
         expect(await run(runId)).toMatchObject({ status: 'queued', version: 1 })
+    })
+})
+
+describe.each(PROVIDERS)('a server paused between claiming a run for %s and sending it', (provider) => {
+    /**
+     * A server whose machine stood still once the claim was written: `after` acts then, and `databaseTime` is
+     * what the database says from then on. No timer of the job has fired.
+     */
+    function claiming(
+        after: () => void,
+        databaseTime: () => Promise<Date> = () => store.databaseTime()
+    ): Partial<RunDispatchJobOptions> {
+        let claimed = false
+        const options = writing(async (change, real) => {
+            const written = await real()
+            if (written && isClaim(change)) {
+                claimed = true
+                after()
+            }
+            return written
+        })
+        const read = () => (claimed ? databaseTime() : store.databaseTime())
+        return { ...options, store: { ...(options.store as typeof store), databaseTime: read } }
+    }
+    /** `ms` passed, as the database's clock tells it. */
+    const pausedFor = (ms: number, after = () => {}) =>
+        claiming(after, async () => new Date((await store.databaseTime()).getTime() + ms))
+    const released = { status: 'queued', dispatchUncertain: false, callbackTokenHash: null }
+    const retried = (code: string) => ['dispatch_result', { retry: true, code }]
+
+    it('sends nothing once the claim is older than a job’s time, and sends it later', async () => {
+        const runId = await queuedFor(provider)
+
+        await deliver(pausedFor(JOB_TIMEOUT_MS))
+
+        expect(sends(provider)).toBe(0)
+        expect(await run(runId)).toMatchObject(released)
+        expect(await eventsOf(runId)).toContainEqual(retried('timeout'))
+        forgetRetryDeadline()
+        redeliver()
+        await deliver()
+        expect(sends(provider)).toBe(1)
+    })
+
+    it('sends nothing of a run cancelled by hand while it stood still', async () => {
+        const runId = await queuedFor(provider)
+        const cancel = () =>
+            exec(
+                "UPDATE run SET status = 'cancelled', dispatch_uncertain = 0, version = version + 1 WHERE id = ?",
+                runId
+            )
+
+        await deliver(pausedFor(IN_FLIGHT_GRACE_MS, cancel))
+
+        expect(sends(provider)).toBe(0)
+        expect(await run(runId)).toMatchObject({ status: 'cancelled' })
+        expect(await job()).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('still sends where the job has time left', async () => {
+        await queuedFor(provider)
+
+        await deliver(pausedFor(JOB_TIMEOUT_MS - 10_000))
+
+        expect(sends(provider)).toBe(1)
+    })
+
+    it('sends nothing where the database does not say how long it has been', async () => {
+        const runId = await queuedFor(provider)
+        let failed = false
+
+        await deliver(
+            claiming(
+                () => {},
+                async () => {
+                    if (failed) return store.databaseTime()
+                    failed = true
+                    throw new Error('database is down')
+                }
+            )
+        )
+
+        expect(sends(provider)).toBe(0)
+        expect(await run(runId)).toMatchObject(released)
+        expect(await eventsOf(runId)).toContainEqual(retried('unavailable'))
+    })
+
+    it('sends nothing where Grant began to stop while that was read', async () => {
+        const runId = await queuedFor(provider)
+        const stop = new AbortController()
+        const handler = handlerWith(
+            claiming(
+                () => {},
+                async () => {
+                    stop.abort(new DOMException('Stopping.', 'AbortError'))
+                    return store.databaseTime()
+                }
+            )
+        )
+
+        await expect(handler(await job(), { signal: stop.signal })).rejects.toBeInstanceOf(DeferJob)
+
+        expect(sends(provider)).toBe(0)
+        expect(await run(runId)).toMatchObject(released)
+        expect(await eventsOf(runId)).toContainEqual([
+            'dispatch_result',
+            { retry: true, code: 'cancelled', stopped: true }
+        ])
     })
 })
 

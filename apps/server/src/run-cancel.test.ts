@@ -560,7 +560,9 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
             { comment: 'x'.repeat(2001) },
             { comment: 'a\u0000b' },
             { comment: '\ud800' },
-            { comment: 'ok', extra: true }
+            { comment: 'ok', extra: true },
+            { confirmMayStillBeRunning: 'true' },
+            { confirmMayStillBeRunning: null }
         ]
         for (const body of bad)
             expect(await cancel(requester, runId, body)).toMatchObject({
@@ -584,5 +586,191 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
         }
         expect(calls).toBe(0)
         expect(await cancel(approver, runId, { comment: 'x'.repeat(2000) })).toMatchObject({ http: 200 })
+    })
+})
+
+describe('cancelling a run Grant may already have sent', () => {
+    const confirmed = { confirmMayStillBeRunning: true }
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+
+    /** A queued run as a dispatch claim made at `dispatchedAt` leaves it. */
+    async function claimed(dispatchedAt: string | null = ago(61_000)) {
+        const runId = await queued()
+        const claim = {
+            id: runId,
+            from: ['queued' as const],
+            to: 'queued' as const,
+            now: new Date(),
+            patch: {
+                dispatchUncertain: true,
+                executorState: dispatchedAt ? { dispatchedAt } : {},
+                callbackTokenHash: 'a'.repeat(64)
+            }
+        }
+        expect(await store.transition(claim)).toBe(true)
+        return runId
+    }
+    const untouched = async (runId: string) => {
+        await unwritten(runId, 'queued')
+        expect(jobs()).toEqual(['pending'])
+    }
+
+    it.each([{}, { confirmMayStillBeRunning: false }])(
+        'refuses %j, saying what to check and what to send',
+        async (body) => {
+            const runId = await claimed()
+            const response = (await cancel(requester, runId, body)) as { detail?: string }
+            expect(response).toMatchObject({ http: 409, code: 'run.invalid_transition' })
+            expect(response.detail).toContain('Check your CI or provider')
+            expect(response.detail).toContain('"confirmMayStillBeRunning": true')
+            expect(response.detail).toContain('it may still be working')
+            await untouched(runId)
+        }
+    )
+
+    it('cancels it once confirmed, records who did and frees the lock', async () => {
+        const runId = await claimed()
+        expect(await answer(start())).toMatchObject({ code: 'run.lock_conflict' })
+        const done = { http: 200, run: { id: runId, status: 'cancelled', version: 3 } }
+        expect(await cancel(requester, runId, { ...confirmed, comment: 'Stopped by hand' })).toMatchObject(
+            done
+        )
+        expect((await events(runId)).at(-1)).toMatchObject({
+            type: 'status_changed',
+            fromStatus: 'queued',
+            toStatus: 'cancelled',
+            actor: `user:${requester}`,
+            payload: {
+                cancelReason: 'requester',
+                confirmedMayStillBeRunning: true,
+                comment: 'Stopped by hand'
+            }
+        })
+        expect(await store.getRunDetail(runId)).toMatchObject({
+            dispatchUncertain: false,
+            result: { error: { code: 'cancelled_unconfirmed' } }
+        })
+        expect(jobs()).toEqual(['dead'])
+        // A repeat is answered like any other, with or without the field.
+        expect(await cancel(requester, runId)).toMatchObject(done)
+        expect(await cancel(approver, runId, confirmed)).toMatchObject(done)
+        expect(await events(runId)).toHaveLength(2)
+        expect((await answer(start())).http).toBe(201)
+    })
+
+    it('refuses while the send may still be going on, with the time to try again', async () => {
+        const dispatchedAt = ago(30_000)
+        const runId = await claimed(dispatchedAt)
+        const after = new Date(Date.parse(dispatchedAt) + 60_000).toISOString()
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({
+            http: 409,
+            code: 'run.invalid_transition',
+            detail: expect.stringContaining(`Send the cancellation again after ${after}.`),
+            run: { status: 'queued' }
+        })
+        await untouched(runId)
+    })
+
+    it('goes by the last write where the claim left no time', async () => {
+        const runId = await claimed(null)
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({
+            http: 409,
+            detail: expect.stringContaining('Grant may still be sending it.')
+        })
+        await untouched(runId)
+        exec('UPDATE run SET updated_at = ? WHERE id = ?', ago(61_000), runId)
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({ http: 200 })
+    })
+
+    it('takes the confirmation only from who may cancel the run', async () => {
+        const runId = await claimed()
+        const response = await cancel(await member(['deployer']), runId, confirmed)
+        expect(response).toMatchObject({ http: 403, code: 'auth.forbidden' })
+        expect(response).not.toHaveProperty('run')
+        await untouched(runId)
+        const admin = await member()
+        expect(await cancel(admin, runId, confirmed)).toMatchObject({ http: 200 })
+        expect((await events(runId)).at(-1)).toMatchObject({
+            actor: `user:${admin}`,
+            payload: { cancelReason: 'admin', confirmedMayStillBeRunning: true }
+        })
+    })
+
+    it.each(['awaiting_approval', 'queued'])(
+        'changes nothing about a %s run that was never claimed',
+        async (status) => {
+            const runId = status === 'queued' ? await queued() : await waiting()
+            expect(await cancel(requester, runId, confirmed)).toMatchObject({ http: 200 })
+            expect((await events(runId)).at(-1)?.payload).toEqual({ cancelReason: 'requester' })
+            expect(await store.getRunDetail(runId)).toMatchObject({ status: 'cancelled', result: null })
+        }
+    )
+
+    it('still refuses a running run', async () => {
+        const runId = await claimed()
+        exec("UPDATE run SET status = 'running' WHERE id = ?", runId)
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({
+            http: 409,
+            detail: expect.stringContaining('Stop it in your CI or provider.')
+        })
+    })
+
+    it.each([
+        ['running', 'Stop it in your CI or provider.'],
+        ['succeeded', 'nothing to cancel.'],
+        ['timed_out', 'may still be running']
+    ])('loses to a report or a check that makes it %s first', async (status, next) => {
+        const runId = await claimed()
+        let writes = 0
+        app = build({
+            commitRunCancellation: async (org, evidence) => {
+                writes++
+                const settle = 'UPDATE run SET status = ?, dispatch_uncertain = 0, version = version + 1'
+                exec(`${settle} WHERE id = ?`, status, runId)
+                return store.commitRunCancellation(org, evidence)
+            }
+        })
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({
+            http: 409,
+            detail: expect.stringContaining(next),
+            run: { status }
+        })
+        expect(writes).toBe(1)
+        await unwritten(runId, status)
+    })
+
+    it('cancels as usual a run whose claim was given back meanwhile', async () => {
+        const runId = await claimed()
+        let writes = 0
+        app = build({
+            commitRunCancellation: async (org, evidence) => {
+                if (++writes === 1)
+                    exec('UPDATE run SET dispatch_uncertain = 0, version = version + 1 WHERE id = ?', runId)
+                return store.commitRunCancellation(org, evidence)
+            }
+        })
+        expect(await cancel(requester, runId, confirmed)).toMatchObject({ http: 200 })
+        expect(writes).toBe(2)
+        expect((await events(runId)).at(-1)?.payload).toEqual({ cancelReason: 'requester' })
+    })
+
+    it('writes once for two confirmed cancellations at the same time, and answers both', async () => {
+        const runId = await claimed()
+        let arrived = () => {}
+        const both = new Promise<void>((resolve) => {
+            arrived = resolve
+        })
+        let writes = 0
+        app = build({
+            commitRunCancellation: async (org, evidence) => {
+                if (++writes === 2) arrived()
+                await both
+                return store.commitRunCancellation(org, evidence)
+            }
+        })
+        const answers = await Promise.all([requester, approver].map((user) => cancel(user, runId, confirmed)))
+        const done = { http: 200, run: { id: runId, number: 1, status: 'cancelled', version: 3 } }
+        expect(answers).toEqual([done, done])
+        expect(await events(runId)).toHaveLength(2)
     })
 })
