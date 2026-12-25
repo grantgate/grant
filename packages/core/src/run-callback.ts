@@ -6,6 +6,7 @@
 import type { ResultMode, RunStatus } from '@grantgate/config-model'
 import type { NewJob, RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
 import { redactSecrets } from './redact.ts'
+import { isPlainLink } from './release-changes.ts'
 
 /** Statuses a workflow may report with `finish`. */
 export const CALLBACK_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
@@ -412,14 +413,20 @@ function finishable(run: RunDetail, to: CallbackStatus): CallbackFrom | undefine
 }
 
 /**
- * The note and links of a report with credentials replaced: the only form of them that is stored or returned.
+ * The note and links of a report as they are stored and returned, in no other form: credentials replaced, and
+ * a link that is not plain left out.
  */
-const redactedDetails = ({ note, links }: EventInput): EventInput => ({
-    ...(note !== undefined && { note: redactSecrets(note) }),
-    ...(links !== undefined && {
-        links: links.map(({ label, url }) => ({ label: redactSecrets(label), url: redactSecrets(url) }))
-    })
-})
+const redactedDetails = ({ note, links }: EventInput): EventInput => {
+    // Judged as it was sent: what replaces a credential is not what was in the address.
+    const plain = links?.filter(({ url }) => isPlainLink(url)) ?? []
+
+    return {
+        ...(note !== undefined && { note: redactSecrets(note) }),
+        ...(plain.length > 0 && {
+            links: plain.map(({ label, url }) => ({ label: redactSecrets(label), url: redactSecrets(url) }))
+        })
+    }
+}
 
 const RECORDED_FIRST = 'Another result was recorded first.'
 

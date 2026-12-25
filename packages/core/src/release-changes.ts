@@ -6,7 +6,7 @@
 import { sanitizeValue } from '@grantgate/card-model'
 import { parseTimestamp } from '@grantgate/expression'
 import { read as keptName, MAX_AUTHOR_LOGIN, MAX_AUTHOR_NAME } from './release-authors.ts'
-import { type FieldIssue, isHttpsUrl } from './release-type.ts'
+import { type FieldIssue, hasHiddenChars, isHttpsUrl } from './release-type.ts'
 
 /** The WHATWG parser that Node, Workers and browsers all have; core takes the types of none of them. */
 const { URL } = globalThis as unknown as {
@@ -79,6 +79,22 @@ function short(value: unknown, max: number) {
     const { text, email } = keptName(value, Number.POSITIVE_INFINITY)
 
     return { ...cutTo(text, max), email }
+}
+
+/**
+ * Whether a link of a report may be kept and shown: an address with no user name or password in it, and no
+ * white space, angle bracket, double quote, hidden character or broken Unicode to mislead whoever reads it.
+ */
+export function isPlainLink(url: string): boolean {
+    if (/[\s<>"]/.test(url) || hasHiddenChars(url)) return false
+
+    try {
+        const { username, password } = new URL(url)
+
+        return !username && !password
+    } catch {
+        return false
+    }
 }
 
 /** A link as it is kept: an https URL that carries no user name or password, or none. */

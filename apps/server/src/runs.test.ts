@@ -261,6 +261,27 @@ describe('run callback routes', () => {
         expect(JSON.stringify([run?.result, events])).not.toContain(token)
     })
 
+    it.each([
+        ['a user name and a password', 'https://sam:hunter2@ci.acme.test/1'],
+        ['a user name', 'https://sam@ci.acme.test/1'],
+        ['a space', 'https://ci.acme.test/a b'],
+        ['an angle bracket', 'https://ci.acme.test/<1>'],
+        ['a double quote', 'https://ci.acme.test/"1'],
+        ['a bidirectional override', 'https://ci.acme.test/\u202Egnp.exe'],
+        ['a zero-width space', 'https://ci.acme\u200B.test/1']
+    ])('leaves out a link with %s, and takes the rest of the report', async (_, url) => {
+        const good = { label: 'Logs', url: 'https://ci.acme.test/1' }
+        const report = { note: 'done', links: [{ label: 'Bad', url }, good] }
+
+        expect((await post('events', JSON.stringify(report))).status).toBe(200)
+        expect((await post('finish', JSON.stringify({ status: 'succeeded', ...report }))).status).toBe(200)
+
+        const run = await store.getRunDetail(RUN)
+        expect(run?.result).toEqual({ conclusion: 'succeeded', note: 'done', links: [good] })
+        const events = await store.listRunEvents(RUN)
+        expect(events.map(({ payload }) => payload.links)).toEqual([[good], [good]])
+    })
+
     it('takes an event, then measures the grace on the database clock', async () => {
         const send = () => post('events', JSON.stringify({ note: 'Building' }))
         const added = await send()

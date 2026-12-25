@@ -161,6 +161,7 @@ export {
 export {
     type ChangeList,
     changeEntry,
+    isPlainLink,
     type KeptChange,
     keptBuildUrl,
     keptChanges,
