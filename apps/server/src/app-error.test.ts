@@ -115,7 +115,7 @@ describe('a failure no route handled', () => {
         ['reading the signed-in person', 'GET', '/api/v1/me', '/api/v1/me'],
         ['listing projects', 'GET', '/api/v1/projects', '/api/v1/projects'],
         ['the public runtime config', 'GET', '/api/v1/meta', '/api/v1/meta'],
-        ['a run callback', 'POST', `/api/v1/runs/${RUN}/finish`, '/api/v1/runs/:runId/*'],
+        ['a run callback', 'POST', `/api/v1/runs/${RUN}/finish`, '/api/v1/runs/:runId/finish'],
         ['the sign-in wrapper rejecting', 'GET', '/api/auth/reset-password/a-token', '/api/auth/*']
     ])('answers a problem and logs one safe entry: %s', async (_, method, path, route) => {
         await expectProblem(await send(app(), method, `${path}?token=${SECRET}`), path)

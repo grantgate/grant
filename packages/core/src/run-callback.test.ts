@@ -1822,3 +1822,20 @@ describe('finish on a run of result mode manual', () => {
         expect(stored()).toMatchObject({ status: 'queued', version: 1 })
     })
 })
+
+it('refuses a token of the wrong shape as any other, with nothing read', async () => {
+    let read = 0
+    const stored = runs.getRunDetail
+    runs.getRunDetail = async (id) => {
+        read++
+        return stored(id)
+    }
+    ports.tokens.isWellFormed = (token) => token === 'tok-1'
+
+    expect(await authenticateRunToken(ports, 'r1', 'junk')).toEqual(
+        await authenticateRunToken({ ...ports, tokens: fakeTokens() }, 'r1', 'tok-2')
+    )
+    expect(read).toBe(1)
+    expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject({ ok: true })
+    expect(read).toBe(2)
+})

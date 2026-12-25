@@ -12,12 +12,15 @@ const TOKEN = /^[\x21-\x7e]+$/
 export class GrantApiError extends Error {
     readonly status: number
     readonly code: string
+    /** The seconds a refusal asked to wait before the call is sent again (`Retry-After`), if it did. */
+    readonly retryAfter?: number
 
-    constructor(status: number, code: string, message: string) {
+    constructor(status: number, code: string, message: string, retryAfter?: number) {
         super(message)
         this.name = 'GrantApiError'
         this.status = status
         this.code = code
+        this.retryAfter = retryAfter
     }
 }
 
@@ -103,8 +106,15 @@ export async function postJson(
                   .join('; ')}`
             : ''
         const hint = typeof parsed.hint === 'string' ? ` ${parsed.hint}` : ''
+        // Seconds only: a date, which HTTP also allows, is left to the caller's own wait.
+        const wait = response.headers.get('retry-after') ?? ''
 
-        throw new GrantApiError(response.status, code, `${detail}${errors}${hint}`)
+        throw new GrantApiError(
+            response.status,
+            code,
+            `${detail}${errors}${hint}`,
+            /^\d+$/.test(wait) ? Number(wait) : undefined
+        )
     }
 
     return { status: response.status, body: parsed }

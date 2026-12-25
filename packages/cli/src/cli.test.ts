@@ -176,6 +176,63 @@ describe('grant run finish', () => {
         expect(sent).toBe(4)
     })
 
+    it.each([
+        ['as long as the refusal asks', { 'retry-after': '7' }, 7000],
+        ['no longer than a minute', { 'retry-after': '3600' }, 60_000],
+        ['a minute where none is asked for', {}, 60_000],
+        ['a minute where a date is given', { 'retry-after': 'Fri, 25 Dec 2026 08:00:00 GMT' }, 60_000]
+    ])('sends a result again after a 429, waiting %s', async (_how, headers, waited) => {
+        let sent = 0
+
+        slept.length = 0
+        const result = await cli(['run', 'finish', '--status', 'success'], async () =>
+            sent++ === 0
+                ? Response.json({ code: 'rate_limited', detail: 'Too many.' }, { status: 429, headers })
+                : Response.json({ run: { id: 'r1', number: 4, status: 'succeeded' } })
+        )
+
+        expect(result).toMatchObject({ code: 0, out: 'Grant recorded run #4 as succeeded.' })
+        expect(sent).toBe(2)
+        expect(slept).toEqual([waited])
+    })
+
+    it.each([
+        ['finish', ['--status', 'success']],
+        ['event', ['--note', 'Building']]
+    ])(
+        'sends `run %s` once where its token is refused, however long it is told to wait',
+        async (command, args) => {
+            let sent = 0
+
+            slept.length = 0
+            const result = await cli(['run', command, ...args], async () => {
+                sent++
+                return Response.json(
+                    { code: 'auth.too_many_refusals', detail: 'The run token was refused.' },
+                    { status: 429, headers: { 'retry-after': '60' } }
+                )
+            })
+
+            expect(result).toMatchObject({ code: 1, err: 'The run token was refused.' })
+            expect(sent).toBe(1)
+            expect(slept).toEqual([])
+        }
+    )
+
+    it('fails the step when 429 is all it gets, such as from a proxy, after four attempts', async () => {
+        let sent = 0
+
+        slept.length = 0
+        const result = await cli(['run', 'event', '--note', 'Building'], async () => {
+            sent++
+            return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '1' } })
+        })
+
+        expect(result).toMatchObject({ code: 1, err: 'Grant answered HTTP 429.' })
+        expect(sent).toBe(4)
+        expect(slept).toEqual([1000, 1000, 1000])
+    })
+
     it('fails the step on any other 409', async () => {
         expect(
             await cli(

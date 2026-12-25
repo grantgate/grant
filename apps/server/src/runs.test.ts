@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createRunTokens } from '@grantgate/auth'
+import { createTestClock } from '@grantgate/connector-sdk/testing'
 import type { CallbackResultIssue } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
-import type { Hono } from 'hono'
+import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import { createDescribedApp as createApp, described } from './openapi.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
-import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH } from './runs.ts'
+import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH, runCallbackRoutes } from './runs.ts'
 
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
 const PROJECT = '0193d1f2-0000-7000-8000-0000000000bb'
@@ -386,5 +387,170 @@ describe('run callback routes', () => {
         const bare = createApp({ version: 'test', baseUrl: 'https://grant.example.com' })
 
         expect((await bare.request(`/api/v1/runs/${RUN}/finish`, { method: 'POST' })).status).toBe(404)
+    })
+})
+
+describe('the limits of the run callbacks', () => {
+    /** The callbacks, told apart by `x-address`, with a minute the test moves. */
+    function limited(results = store) {
+        const time = createTestClock(clock.now())
+        const routes = runCallbackRoutes(
+            { results, resultMode, tokens, clock: storeClock, onResultIssue },
+            { clock: time, clientIp: (c) => c.req.header('x-address') ?? null }
+        )
+        const server = described(new Hono().route('/api/v1/runs', routes))
+        const send = (
+            path: 'finish' | 'events',
+            { bearer = token, address = '203.0.113.9', body = undefined as ReadableStream | undefined } = {}
+        ) =>
+            server.request(`/api/v1/runs/${RUN}/${path}`, {
+                method: 'POST',
+                headers: {
+                    'x-address': address,
+                    'content-type': 'application/json',
+                    ...(bearer && { authorization: `Bearer ${bearer}` })
+                },
+                body: body ?? JSON.stringify(path === 'finish' ? { status: 'succeeded' } : { note: 'on it' }),
+                duplex: 'half'
+            } as RequestInit)
+
+        return { time, send, server }
+    }
+
+    const statusesOf = async (times: number, send: () => Response | Promise<Response>) => {
+        const statuses = new Set<number>()
+
+        for (let sent = 0; sent < times; sent++) statuses.add((await send()).status)
+
+        return [...statuses]
+    }
+
+    it('takes 60 events of a run in a minute, and its result after them', async () => {
+        const { time, send } = limited()
+
+        expect(await statusesOf(60, () => send('events'))).toEqual([200])
+
+        const refused = await send('events')
+
+        expect(refused.status).toBe(429)
+        expect(refused.headers.get('retry-after')).toBe('60')
+        expect(await refused.json()).toMatchObject({
+            code: 'rate_limited',
+            detail: 'This run sent more than 60 events in a minute, and this one was not recorded. Wait a minute, then send it again.'
+        })
+        expect(await store.listRunEvents(RUN)).toHaveLength(60)
+        expect((await send('finish')).status).toBe(200)
+
+        time.advance(60_000)
+
+        expect((await send('events')).status).toBe(200)
+    })
+
+    it('takes 60 results of a run in a minute, events apart, and reads none past them', async () => {
+        const { time, send } = limited()
+
+        expect((await send('finish')).status).toBe(200)
+        expect(await statusesOf(59, () => send('finish'))).toEqual([409])
+
+        let read = false
+        // highWaterMark 0: the stream is pulled only when someone reads it.
+        const body = new ReadableStream(
+            {
+                pull(controller) {
+                    read = true
+                    controller.close()
+                }
+            },
+            { highWaterMark: 0 }
+        )
+        const refused = await send('finish', { body })
+
+        expect(refused.status).toBe(429)
+        expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('60 results') })
+        expect(read).toBe(false)
+        expect((await send('events')).status).toBe(200)
+
+        time.advance(60_000)
+
+        expect((await send('finish')).status).toBe(409)
+    })
+
+    it('answers 429 to an address after 60 refused tokens, and still takes a good one from it', async () => {
+        const { time, send } = limited()
+        // Of the shape Grant issues, and of no run: it is refused only once the run has been read.
+        const { token: other } = await tokens.issue()
+        const bad = (address?: string) => send('finish', { bearer: other, address })
+
+        expect(await statusesOf(59, bad)).toEqual([401])
+        // No token at all is refused the same way, and counts.
+        expect((await send('finish', { bearer: '' })).status).toBe(401)
+
+        const refused = await bad()
+
+        expect(refused.status).toBe(429)
+        expect(refused.headers.get('retry-after')).toBe('60')
+        expect(refused.headers.has('www-authenticate')).toBe(false)
+        expect(await refused.json()).toMatchObject({
+            code: 'auth.too_many_refusals',
+            detail: expect.stringContaining('GRANT_CONTEXT')
+        })
+        expect((await send('finish', { bearer: '' })).status).toBe(429)
+        expect((await bad('198.51.100.7')).status).toBe(401)
+        expect((await send('events')).status).toBe(200)
+
+        time.advance(60_000)
+
+        expect((await bad()).status).toBe(401)
+    })
+
+    it('reads nothing for a token of the wrong shape, and counts it like any other', async () => {
+        let read = 0
+        const counted = Object.create(store, {
+            getRunDetail: {
+                value: (id: string) => {
+                    read++
+                    return store.getRunDetail(id)
+                }
+            }
+        }) as typeof store
+        const { send } = limited(counted)
+        const junk = () => send('finish', { bearer: 'grant_run_wrong' })
+        const told = await junk()
+
+        expect(told.status).toBe(401)
+        expect(await told.json()).toMatchObject({
+            detail: 'The run token is missing, wrong or expired. Use the GRANT_CONTEXT of this run.'
+        })
+        expect(await statusesOf(59, junk)).toEqual([401])
+        expect((await junk()).status).toBe(429)
+        expect(read).toBe(0)
+        expect((await send('events')).status).toBe(200)
+    })
+
+    it('asks for no token on another path under a run, and counts nothing there', async () => {
+        const { send, server } = limited()
+        const mistyped = () =>
+            server.request(`/api/v1/runs/${RUN}/aprove`, {
+                method: 'POST',
+                headers: { 'x-address': '203.0.113.9' }
+            })
+
+        expect(await statusesOf(61, mistyped)).toEqual([404])
+        // Still the address’s first refusal.
+        expect((await send('finish', { bearer: '' })).status).toBe(401)
+    })
+
+    it('counts no token it could not check against its address', async () => {
+        const unreadable = Object.create(store, {
+            getRunDetail: {
+                value: async () => {
+                    throw new Error('down')
+                }
+            }
+        }) as typeof store
+        const { send } = limited(unreadable)
+
+        expect(await statusesOf(61, () => send('finish'))).toEqual([503])
+        expect(issues.splice(0)).toHaveLength(61)
     })
 })

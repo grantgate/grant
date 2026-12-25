@@ -142,6 +142,9 @@ For the `callback` result mode, add this as the last step. It calls Grant's API 
 
 The body may also hold a `note`. Grant must be reachable from the runner at the address it is configured with.
 
+Each server process takes 60 results and, apart from them, 60 events a minute for one run, and answers `429`
+with `Retry-After` past that. `--retry` waits as long as it says and sends the report again.
+
 `grant_context` is a workflow input, so **anyone who can read the repository's Actions may be able to see the
 run token**. It works for that one run only, but whoever holds it can say how a `callback` run ended. Use
 that result mode only in repositories where every reader may be trusted with that.

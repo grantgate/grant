@@ -58,6 +58,8 @@ export interface AppOptions {
     requestIds?: IdGenerator
     /** Run callbacks; absent until the database is wired in (Phase 1). */
     runs?: CallbackPorts
+    /** What the run callbacks’ limits count a minute by; the wall clock unless a test gives its own. */
+    clock?: Clock
     /** Sign-in, sessions and first-run setup (12 D-12.24); absent in tests that need none of it. */
     identity?: {
         auth: Auth
@@ -142,7 +144,8 @@ export function probeApp(): Hono {
     return app
 }
 
-export function createApp({ version, baseUrl, log, requestIds, runs, identity }: AppOptions): Hono {
+export function createApp(options: AppOptions): Hono {
+    const { version, baseUrl, log, requestIds, runs, identity } = options
     const app = probeApp()
     const origin = new URL(baseUrl).origin
     const sessionCookie = `${sessionCookieName(baseUrl)}=`
@@ -387,7 +390,13 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
     }
 
     if (runs) {
-        app.route('/api/v1/runs', runCallbackRoutes(runs))
+        app.route(
+            '/api/v1/runs',
+            runCallbackRoutes(runs, {
+                clock: options.clock ?? { now: () => new Date() },
+                clientIp: identity?.clientIp ?? (() => null)
+            })
+        )
     }
 
     return app

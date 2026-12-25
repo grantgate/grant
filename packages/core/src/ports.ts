@@ -157,6 +157,11 @@ export interface RunRepository {
 export interface RunTokens {
     /** A new token and the hash to store. */
     issue(): Promise<{ token: string; hash: string }>
+    /**
+     * Whether a token has the shape of one that is issued, its checksum included. What has not is refused
+     * without reading anything; the shape is no secret.
+     */
+    isWellFormed?(token: string): boolean
     /** Constant-time check of a presented token against a stored hash. */
     verify(token: string, hash: string): Promise<boolean>
     /** Pure credential comparison key, equal only for equivalent hashes; null for an unusable hash. */
