@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: Apache-2.0
+// The names a run's templates read, judged at publish, so that a template no run can render is not published.
+// The rule: an error means no run of the action can render the template; a warning means some can. The one
+// exception is a fact set only after sending (`run.startedAt`): it renders, as nothing, and is refused.
+
+import type { Action, ProjectConfig } from '@grantgate/config-model'
+import { type Issue, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
+import { defaultFills } from './release-type.ts'
+import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
+
+type Segment = string | number
+type Interpolation = Extract<TemplatePart, { kind: 'interpolation' }>
+type Found = Pick<Issue, 'code' | 'severity' | 'message'>
+
+type FieldDef = ProjectConfig['releaseTypes'][number]['fields'][number]
+
+/** What the release types an action allows say of one field: each list names the types where it is so. */
+interface Field {
+    /** Without it. */
+    lacking: string[]
+    /** Not required, and no `default` fills it. */
+    optional: string[]
+    /** Required with no `default` to fill it, which only a `ready` release is sure to have met. */
+    required: string[]
+    /** Where it may hold something else than JSON, so that nothing stands under it. */
+    scalar: string[]
+    /** Some type takes JSON in it, so a path may stand under it. */
+    json: boolean
+}
+
+interface Scope {
+    action: Action
+    vars: ReadonlySet<string>
+    inputs: ReadonlyMap<string, Action['inputs'][number]>
+    /** Absent when the action lists no type there is, which is said of the list itself (CFG-204). */
+    fields?: ReadonlyMap<string, Field>
+}
+
+/** A name longer than any a project gives is not repeated: it may be a value pasted where a name belongs. */
+const MAX_NAME = 64
+
+const written = (path: readonly Segment[]) =>
+    path
+        .map((part, at) => {
+            if (typeof part === 'number') return `[${part}]`
+
+            const name = part.length > MAX_NAME ? `(a name of ${part.length} characters)` : part
+
+            return at === 0 ? name : `.${name}`
+        })
+        .join('')
+
+const hasDefault = (part: Interpolation) => part.filters.some((filter) => filter.name === 'default')
+
+/** For a name nothing has: with a `default` the template renders, and always that. */
+const missing = (part: Interpolation, code: string, what: string, fix: string): Found =>
+    hasDefault(part)
+        ? { code, severity: 'warning', message: `${what}, so this always renders its default. ${fix}` }
+        : { code, severity: 'error', message: `${what}. ${fix}` }
+
+/** For a name there is that no run has a value for: a `default` is the way to read it. */
+const never = (part: Interpolation, what: string): Found | undefined =>
+    hasDefault(part)
+        ? undefined
+        : {
+              code: 'TPL-110',
+              severity: 'error',
+              message: `${what} Remove it, or give it a \`default\` filter.`
+          }
+
+const unknown = (part: Interpolation) =>
+    missing(part, 'TPL-110', `There is no \`${written(part.path)}\``, 'Correct the name.')
+
+const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(', ')
+
+const environmentless = (action: Action) => action.availability.environments.length === 0
+
+const mayFail = (code: string, message: string): Found => ({ code, severity: 'warning', message })
+
+/** `release.fields.<key>` and what follows it. */
+function field(scope: Scope, part: Interpolation): Found | undefined {
+    const [, , key, ...rest] = part.path
+    const { fields, action } = scope
+
+    if (typeof key !== 'string') return unknown(part)
+    if (!fields) return undefined
+
+    const known = fields.get(key)
+    const name = `\`${written([key])}\``
+
+    if (!known) {
+        return missing(
+            part,
+            'CFG-210',
+            `No release type of the action \`${action.id}\` has the field ${name}`,
+            'Add the field to a release type, or correct the name.'
+        )
+    }
+    if (rest.length > 0 && !known.json) return unknown(part)
+    if (hasDefault(part)) return undefined
+    if (known.lacking.length > 0) {
+        return mayFail(
+            'CFG-210',
+            `Field ${name} is not defined on release types ${listed(known.lacking)}, so a run of their releases fails. Add the field to them, or give it a \`default\` filter.`
+        )
+    }
+    if (rest.length > 0 && known.scalar.length > 0) {
+        return mayFail(
+            'TPL-111',
+            `Field ${name} does not always hold JSON on release types ${listed(known.scalar)}, so nothing stands under it there and a run of such a release fails. Give it a \`default\` filter.`
+        )
+    }
+    if (known.optional.length > 0) {
+        return mayFail(
+            'TPL-111',
+            `Field ${name} is optional on release types ${listed(known.optional)}, so a run of a release without it fails. Make it required, or give it a \`default\` filter.`
+        )
+    }
+
+    const unready = action.availability.releaseStatuses.filter((status) => status !== 'ready')
+
+    return known.required.length === 0 || unready.length === 0
+        ? undefined
+        : mayFail(
+              'TPL-111',
+              `Only a \`ready\` release is sure to have the required field ${name}, and the action \`${action.id}\` also runs on ${listed(unready)} ones. Give it a \`default\` filter.`
+          )
+}
+
+/** A path under an input that a run may leave empty: the input is null there, with nothing under it. */
+function emptied({ inputs }: Scope, part: Interpolation): Found | undefined {
+    const input = inputs.get(part.path[1] as string)
+
+    return !input || hasDefault(part) || (input.required && input.visibleWhen === null)
+        ? undefined
+        : mayFail(
+              'TPL-111',
+              `Input \`${written([input.key])}\` may be left empty, and a run that leaves it so has no \`${written(part.path)}\` and fails. Make it required and always shown, or give it a \`default\` filter.`
+          )
+}
+
+function judge(scope: Scope, part: Interpolation): Found | undefined {
+    const [namespace, ...rest] = part.path
+
+    // `secrets`, or a namespace the context does not allow: the context check speaks of those.
+    if (typeof namespace !== 'string' || !Object.hasOwn(RUN_NAMES, namespace)) return undefined
+
+    let name: RunName = RUN_NAMES[namespace as keyof typeof RUN_NAMES]
+    const absent = namespace === 'environment' && environmentless(scope.action)
+
+    for (const [at, segment] of rest.entries()) {
+        if (name === 'open') break
+        if (name === 'fields') return field(scope, part)
+        if (name === 'vars') {
+            const declared = typeof segment === 'string' && scope.vars.has(segment) && at === rest.length - 1
+
+            return declared ? undefined : unknown(part)
+        }
+        if (name === 'inputs') {
+            const type = typeof segment === 'string' ? scope.inputs.get(segment)?.type : undefined
+
+            if (typeof segment !== 'string') return unknown(part)
+            if (type === undefined) {
+                return missing(
+                    part,
+                    'CFG-209',
+                    `Input \`${written([segment])}\` is not defined on action \`${scope.action.id}\``,
+                    'Add the input, or correct the name.'
+                )
+            }
+
+            const holds: RunName | null = RUN_INPUT_NAMES[type]
+
+            if (holds === null) {
+                return missing(
+                    part,
+                    'TPL-120',
+                    `A template cannot send the secret input \`${written(part.path)}\``,
+                    'Remove it.'
+                )
+            }
+            name = holds
+        } else if (typeof name === 'object' && 'list' in name && typeof segment === 'number') {
+            name = name.list
+        } else if (
+            typeof name === 'object' &&
+            'keys' in name &&
+            typeof segment === 'string' &&
+            Object.hasOwn(name.keys, segment)
+        ) {
+            name = name.keys[segment] as RunName
+        } else {
+            return unknown(part)
+        }
+
+        if (name === 'unrecorded') {
+            return never(
+                part,
+                `Grant does not record \`${written(part.path)}\` yet, so it is never known when a run is sent.`
+            )
+        }
+        if (name === 'after_sending' && at === rest.length - 1) {
+            return never(part, `\`${written(part.path)}\` is never known when the run is sent.`)
+        }
+    }
+
+    if (namespace === 'inputs' && rest.length > 1) return emptied(scope, part)
+
+    return absent && rest.length > 0
+        ? never(
+              part,
+              `The action \`${scope.action.id}\` has no environment, so \`${written(part.path)}\` is never known when its run is sent.`
+          )
+        : undefined
+}
+
+/** A name no run has a value for: nothing has it, or what it names is always empty. */
+function unfilled(scope: Scope, part: Interpolation) {
+    const path = written(part.path)
+
+    if (path === 'actor.groups') return true
+    if (path === 'environment') return environmentless(scope.action)
+
+    return judge(scope, { ...part, filters: [] })?.severity === 'error'
+}
+
+/** A text no run gives any words: no run has its names, and rendered without them it is blank. */
+function rendersNothing(scope: Scope, ast: TemplateAst, source: string) {
+    const blank =
+        ast.parts.some((part) => part.kind === 'interpolation') &&
+        ast.parts.every((part) => (part.kind === 'text' ? part.value.trim() === '' : unfilled(scope, part)))
+
+    if (!blank) return false
+
+    const { value, error } = render(
+        source,
+        { actor: { groups: [] } },
+        { context: 'executor.config', target: 'text', strict: false }
+    )
+
+    return !error && String(value ?? '').trim() === ''
+}
+
+function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (def: FieldDef) => boolean) {
+    const keys = releaseTypes.map((type) => ({
+        id: type.id,
+        has: new Set(type.fields.map(({ key }) => key))
+    }))
+    const fields = new Map<string, Field>()
+
+    for (const type of releaseTypes) {
+        for (const def of type.fields) {
+            const known = fields.get(def.key) ?? {
+                lacking: [],
+                optional: [],
+                required: [],
+                scalar: [],
+                json: false
+            }
+
+            if (!fills(def)) (def.required ? known.required : known.optional).push(type.id)
+            if (def.type === 'json') known.json = true
+            // A `default` is a template, so what it fills in is text.
+            if (def.type !== 'json' || def.default !== null) known.scalar.push(type.id)
+            fields.set(def.key, known)
+        }
+    }
+    for (const [key, known] of fields) {
+        known.lacking = keys.filter(({ has }) => !has.has(key)).map(({ id }) => id)
+    }
+
+    return fields
+}
+
+/**
+ * What is wrong with the names one template of an action reads. `words` is the source of a text that must say
+ * something: a checklist's item. What the project names is read once per action, however many templates
+ * there are.
+ */
+export function runNameCheck(config: ProjectConfig) {
+    const vars = new Set(config.variables.map((variable) => variable.key))
+    const scopes = new Map<Action, Scope>()
+    // Each `default` is read once, however many actions allow its type.
+    const filled = new Map<FieldDef, boolean>()
+    const fills = (def: FieldDef) => {
+        let known = filled.get(def)
+
+        if (known === undefined) {
+            known = defaultFills(def)
+            filled.set(def, known)
+        }
+
+        return known
+    }
+    const scopeOf = (action: Action) => {
+        let scope = scopes.get(action)
+
+        if (!scope) {
+            const named = new Set(action.availability.releaseTypes)
+            const allowed = config.releaseTypes.filter((type) => named.size === 0 || named.has(type.id))
+
+            scope = {
+                action,
+                vars,
+                inputs: new Map(action.inputs.map((input) => [input.key, input])),
+                ...(allowed.length > 0 && { fields: fieldsOf(allowed, fills) })
+            }
+            scopes.set(action, scope)
+        }
+
+        return scope
+    }
+
+    return (action: Action, ast: TemplateAst, words?: string): Issue[] => {
+        const scope = scopeOf(action)
+        const found = ast.parts.flatMap((part) =>
+            part.kind === 'interpolation' ? (judge(scope, part) ?? []) : []
+        )
+
+        // A name refused already is why it is blank, and is said once.
+        const refused = found.some((each) => each.severity === 'error')
+
+        if (words !== undefined && !refused && rendersNothing(scope, ast, words)) {
+            found.push({
+                code: 'TPL-111',
+                severity: 'error',
+                message: 'This item renders to nothing in every run. Write what to do in it.'
+            })
+        }
+
+        // A name read twice is said once.
+        return [...new Map(found.map((each) => [each.message, each])).values()]
+    }
+}

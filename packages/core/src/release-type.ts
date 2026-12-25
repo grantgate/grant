@@ -3,7 +3,14 @@
 // Pure: no I/O. Tag patterns go through RE2 (D-07.1); field defaults through the template engine (07).
 
 import type { ReleaseSourceKind, ReleaseType } from '@grantgate/config-model'
-import { ExpressionError, globMatches, parseTimestamp, re2FullMatch, render } from '@grantgate/expression'
+import {
+    ExpressionError,
+    globMatches,
+    parseTemplate,
+    parseTimestamp,
+    re2FullMatch,
+    render
+} from '@grantgate/expression'
 import { parseVersion, type ReleaseVersion, VersionFormatError } from './release-version.ts'
 
 /** Tags longer than this are refused before any pattern runs on them. */
@@ -424,6 +431,37 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
 }
 
 const empty = (value: unknown) => value === undefined || value === null || value === ''
+
+/** The names of `release` that every announce has, and never blank. */
+const ALWAYS_ANNOUNCED = new Set(['release.tag', 'release.type', 'release.version.raw'])
+
+/**
+ * Whether `def.default` gives every release of its type a value, as `resolveFields` applies it: a literal
+ * the field takes, or a template that cannot come out blank or fail to render.
+ */
+export function defaultFills(def: FieldDef): boolean {
+    const ast = def.default === null ? undefined : parseTemplate(def.default).ast
+
+    if (!ast) return false
+    if (ast.parts.every((part) => part.kind === 'text')) {
+        const value = ast.parts.map((part) => part.value).join('')
+
+        return value.trim() !== '' && !('message' in coerce(def, value))
+    }
+
+    return (
+        // Any other filter may fail on what it is given, and then the field is left out.
+        ast.parts.every(
+            (part) => part.kind === 'text' || part.filters.every((filter) => filter.name === 'default')
+        ) &&
+        ast.parts.some((part) =>
+            part.kind === 'text'
+                ? part.value.trim() !== ''
+                : ALWAYS_ANNOUNCED.has(part.path.join('.')) ||
+                  part.filters.some((filter) => String(filter.args[0] ?? '').trim() !== '')
+        )
+    )
+}
 
 /**
  * The release's custom fields from the announce payload: each from its `from` path (default

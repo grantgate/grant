@@ -5,10 +5,12 @@
 
 import { type CardEvent, validateCardTemplate } from '@grantgate/card-model'
 import {
+    type Action,
     type ChangeSummary,
     type ConfigIssue,
     configIssue,
     diffConfig,
+    EXECUTOR_CAPABILITIES,
     type Guardrails,
     headerNameHider,
     jsonByteLength,
@@ -31,6 +33,7 @@ import {
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
+import { runNameCheck } from './template-names.ts'
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
@@ -80,6 +83,8 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     secrets?: boolean
     /** Findings a document published before them may hold, so a transfer only warns of these. */
     held?: readonly string[]
+    /** Of a template a run renders: its action, and whether it must say something (a checklist's item). */
+    run?: { action: Action; item: boolean }
 }> {
     for (const [t, type] of config.releaseTypes.entries()) {
         for (const [f, field] of type.fields.entries()) {
@@ -141,7 +146,11 @@ function* expressionsOf(config: ProjectConfig): Generator<{
             }
         }
 
-        yield* mappingTemplates(action.mapping, at('mapping'))
+        const mapped = EXECUTOR_CAPABILITIES[action.executor.kind].mapping !== null
+
+        for (const leaf of mappingTemplates(action.mapping, at('mapping'))) {
+            yield { ...leaf, ...(mapped && { run: { action, item: false } }) }
+        }
 
         // Every string is a template, judged as a run renders it (07 §11.6, D-18). What each setting must hold
         // is for the connector to say (executor-check.ts).
@@ -149,9 +158,10 @@ function* expressionsOf(config: ProjectConfig): Generator<{
         const held = action.executor.kind === 'http.request' ? ['TPL-120', 'TPL-131'] : []
 
         for (const leaf of stringLeaves(action.executor.config, at('executor', 'config'))) {
-            const policy = executorFieldPolicy(action.executor.kind, leaf.pointer.slice(4))
+            const path = leaf.pointer.slice(4)
+            const policy = executorFieldPolicy(action.executor.kind, path)
 
-            yield { ...leaf, context: 'executor.config', ...policy, held }
+            yield { ...leaf, context: 'executor.config', ...policy, held, run: rendered(action, path) }
         }
 
         for (const [status, title] of Object.entries(action.result.titles)) {
@@ -183,6 +193,14 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     for (const [r, route] of config.routing.entries()) {
         yield { pointer: ['routing', r, 'when'], source: route.when, context: 'routing.when' }
     }
+}
+
+/** How a run renders the setting at `path`: all of them, but of a checklist only its words. */
+function rendered(action: Action, [setting, , part]: readonly Segment[]) {
+    const item = action.executor.kind === 'manual.checklist' && setting === 'items' && part === 'text'
+    const words = action.executor.kind !== 'manual.checklist' || setting === 'instructions' || item
+
+    return words ? { action, item } : undefined
 }
 
 /** Every string in a JSON tree, with where it is. */
@@ -247,6 +265,8 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
     const add = (pointer: Segment[], found: Issue, forDraft = false) =>
         report(configIssue(config, found.code, pointer, found.message, undefined, found.severity), forDraft)
 
+    const names = runNameCheck(config)
+
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
             for (const found of compileCel(expression.source, expression.context).issues) {
@@ -268,6 +288,16 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
                 secrets: expression.secrets ?? false
             })) {
                 add(expression.pointer, found, expression.held?.includes(found.code))
+            }
+            // A name a published document may hold from before, so the new draft is to repair it.
+            for (const found of expression.run
+                ? names(
+                      expression.run.action,
+                      template.ast,
+                      expression.run.item ? expression.source : undefined
+                  )
+                : []) {
+                add(expression.pointer, found, true)
             }
         }
     }
