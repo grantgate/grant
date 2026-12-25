@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// Advice at publish (EXP-121): a condition gives a value that may be null straight to what fails on one, and
+// has nothing that could be its guard (`bareUses`). Only warnings, beside what is said of names.
+
+import type { ProjectConfig } from '@grantgate/config-model'
+import { bareUses, type Issue, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
+import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
+import { releaseEventNulls } from './release-card.ts'
+import { RUN_EVENT_NULLS } from './run-card.ts'
+import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
+
+/** Whether a name holds null whatever happens, or only sometimes. */
+type Null = 'always' | 'sometimes'
+
+/** What a release is without when it was made without them (`releaseNamespace`). */
+const SOMETIMES = /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build))$/
+const NUMBER = /^version\.(major|minor|patch)$/
+/** What a release event holds as null, as Grant does not record it yet. */
+const NOT_RECORDED = /^(buildUrl|commit\.message|deployments\.[^.]+\.[^.]+)$/
+const RUN = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.run))
+const ENVIRONMENT = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.environment))
+const KIND = ['release.type', 'release.version.scheme']
+/** Names that go null with what others say: a look at one of those may be the guard. */
+const TOLD_BY = new Map([
+    ['environment.freezeReason', ['environment.frozen']],
+    ['release.commit.sha', ['release.commit.shortSha']],
+    ['release.commit.shortSha', ['release.commit.sha']],
+    ...['major', 'minor', 'patch'].map((part): [string, string[]] => [`release.version.${part}`, KIND]),
+    ['run.startedAt', ['type', 'status']],
+    ['run.finishedAt', ['type', 'status']],
+    ['run.durationSeconds', ['type', 'status', 'run.startedAt', 'run.finishedAt']]
+])
+
+export function conditionNullCheck(config: ProjectConfig) {
+    return (place: ConditionPlace, source: string): Issue[] => {
+        const where = whereOf(config, place)
+
+        if (where.length === 0) return []
+
+        const routed = place.context === 'routing.when'
+        const types = config.releaseTypes.filter(({ id }) => where.some((each) => each.types.includes(id)))
+        const numberless = types.filter(({ version }) => version.scheme === 'none').length
+        /** A name as its namespace and the rest: a route reads all but `project` under `event`. */
+        const split = (path: Array<string | number>) => {
+            const [namespace, ...rest] = routed && path[0] === 'event' ? path.slice(1) : path
+
+            return [String(namespace), rest.join('.')] as const
+        }
+        const nullOf = (path: Array<string | number>): Null | undefined => {
+            const [namespace, name] = split(path)
+
+            if (namespace === 'project' && name === 'timezone' && !config.project.timezone) return 'always'
+            if (routed && path[0] !== 'event') return undefined
+            if (namespace === 'release') {
+                if (NUMBER.test(name) && numberless > 0) {
+                    return numberless === types.length ? 'always' : 'sometimes'
+                }
+                // Elsewhere reading what is not recorded fails, which is said of its name.
+                if (routed && NOT_RECORDED.test(name)) return 'always'
+
+                return SOMETIMES.test(name) ? 'sometimes' : undefined
+            }
+            const hasEnvironment = routed || where.some((each) => each.environments.length > 0)
+            if (namespace === 'environment') return hasEnvironment ? ENVIRONMENT.get(name) : undefined
+            if (namespace === 'run') return routed ? RUN.get(name) : undefined
+            // A route passes over what Grant does not know of who runs; a form is told.
+            if (namespace === 'actor')
+                return !routed && /^(email|orgRole)$/.test(name) ? 'sometimes' : undefined
+
+            const input =
+                'action' in place ? place.action.inputs.find((each) => each.key === name) : undefined
+
+            return namespace === 'inputs' && input && mayBeEmpty(input) ? 'sometimes' : undefined
+        }
+        /** Holds one value whatever happens: what takes it may never come to what else it reads. */
+        const fixed = (path: Array<string | number>) => {
+            const [namespace, name] = split(path)
+
+            if ((namespace === 'environment' && name === 'locked') || nullOf(path) === 'always') return true
+
+            // What stands under an unrecorded fact too, as `deployments.<id>.status` does.
+            const facts = [name, name.split('.')[0] as string]
+
+            return namespace === 'release' && facts.some((fact) => UNRECORDED_RELEASE_FACTS.has(fact))
+        }
+
+        /** A path as a route's names are written without `event`. */
+        const short = (path: Array<string | number>) => split(path).filter(Boolean).join('.')
+        const mentions = mentionedNames(source, place.context)
+        const mentioned = new Set(mentions.map(({ path }) => short(path)))
+        // A release event has none of the parts, so a look at one of them guards what is under the others.
+        const partAsked = mentions.some(({ path, asked }) =>
+            /^(environment|action|run|actor)$/.test(short(path.slice(0, asked ? 2 : undefined)))
+        )
+        const told = (names: readonly string[] = []) => names.some((name) => mentioned.has(name))
+        // A release event passes over a route it could never make true (`routeEvent`).
+        const reachable =
+            routed && !nullRulesOutTrue(source, place.context, { event: releaseEventNulls(config) })
+
+        return bareUses(source, place.context, fixed).flatMap(({ path, by }): Issue[] => {
+            const [namespace] = split(path)
+            const held = nullOf(path)
+            // What stands over it is missing on a release event, which the event's type may rule out.
+            const part = path[0] === 'event' && /^(environment|run|actor)$/.test(namespace)
+            const over = part && reachable && !partAsked && !told(['type', 'status'])
+
+            if (told(TOLD_BY.get(short(path))) || (!held && !over)) return []
+
+            const guard = [over && `${code(path.slice(0, 2))} != null`, held && `${code(path)} != null`]
+            const message = `\`${code(path)}\` may be null here, and \`${by}\` fails when it is null, so this condition may fail${consequences(config, place)[1]}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
+
+            return [{ code: 'EXP-121', severity: 'warning', message }]
+        })
+    }
+}
