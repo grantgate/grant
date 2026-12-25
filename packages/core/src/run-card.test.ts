@@ -6,6 +6,7 @@ import {
     approval,
     at,
     bob,
+    type Change,
     configOf,
     factsOf,
     finished,
@@ -17,7 +18,7 @@ import {
     run,
     TOKEN
 } from './run-card.fixtures.ts'
-import { runCardPlacements, runEventNamespace, runWasSent } from './run-card.ts'
+import { routeRunEvent, runCardPlacements, runEventNamespace, runWasSent } from './run-card.ts'
 
 describe('where a run is shown', () => {
     /** `a` is the run's approval card, `r` its release's; `+` posts a card where there is none. */
@@ -250,5 +251,381 @@ describe('what a run’s event holds', () => {
             durationSeconds: null,
             status: 'queued'
         })
+    })
+})
+
+describe('where a run’s event is routed', () => {
+    const channelsFor = (change: Change, options: Options = {}) =>
+        routeRunEvent(factsOf({ run: finished(), config: configOf(change), ...options }))
+    const ids = (change: Change, options?: Options) =>
+        channelsFor(change, options).channels.map((channel) => channel.id)
+    const notify =
+        (events: string[], channels: string[], routing: unknown[] = []): Change =>
+        (document) => {
+            document.actions[0].notify = [{ events, channels }]
+            document.routing = routing
+        }
+    const routes =
+        (...list: Array<{ when: string; channels?: string[]; stop?: boolean }>): Change =>
+        (document) => {
+            document.routing = list.map((route, index) => ({
+                id: `r${index}`,
+                channels: ['oncall'],
+                ...route
+            }))
+        }
+
+    it('adds the action’s own channels to the default one or the routed ones, once each', () => {
+        expect(ids(notify(['run.finished'], ['audit', 'releases']))).toEqual(['releases', 'audit'])
+        expect(
+            ids(
+                notify(
+                    ['run.finished'],
+                    ['audit', 'oncall'],
+                    [{ id: 'prod', when: 'event.environment.protected', channels: ['oncall'] }]
+                )
+            )
+        ).toEqual(['oncall', 'audit'])
+    })
+
+    it('adds them only for the events named', () => {
+        expect(ids(notify(['run.started'], ['audit']))).toEqual(['releases'])
+    })
+
+    it('takes the admitted action’s channels when the action is gone', () => {
+        const admitted = configOf(notify(['run.finished'], ['audit']))
+
+        expect(
+            ids(
+                (document) => {
+                    document.actions = []
+                },
+                { admitted }
+            )
+        ).toEqual(['releases', 'audit'])
+    })
+
+    it('routes on what the run’s event holds', () => {
+        const slow = routes({
+            when: "event.type == 'run.finished' && event.run.durationSeconds > 240 && event.run.number == 7"
+        })
+
+        expect(ids(slow)).toEqual(['oncall'])
+    })
+
+    it('judges a route by what was sent, which the card’s own event does not show', () => {
+        const announced = {
+            run: finished({ reason: `Using ${TOKEN}`, externalUrl: 'https://u:pw@ci.example.com/runs/1' }),
+            release: release({ url: 'ssh://git@git.example.com/acme/web', ref: 'main' })
+        }
+        const config = routes({
+            when: "event.release.url.startsWith('ssh://git@') && event.run.reason.contains('ghp_') && event.run.externalUrl.startsWith('https://u:pw@')"
+        })
+
+        expect(channelsFor(config, announced)).toMatchObject({ channels: [{ id: 'oncall' }], failed: [] })
+        expect(eventOf(announced)).toMatchObject({
+            release: { url: null },
+            run: { reason: 'Using [REDACTED:github-token]', externalUrl: null }
+        })
+    })
+
+    const rebuilt = { release: release({ revision: 2 }) }
+
+    it.each([
+        "event.release.fields.track == 'stable'",
+        "event.release.fields['track'] == 'stable'",
+        "event.release['fields'].track == 'stable'",
+        "event.release.commit.branch.startsWith('main')",
+        "event.release.commit.branch != 'main'",
+        "event.release.status == 'ready'",
+        "event.release.source != 'api'",
+        'event.release.url == null',
+        "event['release']['status'] == 'ready'",
+        '!has(event.release.url)'
+    ])('does not match %s once the release was built again, and still tells the default channel', (when) => {
+        expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+        expect(channelsFor(routes({ when }))).toMatchObject({ failed: [] })
+    })
+
+    it('still routes a rebuilt release by its tag and version, and passes over a masked stop route', () => {
+        const config = routes(
+            { when: "event.release.fields.track == 'internal'", channels: ['audit'], stop: true },
+            { when: "event.release.tag == 'v1.4.2' && event.release.version.minor == 4" }
+        )
+
+        expect(ids(config, rebuilt)).toEqual(['oncall'])
+    })
+
+    it.each([
+        "event.run.requestedBy.email == 'alice@acme.test'",
+        "event.run.requestedBy.email.endsWith('@acme.test')",
+        "event.actor.name.startsWith('Al')",
+        "event.run['requestedBy'].email.startsWith('alice')",
+        "event['run'].requestedBy.name == 'Alice'",
+        "event.actor.id == 'u-alice'"
+    ])('takes %s for no match when Grant has no such person', (when) => {
+        const nobody = { people: people({ requester: null }) }
+
+        expect(channelsFor(routes({ when }))).toMatchObject({ channels: [{ id: 'oncall' }] })
+        expect(channelsFor(routes({ when }), nobody)).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
+    it.each([
+        "event.run.requestedBy.email != 'bot@acme.test'",
+        "event.run.requestedBy != {'name': 'x', 'email': 'y'}",
+        "event.actor.email != 'bot@acme.test'",
+        "!(event.actor.email in ['bot@acme.test'])"
+    ])('does not take %s for true of an address nobody knows', (when) => {
+        const unproven = { people: people({ requester: bob, decisions: [] }) }
+
+        expect(channelsFor(routes({ when }), unproven)).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
+    it('still routes by a name it has, of someone whose address it lacks', () => {
+        const config = routes({ when: "event.run.requestedBy.name == 'Bob' && event.actor.id == 'u-bob'" })
+
+        expect(ids(config, { people: people({ requester: bob }) })).toEqual(['oncall'])
+    })
+
+    it.each([
+        "event.run.approvedBy[0].name == 'x'",
+        "event.run.approvedBy.all(p, p.name != 'x')",
+        'size(event.run.approvedBy) == 0'
+    ])('takes %s for no match when an approver cannot be named', (when) => {
+        const deleted = { people: people({ decisions: [approval(gone)] }) }
+
+        expect(channelsFor(routes({ when }), deleted)).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
+    it.each([
+        "event.actor.orgRole != 'admin'",
+        "event.actor['orgRole'] == null",
+        "!('admin' in event.actor.roles)",
+        "event['actor'].roles.all(r, r != 'admin')",
+        'size(event.actor.groups) == 0',
+        'has(event.actor.groups)'
+    ])('does not match %s: a run’s event holds no roles or groups of its actor', (when) => {
+        expect(channelsFor(routes({ when }))).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+    })
+
+    it.each([
+        '[event].exists(e, e.release.url == null)',
+        "event['rel' + 'ease'].tag != ''",
+        'size(event) > 0',
+        "[event.actor].exists(a, a.orgRole != 'admin')",
+        "event.actor[project.name] == 'x'"
+    ])('takes %s to read everything it could', (when) => {
+        expect(channelsFor(routes({ when }))).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+    })
+
+    const waiting = { run: run({ reason: null }) }
+
+    // A function or an operator given no value is a failure like any other: the author guards it.
+    it.each([
+        "event.run.reason.contains('Hotfix')",
+        'event.run.durationSeconds > 240',
+        'event.run.startedAt.getHours() > 9',
+        "event.run.externalUrl.startsWith('https://')",
+        "event.release.url.startsWith('https://')",
+        "event.environment.freezeReason.contains('audit')"
+    ])('fails closed on %s where there is no value', (when) => {
+        expect(channelsFor(routes({ when, stop: true }), waiting)).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'r0' }]
+        })
+    })
+
+    it.each([
+        "event.run.reason != null && event.run.reason.contains('Hotfix')",
+        // Read under a value that is not there: it could not have matched.
+        "event.release.url.host == 'acme.test'"
+    ])('does not fail %s, and so still asks the default channel', (when) => {
+        expect(channelsFor(routes({ when, stop: true }), waiting)).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
+    it('still asks whether there is a value, and fails over one that is there', () => {
+        const none = { run: run({ reason: null }) }
+
+        expect(ids(routes({ when: 'event.run.reason == null' }), none)).toEqual(['oncall'])
+        expect(channelsFor(routes({ when: 'int(event.run.reason) > 0' }), { run: run() })).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'r0' }]
+        })
+    })
+
+    // Whether a map is there is known, whatever is not known under it: these are the guards publishing names.
+    it.each([
+        "event.actor != null && event.actor.source == 'web'",
+        "has(event.actor) && event.actor.source == 'web'",
+        "event.run != null && event.run.status == 'succeeded'"
+    ])('matches %s though something under it is not known', (when) => {
+        const unaddressed = { people: people({ requester: bob }) }
+
+        expect(ids(routes({ when }), unaddressed)).toEqual(['oncall'])
+    })
+
+    it('matches a guard of the release built again, but not what was replaced', () => {
+        const config = (when: string) => routes({ when })
+
+        expect(ids(config("event.release != null && event.release.tag == 'v1.4.2'"), rebuilt)).toEqual([
+            'oncall'
+        ])
+        expect(ids(config("'fields' in event.release && event.release.tag != ''"), rebuilt)).toEqual([
+            'oncall'
+        ])
+        expect(ids(config('event.release.url == null'), rebuilt)).toEqual(['releases'])
+        expect(
+            ids(config('event.release.commit != null && event.release.commit.sha == null'), rebuilt)
+        ).toEqual(['releases'])
+    })
+
+    // A name not known is never guessed: a route matches only where it is true whatever the name holds.
+    it.each([
+        "event.status == 'succeeded' || event.actor.orgRole == 'owner'",
+        "event.actor.orgRole == 'owner' || event.status == 'succeeded'",
+        "!(event.actor.orgRole == 'owner' && event.status == 'failed')",
+        "has(event.actor.roles) || event.status == 'succeeded'",
+        "'admin' in event.actor.roles || event.status == 'succeeded'",
+        "event.actor.roles.all(r, r != 'admin') || event.status == 'succeeded'"
+    ])('matches %s, which needs no value that is not known, and stops there', (when) => {
+        const config = routes({ when, stop: true }, { when: 'true', channels: ['audit'] })
+
+        expect(ids(config)).toEqual(['oncall'])
+    })
+
+    it.each([
+        "event.status == 'failed' || event.actor.orgRole == 'owner'",
+        "event.status == 'succeeded' && event.actor.orgRole != 'owner'",
+        "!has(event.actor.orgRole) || event.status == 'failed'",
+        "!('admin' in event.actor.roles) && event.status == 'succeeded'"
+    ])('leaves out %s, whose answer depends on a name that is not known', (when) => {
+        const config = routes({ when, stop: true }, { when: 'true', channels: ['audit'] })
+
+        expect(channelsFor(config)).toMatchObject({ channels: [{ id: 'audit' }], failed: [] })
+    })
+
+    const passedOver = { channels: [{ id: 'audit' }], failed: [] }
+    const stopThenAudit = (when: string) =>
+        routes({ when, stop: true }, { when: 'true', channels: ['audit'] })
+
+    // Every name not known is hidden wherever it stands, on a side the other side settles too.
+    it.each<[string, string, Options]>([
+        ['!has(event.actor.roles)', 'event.actor.orgRole == null', {}],
+        ["!('roles' in event.actor)", 'event.actor.orgRole == null', {}],
+        ['!has(event.actor.roles)', 'event.release.url == null', rebuilt]
+    ])('leaves out %s || %s, in either order', (left, right, options) => {
+        for (const when of [`${left} || ${right}`, `${right} || ${left}`]) {
+            expect(channelsFor(stopThenAudit(when), options), when).toMatchObject(passedOver)
+        }
+    })
+
+    // A map on the way to a name is not hidden for it, though something else under the map is not known.
+    it.each<[string, string, Options]>([
+        ['has(event.run.reason)', "event.run.reason.contains('Hotfix')", {}],
+        ['has(event.actor.name)', "event.actor.name == 'Alice'", {}],
+        ['has(event.release.tag)', "event.release.tag == 'v1.4.2'", rebuilt]
+    ])('matches %s && %s, in either order', (left, right, options) => {
+        for (const when of [`${left} && ${right}`, `${right} && ${left}`]) {
+            expect(ids(stopThenAudit(when), options), when).toEqual(['oncall'])
+        }
+    })
+
+    it.each(['true || size(event) > 0', 'size(event) > 0 || now.getFullYear() > 2000', 'event != null'])(
+        'matches %s, true whatever the event taken whole holds',
+        (when) => {
+            expect(ids(stopThenAudit(when))).toEqual(['oncall'])
+        }
+    )
+
+    it('leaves out with the event taken whole whatever else reads it', () => {
+        const when = "event.status == 'succeeded' || size(event) > 0"
+
+        expect(channelsFor(stopThenAudit(when))).toMatchObject(passedOver)
+    })
+
+    it('knows nothing of a freeze or of business hours where the calendar cannot be read', () => {
+        const unreadable = (when: string) => {
+            const config = configOf(stopThenAudit(when))
+            // More dates than any configuration may hold.
+            Object.assign(config.environments[0] as object, { policies: { freezeDates: Array(10_000) } })
+
+            return routeRunEvent(factsOf({ run: finished(), config }))
+        }
+
+        for (const when of [
+            'event.environment.frozen == null',
+            'event.environment.freezeReason == null',
+            'event.environment.withinBusinessHours == null',
+            '!has(event.environment.frozen) || event.environment.frozen != true'
+        ]) {
+            expect(unreadable(when), when).toMatchObject(passedOver)
+            expect(channelsFor(stopThenAudit(when)), when).toMatchObject({ failed: [] })
+        }
+        expect(unreadable("event.environment.name == 'Production'").channels).toMatchObject([
+            { id: 'oncall' }
+        ])
+        expect(ids(stopThenAudit('event.environment.frozen == false'))).toEqual(['oncall'])
+    })
+
+    // Only what a name not known fails of is passed over.
+    it('fails a route over the cost limit, whatever in it is not known', () => {
+        const huge = { release: release({ fields: { track: 'a'.repeat(70_000) } }) }
+        const when = "event.actor.orgRole == 'owner' || event.status == 'succeeded'"
+
+        expect(channelsFor(stopThenAudit(when), huge)).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'r0', code: 'EXP-203' }]
+        })
+    })
+
+    it.each([
+        "event.actor.orgRole == 'owner' || event.release.fields.missing == 'x'",
+        "!has(event.actor.roles) && event.release.fields.missing == 'x'"
+    ])('fails %s over the field that is not there', (when) => {
+        expect(channelsFor(stopThenAudit(when))).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'r0' }]
+        })
+    })
+
+    it('judges routes by a name as it was sent', () => {
+        const hostile = { people: people({ requester: { id: 'u', name: TOKEN, email: 'u@acme.test' } }) }
+
+        expect(ids(routes({ when: `event.run.requestedBy.name == '${TOKEN}'` }), hostile)).toEqual(['oncall'])
+    })
+
+    it('still routes by the rest of the actor', () => {
+        const when = "has(event.actor) && event.actor.source == 'web' && event.actor.name == 'Alice'"
+
+        expect(ids(routes({ when }))).toEqual(['oncall'])
+    })
+
+    it('takes an approver with no address for no match too', () => {
+        const config = routes({ when: "event.run.approvedBy.exists(p, p.email.endsWith('@acme.test'))" })
+
+        expect(channelsFor(config)).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+    })
+
+    it('still fails closed on a route that fails over something else', () => {
+        // Everyone here is known, and no field is masked: the field is simply not there.
+        const config = routes({ when: "event.release.fields.missing == 'x' && event.actor.name != ''" })
+        const known = { people: people({ decisions: [] }) }
+
+        expect(channelsFor(config, known)).toMatchObject({ channels: [], failed: [{ routeId: 'r0' }] })
     })
 })

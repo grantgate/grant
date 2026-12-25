@@ -194,6 +194,7 @@ export {
     type RunCardPeople,
     type RunCardPlacement,
     type RunCardRun,
+    routeRunEvent,
     runCardKey,
     runCardPlacements,
     runEventNamespace,
