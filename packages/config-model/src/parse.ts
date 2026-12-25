@@ -4,7 +4,14 @@
 // publish pipeline in core, which also has @grantgate/expression.
 
 import type { z } from 'zod'
-import { type ConfigIssue, configIssue, identityOf, type Segment, valueAt } from './issues.ts'
+import {
+    type ConfigIssue,
+    configIssue,
+    headerNameHider,
+    identityOf,
+    type Segment,
+    valueAt
+} from './issues.ts'
 import { utf8, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import {
@@ -317,7 +324,8 @@ export function parseConfig(input: unknown): ParseResult {
     const structural = inspectRaw(raw)
 
     if (structural.length > 0) {
-        return { issues: structural }
+        // Only these reach into a header: its value is free-form to the schema.
+        return { issues: structural.map(headerNameHider(raw)) }
     }
 
     if (utf8(JSON.stringify(raw)).length > LIMITS.documentBytes) {

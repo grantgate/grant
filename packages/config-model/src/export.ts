@@ -4,7 +4,7 @@
 // decides who may import and stores the result as a draft, never published straight away (04 D-04.8).
 
 import { z } from 'zod'
-import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
+import { type ConfigIssue, configIssue, headerNameHider, type Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
@@ -477,13 +477,14 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     const uses = document ? findPlaceholders(document) : []
     const used = new Map<string, string[]>()
     const problems: ConfigIssue[] = []
+    const unnamed = headerNameHider(input)
 
     for (const use of uses) {
         const pointer = ['document', ...use.pointer]
         const declaration = Object.hasOwn(envelope.placeholders, use.name)
             ? envelope.placeholders[use.name]
             : undefined
-        const path = at('', pointer, '').path
+        const { path } = unnamed(at('', pointer, ''))
         const paths = used.get(use.name)
 
         // Where it is used, as far as anyone reads: a few places say enough.
@@ -583,7 +584,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
             declaration,
             uses: used.get(name) ?? []
         })),
-        issues
+        issues: issues.map(unnamed)
     }
 }
 

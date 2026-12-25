@@ -409,8 +409,34 @@ describe('where a secret may stand (D-18)', () => {
     it('is not in a body, nor in any GitHub setting', () => {
         expect(http({}, { token: secret })).toEqual(['TPL-120 actions[hook].mapping.token'])
         expect(check(github({ headers: { 'X-Key': secret } })).said).toEqual([
-            'TPL-120 actions[deploy].executor.config.headers.X-Key'
+            'TPL-120 actions[deploy].executor.config.headers'
         ])
+    })
+})
+
+// A token and a header's name can be pasted into each other's place, and issues are shown and passed on.
+describe('an issue about one header', () => {
+    const document = documentOf((document) => {
+        document.actions[1].executor.config = {
+            headers: { 'X-Ok': '1', ghp_sentinel: '{{ release.tag | nope }}', ghp_sentinel_2: '${LATER}' }
+        }
+    })
+
+    it('says which by its place and the length of its name, in its path, pointer and message', () => {
+        const { errors, warnings, said } = check(document)
+
+        expect(said).toEqual([
+            'CFG-604 actions[hook].executor.config.headers',
+            'TPL-103 actions[hook].executor.config.headers'
+        ])
+        expect(errors.map((issue) => issue.pointer)).toEqual(
+            Array(2).fill(['actions', 1, 'executor', 'config', 'headers'])
+        )
+        expect(errors.map((issue) => issue.message.split(':')[0])).toEqual([
+            'Header 3 of headers (a name of 14 characters)',
+            'Header 2 of headers (a name of 12 characters)'
+        ])
+        expect(JSON.stringify([errors, warnings])).not.toContain('sentinel')
     })
 })
 

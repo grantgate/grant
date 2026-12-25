@@ -108,3 +108,43 @@ export function configIssue(
         ...(params ? { params } : {})
     }
 }
+
+/**
+ * Takes header names out of issues: a written name may be a value pasted where the name belongs, and issues
+ * are shown and passed on. An issue about one header of an action's settings comes to point at `headers`, its
+ * message telling the header by its place there and the length of its name. `document` is what the pointers
+ * start at: a configuration, or an envelope holding one as `document`.
+ */
+export function headerNameHider(document: unknown) {
+    /** Each action's headers by name, listed when first asked about: there may be thousands. */
+    const listed = new Map<string, Map<string, number>>()
+
+    return (issue: ConfigIssue): ConfigIssue => {
+        const start = issue.pointer[0] === 'document' ? 1 : 0
+        const [list, , executor, settings, headers, name] = issue.pointer.slice(start)
+        const inSettings = list === 'actions' && executor === 'executor' && settings === 'config'
+
+        if (!inSettings || headers !== 'headers' || typeof name !== 'string') return issue
+
+        const pointer = issue.pointer.slice(0, start + 5)
+        // By index, not by id: two actions may share one until that is put right (CFG-105).
+        const action = pointer.join('.')
+        let places = listed.get(action)
+
+        if (!places) {
+            const written = valueAt(document, pointer)
+            const names = written !== null && typeof written === 'object' ? Object.keys(written) : []
+            places = new Map(names.map((each, at) => [each, at + 1]))
+            listed.set(action, places)
+        }
+
+        const told = `Header ${places.get(name)} of headers (a name of ${name.length} characters)`
+
+        return {
+            ...issue,
+            path: formatPath(document, pointer),
+            pointer,
+            message: `${told}: ${issue.message}`
+        }
+    }
+}

@@ -327,6 +327,35 @@ describe('exporting a project over HTTP', () => {
         ])
     })
 
+    // The name may be a token pasted where it belongs: a refusal points at the headers and names none.
+    it('names no header where one holds an address or a repository left out', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        document.actions[0].executor.config.headers = {
+            'sk-acme-0123456789': 'ops@acme.test',
+            'sk-acme-9876543210': 'https://github.com/acme/shop'
+        }
+        await published(document)
+        const refused = await exporting(person('admin'), {
+            kind: 'grant.template',
+            choices: { repos: ['repo'] },
+            metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' }
+        })
+        const body = await refused.text()
+
+        expect(refused.status).toBe(422)
+        expect(body).not.toContain('sk-acme')
+        expect(JSON.parse(body).errors).toMatchObject(
+            [
+                ['CFG-609', 1],
+                ['CFG-610', 2]
+            ].map(([code, place]) => ({
+                code,
+                path: 'document.actions[deploy].executor.config.headers',
+                message: expect.stringContaining(`Header ${place} of headers (a name of 18 characters): `)
+            }))
+        )
+    })
+
     it('refuses to leave a repository out while it is still named where no placeholder goes', async () => {
         const document = structuredClone(shop) as Record<string, any>
         // The action's own repository, in another case, is replaced; a link to it cannot be.

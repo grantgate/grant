@@ -82,12 +82,13 @@ const FAILURES: Record<string, string> = {
 const MAX_NAME = 60
 
 class TemplateFailure extends Error {
-    readonly field: string
+    /** What the message calls the place: the field's path, unless that would repeat what must not be. */
+    where: string
     readonly code: string
 
     constructor(field: string, code: string) {
         super(code)
-        this.field = field
+        this.where = `\`${field}\``
         this.code = code
     }
 }
@@ -137,6 +138,18 @@ function configOf({ action }: RunDispatchSnapshot, activation: Activation) {
             field: { secrets }
         })
     }
+    /** A failure names a header by its place: a written name may be a value pasted where the name belongs. */
+    const header = (value: unknown, name: string, place: number) => {
+        try {
+            return setting(value, ['headers', name])
+        } catch (error) {
+            if (error instanceof TemplateFailure) {
+                error.where = `header ${place} of \`executor.config.headers\` (a name of ${name.length} characters)`
+            }
+
+            throw error
+        }
+    }
 
     return Object.fromEntries(
         Object.entries((config ?? {}) as Record<string, unknown>).map(([key, value]) => [
@@ -144,7 +157,10 @@ function configOf({ action }: RunDispatchSnapshot, activation: Activation) {
             // Each header and each credential stands for itself: one may hold a secret, the next may not.
             (key === 'headers' || key === 'auth') && isMap(value)
                 ? Object.fromEntries(
-                      Object.entries(value).map(([name, each]) => [name, setting(each, [key, name])])
+                      Object.entries(value).map(([name, each], at) => [
+                          name,
+                          key === 'headers' ? header(each, name, at + 1) : setting(each, [key, name])
+                      ])
                   )
                 : setting(value, [key])
         ])
@@ -189,7 +205,7 @@ function templateMessage(error: unknown, actionId: string, not: 'sent' | 'starte
 
     const why = FAILURES[error.code] ?? 'cannot be rendered'
 
-    return `The template in \`${error.field}\` of the action \`${actionId}\` ${why}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+    return `The template in ${error.where} of the action \`${actionId}\` ${why}, so this run was not ${not}. Correct the action, publish, then start a new run.`
 }
 
 /** What templates read (07 §4): the same release, project and environment names rules read. */
