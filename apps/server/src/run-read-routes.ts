@@ -1,21 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reading runs with the session (.plan/09 §13.4), for anyone in the organization, as releases are: a
-// project's runs, or those of every project that wait for approval, a page at a time and newest first.
+// project's runs, or those of every project that wait for approval, a page at a time and newest first, and
+// one run by its id or by its number in a project.
 
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
-import type { ConfigStore, RunListQuery, RunReadStore } from '@grantgate/db'
+import type { ConfigStore, RunListQuery, RunReadStore, RunRef } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
-import { accountOf, admittedConfigs, type RunViewPorts, runView } from './run-view.ts'
+import {
+    accountOf,
+    admittedConfigs,
+    type RunViewPorts,
+    runDetail,
+    runEventView,
+    runView
+} from './run-view.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunReadOptions {
     auth: OrgAuth
-    store: Pick<RunReadStore, 'listRuns' | 'listUserNames'> & Pick<ConfigStore, 'findProject' | 'getRevision'>
+    store: Pick<RunReadStore, 'listRuns' | 'viewRun' | 'readRunEvents' | 'listUserNames'> &
+        Pick<ConfigStore, 'findProject' | 'getRevision'>
     log: RunViewPorts['log']
 }
+
+/** Events a run's page shows: the latest; it says when there are more. */
+export const RUN_EVENTS_SHOWN = 50
 
 /** Longest id a filter takes. */
 const MAX_ID = 200
@@ -66,10 +78,56 @@ function readFilter(c: Context) {
     return { errors, projectId, statuses, actionId, environmentId }
 }
 
+const notFound = (c: Context, detail: string) =>
+    problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
+
+/** One answer for every run the person may not know of. */
+const noRun = (c: Context) => notFound(c, 'There is no such run in this organization.')
+
 export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
     const app = new Hono()
 
-    app.get('/', async (c) => {
+    const namesOf = async (actors: readonly string[]) => {
+        const accounts = actors.map(accountOf).filter((id) => id !== undefined)
+        return new Map((await store.listUserNames(accounts)).map(({ id, name }) => [id, name]))
+    }
+
+    async function answerRun(c: Context, orgId: string, ref: RunRef) {
+        const run = await store.viewRun({ orgId }, ref)
+        if (!run) return noRun(c)
+        // One more than shown, to know whether older ones are left out.
+        const events = await store.readRunEvents({ orgId }, run.id, { last: RUN_EVENTS_SHOWN + 1 })
+        const shown = events.slice(-RUN_EVENTS_SHOWN)
+        const names = await namesOf([run.actorId, ...shown.map(({ actor }) => actor)])
+        const config = await admittedConfigs({ store, log }, orgId)(run)
+
+        return c.json({
+            run: runDetail(run, config, names),
+            events: shown.map((event) => runEventView(event, names)),
+            olderEvents: events.length > RUN_EVENTS_SHOWN
+        })
+    }
+
+    app.get('/runs/:runId', async (c) => {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+
+        return answerRun(c, allowed.access.orgId, { id: c.req.param('runId') })
+    })
+
+    app.get('/projects/:project/runs/:number', async (c) => {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+
+        const orgId = allowed.access.orgId
+        const number = c.req.param('number')
+        const project = await store.findProject(orgId, c.req.param('project'))
+        if (!project || !/^[1-9]\d{0,9}$/.test(number)) return noRun(c)
+
+        return answerRun(c, orgId, { projectId: project.id, number: Number(number) })
+    })
+
+    app.get('/runs', async (c) => {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response
 
@@ -99,13 +157,7 @@ export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
         let query: RunListQuery = { ...paged, statuses: [WAITING] as const }
         if (projectId !== undefined) {
             const project = await store.findProject(orgId, projectId)
-            if (!project)
-                return problem(c, {
-                    status: 404,
-                    code: 'not_found',
-                    title: 'Not found',
-                    detail: `There is no project ${projectId} in this organization.`
-                })
+            if (!project) return notFound(c, `There is no project ${projectId} in this organization.`)
             query = {
                 ...paged,
                 projectId: project.id,
@@ -118,8 +170,7 @@ export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
         const rows = await store.listRuns({ orgId }, query)
         const items = rows.slice(0, page.limit)
         const last = items.at(-1)
-        const accounts = items.map(({ actorId }) => accountOf(actorId)).filter((id) => id !== undefined)
-        const names = new Map((await store.listUserNames(accounts)).map(({ id, name }) => [id, name]))
+        const names = await namesOf(items.map(({ actorId }) => actorId))
         const configOf = admittedConfigs({ store, log }, orgId)
         const views = []
         for (const run of items) views.push(runView(run, await configOf(run), names))
