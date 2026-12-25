@@ -339,7 +339,8 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             ...[...addresses, ...named].map(headerNameHider(built))
         ]
 
-        if (errors.length > 0) {
+        // A file that did not parse has an error among these that says why: the check only tells the types.
+        if (errors.length > 0 || !read.envelope) {
             const placeholders = Object.keys(built.placeholders).length
 
             return problem(c, {
@@ -359,8 +360,9 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             })
         }
 
-        // Which revision went into the file: the page may have shown an older one.
-        return c.json(built, 200, { 'x-grant-revision': String(published.number) })
+        // The file as import parses it, so that it has every field the format gives a default, whatever the
+        // request left out. Which revision went into it: the page may have shown an older one.
+        return c.json(read.envelope, 200, { 'x-grant-revision': String(published.number) })
     })
 
     return app

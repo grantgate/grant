@@ -29,19 +29,22 @@ export const list: RouteDoc = {
     summary: 'API tokens, without their secrets.',
     caller: 'member',
     answers: { 200: tokenPage },
-    query: [{ name: 'project', description: 'The id or slug of a project.' }, ...paging]
+    query: [{ name: 'project', description: 'The id or slug of a project.' }, ...paging],
+    errors: { 403: ['auth.forbidden'], 404: ['not_found'] }
 }
 
 export const create: RouteDoc = {
     id: 'createToken',
     summary: 'Create a project CI token, shown once.',
     caller: 'member',
-    answers: { 201: created }
+    answers: { 201: created },
+    errors: { 403: ['auth.forbidden'], 404: ['not_found'] }
 }
 
 export const revoke: RouteDoc = {
     id: 'revokeToken',
     summary: 'Revoke a token.',
     caller: 'member',
-    answers: { 204: null }
+    answers: { 204: null },
+    errors: { 403: ['auth.forbidden'], 404: ['not_found'] }
 }

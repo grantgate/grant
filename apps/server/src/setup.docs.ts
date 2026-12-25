@@ -17,5 +17,9 @@ export const completeSetup: RouteDoc = {
     id: 'completeSetup',
     summary: 'Create the first organization of a new instance.',
     caller: 'setupSignedIn',
-    answers: { 201: completed }
+    answers: { 201: completed },
+    errors: {
+        409: ['setup.passkey_required', 'setup.slug_taken'],
+        422: ['setup.invalid_organization']
+    }
 }

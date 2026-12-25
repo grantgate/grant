@@ -241,6 +241,39 @@ describe('exporting a project over HTTP', () => {
         expect(JSON.stringify(template)).not.toContain('ann@acme.test')
     })
 
+    it('answers with the file as import parses it, every default filled in', async () => {
+        await published()
+        const template = await json(
+            await exporting(person('admin'), {
+                kind: 'grant.template',
+                metadata: {
+                    id: 'shop',
+                    name: ' Shop ',
+                    version: '1.0.0',
+                    description: 'A shop.',
+                    requires: {}
+                }
+            })
+        )
+
+        expect(template.metadata).toEqual({
+            id: 'shop',
+            name: 'Shop',
+            version: '1.0.0',
+            description: 'A shop.',
+            tags: [],
+            requires: { connectors: [], executorKinds: [] }
+        })
+        const values = Object.values<Record<string, unknown>>(template.placeholders).filter(
+            (declaration) => declaration.type === 'value'
+        )
+        expect(values.length).toBeGreaterThan(0)
+        for (const declaration of values) {
+            expect(declaration).toHaveProperty('multiple')
+            expect(declaration).toHaveProperty('optional')
+        }
+    })
+
     it('keeps a template free of addresses written where no placeholder goes', async () => {
         const document = structuredClone(shop) as Record<string, any>
         // A git remote written the scp way is a host, which a template may keep.

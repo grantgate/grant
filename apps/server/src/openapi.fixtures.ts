@@ -4,8 +4,9 @@
 
 import type { Env, Hono } from 'hono'
 import { z } from 'zod'
-import { type Described, describedBy } from './api-docs.ts'
+import { type Described, describedBy, type Errors } from './api-docs.ts'
 import { type AppOptions, createApp } from './app.ts'
+import { errorsOf } from './openapi.ts'
 
 interface Operation {
     method: string
@@ -127,6 +128,21 @@ async function wrongSent(all: Described[], sent: ReturnType<typeof recorded>) {
     if (!fits(accepted, JSON.parse(text))) return `a request body its description does not take: ${text}`
 }
 
+/** A header that must be there and is not, or an ETag or one of Grant's that no description names. */
+function wrongHeaders(response: Response, required: string[], named = required) {
+    const missing = required.find((name) => !response.headers.has(name))
+
+    if (missing) return `no ${missing} header, which its description names`
+
+    const extra = [...response.headers.keys()].find(
+        (name) => (name === 'etag' || name.startsWith('x-grant-')) && !named.includes(name)
+    )
+
+    if (extra) return `an ${extra} header its description does not name`
+}
+
+const lower = (names: string[]) => names.map((name) => name.toLowerCase())
+
 /** What is wrong with a success answer. */
 async function wrongWith(all: Described[], response: Response) {
     const status = response.status as keyof Described['doc']['answers']
@@ -134,16 +150,9 @@ async function wrongWith(all: Described[], response: Response) {
 
     if (giving.length === 0) return 'a status its description does not list'
 
-    const headers = giving.flatMap(({ doc }) => doc.answerHeaders ?? []).map((name) => name.toLowerCase())
-    const missing = headers.find((name) => !response.headers.has(name))
+    const wrong = wrongHeaders(response, lower(giving.flatMap(({ doc }) => doc.answerHeaders ?? [])))
 
-    if (missing) return `no ${missing} header, which its description names`
-
-    const extra = [...response.headers.keys()].find(
-        (name) => (name === 'etag' || name.startsWith('x-grant-')) && !headers.includes(name)
-    )
-
-    if (extra) return `an ${extra} header its description does not name`
+    if (wrong) return wrong
 
     const text = await response.text()
     const shapes = giving.flatMap(({ doc }) => doc.answers[status] ?? [])
@@ -159,6 +168,32 @@ async function wrongWith(all: Described[], response: Response) {
     const why = misfit(shapes, JSON.parse(text))
 
     if (why) return `a body its description does not fit:\n${why}\n${text}`
+}
+
+/** What is wrong with a refusal. */
+async function wrongRefusal(method: string, all: Described[], response: Response) {
+    const type = response.headers.get('content-type')
+
+    if (!type?.startsWith('application/problem+json')) return `an error that is not problem details: ${type}`
+
+    const { code } = (await response.json()) as { code?: string }
+
+    // Anything can fail on the server, which the default response covers.
+    if (response.status === 500 && code === 'internal') return undefined
+
+    const listed = errorsOf(method, all)[response.status as keyof Errors]
+
+    if (!code || !listed?.includes(code)) return `the code ${code}, which its description does not list`
+
+    const named = all
+        .flatMap(({ doc }) => doc.refusalHeaders ?? [])
+        .filter((header) => header.status === response.status && header.code === code)
+
+    return wrongHeaders(
+        response,
+        lower(named.filter((header) => !header.sometimes).map(({ name }) => name)),
+        lower(named.map(({ name }) => name))
+    )
 }
 
 const SESSION_COOKIE = /(?:^|;)\s*(?:__Host-)?grant_session=/
@@ -191,12 +226,9 @@ export function described<E extends Env>(app: Hono<E>): Hono<E> {
         const all = answering(operation.all, request)
         const sent = recorded(request)
         const response = await answer(sent.request, ...rest)
-        const type = response.headers.get('content-type')
         const wrong =
             response.status >= 400
-                ? type?.startsWith('application/problem+json')
-                    ? undefined
-                    : `an error that is not problem details: ${type}`
+                ? await wrongRefusal(request.method, all, response.clone())
                 : ((await wrongSent(all, sent)) ?? (await wrongWith(all, response.clone())))
 
         if (wrong) throw new Error(`${request.method} ${pathname} answered ${response.status} with ${wrong}`)

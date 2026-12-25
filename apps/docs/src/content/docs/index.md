@@ -32,8 +32,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Point an editor at the JSON Schema of the project configuration, `GET /api/v1/schema/project-config.json`, by
   mapping your files to it in the editor's settings (`json.schemas` in VS Code): a `$schema` key in the document
   itself is refused.
-- Read the HTTP API as OpenAPI 3.1 at `GET /api/v1/openapi.json`. The fields of what project and configuration
-  routes answer are not described yet.
+- Read the HTTP API as OpenAPI 3.1 at `GET /api/v1/openapi.json`, with the error codes of each operation.
 - Approve a run awaiting approval with `POST /api/v1/runs/{runId}/approve` and an optional `{"comment": "…"}`,
   or reject it with `POST /api/v1/runs/{runId}/reject` and a required one (1 to 2000 characters), as an eligible
   approver with a signed-in session and an `Origin` matching the Grant instance. The approval that reaches the

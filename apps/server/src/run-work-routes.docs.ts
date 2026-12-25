@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from 'zod'
-import type { RouteDoc } from './api-docs.ts'
-import { run } from './run-shared.docs.ts'
+import { merged, type RouteDoc } from './api-docs.ts'
+import { acting, run } from './run-shared.docs.ts'
 
 export const progress = z.strictObject({
     done: z.int(),
@@ -27,12 +27,21 @@ export const checklist: RouteDoc = {
     id: 'tickRunChecklist',
     summary: 'Tick or untick an item of a running manual checklist.',
     caller: 'member',
-    answers: { 200: work }
+    answers: { 200: work },
+    errors: merged(acting, {
+        409: ['project.archived', 'run.invalid_config', 'run.invalid_transition', 'run.not_checklist'],
+        503: ['run.work_recorded']
+    })
 }
 
 export const finish: RouteDoc = {
     id: 'finishRun',
     summary: 'End a running run whose result a person or its workflow gives.',
     caller: 'member',
-    answers: { 200: work }
+    answers: { 200: work },
+    errors: merged(acting, {
+        400: ['auth.ambiguous'],
+        409: ['run.checklist_incomplete', 'run.invalid_config', 'run.invalid_transition', 'run.not_manual'],
+        503: ['run.work_recorded']
+    })
 }

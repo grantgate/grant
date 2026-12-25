@@ -53,7 +53,7 @@ const grantBody = z.strictObject({
 const GRANT_HINT = `Send {"roles": [...]} with one or more of ${PROJECT_ROLES.join(', ')}, and optionally "expiresAt" (an ISO 8601 time at most 30 days away, or null for no end).`
 
 /** One entry per user: their roles were written together, so they share an end and an author. */
-function byUser(rows: readonly RoleBindingRow[]) {
+export function byUser(rows: readonly RoleBindingRow[]) {
     const users = new Map<
         string,
         {
@@ -147,7 +147,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             clock.now()
         )
 
-        return c.json({ projectId: project.id, roles, permissions: [...access.permissions] })
+        return c.json({
+            projectId: project.id,
+            roles,
+            permissions: [...access.permissions]
+        } satisfies z.infer<typeof api.mine>)
     })
 
     app.get('/:project/access', describe(api.listAccess))
@@ -164,7 +168,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             clock.now()
         )
 
-        return c.json({ items: byUser(rows) })
+        return c.json({ items: byUser(rows) } satisfies z.infer<typeof api.holders>)
     })
 
     app.put('/:project/access/:userId', describe(api.grantAccess, grantBody))
@@ -263,7 +267,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 expiresAt: expiresAt?.toISOString() ?? null,
                 grantedBy: access.session.user.id,
                 grantedAt: now.toISOString()
-            })
+            } satisfies z.infer<typeof api.granted>)
         }
     )
 

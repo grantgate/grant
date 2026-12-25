@@ -91,33 +91,49 @@ export const one: RouteDoc = {
     id: 'getConnection',
     summary: 'One connection.',
     caller: 'member',
-    answers: { 200: connection }
+    answers: { 200: connection },
+    errors: { 404: ['not_found'] }
 }
 
 export const create: RouteDoc = {
     id: 'createConnection',
     summary: 'Create a connection.',
     caller: 'member',
-    answers: { 201: connection }
+    answers: { 201: connection },
+    errors: { 403: ['auth.forbidden'], 409: ['connection.name_taken'] }
 }
 
 export const update: RouteDoc = {
     id: 'updateConnection',
     summary: 'Change a connection.',
     caller: 'member',
-    answers: { 200: connection }
+    answers: { 200: connection },
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['not_found'],
+        409: ['connection.changed', 'connection.name_taken']
+    }
 }
 
 export const test: RouteDoc = {
     id: 'testConnection',
     summary: 'Test a connection against its provider.',
     caller: 'member',
-    answers: { 200: tested }
+    answers: { 200: tested },
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['not_found'],
+        409: ['connection.disabled'],
+        422: ['connection.untestable'],
+        429: ['connection.test_limited'],
+        503: ['connection.test_interrupted']
+    }
 }
 
 export const remove: RouteDoc = {
     id: 'deleteConnection',
     summary: 'Delete a connection that nothing uses.',
     caller: 'member',
-    answers: { 204: null }
+    answers: { 204: null },
+    errors: { 403: ['auth.forbidden'], 404: ['not_found'], 409: ['connection.in_use'] }
 }

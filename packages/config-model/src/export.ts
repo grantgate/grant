@@ -59,11 +59,12 @@ const valuePlaceholder = z.strictObject({
     optional: z.boolean().default(false)
 })
 
-const placeholder = z.discriminatedUnion('type', [connectionPlaceholder, valuePlaceholder])
+export const placeholderSchema = z.discriminatedUnion('type', [connectionPlaceholder, valuePlaceholder])
 
-export type PlaceholderDeclaration = z.output<typeof placeholder>
+export type PlaceholderDeclaration = z.output<typeof placeholderSchema>
 
-const envelopeSchema = z
+/** An export file: what import reads and export writes (14 §2). */
+export const exportEnvelopeSchema = z
     .strictObject({
         kind: z.enum(EXPORT_KINDS),
         exportVersion: z.int().min(1),
@@ -95,7 +96,7 @@ const envelopeSchema = z
             })
             .optional(),
         placeholders: z
-            .record(z.string(), placeholder)
+            .record(z.string(), placeholderSchema)
             .superRefine((all, context) => {
                 for (const name of Object.keys(all)) {
                     if (!NAME.test(name)) {
@@ -126,6 +127,7 @@ const envelopeSchema = z
                 (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
                 cfg('CFG-100', 'The document must be a JSON object: { "schemaVersion": …, "project": … }')
             )
+            .meta({ type: 'object' })
     })
     .superRefine((envelope, context) => {
         // 14 §2.2: a template says what it is, so a gallery can list it and a project can be updated from it.
@@ -138,7 +140,7 @@ const envelopeSchema = z
         }
     })
 
-export type ExportEnvelope = z.output<typeof envelopeSchema>
+export type ExportEnvelope = z.output<typeof exportEnvelopeSchema>
 
 /** Where a placeholder may stand (03 §21.2): never in CEL, a template, an id or a label. */
 export type PlaceholderSlot = 'connection' | 'channel_target' | 'user' | 'variable' | 'repo'
@@ -447,7 +449,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         return refused(at('CFG-114', reserved, `Reserved key \`${key}\``, { key }))
     }
 
-    const result = envelopeSchema.safeParse(input)
+    const result = exportEnvelopeSchema.safeParse(input)
 
     if (!result.success) {
         return {

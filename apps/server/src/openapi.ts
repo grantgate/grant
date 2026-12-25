@@ -4,7 +4,7 @@
 
 import type { Hono } from 'hono'
 import { z } from 'zod'
-import { type Caller, type Described, describedBy, type Parameter } from './api-docs.ts'
+import { type Caller, type Described, describedBy, type Errors, merged, type Parameter } from './api-docs.ts'
 import { ORGANIZATION_HEADER } from './org-access.ts'
 
 const SECURITY: Record<Caller, Record<string, string[]>[]> = {
@@ -16,6 +16,57 @@ const SECURITY: Record<Caller, Record<string, string[]>[]> = {
     setup: [{ setupToken: [] }],
     setupSignedIn: [{ setupToken: [], session: [] }]
 }
+
+const SETUP_REFUSALS: Errors = {
+    401: ['setup.invalid_token'],
+    404: ['setup.completed'],
+    429: ['rate_limited']
+}
+
+/** What a caller is refused with for who they are, before the route looks at what was asked. */
+const REFUSALS: Record<Caller, Errors> = {
+    anyone: {},
+    session: { 401: ['auth.unauthenticated'] },
+    member: {
+        401: ['auth.unauthenticated'],
+        403: ['auth.no_organization'],
+        409: ['auth.organization_changed', 'auth.session_changed']
+    },
+    ciToken: { 401: ['auth.unauthenticated'], 403: ['auth.forbidden'], 404: ['not_found'] },
+    runToken: { 401: ['auth.unauthenticated'] },
+    setup: SETUP_REFUSALS,
+    setupSignedIn: merged(SETUP_REFUSALS, { 401: ['auth.unauthenticated'] })
+}
+
+const UNSAFE = new Set(['post', 'put', 'patch', 'delete'])
+
+/**
+ * Every refusal of a method of a path: what follows from its callers, its body and its paging, and what its
+ * descriptions add. `500 internal` can answer any request, and is left to the default response.
+ */
+export function errorsOf(method: string, all: Described[]): Errors {
+    return merged(
+        ...all.flatMap(({ doc, body }): Errors[] => [
+            REFUSALS[doc.caller],
+            // A change sent with the session cookie from another site, whoever the route answers (app.ts).
+            UNSAFE.has(method.toLowerCase()) ? { 403: ['auth.forbidden'] } : {},
+            body ? { 413: ['request.too_large'], 422: ['validation.failed'] } : {},
+            doc.query?.some(({ name }) => name === 'cursor') ? { 422: ['validation.failed'] } : {},
+            doc.errors ?? {}
+        ])
+    )
+}
+
+const headersNamed = (names: string[]) =>
+    names.length > 0 && {
+        headers: Object.fromEntries(names.map((name) => [name, { schema: TEXT }]))
+    }
+
+const refusal = (codes: readonly string[], headers: string[]) => ({
+    description: `Refused. \`code\`: ${codes.map((code) => `\`${code}\``).join(', ')}.`,
+    ...headersNamed(headers),
+    content: { 'application/problem+json': { schema: { $ref: '#/components/schemas/Problem' } } }
+})
 
 /** What a signed-in caller may send with any request made in their organization. */
 const MEMBER_HEADERS: Parameter[] = [
@@ -63,13 +114,10 @@ const PROBLEM = {
 const referred = <T>(node: T): T =>
     JSON.parse(JSON.stringify(node).replaceAll('"$ref":"#/$defs/', '"$ref":"#/components/schemas/'))
 
-function jsonSchema(schema: z.ZodType, shared: Record<string, unknown>) {
-    // As sent: what a default fills in may be left out. A custom check has no shape of its own to show.
-    const {
-        $schema: _,
-        $defs = {},
-        ...shape
-    } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })
+/** A request body is `input`, what a default fills may be left out; an answer is `output`, filled in. */
+function jsonSchema(schema: z.ZodType, io: 'input' | 'output', shared: Record<string, unknown>) {
+    // A custom check has no shape of its own to show.
+    const { $schema: _, $defs = {}, ...shape } = z.toJSONSchema(schema, { io, unrepresentable: 'any' })
 
     // A schema that holds itself, such as a field's value, comes as a definition with its own name.
     for (const [name, definition] of Object.entries($defs)) shared[name] = referred(definition)
@@ -100,10 +148,10 @@ const parameter = (place: 'path' | 'query' | 'header', { schema = TEXT, ...named
 })
 
 /** A method of a path. A path two apps answer, a run's finish, has a description from each. */
-function operation(path: string, all: Described[], shared: Record<string, unknown>) {
+function operation(method: string, path: string, all: Described[], shared: Record<string, unknown>) {
     const [{ doc }] = all as [Described]
     const docs = all.map((each) => each.doc)
-    const bodies = unique(all.flatMap(({ body }) => (body ? [jsonSchema(body, shared)] : [])))
+    const bodies = unique(all.flatMap(({ body }) => (body ? [jsonSchema(body, 'input', shared)] : [])))
     const statuses = unique(docs.flatMap((each) => Object.keys(each.answers))).sort()
 
     const answer = (status: string) => {
@@ -112,16 +160,14 @@ function operation(path: string, all: Described[], shared: Record<string, unknow
             giving.flatMap((each) => {
                 const schema = each.answers[Number(status) as keyof typeof each.answers]
 
-                return schema ? [open(jsonSchema(schema, shared)) as object] : []
+                return schema ? [open(jsonSchema(schema, 'output', shared)) as object] : []
             })
         )
         const headers = unique(giving.flatMap((each) => each.answerHeaders ?? []))
 
         return {
             description: STATUS[status] as string,
-            ...(headers.length > 0 && {
-                headers: Object.fromEntries(headers.map((name) => [name, { schema: TEXT }]))
-            }),
+            ...headersNamed(headers),
             ...(schemas.length > 0 && {
                 content: { [doc.contentType ?? 'application/json']: { schema: either(schemas) } }
             })
@@ -151,6 +197,20 @@ function operation(path: string, all: Described[], shared: Record<string, unknow
         }),
         responses: {
             ...Object.fromEntries(statuses.map((status) => [status, answer(status)])),
+            ...Object.fromEntries(
+                Object.entries(errorsOf(method, all)).map(([status, codes]) => [
+                    status,
+                    refusal(
+                        codes,
+                        unique(
+                            docs
+                                .flatMap((each) => each.refusalHeaders ?? [])
+                                .filter((header) => String(header.status) === status)
+                                .map((header) => header.name)
+                        )
+                    )
+                ])
+            ),
             default: { $ref: '#/components/responses/Problem' }
         }
     }
@@ -179,14 +239,18 @@ export function openapiDocument(routes: Hono['routes'], version: string, session
             title: 'Grant API',
             version,
             license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
-            description: 'Every error is answered as RFC 9457 problem details (application/problem+json).'
+            description:
+                'Every error is answered as RFC 9457 problem details (application/problem+json). Each operation lists the statuses it refuses with and the codes under each; a later version may add codes, and any request can be answered 500 with the code `internal`.'
         },
         servers: [{ url: '/' }],
         paths: Object.fromEntries(
             Object.entries(found).map(([path, methods]) => [
                 path.replace(/:(\w+)/g, '{$1}'),
                 Object.fromEntries(
-                    Object.entries(methods).map(([method, all]) => [method, operation(path, all, shared)])
+                    Object.entries(methods).map(([method, all]) => [
+                        method,
+                        operation(method, path, all, shared)
+                    ])
                 )
             ])
         ),

@@ -20,6 +20,33 @@ export interface Parameter {
     schema?: Record<string, unknown>
 }
 
+/** Statuses a route refuses with, and under each the `code`s it answers. */
+export type Errors = Partial<
+    Record<400 | 401 | 403 | 404 | 409 | 412 | 413 | 422 | 423 | 428 | 429 | 503, readonly string[]>
+>
+
+/** The groups put together, each code once under its status. */
+export function merged(...groups: Errors[]): Errors {
+    const all = new Map<string, Set<string>>()
+
+    for (const group of groups) {
+        for (const [status, codes] of Object.entries(group)) {
+            all.set(status, new Set([...(all.get(status) ?? []), ...codes]))
+        }
+    }
+
+    return Object.fromEntries([...all].map(([status, codes]) => [status, [...codes].sort()]))
+}
+
+/** A header that refusals of one status and `code` carry. */
+export interface RefusalHeader {
+    status: keyof Errors
+    code: string
+    name: string
+    /** Not every such refusal has it. */
+    sometimes?: boolean
+}
+
 export interface RouteDoc {
     /** Its operationId, unique in the document: generated clients name their functions by it. */
     id: string
@@ -35,6 +62,9 @@ export interface RouteDoc {
     answerHeaders?: string[]
     /** The body may be left out altogether. */
     bodyOptional?: boolean
+    /** Refusals of its own: those its caller, body and paging bring are added by the document. */
+    errors?: Errors
+    refusalHeaders?: RefusalHeader[]
 }
 
 /** A JSON object whose fields are not described. */

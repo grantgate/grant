@@ -101,7 +101,9 @@ export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRo
             }
 
             onEvent?.({ type: 'project.created', projectId: id, orgId, actor: `user:${session.user.id}` })
-            return c.json({ id, ...body.value }, 201)
+            const answer: z.infer<typeof api.project> = { id, ...body.value }
+
+            return c.json(answer, 201)
         }
     )
 
@@ -130,7 +132,7 @@ export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRo
         return c.json({
             items: items.map(({ id, slug, name }) => ({ id, slug, name })),
             nextCursor: rows.length > page.limit && last ? writeCursor([last.slug]) : null
-        })
+        } satisfies z.infer<typeof api.projectPage>)
     })
 
     return app
