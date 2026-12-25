@@ -209,6 +209,7 @@ export function ProjectNav({
     project,
     current,
     organization,
+    saysAccess = true,
     focusNote = false,
     onNoteFocused,
     onRestored
@@ -216,6 +217,8 @@ export function ProjectNav({
     project: string
     current: 'releases' | 'configuration' | 'export'
     organization: PinnedOrganization
+    /** Off on a page that says itself that the roles in the project could not be read. */
+    saysAccess?: boolean
     /** This page has just archived the project. */
     focusNote?: boolean
     onNoteFocused?: () => void
@@ -274,7 +277,9 @@ export function ProjectNav({
             {found?.archived && (
                 <ArchivedNote
                     key={found.id}
-                    project={found.id}
+                    project={project}
+                    id={found.id}
+                    saysAccess={saysAccess}
                     organization={organization}
                     focus={focusNote}
                     onFocused={onNoteFocused}

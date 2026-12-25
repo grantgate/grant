@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, apiFor, isRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { useProjectPermissions } from '../project-access.ts'
 import { ErrorNote } from '../ui.tsx'
 
 const revisionHistoryKey = (viewer: string, org: string, project: string) =>
@@ -17,22 +18,18 @@ export function RevisionHistory({
     organization,
     project,
     viewer,
-    orgCanConfigure,
     publishedId
 }: {
     organization: PinnedOrganization
     project: string
     /** Part of the query keys: another signed-in person never sees a document fetched for this one. */
     viewer: string
-    orgCanConfigure: boolean
     publishedId: string | null
 }) {
     const [expanded, setExpanded] = useState(false)
     const [selected, select] = useState<string | null>(null)
     const askAgainWhenRefused = useAskAgainWhenRefused()
-    const queryClient = useQueryClient()
     const scope = revisionHistoryKey(viewer, organization.id, project)
-    const accessKey = [...scope, 'access', orgCanConfigure] as const
     const active = expanded && !organization.stopped
     const client = apiFor(organization.id, viewer)
     const heading = useRef<HTMLHeadingElement>(null)
@@ -60,27 +57,14 @@ export function RevisionHistory({
         enabled: active
     })
     const refused = isRefused(history.error)
-    const access = useQuery({
-        queryKey: accessKey,
-        queryFn: () => read(() => client.projectPermissions(project)),
-        enabled: active && !refused,
-        gcTime: 0
-    })
-    const canOpen =
-        access.isFetchedAfterMount && !access.error && access.data?.permissions.includes('project.configure')
+    // The page's own read of the roles, and the page says what it failed with.
+    const access = useProjectPermissions(project, organization)
+    // By the answer held: a read that failed since says nothing of the roles.
+    const canOpen = access.permissions?.includes('project.configure') === true
     const document = useQuery({
         queryKey: [...scope, 'document', selected],
-        queryFn: () =>
-            read(async () => {
-                try {
-                    return await client.revisionDocument(project, selected as string)
-                } catch (caught) {
-                    if (caught instanceof ApiError && caught.status === 403) {
-                        void queryClient.invalidateQueries({ queryKey: accessKey })
-                    }
-                    throw caught
-                }
-            }),
+        // A refusal of the person's role has the roles read again.
+        queryFn: () => read(() => client.revisionDocument(project, selected as string)),
         enabled: active && !refused && !!canOpen && selected !== null,
         // A document shown later is asked for again, so a permission removed meanwhile is honored.
         staleTime: 0,
@@ -120,21 +104,6 @@ export function RevisionHistory({
                                 : history.error
                         }
                     />
-                    {!refused && (
-                        <>
-                            {access.isPending && <p role="status">Checking revision access…</p>}
-                            <ErrorNote error={access.error} />
-                            {access.isError && !isRefused(access.error) && (
-                                <button
-                                    type="button"
-                                    className="underline"
-                                    onClick={() => void access.refetch()}
-                                >
-                                    Retry checking revision access
-                                </button>
-                            )}
-                        </>
-                    )}
                     {/* A refusal stands: what it says is the answer. Anything else may pass when asked again. */}
                     {history.isError && !history.isFetchNextPageError && !refused && (
                         <button type="button" className="underline" onClick={() => void history.refetch()}>

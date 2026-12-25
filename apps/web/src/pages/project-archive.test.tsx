@@ -265,7 +265,62 @@ describe('what another read or another person changes meanwhile', () => {
         await open('/projects/web', false)
 
         expect(button('Archive project')).toBeUndefined()
-        expect(alerts()).toContain('Your roles could not be read.')
+        expect(alerts().filter((said) => said.includes('Your roles could not be read.'))).toHaveLength(1)
+        expect(button('Retry checking your roles')).toBeDefined()
+    })
+
+    it.each(['/projects/web/releases', '/projects/web/export', '/projects/web'])(
+        'says once, on %s of an archived project, that the roles cannot be read',
+        async (path) => {
+            server.accessProblem = {
+                status: 503,
+                body: { code: 'unavailable', detail: 'Your roles could not be read.' },
+                times: 99
+            }
+            await open(path, true)
+
+            expect(alerts().filter((said) => said.includes('Your roles could not be read.'))).toHaveLength(1)
+        }
+    )
+
+    it('asks again from the note on the releases page, and not once the page stopped', async () => {
+        server.accessProblem = {
+            status: 503,
+            body: { code: 'unavailable', detail: 'Your roles could not be read.' },
+            times: 99
+        }
+        await open('/projects/web/releases', true)
+        expect(button('Restore project')).toBeUndefined()
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(button('Retry checking your roles')?.disabled).toBe(true)
+
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        server.accessProblem = null
+        await press('Retry checking your roles')
+
+        expect(button('Restore project')).toBeDefined()
+    })
+
+    it('reads the roles under the page’s address, the same for all of the page', async () => {
+        server.published = published
+        // An id the fixture does not read as the slug.
+        server.projects = [{ id: 'p-9', slug: 'web', name: 'Web', archived: true }]
+        await render('/projects/web')
+        await settle()
+        expect(button('Restore project')).toBeDefined()
+
+        const reads = server.requests.filter(({ url }) => /\/projects\/[^/]+\/me$/.test(url))
+        expect(reads.length).toBeGreaterThan(0)
+        expect([...new Set(reads.map(({ url }) => url))]).toEqual(['/api/v1/projects/web/me'])
     })
 
     it('archives the project that was asked about, not the one that took its address', async () => {

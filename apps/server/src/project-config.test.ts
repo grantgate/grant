@@ -391,6 +391,33 @@ describe('projects and their configuration over HTTP', () => {
     })
 
     describe('the draft', () => {
+        // The dashboard offers its editor and its export by the same roles: these say what the server allows.
+        it.each([
+            ['builder', [404, 201, 200, 200]],
+            ['project_admin', [404, 201, 200, 200]],
+            ['deployer', [403, 403, 403, 403]]
+        ] as const)(
+            'judges a member of the organization by their %s role in the project',
+            async (role, expected) => {
+                const owner = person('owner')
+                const member = person('member')
+                await create(owner)
+                app = build({
+                    projectRolesOf: async (_scope, _project, user) => (user === member.id ? [role] : [])
+                })
+                // 404 to who may read it: nobody has written a draft yet.
+                const read = await call(member, 'GET', '/web/config/draft')
+                const written = await write(member, documentOf())
+                const published = await publish(member, written.headers.get('etag') ?? '"none.1"')
+                const exported = await call(member, 'POST', '/web/export', {
+                    kind: 'grant.project',
+                    choices: {}
+                })
+
+                expect([read.status, written.status, published.status, exported.status]).toEqual(expected)
+            }
+        )
+
         it('is written from scratch once, then only over the ETag the writer read', async () => {
             const owner = person('owner')
             const admin = person('admin')

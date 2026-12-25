@@ -3,30 +3,13 @@
 // and the button that archives one in use. Both ask the server who the person is in the project, so that a
 // button is offered to those it would let.
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, apiFor, type Project } from '../api.ts'
+import { apiFor, type Project } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { useProjectPermissions } from '../project-access.ts'
+import { AccessNote } from '../project-access-note.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
-
-const accessKey = (project: string, organization: PinnedOrganization) =>
-    ['project-access', organization.id, organization.viewer, project] as const
-
-/** Whether the person may configure the project, by their roles in the organization and in it. */
-function useCanConfigure(project: string, organization: PinnedOrganization) {
-    const access = useQuery({
-        queryKey: accessKey(project, organization),
-        // For the person it is kept under: refused once someone else is signed in.
-        queryFn: () => apiFor(organization.id, organization.viewer).projectPermissions(project),
-        enabled: !organization.stopped,
-        gcTime: 0
-    })
-
-    return {
-        may: access.data?.permissions.includes('project.configure'),
-        error: access.error
-    }
-}
 
 /**
  * Sends the change once however often it is asked. `project` is its id: a slug can move to another project
@@ -63,10 +46,6 @@ function useArchiving(project: string, organization: PinnedOrganization, done: (
         } catch (caught) {
             setError(caught)
             askAgainWhenRefused(caught)
-            // The role in the project may be what changed.
-            if (caught instanceof ApiError && caught.code === 'auth.forbidden') {
-                void queryClient.invalidateQueries({ queryKey: accessKey(project, organization) })
-            }
         } finally {
             sending.current = false
             setBusy(false)
@@ -79,13 +58,19 @@ function useArchiving(project: string, organization: PinnedOrganization, done: (
 /** What an archived project no longer does, and its way back. `focus` when this page has just archived it. */
 export function ArchivedNote({
     project,
+    id,
+    saysAccess,
     organization,
     focus,
     onFocused,
     onRestored
 }: {
-    /** Its id. */
+    /** As the page's address has it: the roles are read under it, as the rest of the page reads them. */
     project: string
+    /** What the change is sent for. */
+    id: string
+    /** Off where the page says itself that the roles could not be read. */
+    saysAccess: boolean
     organization: PinnedOrganization
     focus: boolean
     /** The focus is taken once: a later note, from another person's change, leaves it where it is. */
@@ -93,8 +78,9 @@ export function ArchivedNote({
     onRestored: () => void
 }) {
     const note = useRef<HTMLDivElement>(null)
-    const { may, error: accessError } = useCanConfigure(project, organization)
-    const { send, busy, error } = useArchiving(project, organization, onRestored)
+    const access = useProjectPermissions(project, organization)
+    const may = access.permissions?.includes('project.configure')
+    const { send, busy, error } = useArchiving(id, organization, onRestored)
 
     useEffect(() => {
         if (!focus) return
@@ -120,7 +106,10 @@ export function ArchivedNote({
                     restore it.
                 </p>
             )}
-            <ErrorNote error={error ?? accessError} />
+            <ErrorNote error={error} />
+            {saysAccess && (
+                <AccessNote access={access} unknown="So this page cannot say whether you may restore it." />
+            )}
         </div>
     )
 }
@@ -128,19 +117,21 @@ export function ArchivedNote({
 /** For the configuration page of a project in use: archives it, once it has said what that stops. */
 export function ArchiveProject({
     project,
+    id,
     name,
     organization,
     onArchived
 }: {
-    /** Its id. */
+    /** As the page's address has it. */
     project: string
+    id: string
     name: string
     organization: PinnedOrganization
     onArchived: () => void
 }) {
-    const { may, error: accessError } = useCanConfigure(project, organization)
+    const may = useProjectPermissions(project, organization).permissions?.includes('project.configure')
     const [asking, setAsking] = useState(false)
-    const { send, busy, error, clear } = useArchiving(project, organization, onArchived)
+    const { send, busy, error, clear } = useArchiving(id, organization, onArchived)
     const question = useRef<HTMLHeadingElement>(null)
     const opener = useRef<HTMLDivElement>(null)
     const asked = useRef(false)
@@ -155,8 +146,8 @@ export function ArchiveProject({
         }
     }, [asking])
 
-    // With no button, what says why stays: the role could not be read, or was taken away as it was used.
-    if (!may) return <ErrorNote error={error ?? accessError} />
+    // The role taken away as it was used: the refusal stays. One that cannot be read is said by the editor.
+    if (!may) return <ErrorNote error={error} />
 
     if (!asking) {
         return (

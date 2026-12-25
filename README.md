@@ -20,8 +20,8 @@ Grant is not feature-complete. On `main` you can:
   configuration permission in that project and does not change the draft. Use `GET /api/v1/projects/{project}/config/revisions` for the list and
   `GET /api/v1/projects/{project}/config/revisions/{revisionId}` for one document, and
   `GET /api/v1/projects/{project}/config/diff` for what publishing the draft would change.
-  If your configuration permissions come only from a project role, use the HTTP API to edit or manage drafts
-  and to export.
+  A builder or project admin of a project edits, publishes and exports its configuration in the dashboard,
+  whatever their role in the organization.
   Importing an export as a new project requires organization-level configuration permission.
 - Create a project's CI tokens, announce releases with `grant release announce`, and browse releases.
   Background jobs send cards to the Google Chat channels each project routes the event to, using the release's

@@ -71,7 +71,7 @@ describe('Projects', () => {
         expect(alert()).toContain('already has a project web')
     })
 
-    it('tells a member who created a project who configures it, and stays on the list', async () => {
+    it('takes a member who created a project to it too: its creator is its admin', async () => {
         server.permissions = ['project.create']
         const router = await render('/projects')
 
@@ -81,32 +81,7 @@ describe('Projects', () => {
         await act(async () => container.querySelector('form')?.requestSubmit())
         await settle()
 
-        expect(router.state.location.pathname).toBe('/projects')
-        expect(container.textContent).toContain(
-            'Created Shop. An owner or admin of the organization configures it before it takes releases.'
-        )
-        expect(container.querySelector('a[href="/projects/shop"]')?.textContent).toBe('Shop')
-    })
-
-    it('forgets a project it created once the next one fails', async () => {
-        server.permissions = ['project.create']
-        await render('/projects')
-
-        const [name, slug] = [...container.querySelectorAll('input')] as HTMLInputElement[]
-        await type(name as HTMLInputElement, 'Shop')
-        await type(slug as HTMLInputElement, 'shop')
-        await act(async () => container.querySelector('form')?.requestSubmit())
-        await settle()
-        expect(container.textContent).toContain('Created Shop.')
-
-        server.createProblem = {
-            status: 409,
-            body: { code: 'project.slug_taken', detail: 'This organization already has a project shop.' }
-        }
-        await act(async () => container.querySelector('form')?.requestSubmit())
-        await settle()
-        expect(alert()).toContain('already has a project shop')
-        expect(container.textContent).not.toContain('Created Shop.')
+        expect(router.state.location.pathname).toBe('/projects/shop')
     })
 
     it('stops when another tab switches the organization, and creates nothing there', async () => {

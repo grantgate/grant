@@ -235,7 +235,7 @@ describe('a project configuration', () => {
 
         server.permissions = []
         await act(async () => {
-            await queries.refetchQueries({ queryKey: ['me'] })
+            await queries.refetchQueries()
         })
         await settle()
         expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
@@ -465,7 +465,7 @@ describe('a project configuration', () => {
         expect(container.textContent).toContain('Could not check revision access.')
         expect(button('View revision 1')).toBeUndefined()
         server.accessProblem = null
-        await press('Retry checking revision access')
+        await press('Retry checking your roles')
         await press('View revision 1')
         expect(container.querySelector('[aria-label="Revision document"] pre')).not.toBeNull()
         server.me = 'ended'
@@ -934,11 +934,339 @@ describe('a project configuration', () => {
         await render('/projects/web')
 
         expect(container.textContent).toContain('can read the configuration, not change it')
+        // A project made by an owner may have no project admin.
+        expect(container.textContent).toContain(
+            'A project admin, or an owner or admin of the organization, can give you the builder role.'
+        )
         expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
         expect(sent('GET', '/config/draft')).toEqual([])
         expect([...container.querySelectorAll('button')].map((item) => item.textContent)).toEqual([
             'Show revision history'
         ])
+    })
+})
+
+describe('a project configuration, by the roles in the project', () => {
+    const inProject = (...permissions: string[]) => {
+        server.permissions = []
+        server.projectPermissions = permissions
+    }
+
+    it('lets a builder of the project write and publish, whatever their role in the organization', async () => {
+        inProject('project.configure', 'project.publish')
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        expect(container.textContent).not.toContain('can read the configuration, not change it')
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')).toHaveLength(1)
+        await press('Publish')
+        expect(sent('POST', '/config/publish')).toHaveLength(1)
+    })
+
+    it('says why when the role in the project cannot be read, and offers no editing', async () => {
+        server.draft = draftAt(1)
+        server.accessProblem = {
+            status: 500,
+            body: { code: 'internal', detail: 'Down for a moment.' },
+            // Every try of the read.
+            times: 99
+        }
+        await render('/projects/web')
+
+        expect(alert()).toContain('Down for a moment.')
+        expect(editor()).toBeNull()
+        // Nothing is said of a role that is not known.
+        expect(container.textContent).not.toContain('can read the configuration, not change it')
+        expect(sent('GET', '/config/draft')).toEqual([])
+    })
+
+    it('reads the role again after a refusal, and stops offering what it no longer allows', async () => {
+        inProject('project.configure', 'project.publish')
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        inProject()
+        server.once = {
+            status: 403,
+            body: { code: 'auth.forbidden', detail: 'Your role in this project cannot change it.' }
+        }
+        await press('Save')
+
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+})
+
+describe('a project configuration, while the roles cannot be read', () => {
+    const unread = {
+        status: 500,
+        body: { code: 'internal', detail: 'Your roles could not be read.' },
+        times: 99
+    }
+    const askAgain = async () => {
+        await act(async () => {
+            void queries.refetchQueries({ queryKey: ['project-access'] })
+        })
+        await settle()
+    }
+
+    it('keeps what it showed while they are asked for again, and shows the editor once they come', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        server.draft = draftAt(1)
+        server.accessProblem = { ...unread }
+        await render('/projects/web')
+        let release = () => {}
+        server.holdAccessGet = new Promise((resolve) => {
+            release = resolve
+        })
+
+        await askAgain()
+
+        expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
+        expect(container.textContent).not.toContain('Loading…')
+        expect(alert()).toContain('Your roles could not be read.')
+        expect(button('Checking…')?.getAttribute('aria-disabled')).toBe('true')
+
+        server.accessProblem = null
+        await act(async () => release())
+        await settle()
+        await askAgain()
+
+        expect(editor()).not.toBeNull()
+        expect(alert()).not.toContain('Your roles could not be read.')
+    })
+
+    const published = {
+        revisionId: 'r-0',
+        number: 2,
+        publishedAt: '2026-12-09T10:00:00.000Z',
+        document: { v: 2 }
+    }
+    const refusal = { status: 403, body: { code: 'auth.forbidden', detail: 'You may not.' }, times: 99 }
+
+    it('says so, with the way to ask again, when the configuration could not be read either', async () => {
+        server.configFailures = 99
+        server.accessProblem = { ...unread }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Down for a moment.')
+        expect(container.textContent).toContain('Your roles could not be read.')
+        expect(button('Retry checking your roles')).toBeDefined()
+    })
+
+    it('says once that a project is not there', async () => {
+        server.gone = true
+        await render('/projects/web')
+
+        expect(container.textContent?.split('There is no project web')).toHaveLength(2)
+        expect(button('Retry checking your roles')).toBeUndefined()
+    })
+
+    it('does not open read-only without a word over a failure another part of the site met', async () => {
+        server.published = published
+        server.projects = [{ id: 'p-1', slug: 'web', name: 'Web', archived: true }]
+        server.accessProblem = { ...unread }
+        const router = await render('/projects/web/releases')
+        server.holdAccessGet = new Promise(() => {})
+
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+
+        expect(container.textContent).toMatch(/Loading…|Your roles could not be read\./)
+    })
+
+    it('keeps the editor over a later failure, and says the roles could not be checked again', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.accessProblem = { ...unread }
+        await askAgain()
+
+        expect(editor()).not.toBeNull()
+        expect(alert()).toContain('Your roles could not be checked again')
+        expect(alert()).not.toContain('cannot say what you may change')
+        expect(button('Retry checking your roles')).toBeDefined()
+    })
+
+    it('offers no retry of a refusal, and no editor over one, whatever was held', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.accessProblem = { ...refusal }
+        await askAgain()
+
+        expect(editor()).toBeNull()
+        expect(alert()).toContain('You may not.')
+        expect(button('Retry checking your roles')).toBeUndefined()
+        expect(container.textContent).not.toContain('can read the configuration, not change it')
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('has the gate look again when the read says the session ended', async () => {
+        await render('/projects/web')
+        server.me = 'ended'
+        server.accessProblem = { status: 401, body: { code: 'unauthenticated', detail: 'Sign in.' } }
+        await askAgain()
+
+        expect(container.textContent).toContain('Your session ended')
+    })
+
+    const readAll = async () => {
+        await act(async () => {
+            void queries.refetchQueries()
+        })
+        await settle()
+    }
+
+    it('keeps the editor and its edits through a session that ends, and saves once signed in again', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.me = 'ended'
+        await readAll()
+
+        expect(container.textContent).toContain('Your session ended. Nothing here can be saved until you')
+        expect(editor().value).toBe('{"v": "mine"}')
+        expect(container.textContent).not.toContain('can read the configuration, not change it')
+        // Asking again is no use until the page may go on.
+        expect(button('Retry checking your roles')?.disabled).toBe(true)
+
+        server.me = 'ok'
+        await readAll()
+
+        expect(alert()).not.toContain('Your roles could not be checked again')
+        expect(editor().value).toBe('{"v": "mine"}')
+        await press('Save')
+        expect(server.draft?.document).toEqual({ v: 'mine' })
+    })
+
+    it('keeps the editor, and offers to ask again, where the project is no longer under this name', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.accessProblem = { status: 404, body: { code: 'not_found', detail: 'No project.' }, times: 99 }
+        await askAgain()
+
+        expect(editor().value).toBe('{"v": "mine"}')
+        expect(alert()).toContain('Your roles could not be checked again')
+        expect(button('Retry checking your roles')?.disabled).toBe(false)
+    })
+
+    it('stays refused through a later failure, until a read says otherwise', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.accessProblem = { ...refusal }
+        await askAgain()
+        server.accessProblem = { ...unread }
+        await askAgain()
+
+        expect(editor()).toBeNull()
+        expect(alert()).toContain('You may not.')
+        expect(button('Retry checking your roles')).toBeUndefined()
+
+        server.accessProblem = null
+        await askAgain()
+
+        expect(editor()).not.toBeNull()
+    })
+
+    it('asks nothing for a stopped page', async () => {
+        server.accessProblem = { ...unread }
+        await render('/projects/web')
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        // The configuration page says nothing but what stopped it: its links' note is the one left to ask.
+        expect(button('Retry checking your roles')).toBeUndefined()
+    })
+
+    it.each([
+        ['an open document through a failed read of the roles', unread, true],
+        ['no document once the roles are refused', refusal, false]
+    ])('keeps %s', async (_, problem, kept) => {
+        server.published = published
+        server.revisions = [{ ...published, status: 'published' }]
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 2')
+        server.accessProblem = { ...problem }
+        await askAgain()
+
+        expect(container.querySelector('[aria-label="Revision document"] pre') !== null).toBe(kept)
+    })
+
+    it('offers no draft button from what an earlier visit read, until the draft is read again', async () => {
+        server.published = published
+        const router = await render('/projects/web')
+        expect(button('Edit in a draft')).toBeDefined()
+        await act(async () => router.navigate({ to: '/projects' }))
+        await settle()
+
+        // Another person makes one. The page opens without the roles, which come later, and the read of the
+        // draft is slow to answer.
+        server.draft = draftAt(1)
+        server.accessProblem = { ...unread }
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        server.accessProblem = null
+        await press('Retry checking your roles')
+
+        expect(button('Edit in a draft')).toBeUndefined()
+        expect(container.textContent).toContain('Loading the draft…')
+        await act(async () => release())
+        await settle()
+        expect(editor()).not.toBeNull()
+    })
+
+    it('asks for them again from its button', async () => {
+        server.draft = draftAt(1)
+        server.accessProblem = { ...unread }
+        await render('/projects/web')
+        expect(editor()).toBeNull()
+
+        server.accessProblem = null
+        await press('Retry checking your roles')
+
+        expect(editor()).not.toBeNull()
+    })
+
+    it('reads them once for the revision history too, which keeps its document', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        await render('/projects/web')
+        const asked = sent('GET', '/projects/web/me').length
+
+        await press('Show revision history')
+        await press('View revision 2')
+        expect(sent('GET', '/projects/web/me')).toHaveLength(asked)
+
+        await askAgain()
+        expect(container.querySelector('[aria-label="Revision document"] pre')).not.toBeNull()
     })
 })
 
@@ -1720,7 +2048,7 @@ describe('a project configuration, when others act first', () => {
 
         server.permissions = []
         await act(async () => {
-            await queries.refetchQueries({ queryKey: ['me'] })
+            await queries.refetchQueries()
         })
         await settle()
         expect(editor()).toBeNull()
