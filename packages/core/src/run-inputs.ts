@@ -17,6 +17,8 @@ type InputResult =
     | { ok: false; issues: RunInputIssue[] }
 
 const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
+/** A field of any other kind is refused even when empty: an action that shows one cannot be run yet. */
+const inputSupported = (input: Input) => supported.has(input.type) && !input.options?.remote
 const storable = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)
 const stepBase = (input: Input) => input.validation.min ?? 0
 const integerInput = (input: Input) =>
@@ -38,7 +40,8 @@ function onStep(value: number, base: number, step: number): boolean {
     return (scaled(v, ve) - scaled(b, be)) % scaled(s, se) === 0n
 }
 
-function checkValue(input: Input, value: unknown, now: Date): string | undefined {
+/** `now` is when the run is asked for; without it, what counts from that moment is not judged. */
+function checkValue(input: Input, value: unknown, now?: Date): string | undefined {
     const v = input.validation
     switch (input.type) {
         case 'text':
@@ -98,11 +101,12 @@ function checkValue(input: Input, value: unknown, now: Date): string | undefined
                 : 'Choose only configured options, once each.'
         }
         case 'datetime': {
-            if (typeof value !== 'string' || !rfc3339.safeParse(value).success) {
-                return 'Send an RFC 3339 timestamp with a time zone.'
-            }
+            const unreadable =
+                'Send an RFC 3339 timestamp with seconds and a time zone, such as 2026-12-31T09:30:00+07:00.'
+            if (typeof value !== 'string' || !rfc3339.safeParse(value).success) return unreadable
             const at = parseTimestamp(value)
-            if (!at) return 'Send an RFC 3339 timestamp with a time zone.'
+            if (!at) return unreadable
+            if (!now) return undefined
             const offset = at.getTime() - now.getTime()
             if (v.after && offset < (parseDuration(v.after) ?? Infinity))
                 return `Choose a time at least ${v.after} from now.`
@@ -118,6 +122,20 @@ function checkValue(input: Input, value: unknown, now: Date): string | undefined
         default:
             return 'This input type cannot be submitted yet. Ask a project builder to change the action.'
     }
+}
+
+/**
+ * Why a run that keeps `input`'s configured default would be refused. Nothing is said of an expression, of an
+ * empty default (nothing is sent for it), or of a field that cannot be submitted at all. A moment's `after`
+ * and `before` count from the run, so they are not judged here.
+ */
+export function defaultRefusal(input: Input): string | undefined {
+    const value = input.default
+
+    if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return undefined
+    // An object that is no list is an expression.
+    if (typeof value === 'object' && !Array.isArray(value)) return undefined
+    return inputSupported(input) ? checkValue(input, value) : undefined
 }
 
 /**
@@ -187,7 +205,7 @@ export function validateRunInputs(
             if (value !== null) add(input.key, 'Remove this input; it is not shown for these values.')
             continue
         }
-        if (!supported.has(input.type) || input.options?.remote) {
+        if (!inputSupported(input)) {
             add(input.key, 'This input is not supported yet. Ask a project builder to change the action.')
         } else if (
             input.required &&

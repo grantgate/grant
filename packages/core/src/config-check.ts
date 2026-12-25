@@ -13,6 +13,7 @@ import {
     EXECUTOR_CAPABILITIES,
     type Guardrails,
     headerNameHider,
+    holdsSecretDefault,
     jsonByteLength,
     LIMITS,
     type OrgConnection,
@@ -34,6 +35,7 @@ import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
+import { defaultRefusal } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 
 export interface ConfigCheckContext {
@@ -322,6 +324,26 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
                 : []) {
                 add(expression.pointer, found, true)
             }
+        }
+    }
+
+    for (const [a, action] of config.actions.entries()) {
+        for (const [i, input] of action.inputs.entries()) {
+            // Both are for a draft to repair: a document published before these checks may hold one.
+            const wrong = (code: string, message: string) =>
+                report(configIssue(config, code, ['actions', a, 'inputs', i, 'default'], message), true)
+
+            if (holdsSecretDefault(input)) {
+                wrong(
+                    'CFG-600',
+                    'A secret input takes no default: it would be kept in the configuration, which every member can read. Remove it: the input is for a value given when the action is run, which Grant cannot take yet. A value that is always the same belongs in a named secret of the project.'
+                )
+                continue
+            }
+
+            const refusal = defaultRefusal(input)
+
+            if (refusal) wrong('CFG-103', `A run that keeps this default would be refused. ${refusal}`)
         }
     }
 

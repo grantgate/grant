@@ -187,6 +187,13 @@ export const targetIsSecretName = (channel: ChannelLike) =>
     // A whole `${NAME}` is a secret's name still to be given: an export puts one there for a URL it left out.
     (VAR_NAME.test(channel.target.trim()) || PLACEHOLDER.test(channel.target.trim()))
 
+/**
+ * A secret input with a default of any kind. It would be plain text in the configuration, which every member
+ * of the organization can read, an expression that spells the value out included.
+ */
+export const holdsSecretDefault = (input: { type: string; default: unknown }) =>
+    input.type === 'secret' && input.default !== null
+
 /** The executors whose `config.repo` names the repository they dispatch to (a `repo` slot, 03 §21.2). */
 export const REPO_EXECUTORS: readonly string[] = ['github.workflow_dispatch', 'gitea.workflow_dispatch']
 
