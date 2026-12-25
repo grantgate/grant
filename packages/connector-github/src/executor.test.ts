@@ -906,6 +906,55 @@ describe('dispatch errors', () => {
         expect(JSON.stringify(ctx.logs)).not.toContain('bound-secret')
     })
 
+    describe('an app credential or installation id kept from an earlier call', () => {
+        /** Leaves both in the cache, with no token that may write. */
+        const keepBoth = () => executor.correlate?.(request(), ctx.clock.now())
+
+        it.each([
+            ['the app credential is refused', 401, 'auth_failed'],
+            ['the installation is gone', 404, 'not_found']
+        ])('lets the call be tried again when %s, and sends the run once', async (_case, status, code) => {
+            await keepBoth()
+            fake.failNext('token', { status })
+
+            await expect(executor.dispatch(request())).rejects.toMatchObject({
+                code,
+                options: {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    hint: expect.stringContaining('a new try may work')
+                }
+            })
+            expect(fake.counts.dispatch).toBe(0)
+
+            await executor.dispatch(request())
+            expect(fake.counts.dispatch).toBe(1)
+        })
+
+        it('says the same of a read', async () => {
+            const { externalRef } = await executor.dispatch(request())
+            fake.failNext('token', { status: 401 })
+
+            await expect(executor.status?.(externalRef as never, undefined)).rejects.toMatchObject({
+                options: { retryable: true, sentToProvider: 'no' }
+            })
+        })
+
+        it.each([
+            ['an app credential signed for this call', 'installation', 401],
+            ['that same credential, at the token', 'token', 401],
+            ['an installation looked up for this call', 'token', 404],
+            ['a repository the App is not on', 'installation', 404]
+        ] as const)('promises nothing after GitHub refuses %s', async (_case, route, status) => {
+            fake.failNext(route, { status })
+
+            await expect(executor.dispatch(request())).rejects.toMatchObject({
+                options: { retryable: false, sentToProvider: 'no' }
+            })
+            expect(fake.counts.dispatch).toBe(0)
+        })
+    })
+
     it('asks for a new installation token after a 401', async () => {
         await executor.dispatch(request())
         fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
