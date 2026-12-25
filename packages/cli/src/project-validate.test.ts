@@ -86,6 +86,63 @@ describe('grant project validate', () => {
         })
     })
 
+    it('names the field a warning is about, in a plain file and in an export', async () => {
+        const repo = { id: 'repo', connection: '00000000-0000-7000-8000-000000000001', kind: 'github' }
+        const narrowed = {
+            ...document,
+            sources: [{ ...repo, repo: 'acme/web' }],
+            releaseTypes: [
+                {
+                    ...document.releaseTypes[0],
+                    detection: { sources: [{ kind: 'api', source: 'repo', workflow: 'build.yml' }] },
+                    matching: { tagPattern: { value: 'v*' }, paths: ['apps/**'] }
+                }
+            ]
+        }
+
+        for (const [value, root] of [
+            [narrowed, '$'],
+            [{ ...exported, document: narrowed }, '$.document']
+        ] as const) {
+            await writeFile(path, JSON.stringify(value))
+            const { err } = await validate()
+
+            expect(err).toContain(`warning CFG-716 at ${root}.releaseTypes[0].detection.sources[0].source\n`)
+            expect(err).toContain(
+                `warning CFG-716 at ${root}.releaseTypes[0].detection.sources[0].workflow\n`
+            )
+            expect(err).toContain(`warning CFG-715 at ${root}.releaseTypes[0].matching.paths`)
+        }
+    })
+
+    it.each([
+        [
+            'a key of a mapping',
+            { mapping: { workflow: { label: 'x'.repeat(10_001), constructor: 1 } } },
+            {},
+            '$.actions[0].mapping.[key].[key]'
+        ],
+        [
+            'a key inside executor.config',
+            { executor: { kind: 'manual.checklist', config: { workflow: { constructor: 1 } } } },
+            {},
+            '$.actions[0].executor.config.[key].[key]'
+        ],
+        ['an unknown field', {}, { license: 'MIT' }, '$.project.[key]']
+    ])('keeps %s to itself, though it is a word of the schema', async (_, action, project, shown) => {
+        const value = {
+            ...document,
+            project: { ...document.project, ...project },
+            actions: [{ ...document.actions[0], ...action }]
+        }
+
+        await writeFile(path, JSON.stringify(value))
+        const { err } = await validate()
+
+        expect(err).toContain(`at ${shown}`)
+        expect(err).not.toMatch(/workflow|license|label|constructor/)
+    })
+
     it('rejects undeclared export placeholders and newer export versions', async () => {
         await writeFile(
             path,

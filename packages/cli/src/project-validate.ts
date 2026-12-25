@@ -7,6 +7,7 @@ import {
     EXPORT_KINDS,
     parseConfig,
     readExport,
+    schemaWords,
     validateReferences
 } from '@grantgate/config-model'
 
@@ -46,22 +47,12 @@ async function readProjectFile(path: string): Promise<ProjectFile> {
     }
 }
 
-// These are schema field names, never values from the document. Dynamic keys are not displayed.
-const PATH_FIELDS = new Set(
-    (
-        'kind exportVersion grantVersion document schemaVersion project slug name environments releaseTypes ' +
-        'actions availability releaseStatuses visibleWhen inputs executor config mapping variables secrets ' +
-        'sources channels routing cards blocks placeholders default options key id status policies guards ' +
-        'detection matching type releaseSource channels channel target connection rules then when appliesTo'
-    ).split(' ')
-)
-
-function diagnosticLocation(issue: ConfigIssue): string {
+// Only the schema's own words at each place are displayed, never a value or a key written in the file.
+function diagnosticLocation(issue: ConfigIssue, file: 'document' | 'export'): string {
+    const words = schemaWords(issue.pointer, file)
     const path = issue.pointer
+        .map((part, at) => (typeof part === 'number' ? `[${part}]` : words[at] ? `.${part}` : '.[key]'))
         .slice(-20)
-        .map((part) =>
-            typeof part === 'number' ? `[${part}]` : PATH_FIELDS.has(part) ? `.${part}` : '.[key]'
-        )
         .join('')
     return `${issue.pointer.length > 20 ? '$…' : '$'}${path}`
 }
@@ -115,7 +106,9 @@ export async function validateProjectFile(
     const warnings = issues.filter(({ severity }) => severity === 'warning')
     for (const issue of [...errors, ...warnings].slice(0, MAX_DISPLAYED_ISSUES)) {
         // Some server diagnostics interpolate values from the document. Print only the code and location.
-        io.err(`${issue.severity} ${issue.code} at ${diagnosticLocation(issue)}`)
+        io.err(
+            `${issue.severity} ${issue.code} at ${diagnosticLocation(issue, isExport ? 'export' : 'document')}`
+        )
     }
     if (issues.length > MAX_DISPLAYED_ISSUES) {
         io.err(`${issues.length - MAX_DISPLAYED_ISSUES} additional diagnostics omitted.`)
