@@ -72,6 +72,18 @@ function settingsOf(config: ProjectConfig, kind: ExecutorKind, written: Record<s
 
 const placeOf = (pointer: readonly Segment[]) => JSON.stringify(pointer.map(String))
 
+/** The steps of a connector's path as a pointer into `root`: a step into a list is a place in it. */
+function pointerOf(steps: readonly string[], root: unknown): Segment[] {
+    let node = root
+
+    return steps.map((step) => {
+        const segment = Array.isArray(node) ? Number(step) : step
+        node = (node as Record<string, unknown> | undefined)?.[step]
+
+        return segment
+    })
+}
+
 /**
  * Whether the document's own checks already say what is wrong with a field: at the field itself, or, for a
  * setting that holds others, about a template inside it (`links`, and a secret in `links[0].label`). Built
@@ -155,7 +167,7 @@ export function executorIssues(
             // Said where it was written: at the source, for what the action left out.
             const field =
                 (path !== undefined && from[path]) ||
-                at(...(steps[0] === 'mapping' ? [] : ['executor']), ...steps)
+                at(...(steps[0] === 'mapping' ? [] : ['executor']), ...pointerOf(steps, { config: settings }))
             const value = steps.reduce<unknown>(
                 (node, key) => (node as Record<string, unknown> | undefined)?.[key],
                 { config: settings }

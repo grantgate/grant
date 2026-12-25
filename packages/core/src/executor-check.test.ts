@@ -102,6 +102,19 @@ const github = (change: object) =>
     })
 
 describe('executor settings in the checks', () => {
+    it('points a finding about an entry of a list at that entry, named by its id', () => {
+        const { errors } = check(github({ items: [{ id: 'login' }, { id: 'note' }] }), {
+            'github.workflow_dispatch': () => [finding('config.items.1.text')]
+        })
+
+        expect(errors.map(({ path, pointer }) => [path, pointer])).toEqual([
+            [
+                'actions[deploy].executor.config.items[note].text',
+                ['actions', 0, 'executor', 'config', 'items', 1, 'text']
+            ]
+        ])
+    })
+
     it('asks about each action with what Grant will run it with', () => {
         const { asked, said } = check(documentOf())
 
