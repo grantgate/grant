@@ -37,7 +37,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   and no run. If something the save needs stays busy, Grant tries three times and then returns
   `503 run.access_unavailable` without creating a run; send the same request with the same idempotency key again.
   If the database's clock is behind the server's and has not reached the start of a new sign-in, starting,
-  approving, rejecting, cancelling or ticking a run returns `503 auth.clock_skew`: try again in a
+  approving, rejecting, cancelling, ticking or finishing a run returns `503 auth.clock_skew`: try again in a
   few seconds, and synchronise the two clocks.
   If Grant finds an authorized replay before checking a new request, it returns the existing run without
   repeating these checks.
@@ -64,12 +64,22 @@ not available. Once run callbacks are available, a report that a cancelled run's
 on the run, which stays cancelled. Project configuration approval is already available; it is separate from
 approving a run.
 
-The route for working through a checklist is in place, ahead of the job that will start a checklist run.
+The routes for the work a person does on a running run are in place, ahead of the job that will start one.
 `POST /api/v1/runs/{runId}/checklist` with `{"itemId": "…", "checked": true}` ticks an item of a
-`manual.checklist` run, or unticks it with `false`, and records who did it and when. It needs a signed-in
-session and an `Origin` matching the Grant instance. The checklist's `completedBy` says who may use it:
-`runners`, the default, is anyone who may run the action now; `requester` is the person who asked for the
-run, while they may still run the action; a list of project roles admits whoever holds one. A tick is still
-taken after the run's time limit, until something ends the run. Nothing can be ticked in an archived project.
+`manual.checklist` run, or unticks it with `false`, and records who did it and when.
+`POST /api/v1/runs/{runId}/finish` with `{"status": "succeeded"}` or `"failed"`, and an optional `"note"` of 1
+to 2000 characters, ends a run whose result mode is `manual`. Both need a signed-in session and an `Origin`
+matching the Grant instance. The checklist's `completedBy` says who may use them: `runners`, the default and
+the rule for a manual run without a checklist, is anyone who may run the action now; `requester` is the person
+who asked for the run, while they may still run the action; a list of project roles admits whoever holds one.
+Unless `requireAllRequired` is `false`, success needs every required item ticked: the refusal names the
+missing ones, and failing needs none. A project admin, or an organization owner or admin, can always finish
+such a run as failed, whatever `completedBy` says and whether or not its action is still published, so that a
+run and its lock never wait on one person. Both are still taken after the run's time limit, until something
+ends the run. In an archived project nothing can be ticked, but a run can still be finished. Repeating a
+finish with the same status answers with the run and records nothing more, not even a new note. A note longer
+than 2,000 characters once the credentials in it are hidden is cut there. A finish with both a session cookie
+and a run token is refused with `400 auth.ambiguous`. A running checklist cannot be cancelled: it is finished
+as failed instead.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

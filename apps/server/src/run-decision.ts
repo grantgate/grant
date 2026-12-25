@@ -114,12 +114,21 @@ export const nextStep: Record<RunStatus, string> = {
     dispatch_failed: `Grant could not start it or lost track of it. Check your CI or provider first. ${startAgain}`,
     timed_out: 'It may still be running or have succeeded. Check your CI or provider before starting another.'
 }
+const mayEndChecklist = 'someone who may work on this checklist, or a project admin, can finish it as failed'
+/** A checklist run keeps the words people read while they work: nothing of it was sent to a provider. */
+const workedOn = ({ status, executorState }: Pick<StoredRunDetail, 'status' | 'executorState'>) =>
+    status === 'running' && executorState?.renderedText !== undefined
+/** `nextStep`, for this run. */
+export const nextStepOf = (run: StoredRunDetail) =>
+    workedOn(run)
+        ? `It is a checklist being worked through, ${undecidable} If it must not go on, ${mayEndChecklist}.`
+        : nextStep[run.status]
 export const notWaiting = (run: StoredRunDetail): Problem => ({
     ...refusal(
         409,
         'run.invalid_transition',
         'Run is not waiting for approval',
-        `The run is ${run.status}. ${nextStep[run.status]}`
+        `The run is ${run.status}. ${nextStepOf(run)}`
     ),
     run: runView(run)
 })
@@ -489,6 +498,10 @@ export async function evaluateRunCancellation(
             ),
             run: runView(run)
         })
+    if (workedOn(run))
+        return notNow(
+            `It is a checklist being worked through, so there is nothing to cancel: ${mayEndChecklist}, or it ends at its time limit.`
+        )
     if (!cancellable || (run.dispatchUncertain && !mayStillBeRunning)) return notNow(cancelStep[run.status])
     const over = claimedAt(run) + IN_FLIGHT_GRACE_MS
     if (run.dispatchUncertain && now.getTime() < over)

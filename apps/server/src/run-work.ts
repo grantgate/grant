@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Judge a signed-in person's tick of a run's checklist (.plan/11 §19, 12 §12.4), from current state. Who may
-// is read from the revision the run was admitted with; who may run its action, from the published one. The
-// store checks the person and the run again as it writes.
+// Judge a signed-in person's tick or finish of a run that is worked on in Grant (.plan/11 §19, 12 §12.4), from
+// current state. Who may, and what a success needs, is read from the revision the run was admitted with; who
+// may run its action, from the published one. A project admin may also end a manual run as failed. The store
+// checks the person and the run again as it writes.
 
 import { permissionsOfOrgRole, sessionValidUntil } from '@grantgate/auth'
-import { parseConfig, type RunStatus } from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, parseConfig, type RunStatus } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
-import { checklistTicks, mayWorkOnChecklist } from '@grantgate/core'
+import { checklistTicks, mayWorkOnChecklist, missingForSuccess } from '@grantgate/core'
 import type { EvaluatedRunWork, RunStore, StoredRunDetail } from '@grantgate/db'
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
@@ -26,12 +27,16 @@ export type RunWorkReads = Pick<
 > &
     Pick<RunStore, 'getDispatchState'>
 
-export type RunWorkRequest = { kind: 'tick'; itemId: string; checked: boolean }
+export type RunWorkRequest =
+    | { kind: 'tick'; itemId: string; checked: boolean }
+    | { kind: 'finish'; to: 'succeeded' | 'failed' }
 
 export type RunWorkEvaluation =
     | { kind: 'refused'; problem: Problem }
     /** The published revision moved during the reads: evaluate again. */
     | { kind: 'moved' }
+    /** The run already ended as asked: there is nothing left to write. */
+    | { kind: 'done'; run: StoredRunDetail; checklist?: Checklist }
     | { kind: 'ready'; run: StoredRunDetail; checklist?: Checklist; evidence: EvaluatedRunWork }
 
 /** The words the run was started with, by item id. */
@@ -88,15 +93,21 @@ const unknownItem = refusal(
     'Invalid tick',
     'The checklist of this run has no item with this `itemId`. Use the id of one of its items.'
 )
+const notManual = refusal(
+    409,
+    'run.not_manual',
+    'Run is not finished by hand',
+    'The result of this run is reported by its provider or workflow, so a person cannot set it. Check the run there.'
+)
 const archived = refusal(
     409,
     'project.archived',
     'The project is archived',
-    'Nothing can be ticked in an archived project.'
+    'Nothing can be ticked in an archived project. You can still finish the run.'
 )
 
 const byRole = 'Ask a project admin for a role that can run this action.'
-function notYours(completedBy: Checklist['completedBy'], published: boolean): Problem {
+function notYours(completedBy: Checklist['completedBy'], published: boolean, manual: boolean): Problem {
     let detail: string
     if (Array.isArray(completedBy))
         detail = `Only someone with the role ${completedBy.join(' or ')} in this project can work on this run. Ask a project admin for one.`
@@ -106,6 +117,7 @@ function notYours(completedBy: Checklist['completedBy'], published: boolean): Pr
     else if (completedBy === 'requester')
         detail = 'Only the person who asked for this run can work on it, while they may still run its action.'
     else detail = `Only someone who may run the action of this run can work on it. ${byRole}`
+    if (manual) detail += ' A project admin can always finish it as failed.'
 
     return refusal(403, 'auth.forbidden', 'You cannot work on this run', detail)
 }
@@ -136,6 +148,21 @@ const notRunning = (run: StoredRunDetail): Problem => ({
     ),
     run: runView(run)
 })
+
+function incomplete(missing: readonly { id: string }[], run: StoredRunDetail): Problem {
+    const texts = textsOf(run)
+    const items = missing.map(({ id }) => ({ id, text: Object.hasOwn(texts, id) ? texts[id] : '' }))
+
+    return {
+        ...refusal(
+            409,
+            'run.checklist_incomplete',
+            'Required items are not ticked',
+            `The run cannot succeed yet. Tick ${items.map(({ id }) => `\`${id}\``).join(', ')}, or finish it as failed.`
+        ),
+        missing: items
+    }
+}
 
 /**
  * Load everything and judge: the person's live access, the run, its admitted settings and the published
@@ -176,6 +203,7 @@ export async function evaluateRunWork(
     }
 
     const action = current.actions.find(({ id }) => id === snapshot.action.id)
+    const manual = (snapshot.action.result.mode ?? EXECUTOR_CAPABILITIES[kind].modes[0]) === 'manual'
     const completedBy = checklist?.completedBy ?? 'runners'
     const orgWide = permissionsOfOrgRole(member.orgRole).has('org.manage')
     const person = {
@@ -183,26 +211,43 @@ export async function evaluateRunWork(
         mayRun: !!action && mayRunAction(action, member),
         roles: projectRolesOf(member.projectRoles, orgWide)
     }
-    if (!mayWorkOnChecklist(completedBy, person)) return refused(notYours(completedBy, !!action))
+    // A run and its lock are never one person's to hold: a project admin may end it as failed, whatever the
+    // action says or whether it is still published.
+    const adminEnds =
+        request.kind === 'finish' && request.to === 'failed' && person.roles.includes('project_admin')
+    if (!adminEnds && !mayWorkOnChecklist(completedBy, person))
+        return refused(notYours(completedBy, !!action, manual))
 
-    if (!checklist) return refused(noChecklist)
-    if (!checklist.items.some(({ id }) => id === request.itemId)) return refused(unknownItem)
+    if (request.kind === 'tick') {
+        if (!checklist) return refused(noChecklist)
+        if (!checklist.items.some(({ id }) => id === request.itemId)) return refused(unknownItem)
+    } else {
+        // The store ends any running run: only this keeps a provider's result its own.
+        if (!manual) return refused(notManual)
+        if (run.status === request.to) return { kind: 'done', run, checklist }
+    }
     if (run.status !== 'running' || run.dispatchUncertain) return refused(notRunning(run))
 
-    const { admission } = snapshot
-    const state = await store.getDispatchState(
-        { orgId },
-        {
-            runId: run.id,
-            projectId: project.id,
-            releaseId: admission.releaseId,
-            releaseRevision: admission.releaseRevision,
-            actionId: admission.actionId,
-            environmentId: admission.environmentId,
-            rerun: snapshot.action.rerun
-        }
-    )
-    if (state?.archived) return refused(archived)
+    if (request.kind === 'tick') {
+        const { admission } = snapshot
+        const state = await store.getDispatchState(
+            { orgId },
+            {
+                runId: run.id,
+                projectId: project.id,
+                releaseId: admission.releaseId,
+                releaseRevision: admission.releaseRevision,
+                actionId: admission.actionId,
+                environmentId: admission.environmentId,
+                rerun: snapshot.action.rerun
+            }
+        )
+        if (state?.archived) return refused(archived)
+    } else if (checklist && request.to === 'succeeded') {
+        const ticks = checklistTicks(checklist, run.executorState)
+        const missing = missingForSuccess(checklist, ticks)
+        if (missing.length) return refused(incomplete(missing, run))
+    }
 
     const validUntil = sessionValidUntil(session, false)
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(workSessionChanged)

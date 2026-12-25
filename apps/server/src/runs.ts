@@ -51,7 +51,7 @@ const eventBody = z
     })
 
 // The scheme name is case-insensitive (RFC 9110 §11.1).
-const BEARER = /^Bearer +(\S+)$/i
+export const BEARER = /^Bearer +(\S+)$/i
 
 const unauthenticated = (c: Context, detail: string) =>
     problem(
