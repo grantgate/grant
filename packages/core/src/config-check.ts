@@ -32,6 +32,7 @@ import {
     type Target
 } from '@grantgate/expression'
 import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
+import { conditionNullCheck } from './condition-nulls.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
@@ -278,6 +279,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
 
     const names = runNameCheck(config)
     const conditionNames = conditionNameCheck(config)
+    const conditionNulls = conditionNullCheck(config)
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
@@ -288,6 +290,9 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             for (const found of expression.place ? conditionNames(expression.place, expression.source) : []) {
                 add(expression.pointer, found, true)
             }
+            // Advice only, which stops nothing.
+            const nulls = expression.place ? conditionNulls(expression.place, expression.source) : []
+            for (const found of nulls) add(expression.pointer, found)
 
             continue
         }

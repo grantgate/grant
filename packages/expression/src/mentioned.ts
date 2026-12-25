@@ -25,7 +25,7 @@ const keyOf = (node: Node) =>
         : undefined
 
 /** The path of `a.b["c"]`; undefined for anything else, and for a key that is worked out. */
-function pathOf(node: Node): Path | undefined {
+export function pathOf(node: Node): Path | undefined {
     if (node.op === 'id') return [node.args as string]
     if (node.op !== '.' && node.op !== '[]') return undefined
 

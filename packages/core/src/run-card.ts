@@ -302,6 +302,19 @@ export function runScope(facts: RunCardFacts, announced = false) {
     }
 }
 
+/** What a run's event may hold null under `run` and `environment`, save what `unknownNames` passes over. */
+export const RUN_EVENT_NULLS = {
+    run: {
+        attempt: 'always',
+        reason: 'sometimes',
+        startedAt: 'sometimes',
+        finishedAt: 'sometimes',
+        durationSeconds: 'sometimes',
+        externalUrl: 'sometimes'
+    },
+    environment: { freezeReason: 'sometimes', lockReason: 'always' }
+} as const
+
 /** The `event` namespace of a run event, which routes and card templates read (07 §4.8). */
 export function runEventNamespace(facts: RunCardFacts, announced = false) {
     const scope = runScope(facts, announced)

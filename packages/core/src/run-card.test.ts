@@ -18,7 +18,13 @@ import {
     run,
     TOKEN
 } from './run-card.fixtures.ts'
-import { routeRunEvent, runCardPlacements, runEventNamespace, runWasSent } from './run-card.ts'
+import {
+    RUN_EVENT_NULLS,
+    routeRunEvent,
+    runCardPlacements,
+    runEventNamespace,
+    runWasSent
+} from './run-card.ts'
 
 describe('where a run is shown', () => {
     /** `a` is the run's approval card, `r` its release's; `+` posts a card where there is none. */
@@ -252,6 +258,19 @@ describe('what a run’s event holds', () => {
             status: 'queued'
         })
     })
+})
+
+// What publishing says may be null in a route (condition-nulls.ts).
+it('lists what a run’s event may hold null as it is', () => {
+    const nulls = (map: object | null) =>
+        Object.entries(map ?? {}).flatMap(([key, value]) => (value === null ? [key] : []))
+    const bare = eventOf({ run: run({ reason: null }) })
+    const full = eventOf({ run: finished({ externalUrl: 'https://ci.acme.test/1' }) })
+
+    expect(nulls(bare.run)).toEqual(Object.keys(RUN_EVENT_NULLS.run))
+    expect(nulls(bare.environment)).toEqual(Object.keys(RUN_EVENT_NULLS.environment))
+    // Once everything has happened, only what is always null is.
+    expect(nulls(full.run)).toEqual(['attempt'])
 })
 
 describe('where a run’s event is routed', () => {

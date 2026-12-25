@@ -124,7 +124,7 @@ const unknown = (name: readonly Segment[], meant = '', code: Absent['code'] = 'E
 })
 
 /** A name as CEL reads it back: a position, and a key that is no identifier, in brackets. */
-const code = (path: readonly Segment[]) =>
+export const code = (path: readonly Segment[]) =>
     path
         .map((part, at) => {
             if (typeof part === 'number') return `[${part}]`
@@ -388,7 +388,7 @@ function noMap(
         : undefined
 }
 
-const mayBeEmpty = (input: Action['inputs'][number]) => !input.required || input.visibleWhen !== null
+export const mayBeEmpty = (input: Action['inputs'][number]) => !input.required || input.visibleWhen !== null
 
 /** What keeps `path[length - 1]` from being there, given that all before it is; undefined when nothing. */
 function lookup(
@@ -543,7 +543,10 @@ function effects({ then }: Rule, applied: ReadonlySet<string | undefined>) {
 }
 
 /** What follows `so this condition always fails` and `so this condition may fail`. */
-function consequences(config: ProjectConfig, place: ConditionPlace): [certain: string, possible: string] {
+export function consequences(
+    config: ProjectConfig,
+    place: ConditionPlace
+): [certain: string, possible: string] {
     switch (place.context) {
         case 'rule.when': {
             const done = effects(place.rule, new Set(whereOf(config, place).map(({ action }) => action)))
@@ -599,7 +602,7 @@ interface Where {
 }
 
 /** Where a condition may be evaluated: the release types, statuses and environments of each action there. */
-function whereOf(config: ProjectConfig, place: ConditionPlace): Where[] {
+export function whereOf(config: ProjectConfig, place: ConditionPlace): Where[] {
     if (place.context === 'routing.when') {
         return [{ types: config.releaseTypes.map(({ id }) => id), unready: ROUTED_UNREADY, environments: [] }]
     }

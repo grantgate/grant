@@ -119,5 +119,8 @@ could not have matched anyway, the values that are null being what they are: not
 neither `in` nor a comprehension can look in one. So `event.environment.id == "production"` of a release
 event, which has no environment, only does not match. A null given to a function or to `<` and its like is a
 failure like any other: guard it, as in `event.release.url != null && event.release.url.startsWith("https")`.
+Publishing warns of the plain case of this: a value that may be null given straight to a function, arithmetic or
+`<` and its like, in a condition that neither compares it, or what it is under, nor asks for it with `in` or
+`has()`. It looks for no other case, so no warning is not proof that a condition cannot fail.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.
