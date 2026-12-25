@@ -12,7 +12,7 @@ const FACTS_WHEN_SHORT = 5
 
 type Blocks = RenderedBlock[]
 
-const mapChildren = (blocks: Blocks, change: (child: RenderedChild) => RenderedChild): Blocks =>
+export const mapChildren = (blocks: Blocks, change: (child: RenderedChild) => RenderedChild): Blocks =>
     blocks.map((block) => {
         if (block.type === 'text' || block.type === 'list' || block.type === 'facts') {
             return change(block)

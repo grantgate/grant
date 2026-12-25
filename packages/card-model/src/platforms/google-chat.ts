@@ -4,7 +4,7 @@
 // the builder's markdown-lite.
 
 import type { ChannelMode } from '@grantgate/config-model'
-import { fitToBudget } from '../fit.ts'
+import { fitToBudget, mapChildren } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
 import { sanitizeValue } from '../text.ts'
 import type {
@@ -18,7 +18,22 @@ import type {
     RichText
 } from '../types.ts'
 
-export const GOOGLE_CHAT_LIMITS = { widgets: 100 } as const
+/** What Chat takes of one message, text and cards together: https://developers.google.com/workspace/chat/create-messages */
+const MESSAGE_BYTES = 32_000
+/** Left for what goes around a card as it is sent: a thread key, or the action that answers a press. */
+const AROUND_BYTES = 1000
+
+export const GOOGLE_CHAT_LIMITS = { widgets: 100, bytes: MESSAGE_BYTES - AROUND_BYTES } as const
+
+/** In a card no shorter list brings within Chat's bytes, what each text never removed from it may take. */
+const TEXT_BYTES = { header: 500, status: 500, label: 200, fallback: 1000 } as const
+
+/** UTF-8, as the message is sent; the package takes the types of no runtime that has this. */
+const { TextEncoder } = globalThis as unknown as {
+    TextEncoder: new () => { encode(text: string): { length: number } }
+}
+
+const bytesOf = (text: string) => new TextEncoder().encode(text).length
 
 export interface GoogleChatOptions {
     mode: ChannelMode
@@ -182,12 +197,13 @@ function widgetCount(blocks: RenderedBlock[]): number {
     }, 0)
 }
 
-export function renderGoogleChat(
+/** The message of these blocks of a card. */
+function compose(
     doc: CardDocument,
+    blocks: RenderedBlock[],
     options: GoogleChatOptions
 ): PlatformRender<GoogleChatMessage> {
     const warnings: CardIssue[] = []
-    const fitted = fitToBudget(doc, widgetCount, GOOGLE_CHAT_LIMITS.widgets, 'Google Chat')
     const sections: Json[] = []
     let current: Json[] = []
     let header: Json | undefined
@@ -198,9 +214,7 @@ export function renderGoogleChat(
         }
     }
 
-    warnings.push(...fitted.warnings)
-
-    for (const block of fitted.blocks) {
+    for (const block of blocks) {
         switch (block.type) {
             case 'header':
                 header ??= { title: block.title, ...(block.subtitle && { subtitle: block.subtitle }) }
@@ -293,4 +307,149 @@ export function renderGoogleChat(
         },
         warnings
     }
+}
+
+/** Every list cut to its first `kept` lines; the rest are counted in "… and N more". */
+const cutLists = (blocks: RenderedBlock[], kept: number) =>
+    mapChildren(blocks, (child) =>
+        child.type === 'list' && child.items.length > kept
+            ? { ...child, items: child.items.slice(0, kept), more: child.more + child.items.length - kept }
+            : child
+    )
+
+/** The lists as long as they can be for the blocks to fit, or of one line each where none of that does. */
+function shortenLists(blocks: RenderedBlock[], fits: (blocks: RenderedBlock[]) => boolean) {
+    const lengths = blocks.flatMap((block) =>
+        (block.type === 'collapsible' ? block.blocks : [block]).map((child) =>
+            child.type === 'list' ? child.items.length : 0
+        )
+    )
+    let low = 1
+    let high = Math.max(1, ...lengths)
+
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2)
+
+        if (fits(cutLists(blocks, middle))) low = middle
+        else high = middle - 1
+    }
+
+    return cutLists(blocks, low)
+}
+
+/** Each list by its first line, which a list keeps however short it is cut. */
+function listsOf(blocks: RenderedBlock[]) {
+    const lists = new Map<RichText, RenderedChild>()
+
+    mapChildren(blocks, (child) => {
+        if (child.type === 'list' && child.items[0]) lists.set(child.items[0], child)
+
+        return child
+    })
+
+    return lists
+}
+
+/** `text` in at most `limit` bytes, cut between code points: one character can be as long as it likes. */
+function cutBytes(text: string, limit: number) {
+    if (bytesOf(text) <= limit) return text
+
+    let kept = ''
+    let used = bytesOf('…')
+
+    for (const point of text) {
+        used += bytesOf(point)
+        if (used > limit) break
+        kept += point
+    }
+
+    return `${kept}…`
+}
+
+/** What no step removes, each text of it cut to its bytes. */
+const cutProtected = (blocks: RenderedBlock[]) =>
+    blocks.map((block): RenderedBlock => {
+        switch (block.type) {
+            case 'header':
+                return {
+                    ...block,
+                    title: cutBytes(block.title, TEXT_BYTES.header),
+                    ...(block.subtitle && { subtitle: cutBytes(block.subtitle, TEXT_BYTES.header) })
+                }
+            case 'status':
+                return {
+                    ...block,
+                    label: cutBytes(block.label, TEXT_BYTES.status),
+                    ...(block.text && { text: cutBytes(block.text, TEXT_BYTES.status) })
+                }
+            case 'actions':
+                return {
+                    ...block,
+                    buttons: block.buttons.map((item) => ({
+                        ...item,
+                        label: cutBytes(item.label, TEXT_BYTES.label)
+                    }))
+                }
+            case 'links':
+                return {
+                    ...block,
+                    items: block.items.map((item) => ({
+                        ...item,
+                        label: cutBytes(item.label, TEXT_BYTES.label)
+                    }))
+                }
+            default:
+                return block
+        }
+    })
+
+/** A card within Chat's widgets, and within its bytes: lists give way first, then blocks (08 §12.3). */
+export function renderGoogleChat(
+    doc: CardDocument,
+    options: GoogleChatOptions
+): PlatformRender<GoogleChatMessage> {
+    const counted = fitToBudget(doc, widgetCount, GOOGLE_CHAT_LIMITS.widgets, 'Google Chat')
+    let card = doc
+    const size = (blocks: RenderedBlock[]) => bytesOf(JSON.stringify(compose(card, blocks, options).message))
+    const fits = (blocks: RenderedBlock[]) => size(blocks) <= GOOGLE_CHAT_LIMITS.bytes
+    let { blocks, warnings } = counted
+
+    if (!fits(blocks)) {
+        let whole = blocks
+
+        blocks = shortenLists(whole, fits)
+
+        // What is never removed is cut only where no list can make room for it.
+        if (!fits(blocks)) {
+            card = { ...doc, fallbackText: cutBytes(doc.fallbackText, TEXT_BYTES.fallback) }
+            whole = cutProtected(whole)
+            blocks = shortenLists(whole, fits)
+        }
+
+        if (!fits(blocks)) {
+            const fewer = fitToBudget({ ...card, blocks }, size, GOOGLE_CHAT_LIMITS.bytes, 'Google Chat')
+            const lists = listsOf(whole)
+
+            // The lists that stayed take back what room the blocks that went have left.
+            blocks = shortenLists(
+                mapChildren(fewer.blocks, (child) =>
+                    child.type === 'list' ? (lists.get(child.items[0] as RichText) ?? child) : child
+                ),
+                fits
+            )
+        }
+
+        warnings = [
+            {
+                code: 'CARD-206',
+                message: fits(blocks)
+                    ? 'Card was larger than Google Chat allows; text or lists were shortened, or blocks removed'
+                    : 'Card is larger than Google Chat allows with all that can be shortened or removed; Chat may refuse it'
+            }
+        ]
+    }
+
+    const composed = compose(card, blocks, options)
+
+    return { message: composed.message, warnings: [...warnings, ...composed.warnings] }
 }

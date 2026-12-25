@@ -569,3 +569,133 @@ describe('platform limits (property tests)', () => {
         )
     }, 60_000)
 })
+
+/** The bytes a message takes as it is sent; the package takes the types of no runtime that has this. */
+const { TextEncoder } = globalThis as unknown as {
+    TextEncoder: new () => { encode(text: string): { length: number } }
+}
+
+describe('the size of a Google Chat message', () => {
+    /** https://developers.google.com/workspace/chat/create-messages */
+    const CHAT_TAKES = 32_000
+    const sized = (message: unknown) => new TextEncoder().encode(JSON.stringify(message)).length
+    const typical = () => doc('release.ready', 'typical')
+    const listOf = (title: string, count: number, line: string): RenderedChild => ({
+        type: 'list',
+        title,
+        items: Array.from({ length: count }, (_, at) => [{ text: `${at} ${line}` }]),
+        more: 10
+    })
+    const kept = () => typical().blocks.filter(({ type }) => type === 'header' || type === 'actions')
+
+    /** Of each list of a message, the lines shown and how many it says there are besides. */
+    const lists = (sections: Array<Record<string, any>>) =>
+        sections
+            .filter((section) => section.header !== undefined)
+            .map((section) => {
+                const lines = (section.widgets[0].textParagraph.text as string).split('<br>')
+                const more = lines.at(-1)?.startsWith('…') ? Number(/\d+/.exec(lines.pop() as string)) : 0
+
+                return { lines: lines.length, more }
+            })
+
+    it.each([
+        ['Thai', 'เปลี่ยนแปลง'.repeat(12)],
+        ['emoji', '🚀'.repeat(60)],
+        ['quotes', '"'.repeat(120)]
+    ])('shortens the lists of a card of %s until Chat takes it, and counts what it left out', (_, line) => {
+        const blocks = [...kept(), listOf('Changes', 300, line), listOf('More changes', 40, line)]
+        const { message, warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
+        const [first, second] = lists(message.cardsV2[0]?.card.sections ?? [])
+
+        expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
+        // No more is left out than has to be.
+        expect(sized(message)).toBeGreaterThan(CHAT_TAKES - 4000)
+        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('Google Chat') }])
+        expect([
+            (first?.lines ?? 0) + (first?.more ?? 0),
+            (second?.lines ?? 0) + (second?.more ?? 0)
+        ]).toEqual([310, 50])
+        expect(second?.lines).toBeGreaterThan(0)
+        expect(message.cardsV2[0]?.card.header).toBeDefined()
+        expect(JSON.stringify(message)).toContain('buttonList')
+    })
+
+    it('drops blocks where no list can make room', () => {
+        const long: RenderedBlock = {
+            type: 'text',
+            text: [{ text: 'ก'.repeat(3000) }]
+        }
+        const blocks = [...kept(), ...Array.from({ length: 30 }, () => long)]
+        const { message, warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
+
+        expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
+        expect(warnings.map(({ code }) => code)).toEqual(['CARD-206'])
+        expect(message.cardsV2[0]?.card.header).toBeDefined()
+        expect(JSON.stringify(message)).toContain('buttonList')
+    })
+
+    it('shortens the lists before it cuts anything of a title or a status', () => {
+        // 150 letters as a reader counts them, each of three code points.
+        const long = 'ที่'.repeat(150)
+        const blocks: RenderedBlock[] = [
+            { type: 'header', title: long },
+            { type: 'status', status: 'succeeded', label: 'Deployed', text: long },
+            listOf('Changes', 1000, 'x'.repeat(100))
+        ]
+        const { message, warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
+
+        expect(message.cardsV2[0]?.card.header).toMatchObject({ title: long })
+        expect(JSON.stringify(message.cardsV2[0]?.card.sections)).toContain(long)
+        expect(message.fallbackText).not.toContain('…')
+        expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
+        expect(warnings.map(({ code }) => code)).toEqual(['CARD-206'])
+    })
+
+    it('gives the lists back the room that a removed block leaves', () => {
+        const facts: RenderedBlock = {
+            type: 'facts',
+            items: ['a', 'b', 'c'].map((label) => ({ label, value: 'ก'.repeat(4000), mono: false }))
+        }
+        const blocks = [...kept(), listOf('Changes', 1000, 'x'.repeat(100)), facts]
+        const { message, warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
+        const [changes] = lists(message.cardsV2[0]?.card.sections ?? [])
+
+        expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
+        expect(sized(message)).toBeGreaterThan(CHAT_TAKES - 4000)
+        expect((changes?.lines ?? 0) + (changes?.more ?? 0)).toBe(1010)
+        expect(warnings.map(({ code }) => code)).toEqual(['CARD-206'])
+    })
+
+    // One letter with thousands of marks is one character to a reader, and as long as they are to Chat.
+    it.each([
+        ['Thai marks', `ก${'\u0E49'.repeat(30_000)}`],
+        ['emoji', '🚀'.repeat(10_000)],
+        ['quotes and ampersands', '"&'.repeat(20_000)]
+    ])('cuts a header, status and fallback text of %s that are too long by themselves', (_, long) => {
+        const blocks = typical().blocks.map((block): RenderedBlock => {
+            if (block.type === 'header') return { ...block, title: long, subtitle: long }
+
+            return block.type === 'status' ? { ...block, label: long, text: long } : block
+        })
+        const { message, warnings } = renderGoogleChat({ ...typical(), blocks, fallbackText: long }, chatApp)
+
+        expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
+        expect(message.cardsV2[0]?.card.header).toMatchObject({ title: expect.stringMatching(/…$/) })
+        expect(message.fallbackText.length).toBeGreaterThan(0)
+        // No character of two halves was cut through.
+        expect(JSON.stringify(message)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i)
+        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('shortened') }])
+    })
+
+    it('says of a card it cannot make small enough that Chat may refuse it', () => {
+        const url = `https://grant.acme.test/${'a'.repeat(40_000)}`
+        const blocks: RenderedBlock[] = [
+            ...typical().blocks.filter(({ type }) => type === 'header'),
+            { type: 'links', items: [{ kind: 'open_in_grant', label: 'Open in Grant', url }] }
+        ]
+        const { warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
+
+        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('may refuse') }])
+    })
+})
