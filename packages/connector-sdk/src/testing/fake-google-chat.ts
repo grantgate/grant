@@ -563,7 +563,7 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
                 'content-type': 'application/json',
                 ...(token !== undefined && { authorization: `Bearer ${token}` })
             }),
-            rawBody: new TextEncoder().encode(JSON.stringify(body)),
+            body: async () => new TextEncoder().encode(JSON.stringify(body)),
             receivedAt: now()
         }),
         addonEvent(kind, event = {}) {

@@ -4,7 +4,7 @@
 
 import { hkdfSync } from 'node:crypto'
 
-export type SubkeyLabel = 'auth' | 'secret-fp'
+export type SubkeyLabel = 'auth' | 'secret-fp' | 'link'
 
 /** 32 bytes for `label`, as base64url (43 characters). */
 export function deriveSubkey(masterKeys: readonly string[], label: SubkeyLabel): string {
@@ -19,4 +19,11 @@ export function deriveSubkey(masterKeys: readonly string[], label: SubkeyLabel):
     )
 
     return key.toString('base64url')
+}
+
+/** `deriveSubkey` of every configured key, the active one first: what may have signed something before a rotation. */
+export function deriveSubkeys(masterKeys: readonly string[], label: SubkeyLabel): [string, ...string[]] {
+    const [, ...older] = masterKeys
+
+    return [deriveSubkey(masterKeys, label), ...older.map((key) => deriveSubkey([key], label))]
 }

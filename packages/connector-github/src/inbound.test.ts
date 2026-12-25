@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { InboundHandler, InboundRequest } from '@grantgate/connector-sdk'
+import { type InboundHandler, type InboundRequest, toHex } from '@grantgate/connector-sdk'
 import { createTestContext, type FakeGitHub, fakeGitHub } from '@grantgate/connector-sdk/testing'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { github } from './index.ts'
 import { snippet } from './snippet.ts'
 
@@ -19,14 +19,18 @@ beforeAll(async () => {
 })
 
 async function toInbound(request: Request): Promise<InboundRequest> {
+    const bytes = new Uint8Array(await request.arrayBuffer())
+
     return {
         method: request.method,
         url: new URL(request.url),
         headers: request.headers,
-        rawBody: new Uint8Array(await request.arrayBuffer()),
+        body: async () => bytes,
         receivedAt: new Date()
     }
 }
+
+const sending = (text: string) => async () => new TextEncoder().encode(text)
 
 const run = {
     id: 9001,
@@ -100,19 +104,49 @@ describe('inbound', () => {
         expect(await inbound.verify(await toInbound(notHex))).toEqual({ ok: false, reason: 'bad_signature' })
     })
 
+    it('reads no byte of a delivery that carries no signature to check them with', async () => {
+        const url = 'https://grant.example.com/hooks/x'
+        const unsigned: Array<Record<string, string>> = [
+            {},
+            { 'x-hub-signature-256': 'sha256=zz' },
+            { 'x-hub-signature-256': 'sha1=ab' }
+        ]
+
+        for (const headers of unsigned) {
+            const body = vi.fn(async () => new Uint8Array())
+            const request = { ...(await toInbound(new Request(url, { method: 'POST', headers }))), body }
+
+            expect((await inbound.verify(request)).ok).toBe(false)
+            expect(body).not.toHaveBeenCalled()
+        }
+    })
+
+    it('checks the signature over the bytes, whatever they are, before anything reads them', async () => {
+        const text = '{not json'
+        const signature = toHex(
+            await createTestContext().crypto.hmacSha256('whsec', new TextEncoder().encode(text))
+        )
+        const request = await toInbound(
+            new Request('https://grant.example.com/hooks/x', {
+                method: 'POST',
+                headers: { 'x-hub-signature-256': `sha256=${signature}`, 'x-github-delivery': 'd-7' },
+                body: text
+            })
+        )
+
+        expect(await inbound.verify(request)).toEqual({ ok: true, deliveryId: 'd-7' })
+    })
+
     it('turns a signed body that is not JSON into a clear error', async () => {
         const base = await toInbound(await fake.webhook('workflow_run', {}, 'whsec', 'd-9'))
-        const broken = { ...base, rawBody: new TextEncoder().encode('{"action":') }
+        const broken = { ...base, body: sending('{"action":') }
 
         await expect(inbound.parse(broken, { ok: true, deliveryId: 'd-9' })).rejects.toMatchObject({
             code: 'invalid_request',
             message: 'The GitHub workflow_run delivery is not valid JSON.'
         })
         expect(
-            await inbound.parse(
-                { ...base, rawBody: new TextEncoder().encode('null') },
-                { ok: true, deliveryId: 'd-9' }
-            )
+            await inbound.parse({ ...base, body: sending('null') }, { ok: true, deliveryId: 'd-9' })
         ).toEqual([])
     })
 

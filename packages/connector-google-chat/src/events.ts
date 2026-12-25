@@ -32,11 +32,18 @@ const unreadableButton = () =>
         }
     )
 
+const NUMBER = /^\d{1,9}$/
+
 /** The canonical payload from a button's string parameters (08 §9.2); anything else is refused. */
 export function buttonPayload(parameters: Record<string, string>): ButtonPayload {
-    const { v, op, rev, releaseId, actionId, environmentId, runId } = parameters
+    const { v, op, rev, releaseId, releaseRevision, actionId, environmentId, runId } = parameters
 
-    if (v !== '1' || !BUTTON_OPS.includes(op as ButtonOp) || !/^\d{1,9}$/.test(rev ?? '')) {
+    if (
+        v !== '1' ||
+        !BUTTON_OPS.includes(op as ButtonOp) ||
+        !NUMBER.test(rev ?? '') ||
+        (releaseRevision !== undefined && !NUMBER.test(releaseRevision))
+    ) {
         throw unreadableButton()
     }
 
@@ -51,6 +58,7 @@ export function buttonPayload(parameters: Record<string, string>): ButtonPayload
     return {
         op: op as ButtonOp,
         rev: Number(rev),
+        ...(releaseRevision !== undefined && { releaseRevision: Number(releaseRevision) }),
         ...Object.fromEntries(Object.entries(ids).filter(([, value]) => value !== undefined))
     }
 }
@@ -223,10 +231,11 @@ export async function parseChatEvent(
     request: InboundRequest,
     deliveryId: string
 ): Promise<NormalizedEvent[]> {
+    const raw = await request.body()
     let body: Json
 
     try {
-        body = object(JSON.parse(new TextDecoder().decode(request.rawBody)))
+        body = object(JSON.parse(new TextDecoder().decode(raw)))
     } catch {
         throw new ConnectorError('invalid_request', 'The Google Chat event is not valid JSON.', {
             retryable: false,

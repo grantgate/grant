@@ -1014,6 +1014,30 @@ describe('reply', () => {
         expect(text.split(`<${url}|`)[1]?.slice(0, -1)).not.toMatch(/[<>|]/)
     })
 
+    // A reply that carries a confirm link must reach only the person who pressed, in both registrations,
+    // and must hold nothing else: no second message, card or text for the space.
+    it.each([
+        ['an add-on', {}],
+        ['a plain Chat app', { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }]
+    ])('sends a link privately as %s', async (name, config) => {
+        const { notifier } = await setup({ config })
+        const url = 'https://grant.example.com/l/abc.def'
+        const { body } = notifier.reply(
+            { kind: 'ephemeral', text: 'Confirm in Grant.', link: { label: 'Confirm', url } },
+            context
+        )
+        const message = {
+            text: `Confirm in Grant.\n<${url}|Confirm>`,
+            privateMessageViewer: { name: 'users/1001' }
+        }
+
+        expect(body).toEqual(
+            name === 'an add-on'
+                ? { hostAppDataAction: { chatDataAction: { createMessageAction: { message } } } }
+                : message
+        )
+    })
+
     it('leaves out a reply link that is not a plain https URL', async () => {
         const { ctx, notifier } = await setup()
         const body = JSON.stringify(
