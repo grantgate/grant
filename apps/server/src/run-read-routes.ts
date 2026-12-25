@@ -7,20 +7,23 @@ import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
+import { cursorTime, cursorUuid, MAX_LIMIT, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import type { RunDecisionReads } from './run-decision.ts'
-import { ATTEMPTS, type DecisionPorts, openApproval } from './run-mine.ts'
+import { ATTEMPTS, type DecisionPorts, openApproval, openWork } from './run-mine.ts'
 import {
     accountOf,
     admittedConfigs,
     approvalView,
     approversView,
+    checklistOf,
+    checklistView,
     type RunViewPorts,
     runDetail,
     runEventView,
     runView
 } from './run-view.ts'
+import type { RunWorkReads } from './run-work.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunReadOptions {
@@ -30,7 +33,8 @@ export interface RunReadOptions {
         'listRuns' | 'viewRun' | 'readRunEvents' | 'listRunDecisions' | 'listUserNames'
     > &
         Pick<ConfigStore, 'findProject'> &
-        RunDecisionReads
+        RunDecisionReads &
+        RunWorkReads
     clock: DecisionPorts['clock']
     ids: DecisionPorts['ids']
     log: RunViewPorts['log']
@@ -102,24 +106,37 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         return new Map((await store.listUserNames(accounts)).map(({ id, name }) => [id, name]))
     }
 
-    /** For a run that waits. A read that fails hides the buttons and the count only. */
-    async function stillOpen(
-        access: OrgAccess,
-        run: ViewedRun,
-        configOf: ReturnType<typeof admittedConfigs>
-    ) {
+    /** What may be done, or `closed` when that cannot be judged: a read that fails hides the buttons only. */
+    async function judged<Open>(runId: string, what: string, judge: () => Promise<Open>, closed: Open) {
         try {
-            return await openApproval({ store, clock, ids }, access, run, configOf)
+            return await judge()
         } catch (error) {
             const errorName = error instanceof Error ? error.name : typeof error
-            log.error({ runId: run.id, errorName }, 'could not judge what a person may decide on a run')
-            const blocked = {
-                code: 'run.snapshot_unavailable',
-                title: 'Grant could not check what you may do with this run'
-            }
-            return { mine: { canApprove: false, canReject: false, blocked }, eligible: undefined }
+            log.error({ runId, errorName }, `could not judge what a person may ${what} a run`)
+            return closed
         }
     }
+
+    /** For a run that waits. A read that fails hides the buttons and the count only. */
+    const approvalOf = (access: OrgAccess, run: ViewedRun, configOf: ReturnType<typeof admittedConfigs>) =>
+        judged(run.id, 'decide on', () => openApproval({ store, clock, ids }, access, run, configOf), {
+            mine: {
+                canApprove: false,
+                canReject: false,
+                blocked: {
+                    code: 'run.snapshot_unavailable',
+                    title: 'Grant could not check what you may do with this run'
+                }
+            },
+            eligible: undefined
+        })
+
+    const workOf = (access: OrgAccess, runId: string, itemId: string | undefined) =>
+        judged(runId, 'do on', () => openWork(store, access, runId, itemId), {
+            canTick: false,
+            canFinish: false,
+            canSucceed: false
+        })
 
     async function answerRun(c: Context, access: OrgAccess, ref: RunRef, attempt = 1): Promise<Response> {
         const { orgId } = access
@@ -129,15 +146,17 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         const events = await store.readRunEvents({ orgId }, run.id, { last: RUN_EVENTS_SHOWN + 1 })
         const shown = events.slice(-RUN_EVENTS_SHOWN)
         const decisions = run.approvalsRequired ? await store.listRunDecisions({ orgId }, run.id) : []
+        const configOf = admittedConfigs({ store, log }, orgId)
+        const config = await configOf(run)
+        const checklist = checklistOf(run, config)
         const names = await namesOf([
             run.actorId,
             ...shown.map(({ actor }) => actor),
-            ...decisions.map(({ approverId }) => `user:${approverId}`)
+            ...decisions.map(({ approverId }) => `user:${approverId}`),
+            ...(checklist?.items.flatMap(({ by }) => by ?? []) ?? [])
         ])
-        const configOf = admittedConfigs({ store, log }, orgId)
-        const config = await configOf(run)
         const waiting = run.status === 'awaiting_approval'
-        let open = waiting && run.approvalsRequired > 0 ? await stillOpen(access, run, configOf) : undefined
+        let open = waiting && run.approvalsRequired > 0 ? await approvalOf(access, run, configOf) : undefined
         // A vote recorded after the run was read is in the list and not in the row's count.
         const agrees =
             decisions.filter(({ kind, decision }) => kind === 'standard' && decision === 'approved')
@@ -159,8 +178,17 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
                   })
                 : null
 
+        const work =
+            run.status === 'running' && checklist
+                ? await workOf(access, run.id, checklist.items[0]?.id)
+                : null
+
         return c.json({
-            run: { ...runDetail(run, config, names), approval },
+            run: {
+                ...runDetail(run, config, names),
+                approval,
+                checklist: checklist && checklistView(checklist, names, work)
+            },
             events: shown.map((event) => runEventView(event, names)),
             olderEvents: events.length > RUN_EVENTS_SHOWN
         })
@@ -171,6 +199,43 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         if (!allowed.ok) return allowed.response
 
         return answerRun(c, allowed.access, { id: c.req.param('runId') })
+    })
+
+    // `after` pages through a history. Whoever follows a live run sends none and gets the latest page each
+    // time: on Postgres an event can commit after one with a later id was read.
+    app.get('/runs/:runId/events', async (c) => {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+
+        const after = c.req.query('after')
+        const limit = Number(c.req.query('limit') ?? RUN_EVENTS_SHOWN)
+        const errors: FilterError[] = []
+        if (after !== undefined && !/^(0|[1-9]\d{0,14})$/.test(after))
+            errors.push({ pointer: '/after', code: 'invalid', message: 'The id of an event, or 0.' })
+        if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
+            errors.push({ pointer: '/limit', code: 'invalid', message: `From 1 to ${MAX_LIMIT}.` })
+        if (errors.length)
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid page',
+                detail: `Send limit as a whole number from 1 to ${MAX_LIMIT}, and after as the id of the last event you have.`,
+                errors
+            })
+
+        const orgId = allowed.access.orgId
+        const run = await store.viewRun({ orgId }, { id: c.req.param('runId') })
+        if (!run) return noRun(c)
+        // One more than asked, to know whether there are others.
+        const page = after === undefined ? { last: limit + 1 } : { after: Number(after), limit: limit + 1 }
+        const events = await store.readRunEvents({ orgId }, run.id, page)
+        const shown = after === undefined ? events.slice(-limit) : events.slice(0, limit)
+        const names = await namesOf(shown.map(({ actor }) => actor))
+
+        return c.json({
+            events: shown.map((event) => runEventView(event, names)),
+            [after === undefined ? 'olderEvents' : 'newerEvents']: events.length > limit
+        })
     })
 
     app.get('/projects/:project/runs/:number', async (c) => {
