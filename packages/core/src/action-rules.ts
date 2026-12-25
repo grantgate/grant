@@ -2,7 +2,7 @@
 // Pure action availability and ordered project rules (.plan/03 §8.1 and §9, 07 §8, 12 §13.2).
 
 import type { Action, ReleaseStatus, Rule } from '@grantgate/config-model'
-import { ExpressionError, evaluateCondition, render } from '@grantgate/expression'
+import { conditionsOn, ExpressionError, evaluateCondition, render } from '@grantgate/expression'
 import type { releaseNamespace } from './release-card.ts'
 
 /** The caller supplies the current release and policy facts, and a single time for the whole evaluation. */
@@ -158,6 +158,8 @@ export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleC
     const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
     // A reason is a template.
     const written = { ...activation, release: writtenRelease(activation.release) }
+    // Every rule is asked of the same facts.
+    const holds = conditionsOn(condition, 'rule.when')
     let recommendedActionId: string | null = null
     const applied: AppliedActionRule[] = []
 
@@ -173,7 +175,7 @@ export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleC
         }
 
         try {
-            if (!evaluateCondition(rule.when, condition, 'rule.when')) continue
+            if (!holds(rule.when)) continue
         } catch (error) {
             if (!(error instanceof ExpressionError)) throw error
 

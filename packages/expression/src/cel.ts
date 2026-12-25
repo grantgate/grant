@@ -450,31 +450,43 @@ function findOversized(
     path: string,
     depth: number
 ): { path: string; size: number; bound: number; unit: string } | undefined {
-    if (typeof value === 'string' && value.length > MAX_STRING) {
-        return { path, size: value.length, bound: MAX_STRING, unit: 'characters' }
+    if (typeof value === 'string') {
+        return value.length > MAX_STRING
+            ? { path, size: value.length, bound: MAX_STRING, unit: 'characters' }
+            : undefined
     }
 
     if (depth > 32 || value === null || typeof value !== 'object' || value instanceof Date) {
         return undefined
     }
 
-    const entries: [string, unknown][] = Array.isArray(value)
-        ? value.map((item) => [path, item])
-        : value instanceof Map
-          ? [...value].map(([key, item]) => [`${path}.${String(key)}`, item])
-          : Object.entries(value).map(([key, item]) => [path ? `${path}.${key}` : key, item])
-
+    // Every condition walks what it is given, lists of hundreds included: nothing is built on the way but
+    // the path of what may hold something too long.
     if (Array.isArray(value)) {
         const bound = LIST_BOUNDS[path] ?? MAX_LIST
+
         if (value.length > bound) {
             return { path, size: value.length, bound, unit: 'items' }
         }
-    }
 
-    for (const [childPath, child] of entries) {
-        const found = findOversized(child, childPath, depth + 1)
-        if (found) {
-            return found
+        for (const item of value) {
+            const found = findOversized(item, path, depth + 1)
+            if (found) return found
+        }
+    } else if (value instanceof Map) {
+        for (const [key, item] of value) {
+            const found = findOversized(item, `${path}.${String(key)}`, depth + 1)
+            if (found) return found
+        }
+    } else {
+        for (const key of Object.keys(value)) {
+            const item = (value as Record<string, unknown>)[key]
+            const short = typeof item === 'string' ? item.length <= MAX_STRING : typeof item !== 'object'
+
+            if (short || item === null) continue
+
+            const found = findOversized(item, path ? `${path}.${key}` : key, depth + 1)
+            if (found) return found
         }
     }
 
@@ -488,10 +500,11 @@ export interface Evaluation {
     ms: number
 }
 
-export function evaluateCel(program: CompiledProgram, activation: Record<string, unknown>): Evaluation {
+/** What of an activation a context is given, or why no program of it may run on that. */
+function bounded(context: ContextId, activation: Record<string, unknown>) {
     const scoped: Record<string, unknown> = {}
 
-    for (const namespace of CONTEXTS[program.context]) {
+    for (const namespace of CONTEXTS[context]) {
         if (namespace !== 'secrets' && Object.hasOwn(activation, namespace)) {
             scoped[namespace] = activation[namespace]
         }
@@ -499,20 +512,25 @@ export function evaluateCel(program: CompiledProgram, activation: Record<string,
 
     const oversized = findOversized(scoped, '', 0)
 
-    if (oversized) {
-        return {
-            error: issue(
-                'EXP-203',
-                `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}`
-            ),
-            ms: 0
-        }
+    return oversized
+        ? {
+              error: issue(
+                  'EXP-203',
+                  `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}`
+              )
+          }
+        : { scoped }
+}
+
+function run(program: CompiledProgram, given: ReturnType<typeof bounded>): Evaluation {
+    if (given.error) {
+        return { error: given.error, ms: 0 }
     }
 
     const started = clock.now()
 
     try {
-        const value = normalize(program.evaluate(scoped))
+        const value = normalize(program.evaluate(given.scoped))
         const ms = clock.now() - started
 
         if (BOOLEAN_CONTEXTS.includes(program.context) && typeof value !== 'boolean') {
@@ -525,23 +543,44 @@ export function evaluateCel(program: CompiledProgram, activation: Record<string,
     }
 }
 
+export function evaluateCel(program: CompiledProgram, activation: Record<string, unknown>): Evaluation {
+    return run(program, bounded(program.context, activation))
+}
+
+/**
+ * {@link evaluateCondition} for many conditions of one activation, which is walked for its bounds once: it
+ * must stay as it is while they are asked.
+ */
+export function conditionsOn(activation: Record<string, unknown>, context: ContextId = 'rule.when') {
+    let given: ReturnType<typeof bounded> | undefined
+
+    return (source: string): boolean => {
+        const { program, issues } = compileCel(source, context)
+
+        if (!program) {
+            throw new ExpressionError(
+                issues[0]?.code ?? 'EXP-100',
+                issues[0]?.message ?? 'Invalid expression'
+            )
+        }
+
+        given ??= bounded(context, activation)
+
+        const { value, error } = run(program, given)
+
+        if (error) {
+            throw new ExpressionError(error.code, error.message)
+        }
+
+        return value as boolean
+    }
+}
+
 /** Convenience for boolean contexts: compile, evaluate, and throw on any issue. */
 export function evaluateCondition(
     source: string,
     activation: Record<string, unknown>,
     context: ContextId = 'rule.when'
 ): boolean {
-    const { program, issues } = compileCel(source, context)
-
-    if (!program) {
-        throw new ExpressionError(issues[0]?.code ?? 'EXP-100', issues[0]?.message ?? 'Invalid expression')
-    }
-
-    const { value, error } = evaluateCel(program, activation)
-
-    if (error) {
-        throw new ExpressionError(error.code, error.message)
-    }
-
-    return value as boolean
+    return conditionsOn(activation, context)(source)
 }
