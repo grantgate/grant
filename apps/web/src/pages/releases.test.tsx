@@ -249,7 +249,12 @@ describe('a release', () => {
                 supersededBy: 'rel-v1.2.0',
                 revision: 2,
                 url: 'https://ci.acme.test/run/9',
-                fields: { channel: 'beta', removed: { size: 3 } }
+                fields: { channel: 'beta', removed: { size: 3 } },
+                authors: [
+                    { name: 'Ann <b>Lee</b>', login: 'ann', commits: 6 },
+                    { name: 'Bo', login: null, commits: 1 },
+                    { name: 'Cy', login: null, commits: 0 }
+                ]
             }),
             releaseAt('v1.2.0')
         ]
@@ -275,6 +280,8 @@ describe('a release', () => {
         expect(text).toContain('Superseded · Web app · announced by a CI token')
         expect(text).toContain('build 2')
         expect(text).toContain('Channelbeta')
+        // Names are text, never markup.
+        expect(text).toContain('AuthorsAnn <b>Lee</b> (6 commits), Bo (1 commit), Cy')
         // A value the type no longer defines keeps its key.
         expect(text).toContain('removed{"size":3}')
         expect(text).not.toContain('Constructor')

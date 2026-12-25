@@ -4,7 +4,15 @@
 // token is checked before the body is read, and acts for its own project only.
 
 import { ANNOUNCE_STATUSES, parseConfig, type ReleaseType } from '@grantgate/config-model'
-import { type AnnouncePorts, type ApiTokenPorts, announceRelease, type ReleaseRecord } from '@grantgate/core'
+import {
+    type AnnouncePorts,
+    type ApiTokenPorts,
+    announceRelease,
+    MAX_AUTHOR_COMMITS,
+    MAX_AUTHOR_LOGIN,
+    MAX_AUTHOR_NAME,
+    type ReleaseRecord
+} from '@grantgate/core'
 import type { ConfigStore, RevisionRow } from '@grantgate/db'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -29,6 +37,9 @@ export interface ReleaseRouteOptions {
 /** 09 §15.2: announces per token and minute. */
 export const ANNOUNCE_RATE = { max: 120, windowMs: 60_000 }
 
+/** A release keeps the 100 authors with the most commits; a list longer than this is a mistake. */
+const AUTHORS_SENT_MAX = 1000
+
 /** `GRANT_MAX_BODY_KB` default (09 §16): room for every field a release type can hold. */
 export const ANNOUNCE_BODY_LIMIT = 512 * 1024
 
@@ -44,7 +55,21 @@ const announceBody = z.looseObject({
     url: z.string().max(2000).optional(),
     status: z.enum(ANNOUNCE_STATUSES).optional(),
     attempt: z.number().optional(),
-    fields: z.record(z.string(), z.unknown()).optional()
+    fields: z.record(z.string(), z.unknown()).optional(),
+    authors: z
+        .array(
+            // Other keys, such as `email`, are neither kept nor refused.
+            z.looseObject({
+                name: z.string().max(MAX_AUTHOR_NAME),
+                login: z.string().max(MAX_AUTHOR_LOGIN).nullish(),
+                commits: z.int().min(0).max(MAX_AUTHOR_COMMITS).optional()
+            })
+        )
+        .max(AUTHORS_SENT_MAX)
+        .nullish()
+        .describe(
+            'Who wrote the release. Grant keeps the name, login and commits of the 100 with the most commits, and no email address. Left out, or with nothing that can be kept, a release of the same commit keeps the authors it has; `[]` clears them. A different list for a release already built is a new build, but the first list a release is told is added in place.'
+        )
 })
 
 /** What the caller gets back of a release: what it is now, not the bookkeeping behind it. */
@@ -60,6 +85,7 @@ export const releaseView = (release: ReleaseRecord) => ({
     status: release.status,
     revision: release.revision,
     fields: release.fields,
+    authors: release.authors,
     readyAt: release.readyAt?.toISOString() ?? null,
     createdAt: release.createdAt.toISOString(),
     updatedAt: release.updatedAt.toISOString()
@@ -204,6 +230,7 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 ref: ref ?? null,
                 url: url ?? null,
                 ...(status && { status }),
+                ...(body.value.authors && { authors: body.value.authors }),
                 payload: body.value,
                 actor: `token:${token.id}`
             })

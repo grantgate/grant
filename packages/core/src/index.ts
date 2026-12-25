@@ -135,6 +135,13 @@ export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-free
 export { redactSecrets, storedText } from './redact.ts'
 export { asksApproval, releaseButtons, releasePlaces, runRuleContext } from './release-actions.ts'
 export {
+    MAX_AUTHOR_COMMITS,
+    MAX_AUTHOR_LOGIN,
+    MAX_AUTHOR_NAME,
+    MAX_AUTHORS,
+    type ReleaseAuthor
+} from './release-authors.ts'
+export {
     type CardProject,
     type CardRecommendation,
     projectNamespace,

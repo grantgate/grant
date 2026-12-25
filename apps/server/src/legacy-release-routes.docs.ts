@@ -18,7 +18,10 @@ export const releaseReady = z.looseObject({
     release_url: said('string', 'A page about the build.'),
     run_url: said('string', 'The pipeline run. Accepted and not kept yet.'),
     changes: said('array', 'Accepted and not kept yet.'),
-    authors: said('array', 'Accepted and not kept yet.')
+    authors: said(
+        'array',
+        'Who wrote the release: `{ name, commits }` for each, `login` besides. Kept as `authors` of the announce route, with no email address; an empty list changes nothing.'
+    )
 })
 
 export const taken = z.strictObject({

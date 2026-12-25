@@ -69,6 +69,7 @@ export const release = (overrides: Partial<ReleaseRecord> = {}): ReleaseRecord =
     orgId: '0193d1f2-0000-7000-8000-0000000000a1',
     projectId: '0193d1f2-0000-7000-8000-0000000000b1',
     releaseTypeId: 'web',
+    authors: [],
     tag: 'v1.4.2',
     version: { scheme: 'semver', raw: '1.4.2', major: 1, minor: 4, patch: 2, prerelease: [], build: [] },
     versionSort: 's:1',

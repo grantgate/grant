@@ -227,6 +227,16 @@ describe('a run’s card', () => {
         expect(cardOf({ run: finished(), config }).warnings).toEqual([])
     })
 
+    it('warns of a result text that reads the authors of a build since replaced', () => {
+        const config = configOf((document) => {
+            document.actions[0].result = { note: 'By {{ release.authors | json }}' }
+        })
+        const card = cardOf({ run: finished(), config, release: release({ revision: 2 }) })
+
+        expect(card.warnings).toMatchObject([{ code: 'CARD-208', path: 'result.note' }])
+        expect(cardOf({ run: finished(), config }).warnings).toEqual([])
+    })
+
     it('warns of a result text that reads the whole release after a later build', () => {
         const config = configOf((document) => {
             document.actions[0].result = { note: '{{ release | json }}' }

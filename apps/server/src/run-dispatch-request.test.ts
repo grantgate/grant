@@ -129,6 +129,7 @@ function factsOf({
         configRevisionId: 'revision-1',
         announcedBy: 'token:1',
         supersededBy: null,
+        authors: [],
         enrichedAt: null,
         readyAt: null,
         createdAt: new Date('2030-01-07T08:00:00Z'),
@@ -714,7 +715,8 @@ describe('publishing and rendering agree on the names a template reads', () => {
         const none = allowed.environments.length === 0
         const without = (facts: DispatchFacts) =>
             none ? { ...facts.snapshot, environment: null } : facts.snapshot
-        const release = { ...filled.release, url: 'https://acme.test/releases/1' }
+        const authors = [{ name: 'Ann', login: 'ann', commits: 2 }]
+        const release = { ...filled.release, url: 'https://acme.test/releases/1', authors }
         const everything = {
             image: 'web:1.2.0',
             note: 'n',
@@ -818,7 +820,7 @@ describe('publishing and rendering agree on the names a template reads', () => {
     const names = Object.entries(RUN_NAMES).flatMap(([namespace, name]) => namesUnder(name, namespace))
 
     /** A list may be shorter than the index read, which nothing says beforehand. */
-    const beyond = (source: string) => /(roles|approvedBy|regions|zones|shown)\[/.test(source)
+    const beyond = (source: string) => /(roles|approvedBy|regions|zones|shown|authors)\[/.test(source)
 
     it.each([
         ['with an environment', { environments: ['staging'], statuses: ['ready'] }],

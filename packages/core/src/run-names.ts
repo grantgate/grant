@@ -35,8 +35,9 @@ export const RUN_NAMES = {
         version: of('raw scheme major minor patch prerelease build'),
         commit: of('sha shortSha branch', all('message', 'unrecorded')),
         fields: 'fields',
+        authors: { list: of('name login commits') },
         ...all(
-            'buildUrl changes changesTruncated changedPaths authors pullRequests deployments succeededEnvironments',
+            'buildUrl changes changesTruncated changedPaths pullRequests deployments succeededEnvironments',
             'unrecorded'
         )
     }),
@@ -113,7 +114,8 @@ const releaseType = map({
     commit: map(typed('sha shortSha branch message', 'string')),
     // By release type: see `FIELD_VALUE_TYPES`.
     fields: map(),
-    ...typed('changes authors pullRequests', { list: map() }),
+    ...typed('changes pullRequests', { list: map() }),
+    authors: { list: map({ ...typed('name login', 'string'), commits: 'number' }) },
     changesTruncated: 'bool',
     ...typed('changedPaths succeededEnvironments', { list: 'string' }),
     deployments: map({ '*': map({ status: 'string', runNumber: 'number', finishedAt: 'timestamp' }) })

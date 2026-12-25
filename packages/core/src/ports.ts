@@ -12,6 +12,7 @@ import type {
     RunEventType,
     RunStatus
 } from '@grantgate/config-model'
+import type { ReleaseAuthor } from './release-authors.ts'
 import type { FieldValue } from './release-type.ts'
 import type { ReleaseVersion } from './release-version.ts'
 
@@ -214,6 +215,8 @@ export interface ReleaseRecord {
     status: ReleaseStatus
     source: ReleaseSourceKind
     fields: Record<string, FieldValue>
+    /** Who wrote it, the most commits first; empty when no announce said. */
+    authors: ReleaseAuthor[]
     revision: number
     configRevisionId: string
     /** `token:<id>`, `user:<id>` or `connection:<id>`. */
@@ -243,8 +246,8 @@ export interface ReleaseRecord {
 
 export type NewRelease = Omit<
     ReleaseRecord,
-    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | 'buildAttempt'
-> & { buildAttempt?: number | null }
+    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | 'buildAttempt' | 'authors'
+> & { buildAttempt?: number | null; authors?: ReleaseAuthor[] }
 
 export interface NewReleaseEvent {
     type: ReleaseEventType
@@ -297,6 +300,7 @@ export interface ReleaseChanges {
     ref?: string | null
     url?: string | null
     fields?: Record<string, FieldValue>
+    authors?: ReleaseAuthor[]
     revision?: number
     configRevisionId?: string
     announcedBy?: string

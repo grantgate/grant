@@ -7,7 +7,7 @@ import type { Channel } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
 import { cardText } from './card-values.ts'
 import { storedText } from './redact.ts'
-import { projectNamespace, shownFields } from './release-card.ts'
+import { listedAuthor, projectNamespace, shownFields } from './release-card.ts'
 import { CANCELLED_UNCONFIRMED } from './run-callback.ts'
 import {
     actionIn,
@@ -196,6 +196,7 @@ export function runCardInput(
             freeze: null
         },
         lists: {
+            authors: scope.release.authors.map(listedAuthor),
             approvals: decisions.map(({ name, email, decision, at }) => ({
                 name,
                 ...(email && { email }),

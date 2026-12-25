@@ -141,6 +141,7 @@ describe('reading releases over HTTP', () => {
                     status: 'ready',
                     revision: 1,
                     fields: { channel: 'stable' },
+                    authors: [],
                     readyAt: '2026-12-10T10:00:01.000Z',
                     createdAt: '2026-12-10T10:00:01.000Z',
                     updatedAt: '2026-12-10T10:00:01.000Z',

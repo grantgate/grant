@@ -99,6 +99,7 @@ const release = {
     status: 'ready',
     source: 'api',
     fields: resolved.fields,
+    authors: [{ name: 'Ann', login: 'ann', commits: 2 }],
     revision: 1,
     createdAt: NOW
 } as unknown as ReleaseRecord

@@ -20,6 +20,7 @@ import type {
     ReleaseRepository,
     ReleaseWrite
 } from './ports.ts'
+import { keptAuthors, sameAuthors } from './release-authors.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import {
     type FieldIssue,
@@ -53,6 +54,11 @@ export interface AnnounceInput {
     /** `refs/heads/<branch>`, `refs/tags/<tag>` or a branch name. */
     ref?: string | null
     url?: string | null
+    /**
+     * Who wrote the release, as the source lists them; left out, the same commit keeps who it has. Kept as
+     * {@link keptAuthors} reads them.
+     */
+    authors?: readonly unknown[]
     /** What the source says: a build in progress, done, or failed. */
     status?: AnnounceStatus
     /** The announce body, read by each field's `from` path. */
@@ -325,6 +331,19 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     }
 
     const { type, version } = match
+    const kept = input.authors && keptAuthors(input.authors)
+    // `[]` clears them. A list in which nothing can be kept says nothing: it takes no authors away.
+    const announced = kept && (kept.authors.length > 0 || input.authors?.length === 0) ? kept : undefined
+    // A field's `from` may read `authors` in the body: it reads what is kept, never what else an entry held.
+    const payload = kept ? { ...input.payload, authors: announced?.authors } : input.payload
+    // Such a field, stored before authors were kept, holds the list as it was sent: it is compared as it
+    // would be kept, so the same announcement is not another build.
+    const compared = (key: string, value: FieldValue) =>
+        canonicalJson(
+            Array.isArray(value) && type.fields.some((each) => each.key === key && each.from === 'authors')
+                ? keptAuthors(value).authors
+                : value
+        )
     const scope = { orgId: input.orgId }
     const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
@@ -348,7 +367,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         const storedUrl = url ?? same?.url ?? null
         const resolved = resolveFields(
             type.fields,
-            input.payload,
+            payload,
             {
                 tag: input.tag,
                 type: type.id,
@@ -382,7 +401,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // anything: a field the type has required since does not stop a link or SHA from reaching it
         // (D-03.23). A changed field makes it a new build, which does need them.
         const changed = resolved.given.some(
-            (key) => canonicalJson(stored(same?.fields, key)) !== canonicalJson(stored(fields, key))
+            (key) => compared(key, stored(same?.fields, key)) !== compared(key, stored(fields, key))
         )
         // A superseded release whose rebuild is pending is not past anything: that build still needs them.
         const alreadyPast =
@@ -547,7 +566,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return fail(resolved.error)
         }
 
-        const { fields, given, status, warnings } = resolved
+        const { fields, given, status } = resolved
+        const warnings = [...(kept?.warnings ?? []), ...resolved.warnings]
 
         if (!existing) {
             const id = ports.ids.next()
@@ -566,6 +586,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     status,
                     source: input.source.kind,
                     fields,
+                    authors: announced?.authors ?? [],
                     revision: 1,
                     configRevisionId: input.configRevisionId,
                     announcedBy: input.actor,
@@ -603,13 +624,20 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // still building and the announce is filling it in. A default filled in for the first time (a field
         // added to the type since) is not: it updates the release in place.
         const changedByPayload = given.some(
-            (key) => canonicalJson(stored(existing.fields, key)) !== canonicalJson(stored(fields, key))
+            (key) => compared(key, stored(existing.fields, key)) !== compared(key, stored(fields, key))
         )
         // A build still running takes new fields in place: a building release, or the pending rebuild of a
         // superseded one.
         const unfinished =
             existing.status === 'building' || (existing.status === 'superseded' && existing.buildPending)
-        const rebuilt = !sameCommit(existing.commitSha, commitSha) || (changedByPayload && !unfinished)
+        const sameBuild = sameCommit(existing.commitSha, commitSha)
+        // Kept, replaced or cleared as fields are: left out, the same commit keeps them and another drops them.
+        const authors = announced?.authors ?? (sameBuild ? existing.authors : [])
+        const newAuthors = !sameAuthors(authors, existing.authors)
+        // Another list is another build too, as another field value is. One told to a release that has none,
+        // never told or cleared with `[]`, is written in place, like a default filled in for the first time.
+        const rebuilt =
+            !sameBuild || ((changedByPayload || (newAuthors && existing.authors.length > 0)) && !unfinished)
         // A result for a build that has already finished is late: a `building`, or a failure the build's own
         // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
@@ -630,7 +658,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return fail({
                 code: 'release.reannounce_rejected',
                 status: 409,
-                message: `${input.tag} was already announced with a different commit or fields.`,
+                message: `${input.tag} was already announced with a different commit, fields or authors.`,
                 hint: 'This release type does not take re-announcements: tag a new version.',
                 details: { commitSha: existing.commitSha }
             })
@@ -645,7 +673,6 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // it, whether it was ready, superseded, or restored to building earlier (the store finds none when
         // nothing points at it).
         const leftReady = (next === 'building' || next === 'failed') && (statusChanged || rebuilt)
-        const sameBuild = sameCommit(existing.commitSha, commitSha)
         let set: ReleaseChanges
         let events: NewReleaseEvent[]
         let revision = existing.revision
@@ -662,6 +689,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ref: ref ?? (sameBuild ? existing.ref : null),
                 url: url ?? (sameBuild ? existing.url : null),
                 fields,
+                authors,
                 revision,
                 configRevisionId: input.configRevisionId,
                 announcedBy: input.actor,
@@ -703,6 +731,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ...(commit !== existing.commitSha && { commitSha: commit }),
                 ...(url && url !== existing.url && { url }),
                 ...(ref && ref !== existing.ref && { ref }),
+                ...(newAuthors && { authors }),
                 ...(runAttempt !== undefined &&
                     runAttempt !== existing.buildAttempt && { buildAttempt: runAttempt }),
                 // Fields come from the current release type: the release now reads against its revision.

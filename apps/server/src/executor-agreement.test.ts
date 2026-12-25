@@ -118,6 +118,7 @@ function factsOf(kind: Kind, settings: object): DispatchFacts {
         configRevisionId: 'revision-1',
         announcedBy: 'token:1',
         supersededBy: null,
+        authors: [],
         enrichedAt: null,
         readyAt: null,
         createdAt: NOW,

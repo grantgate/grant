@@ -575,6 +575,20 @@ function ReleaseDetail({
                         </dd>
                     </>
                 )}
+                {release.authors.length > 0 && (
+                    <>
+                        <dt className="font-medium">Authors</dt>
+                        <dd>
+                            {release.authors
+                                .map(({ name, commits }) =>
+                                    commits > 0
+                                        ? `${name} (${commits} commit${commits === 1 ? '' : 's'})`
+                                        : name
+                                )
+                                .join(', ')}
+                        </dd>
+                    </>
+                )}
                 {fields.map((field) => (
                     <div key={field.key} className="contents">
                         <dt className="font-medium">{field.label}</dt>

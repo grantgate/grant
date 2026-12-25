@@ -195,7 +195,7 @@ function releaseOf({ release, config, admitted, run }: RunCardFacts, announced: 
         prerelease: [],
         build: []
     }
-    const tagOnly = { ...release, version, commitSha: null, ref: null, url: null, fields: {} }
+    const tagOnly = { ...release, version, commitSha: null, ref: null, url: null, fields: {}, authors: [] }
 
     return {
         ...namespaceOf(tagOnly, config),
@@ -331,7 +331,7 @@ export function runEventNamespace(facts: RunCardFacts, announced = false) {
 }
 
 /** The parts of `release` that belong to one build of it, and change with the next. */
-export const OF_ONE_BUILD = ['status', 'source', 'url', 'commit', 'fields']
+export const OF_ONE_BUILD = ['status', 'source', 'url', 'commit', 'fields', 'authors']
 
 /** Of the actor of a run's event, what is never put there: it is empty whatever the person holds. */
 const NOT_HELD = ['orgRole', 'roles', 'groups']

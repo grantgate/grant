@@ -51,6 +51,8 @@ export function runRuleContext({
             status: release.status,
             revision: BigInt(release.revision),
             version: actionRuleVersion(version),
+            // Whole numbers of CEL, as revision is: a rule may add them up.
+            authors: release.authors.map((author) => ({ ...author, commits: BigInt(author.commits) })),
             commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
         },
         project: projectNamespace({ ...project, slug: config.project.slug }, config),

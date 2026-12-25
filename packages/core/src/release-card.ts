@@ -95,7 +95,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         changes: [],
         changesTruncated: false,
         changedPaths: [],
-        authors: [],
+        authors: release.authors,
         pullRequests: [],
         deployments: unrecorded.deployments,
         succeededEnvironments: []
@@ -114,9 +114,13 @@ export function cardReleaseNamespace(release: ReleaseRecord, config: ProjectConf
         version: shown(value.version),
         commit: shown(value.commit),
         url: cardLink(value.url),
-        fields: shown(value.fields)
+        fields: shown(value.fields),
+        authors: shown(value.authors)
     }
 }
+
+/** An author as a card's list takes it (08 §6.3). */
+export const listedAuthor = ({ name, commits }: { name: string; commits: number }) => ({ name, commits })
 
 /** The custom fields a card lists (08 §4.5), from values a card may already carry. */
 export function shownFields(type: ReleaseType | undefined, values: Record<string, FieldValue>) {
@@ -439,6 +443,7 @@ export function releaseCardInput(options: {
             result: null,
             freeze: null
         },
+        lists: { authors: releaseValue.authors.map(listedAuthor) },
         releaseFields: shownFields(type, releaseValue.fields),
         status: event === 'release.failed' ? 'failed' : null,
         buttons: options.buttons ?? { auto: [] },

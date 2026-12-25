@@ -13,7 +13,7 @@ import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 type Null = 'always' | 'sometimes'
 
 /** What a release is without when it was made without them (`releaseNamespace`). */
-const SOMETIMES = /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build))$/
+const SOMETIMES = /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build)|authors\.\d+\.login)$/
 const NUMBER = /^version\.(major|minor|patch)$/
 /** What a release event holds as null, as Grant does not record it yet. */
 const NOT_RECORDED = /^(buildUrl|commit\.message|deployments\.[^.]+\.[^.]+)$/

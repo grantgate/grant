@@ -151,6 +151,8 @@ export interface ReleaseView {
     status: ReleaseStatus
     revision: number
     fields: Record<string, unknown>
+    /** The most commits first. */
+    authors: Array<{ name: string; login: string | null; commits: number }>
     readyAt: string | null
     createdAt: string
     updatedAt: string

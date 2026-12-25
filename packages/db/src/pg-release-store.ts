@@ -9,6 +9,7 @@ import {
     type NewRelease,
     type OrgScope,
     RELEASE_CARD_JOB,
+    type ReleaseAuthor,
     type ReleaseChanges,
     type ReleaseRecord,
     type ReleaseUpdate,
@@ -37,14 +38,15 @@ type Row = typeof release.$inferSelect
 const readCommitted = { isolationLevel: 'read committed' } as const
 
 const toRecord = (row: Row): ReleaseRecord => {
-    const { opToken: _token, changesCount: _count, authors: _authors, buildUrl: _url, ...rest } = row
+    const { opToken: _token, changesCount: _count, buildUrl: _url, ...rest } = row
 
     return {
         ...rest,
         version: row.version as ReleaseVersion,
         status: row.status as ReleaseRecord['status'],
         source: row.source as ReleaseRecord['source'],
-        fields: row.fields as Record<string, FieldValue>
+        fields: row.fields as Record<string, FieldValue>,
+        authors: row.authors as ReleaseAuthor[]
     }
 }
 

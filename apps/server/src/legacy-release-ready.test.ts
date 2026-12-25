@@ -202,9 +202,36 @@ describe('release-ready', () => {
             commitSha: SHA.toLowerCase(),
             url: 'https://ci.acme.test/releases/v1.2.3',
             fields: { image: 'acme/web:1.2.3' },
+            authors: [{ name: 'Somchai', login: null, commits: 2 }],
             announcedBy: 'system:legacy_shim'
         })
         await expect(queued()).resolves.toBe(1)
+    })
+
+    it('keeps authors as the API does, takes what the API would refuse, and never an address', async () => {
+        const authors = [
+            { name: `Ann <ann@acme.test> ${'x'.repeat(300)}`, commits: 1, email: 'ann@acme.test' },
+            'Bo',
+            { name: 'Cy', commits: '7' }
+        ]
+
+        await expect(send({ ...web, commit_sha: SHA, authors })).resolves.toEqual(card)
+
+        const release = await found()
+
+        expect(release?.authors.map(({ name, commits }) => [name.slice(0, 5), commits])).toEqual([
+            ['Ann x', 1],
+            ['Cy', 0]
+        ])
+        expect(JSON.stringify([release, lines])).not.toContain('ann@acme.test')
+
+        // Nobody named, or nothing sent, takes no authors away.
+        for (const nobody of [[{ name: '', commits: 0 }], ['Ann'], [{ name: 'ann@buildhost' }]]) {
+            await expect(send({ ...web, commit_sha: SHA, authors: nobody })).resolves.toEqual(card)
+        }
+        await expect(send({ ...web, commit_sha: SHA, authors: [] })).resolves.toEqual(card)
+        await expect(send({ ...web, commit_sha: SHA })).resolves.toEqual(card)
+        await expect(found()).resolves.toMatchObject({ revision: 1, authors: release?.authors })
     })
 
     it.each(['failure', 'cancelled', 'skipped', '', undefined])(
@@ -498,6 +525,46 @@ describe('release-ready', () => {
         // The same build failing is no re-announcement.
         await expect(send({ ...once, status: 'failure' })).resolves.toEqual(failure)
         await expect(release()).resolves.toMatchObject({ status: 'failed' })
+    })
+
+    it('takes an announcement with other authors where the type takes no re-announcements', async () => {
+        const release = await strict([], { reannounce: 'reject' })
+        const by = (name: string) => [{ name, commits: 1 }]
+
+        await expect(send({ ...build, authors: by('Ann') })).resolves.toEqual(card)
+        lines = []
+
+        await expect(send({ ...build, authors: by('Bo') })).resolves.toEqual(card)
+        await expect(release()).resolves.toMatchObject({ revision: 1, authors: [{ name: 'Ann' }] })
+        expect(lines).toContainEqual(
+            expect.objectContaining({ warnings: [expect.objectContaining({ field: 'authors' })] })
+        )
+
+        await expect(send({ ...build, status: 'failure', authors: by('Bo') })).resolves.toEqual(failure)
+        await expect(release()).resolves.toMatchObject({ status: 'failed', authors: [{ name: 'Ann' }] })
+        // Another commit is still another build.
+        const [, other] = await send({ ...build, commit_sha: 'a'.repeat(40), authors: by('Bo') })
+        expect(JSON.parse(other as string).error).toMatch(/already announced with a different commit/)
+    })
+
+    it('leaves authors out of a failure only where they are what the type refuses', async () => {
+        const state = { key: 'state', label: 'State', type: 'text', from: 'status' }
+        const release = await strict([state], { reannounce: 'reject' })
+        const by = (name: string) => [{ name, commits: 1 }]
+        const failed = { ...build, status: 'failure' }
+        const left = () => lines.flatMap((line: any) => line.warnings ?? []).map(({ field }) => field)
+
+        await expect(send({ ...build, authors: by('Ann') })).resolves.toEqual(card)
+        lines = []
+
+        // The field that reads the status is what differs: the same authors are sent on.
+        await expect(send({ ...failed, authors: by('Ann') })).resolves.toEqual(failure)
+        expect(left()).toEqual(['fields'])
+        lines = []
+
+        await expect(send({ ...failed, authors: by('Bo') })).resolves.toEqual(failure)
+        expect(left()).toEqual(['fields', 'authors'])
+        await expect(release()).resolves.toMatchObject({ status: 'failed', authors: [{ name: 'Ann' }] })
     })
 
     it('gives fields that read the tag, commit, link or status what the API would give them', async () => {
