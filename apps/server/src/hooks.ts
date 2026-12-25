@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // `POST /hooks/{connectionId}` (09 §7.3, 11 §9): what a chat platform sends. The connector checks the request
 // before anything reads its body. A button press changes nothing here: the person who pressed is answered
-// privately with a link to confirm in Grant (D-12.23), as Google Chat does not sign what was pressed.
+// privately with a link to confirm in Grant (D-12.23), as Google Chat does not sign what was pressed. A
+// message is answered with what is ready to release (chat-readiness.ts).
 
 import {
     ConnectorError,
@@ -15,6 +16,7 @@ import {
 import type { Clock } from '@grantgate/core'
 import type { ConnectionStore, InboundConnection } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import { type ReadinessOptions, type ReadinessReads, readiness } from './chat-readiness.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectorRuntimeOptions, connectorContext, limitedLog } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
@@ -45,8 +47,8 @@ interface HookLog {
     error(fields: object, message: string): void
 }
 
-export interface HookOptions {
-    store: Pick<ConnectionStore, 'getInboundConnection'> & PressedReads
+export interface HookOptions extends Pick<ReadinessOptions, 'auth' | 'readinessTimeoutMs'> {
+    store: Pick<ConnectionStore, 'getInboundConnection'> & PressedReads & ReadinessReads
     runtime: ConnectorRuntimeOptions
     tokens: LinkTokens
     /** GRANT_BASE_URL. */
@@ -161,6 +163,7 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
     const outages = perMinute()
     const connectorLines = perMinute()
     const connectionLines = rateLimit({ max: CONNECTOR_LINES_PER_MINUTE, windowMs: 60_000, clock })
+    const answerMessage = readiness(options)
     const app = new Hono()
 
     /**
@@ -292,9 +295,12 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
             throw error
         }
 
-        // Chat sends one event a request. Messages and joining a space get no answer yet (11 §20.8).
+        // Chat sends one event a request.
         const [event] = events
 
+        if (event?.type === 'interaction.message') {
+            return answer(c, notifier, await answerMessage(connection, event, signal), event.context)
+        }
         if (event?.type !== 'interaction.button') return c.json({})
 
         return answer(c, notifier, await reply(connection, event.button), event.context)

@@ -17,7 +17,7 @@ import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.ts'
-import { fakeAuth } from './auth.fixtures.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { memoryKv } from './connector-runtime.ts'
 import { MAX_HOOK_BODY } from './hook-body.ts'
 import type { HookOptions } from './hooks.ts'
@@ -39,6 +39,7 @@ let releaseId: string
 let revisionId: string
 let connectionId: string
 let lines: Array<{ level: string; message: string; fields?: unknown }>
+let people: Map<string, Person>
 
 const fixture = () => ({ store, ids, now: clock.now(), orgId, projectId })
 const logged = () => JSON.stringify(lines)
@@ -81,7 +82,7 @@ function build(overrides: Partial<HookOptions> = {}) {
         version: 'test',
         baseUrl: BASE,
         identity: {
-            auth: fakeAuth(new Map()),
+            auth: fakeAuth(people),
             providers: [],
             passkey: false,
             setup: {
@@ -174,6 +175,7 @@ beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'grant-hooks-'))
     store = openSqlite(join(dir, 'grant.db'))
     lines = []
+    people = new Map()
     orgId = ids.next()
     projectId = ids.next()
     connectionId = ids.next()
@@ -313,13 +315,124 @@ describe('a button press', () => {
         expect(lines).toContainEqual(expect.objectContaining({ level: 'error' }))
         expect(logged()).not.toContain(releaseId)
     })
+})
 
-    it('answers a message or joining a space with nothing', async () => {
-        for (const kind of ['message', 'added', 'command'] as const) {
-            const response = await send({ body: chat.addonEvent(kind, { user: USER }) })
+describe('a message to the app', () => {
+    const AUDIENCE = 'client.apps.googleusercontent.com'
+    let hook: string
 
-            expect([response.status, await response.json()]).toEqual([200, {}])
-        }
+    /** Alice, a member of the organization, and a connection that takes her token for who she is. */
+    beforeEach(async () => {
+        const id = ids.next()
+        const at = clock.now().getTime()
+
+        sql('INSERT INTO auth_organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)').run(
+            orgId,
+            'Acme',
+            'acme',
+            at
+        )
+        sql(
+            'INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)'
+        ).run(id, 'Alice', 'alice@acme.test', at, at)
+        sql(
+            "INSERT INTO auth_member (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'member', ?)"
+        ).run(ids.next(), orgId, id, at)
+        people.set(id, { id, active: orgId, roles: { [orgId]: 'member' } })
+        hook = await connect({ config: { signer: chat.addonSigner, userTokenAudiences: [AUDIENCE] } })
+    })
+
+    /** Of a Workspace domain, `hd`, so Google is the authority for the address. */
+    const userToken = (claims: object = { hd: 'acme.test' }) =>
+        chat.idToken({
+            email: 'alice@acme.test',
+            email_verified: true,
+            sub: '1001',
+            aud: AUDIENCE,
+            ...claims
+        })
+    const say = async (body: Record<string, unknown>) =>
+        send({
+            hook,
+            token: await chat.idToken({
+                email: chat.addonSigner,
+                email_verified: true,
+                aud: `${BASE}/hooks/${hook}`
+            }),
+            body
+        })
+
+    it.each(['message', 'added', 'command'] as const)('answers a member privately, on %s', async (kind) => {
+        const response = await say(chat.addonEvent(kind, { user: USER, userIdToken: await userToken() }))
+        const message = await addonMessage(response)
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        // No channel of the published configuration is this space.
+        expect(message.text).toContain('No project posts cards to this space through this connection.')
+        expect(linkIn(message.text)).toBe(`${BASE}/projects`)
+    })
+
+    it('answers in a direct message plainly, and keeps a tag’s markup as text', async () => {
+        sql("UPDATE release SET tag = '<users/all>' WHERE id = ?").run(releaseId)
+
+        const event = chat.addonEvent('command', { user: USER, userIdToken: await userToken() })
+        const payload = (event.chat as { appCommandPayload: { space: object } }).appCommandPayload
+
+        payload.space = { name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE', singleUserBotDm: true }
+
+        const message = await addonMessage(await say(event))
+
+        expect(message.privateMessageViewer).toBeUndefined()
+        expect(message.text).toContain('• <\u200Busers/all> (Web, just now)')
+        expect(message.text).not.toContain('<users')
+    })
+
+    it('answers privately, and of that space only, in a direct message between two people', async () => {
+        const event = chat.addonEvent('command', { user: USER, userIdToken: await userToken() })
+        const payload = (event.chat as { appCommandPayload: { space: object } }).appCommandPayload
+
+        payload.space = { name: 'spaces/DM2', spaceType: 'DIRECT_MESSAGE', singleUserBotDm: false }
+
+        const message = await addonMessage(await say(event))
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(message.text).not.toContain('v1.2.0')
+    })
+
+    it('answers once where being added comes with the message that added it', async () => {
+        const userIdToken = await userToken()
+        const response = await say(
+            chat.addonEvent('added', { user: USER, userIdToken, interactionAdd: true })
+        )
+
+        expect(await response.json()).toEqual({})
+    })
+
+    it('shows nothing for an address Google is not the authority for', async () => {
+        const userIdToken = await userToken({})
+        const message = await addonMessage(await say(chat.addonEvent('message', { user: USER, userIdToken })))
+
+        expect(message.text).toContain('Grant cannot tell from this message who you are')
+    })
+
+    it('shows nothing to who sends no token of their own', async () => {
+        const message = await addonMessage(await say(chat.addonEvent('message', { user: USER })))
+
+        expect(message.text).toContain('Grant cannot tell from this message who you are')
+        expect(message.text).not.toContain('v1.2.0')
+    })
+
+    it('shows nothing in a plain Chat app', async () => {
+        const id = await connect({ config: { signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] } })
+        const response = await send({
+            hook: id,
+            token: await chat.systemToken(),
+            body: chat.chatAppEvent('MESSAGE', { user: USER })
+        })
+        const message = (await response.json()) as Message
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(message.text).toContain('Grant cannot tell from this message who you are')
     })
 })
 

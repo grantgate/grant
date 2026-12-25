@@ -107,7 +107,7 @@ export interface AppOptions {
             onEvent?: LegacyReleaseSettingsOptions['onEvent']
         }
         /** What chat platforms send (09 §7.3). */
-        hooks?: HookOptions
+        hooks?: Omit<HookOptions, 'auth'>
         /** The confirm page's reads of a chat link (08 §10.2). */
         links?: Omit<LinkRouteOptions, 'auth'>
         /** Deciding on runs that await approval (12 §14). */
@@ -256,7 +256,7 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
 
         // Outside /api/v1: no session is read here, and each request is checked by its connector.
         if (identity.hooks) {
-            app.route('/hooks', hookRoutes({ ...identity.hooks, clientIp }))
+            app.route('/hooks', hookRoutes({ ...identity.hooks, auth: identity.auth, clientIp }))
         }
 
         if (identity.projects) {

@@ -213,6 +213,20 @@ describe('the releases list', () => {
         server.releases = [releaseAt('v1.0.0')]
         await choose(select('Status'), '')
         expect(rows()).toEqual([expect.stringMatching(/^v1\.0\.0web/)])
+        // Nor is there a name to head the page with.
+        expect(container.querySelector('h1')?.textContent).toBe('Releases')
+    })
+
+    it('is headed by the project’s published name, where the URL holds its id', async () => {
+        const config = published()
+
+        server.published = {
+            ...config,
+            document: { ...config.document, project: { slug: 'web', name: 'Acme Web' } }
+        }
+        await render('/projects/p-1/releases')
+
+        expect(container.querySelector('h1')?.textContent).toBe('Releases of Acme Web')
     })
 
     it('says when the project is not there', async () => {
