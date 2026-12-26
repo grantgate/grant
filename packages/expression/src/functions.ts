@@ -5,8 +5,11 @@
 import { RE2JS } from 're2js'
 import { ExpressionError } from './issues.ts'
 
-const MAX_PATTERN = 512
+export const MAX_PATTERN = 512
+/** What the compiled patterns that are kept may come to, in instructions: some tens of megabytes. */
+const MAX_KEPT = 500_000
 const patterns = new Map<string, RE2JS>()
+let kept = 0
 
 /** Linear-time regex (RE2). The JS RegExp engine backtracks, so it is never used on user patterns. */
 export function re2(pattern: string): RE2JS {
@@ -23,8 +26,14 @@ export function re2(pattern: string): RE2JS {
             throw new ExpressionError('EXP-130', `\`${pattern}\` is not a valid RE2 regex`)
         }
 
-        if (patterns.size >= 1000) {
-            patterns.delete(patterns.keys().next().value as string)
+        kept += compiled.programSize()
+
+        // The oldest go first, for their number or for what they hold.
+        for (const [old, held] of patterns) {
+            if (patterns.size < 1000 && kept <= MAX_KEPT) break
+
+            patterns.delete(old)
+            kept -= held.programSize()
         }
 
         patterns.set(pattern, compiled)
@@ -177,6 +186,8 @@ const SEMVER =
 /** The largest int. A part past it is no version: as a BigInt it would be a number without a bound. */
 const MAX_PART = 2n ** 63n - 1n
 
+const TOO_LARGE = `larger than ${MAX_PART}, the largest a version may have`
+
 /** A part of a version, or undefined for one that is too large; its digits are counted before it is read. */
 const part = (digits: string) =>
     digits.length <= 19 && BigInt(digits) <= MAX_PART ? BigInt(digits) : undefined
@@ -186,27 +197,59 @@ export function semver(value: string): SemVer {
     const match = SEMVER.exec(value.trim())
     const [major, minor, patch] = [1, 2, 3].map((at) => match && part(match[at] as string))
 
-    if (!match || typeof major !== 'bigint' || typeof minor !== 'bigint' || typeof patch !== 'bigint') {
+    if (!match) {
         throw new ExpressionError('EXP-401', `\`${value}\` is not a valid semantic version`)
+    }
+
+    if (typeof major !== 'bigint' || typeof minor !== 'bigint' || typeof patch !== 'bigint') {
+        throw new ExpressionError('EXP-401', `\`${value}\` has a number ${TOO_LARGE}`)
     }
 
     return { major, minor, patch, prerelease: match[4] ?? '', build: match[5] ?? '' }
 }
 
-function compareIdentifiers(a: string, b: string): number {
-    const numericA = /^\d+$/.test(a)
-    const numericB = /^\d+$/.test(b)
+/** A prerelease in its identifiers, and whether each is a number, as far as that was asked. */
+interface Identifiers {
+    texts: string[]
+    numbers: boolean[]
+}
+
+const prereleases = new WeakMap<SemVer, Identifiers>()
+
+/** Read once for a version, however often it is compared: a range may have thousands of comparators. */
+function identifiers(version: SemVer): Identifiers {
+    let found = prereleases.get(version)
+
+    if (!found) {
+        found = { texts: version.prerelease.split('.'), numbers: [] }
+        prereleases.set(version, found)
+    }
+
+    return found
+}
+
+const isNumber = ({ texts, numbers }: Identifiers, index: number) =>
+    (numbers[index] ??= /^\d+$/.test(texts[index] as string))
+
+function compareIdentifiers(left: Identifiers, right: Identifiers, index: number): number {
+    const a = left.texts[index] as string
+    const b = right.texts[index] as string
+
+    if (a === b) return 0
+
+    const numericA = isNumber(left, index)
+    const numericB = isNumber(right, index)
 
     // Neither starts with a zero, so the longer number is the larger: no BigInt of any length is made.
     if (numericA && numericB) {
-        return Math.sign(a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0)
+        return Math.sign(a.length - b.length) || (a < b ? -1 : 1)
     }
 
     if (numericA !== numericB) {
         return numericA ? -1 : 1
     }
 
-    return a < b ? -1 : a > b ? 1 : 0
+    return a < b ? -1 : 1
 }
 
 export function compareSemver(left: SemVer, right: SemVer): number {
@@ -225,22 +268,20 @@ export function compareSemver(left: SemVer, right: SemVer): number {
         return left.prerelease ? -1 : 1
     }
 
-    const a = left.prerelease.split('.')
-    const b = right.prerelease.split('.')
+    const a = identifiers(left)
+    const b = identifiers(right)
+    const shared = Math.min(a.texts.length, b.texts.length)
 
-    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-        if (a[index] === undefined || b[index] === undefined) {
-            return a[index] === undefined ? -1 : 1
-        }
-
-        const result = compareIdentifiers(a[index] as string, b[index] as string)
+    for (let index = 0; index < shared; index += 1) {
+        const result = compareIdentifiers(a, b, index)
 
         if (result !== 0) {
             return result
         }
     }
 
-    return 0
+    // All that both have are the same: the one with fewer comes first.
+    return Math.sign(a.texts.length - b.texts.length)
 }
 
 export const semverCompare = (a: string, b: string) => BigInt(compareSemver(semver(a), semver(b)))
@@ -274,10 +315,12 @@ export function semverSatisfies(value: string, range: string): boolean {
         const text = rest.replace(/^v/, '')
         const parts = text.split(/[-+]/)[0]?.split('.') ?? []
 
-        const whole = (digits: string) => !/^\d+$/.test(digits) || part(digits) !== undefined
-
-        if (parts.length > 3 || parts.some((each) => !/^(0|[1-9]\d*|x|X|\*)$/.test(each) || !whole(each))) {
+        if (parts.length > 3 || parts.some((each) => !/^(0|[1-9]\d*|x|X|\*)$/.test(each))) {
             throw invalid()
+        }
+
+        if (parts.some((each) => /^\d+$/.test(each) && part(each) === undefined)) {
+            throw new ExpressionError('EXP-402', `\`${range}\` has a number ${TOO_LARGE}`)
         }
 
         const [major = null, minor = null, patch = null] = parts.map((each) =>
@@ -364,8 +407,10 @@ export function semverSatisfies(value: string, range: string): boolean {
         throw invalid()
     }
 
-    return alternatives.some((alternative) => {
-        const set = alternative.split(/\s+/).map(parse)
+    // All of them are read before any answers: one that is wrong is wrong for every version.
+    const sets = alternatives.map((alternative) => alternative.split(/\s+/).map(parse))
+
+    return sets.some((set) => {
         const prereleaseAllowed =
             version.prerelease === '' ||
             set.some((bounds) =>

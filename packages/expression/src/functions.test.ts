@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     globMatches,
     re2Find,
@@ -75,6 +75,30 @@ describe('semver', () => {
     })
 
     it.each(['>=1 ||', '^1.2.3.4', '~a.b', '1.2-rc', '^*', '01.2.3'])('rejects range %j', (range) => {
+        expect(() => semverSatisfies('1.0.0', range)).toThrowError(
+            expect.objectContaining({ code: 'EXP-402' })
+        )
+    })
+})
+
+// Each comparator of a range is compared with the version: what is read of the version is read once.
+describe('a version compared with a long range', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    it('takes its prerelease apart once, and reads each identifier once', () => {
+        const digits = '9'.repeat(5000)
+        const split = vi.spyOn(String.prototype, 'split')
+        const read = vi.spyOn(RegExp.prototype, 'test')
+
+        expect(semverSatisfies(`1.0.0-${digits}.1`, '>1.0.0-1 '.repeat(500))).toBe(true)
+        expect(split.mock.contexts.filter((of) => String(of) === `${digits}.1`)).toHaveLength(1)
+        expect(read.mock.calls.filter(([of]) => of === digits)).toHaveLength(1)
+    })
+})
+
+// Every alternative is read, whichever of them answers.
+describe('a range with alternatives', () => {
+    it.each(['<2.0.0 || oops', '>=0.0.0 || ^x.y', '1.x || || 2.x'])('is refused whole: %s', (range) => {
         expect(() => semverSatisfies('1.0.0', range)).toThrowError(
             expect.objectContaining({ code: 'EXP-402' })
         )

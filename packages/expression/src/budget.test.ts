@@ -3,8 +3,10 @@
 // build a list beyond a fixed size, whatever the values at their largest are.
 
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { RE2JS } from 're2js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compileCel, evaluateCel } from './cel.ts'
+import { spent } from './cel-library.ts'
 import type { ContextId } from './contexts.ts'
 
 const filled = (unit: string, length: number) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length)
@@ -59,6 +61,8 @@ const LONGEST_MS = 30_000
 const NEEDLE = `ab${filled('a', 8000)}`
 
 describe('what one evaluation may do', () => {
+    afterEach(() => vi.restoreAllMocks())
+
     it.each([
         ['contains()', 'release.long.contains(release.needle)'],
         ['indexOf()', 'release.long.indexOf(release.needle) >= 0'],
@@ -121,9 +125,13 @@ describe('what one evaluation may do', () => {
         expect(out.error?.code).toBe('EXP-203')
     })
 
-    it('splits no further than a limit asks', () => {
-        const long = filled('a', LONG)
-        expect(given(each('size(release.long.split("", 1)) == 1'), { long })).toMatchObject(refused(WORK))
+    // Eight units a part: had the sixty thousand characters all been made parts, ten times this.
+    it.each([
+        ['size(release.long.split("", 2)) == 2', { value: true }, 50_000],
+        ['size(release.long.split("")) > 0', refused(LIST), 200_000]
+    ])('splits no further than a limit asks: %s', (source, outcome, most) => {
+        expect(given(source, { long: filled('a', LONG) })).toMatchObject(outcome)
+        expect(spent).toBeLessThan(most)
     })
 
     it.each([
@@ -165,13 +173,6 @@ describe('what one evaluation may do', () => {
         expect(given(source, { long })).toMatchObject(refused(LIST))
     })
 
-    it('holds what json() reads to the length of a list where it is the whole expression', () => {
-        const long = `{"a": [${filled('1,', 40_000)}1]}`
-        const out = evaluate('bytes(release.long).json()', 'v1', 'input.default', { long })
-
-        expect(out).toMatchObject(refused(LIST))
-    })
-
     it('charges a key looked for in a map, not the map', () => {
         const fields = Object.fromEntries(
             Array.from({ length: 1000 }, (_, i) => [`k${i}`, filled('v', 1000)])
@@ -180,6 +181,161 @@ describe('what one evaluation may do', () => {
         expect(given('release.changedPaths.all(p, !(p in release.fields))', { fields })).toMatchObject({
             value: true
         })
+    })
+
+    // The library names the type of a value from what it holds: of a map, it lists every key first.
+    const wide = Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`k${i}`, 1]))
+
+    it.each([
+        'dyn(release.wide).k0 == 2',
+        'c in release.wide',
+        '(release.wide ? true : true)',
+        '(release.wide || false) || true',
+        '(release.wide && true) || true',
+        '!release.wide',
+        '-release.wide > 0',
+        'release.wide == c',
+        'int(release.wide) > 0',
+        'size([release.wide]) == 0',
+        'release.wide.matches(c)',
+        'c.contains(release.wide)'
+    ])('charges for the keys of a map each time they are listed: %s', (body) => {
+        expect(given(each(`${body} || true`), { wide })).toMatchObject(refused(WORK))
+    })
+
+    // `==` lists the keys of both maps before it tells their number: once for every item `in` compares.
+    it.each([
+        ['a map', 'release.wide in release.tag.split("").map(c, {})'],
+        ['a map in a list', '[release.wide] in release.tag.split("").map(c, [{}])']
+    ])('charges for %s that in compares with every item', (_, source) => {
+        expect(given(source, { wide })).toMatchObject(refused(WORK))
+    })
+
+    it.each([
+        '{"a": 1} in [{"a": 2}, {"a": 1}]',
+        '[{"a": 1}] in [[{"a": 1}]]',
+        'release.changes[1] in release.changes',
+        '!(release.wide in [{}])'
+    ])('looks a value up in a list as before: %s', (source) => {
+        expect(given(source, { wide })).toMatchObject({ value: true })
+    })
+
+    it('holds what json() reads to the length of a list where it is the whole expression', () => {
+        const long = `{"a": [${filled('1,', 40_000)}1]}`
+        const out = evaluate('bytes(release.long).json()', 'v1', 'input.default', { long })
+
+        expect(out).toMatchObject(refused(LIST))
+    })
+
+    // Nothing that starts with `hotfix/` need reach RE2: the glob fails whatever it is asked about.
+    it.each(['release.tag.glob("hotfix/[z-a]*")', 'pathsChanged("hotfix/[z-a]*")'])(
+        'refuses a glob that cannot be compiled when it is published: %s',
+        (source) => {
+            expect(compileCel(source, 'rule.when').issues).toMatchObject([
+                { code: 'EXP-403', message: '`hotfix/[z-a]*` is not a valid glob', wasAllowed: true }
+            ])
+        }
+    )
+
+    it.each(['release.tag.glob(release.glob)', 'pathsChanged(release.glob)'])(
+        'fails on a glob that cannot be compiled, whatever it is asked about: %s',
+        (source) => {
+            expect(given(source, { glob: 'hotfix/[z-a]*' })).toMatchObject({
+                error: { code: 'EXP-403', message: '`hotfix/[z-a]*` is not a valid glob' }
+            })
+        }
+    )
+
+    it.each([
+        ['release.tag.matches(release.long)', 'is not a valid RE2 regex', `${filled('a', 300)}(`],
+        ['release.tag.glob(release.long)', 'is not a valid glob', `${filled('a', 300)}[`],
+        ['semver(release.long).major > 0', 'is not a valid semantic version', filled('a', 300)],
+        ['semverSatisfies("1.0.0", release.long)', 'is not a valid version range', filled('a', 300)],
+        ['timeOfDay(now, release.long) > ""', '', filled('a', 300)]
+    ])('keeps what is wrong in a message that quotes a long value: %s, %s', (source, why, long) => {
+        const { error } = given(source, { long })
+
+        expect(error?.message).toContain('…')
+        expect(error?.message).toContain(why)
+        expect(error?.message).toContain('aaaaaaaaaa')
+        expect(error?.message.length).toBeLessThan(250)
+    })
+
+    // Which a date and a time of day with milliseconds is already past.
+    const LARGEST = 'larger than 9223372036854775807, the largest a version may have'
+
+    it.each([
+        ['semver(release.long).major > 0', 'EXP-401'],
+        ['semverCompare("1.0.0", release.long) > 0', 'EXP-401'],
+        ['semverSatisfies("1.0.0", release.long)', 'EXP-402']
+    ])('says which number of a version is too large: %s', (source, code) => {
+        const out = given(source, { long: '1.0.20261226120000123456' })
+
+        expect(out.error).toMatchObject({ code, message: expect.stringContaining(LARGEST) })
+    })
+
+    const branches = Array.from({ length: 250 }, (_, i) => ({
+        branch: `feature/JIRA-${1000 + i}-${'x'.repeat(30)}`
+    }))
+
+    it.each([
+        [
+            'none of which the tag may match',
+            'release.changes.exists(c, release.tag.glob(c.branch + "*"))',
+            false
+        ],
+        ['each of which the tag may match', 'release.changes.all(c, c.branch.glob(c.branch + "*"))', true]
+    ])('does not refuse for making a glob from each of many names, %s', (_, source, value) => {
+        expect(given(source, { changes: branches })).toMatchObject({ value })
+    })
+
+    it.each(['release.tag.glob("b[ab]c*")', 'pathsChanged("b[ab]*")', 'release.tag.glob("v[0-9].*")'])(
+        'compiles no pattern for texts that cannot match: %s',
+        (source) => {
+            const compile = vi.spyOn(RE2JS, 'compile')
+
+            expect(given(source)).toMatchObject({ value: false })
+            // One with brackets is compiled once, to learn that it can be.
+            expect(compile.mock.calls.length).toBeLessThanOrEqual(1)
+        }
+    )
+
+    const starred = 'a*'.repeat(150)
+    const TOO_LONG = 'the pattern it makes may be at most 512 characters'
+
+    it.each([`release.tag.glob("z${starred}")`, `pathsChanged("z${starred}")`])(
+        'says how long a glob may be, and reports it at publish',
+        (source) => {
+            const [found] = compileCel(source, 'rule.when').issues
+
+            expect(found).toMatchObject({ code: 'EXP-403', wasAllowed: true })
+            expect(found?.message).toContain(TOO_LONG)
+        }
+    )
+
+    it('answers false for a glob that is too long where its ends do not match, and says so where they do', () => {
+        expect(given('release.tag.glob(release.glob)', { glob: `z${starred}` })).toMatchObject({
+            value: false
+        })
+        expect(given('release.tag.glob(release.glob)', { glob: starred }).error).toMatchObject({
+            code: 'EXP-403',
+            message: expect.stringContaining(TOO_LONG)
+        })
+    })
+
+    // Point 3: what was looked for before is not what is looked for now.
+    it('charges in for what it looks for now', () => {
+        const items = [
+            Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`k${i}`, i])),
+            ...Array(999).fill('a')
+        ]
+        const known = Array.from({ length: 1000 }, (_, i) => `k${i}`)
+
+        expect(given('release.items.exists(i, i in release.known)', { items, known })).toMatchObject({
+            value: false
+        })
+        // The list once for each item, and no more for the keys of the first.
+        expect(spent).toBeLessThan(2_000_000)
     })
 
     it('answers false for a glob it cannot read when no path changed', () => {
@@ -273,7 +429,12 @@ describe('what one evaluation may do', () => {
         ['another pattern for each item', `p.matches("${SLOW_TO_COMPILE}" + p)`],
         ['one that does not compile, at each item', `p.matches("${SLOW_TO_COMPILE}(" + "")`]
     ])('charges for compiling %s, before it is compiled', (_, body) => {
+        const compile = vi.spyOn(RE2JS, 'compile')
+
         expect(evaluate(`release.changedPaths.all(p, ${body} || true)`, 'v1')).toMatchObject(refused(SEARCH))
+        // Three of them are what the budget holds: the fourth is refused before RE2 sees it.
+        expect(compile.mock.calls.length).toBeGreaterThan(0)
+        expect(compile.mock.calls.length).toBeLessThanOrEqual(3)
     })
 
     it('charges once for a pattern that every item is searched with', () => {
