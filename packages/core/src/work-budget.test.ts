@@ -106,6 +106,27 @@ describe('where the budget of a unit of work is spent', () => {
         expect(work.left).toBeLessThan(after)
     })
 
+    it('recommends nothing where the rule that would say finds no room, whatever a later one kept', () => {
+        const [staging] = config.environments as [(typeof config.environments)[number]]
+        const recommending = (id: string, when: string, recommend: string) => ({
+            ...(config.rules[0] as (typeof config.rules)[number]),
+            id,
+            when,
+            // biome-ignore lint/suspicious/noThenProperty: a rule's outcome is named `then` (03 §9)
+            then: { hide: [], disable: [], warn: [], requireApproval: [], recommend }
+        })
+        const costly = `environment.id != "" && [${Array.from({ length: 100 }, (_, n) => n)}].all(n, n >= 0)`
+        const both = {
+            ...config,
+            environments: [staging, { ...staging, id: 'production', order: 1 }],
+            rules: [recommending('first', costly, 'ship'), recommending('second', 'true', 'other')]
+        }
+        const places = releasePlaces({ ...judged, config: both, work: newWorkBudget(1500) })
+
+        // At the second place the first rule finds no room; what the second answered at the first is still had.
+        expect(places.map(({ rules }) => rules.recommendedActionId)).toEqual(['ship', null])
+    })
+
     it('does not search a value by its pattern, nor take a condition of an input for hiding it', () => {
         const given = context()
         const refused = (key: string, message: string) => ({
@@ -119,9 +140,12 @@ describe('where the budget of a unit of work is spent', () => {
             refused('note', 'was not checked')
         )
         expect(little.left).toBeLessThan(0)
-        expect(validateRunInputs(action.inputs, {}, given, none())).toMatchObject(
-            refused('why', 'whether this input is shown')
-        )
+        // However long the words of the refusal are, and a message is cut in its middle past 200 characters.
+        for (const work of [none(), { ...none(), why: 'too much together, '.repeat(20) }]) {
+            expect(validateRunInputs(action.inputs, {}, given, work)).toMatchObject(
+                refused('why', 'whether this input is shown')
+            )
+        }
         expect(validateRunInputs(action.inputs, { note: 'ok' }, given).ok).toBe(true)
     })
 

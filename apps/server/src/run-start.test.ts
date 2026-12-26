@@ -1968,11 +1968,19 @@ describe('POST /api/v1/runs', () => {
     })
 
     it.each([
-        ['for all four', 2100, 201],
-        ['for two and no more', 1500, 409]
-    ])('has two budgets for the passes of a start: room %s', async (_room, units, status) => {
-        const availability = { ...action.availability, visibleWhen: COSTLY }
-        await publish({ action: { availability, guards: { approvals: { required: 1 } } } })
+        ['room for all four', 'action', 2100, 201],
+        ['none for the third, in the action’s condition', 'action', 1500, 503],
+        ['none for the third, in a rule', 'rule', 1500, 503],
+        ['none for the third, in an input’s condition', 'input', 1500, 503]
+    ])('has two budgets for the passes of a start: %s', async (_room, where, units, status) => {
+        const condition = { visibleWhen: where === 'action' ? COSTLY : 'true' }
+        const inputs =
+            where === 'input' ? [{ key: 'why', label: 'Why', type: 'text', visibleWhen: COSTLY }] : []
+        const availability = { ...action.availability, ...condition }
+        await publish({
+            action: { availability, inputs, guards: { approvals: { required: 1 } } },
+            rules: where === 'rule' ? [operation({ disable: ['ship'] }, `!(${COSTLY})`)] : []
+        })
         const owner = person('owner')
         const reviewer = person('member')
         const until = new Date(now.getTime() + 1000)
@@ -1998,15 +2006,15 @@ describe('POST /api/v1/runs', () => {
             }
         })
         budget.units = units
+        const headers = { 'idempotency-key': ids.next() }
 
-        const response = await start(owner)
+        const response = await start(owner, {}, headers)
 
         expect(response.status).toBe(status)
-        if (status === 409) {
-            expect(await json(response)).toMatchObject({
-                code: 'run.unavailable',
-                detail: expect.stringContaining('together take too much')
-            })
+        if (status === 503) {
+            expect(await json(response)).toMatchObject({ code: 'run.snapshot_unavailable' })
+            // Sent again, the grant that ended is not looked up at all, and two passes are room enough.
+            expect((await start(owner, {}, headers)).status).toBe(201)
         }
     })
 

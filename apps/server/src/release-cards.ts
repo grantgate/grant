@@ -37,12 +37,10 @@ import {
     newWorkBudget,
     projectNamespace,
     RELEASE_CARD_JOB,
-    releaseButtons,
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
     releaseEventNamespace,
-    releasePlaces,
     routeEvent,
     runCardPlacements,
     selectCardTemplate
@@ -73,6 +71,7 @@ import {
     type Outcome,
     type Sent
 } from './card-delivery.ts'
+import { type CardJudgement, cardJudgement } from './card-judgement.ts'
 import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import { releaseRecommendations } from './release-recommendations.ts'
@@ -120,6 +119,8 @@ interface Routed {
     signal: AbortSignal
     /** What the routing left of the budget of a card's conditions. */
     left: number
+    /** How this job asks them. */
+    judge: CardJudgement
     /** One channel's job for a new card; undefined for a job that asks for none. */
     anew: JobRow | undefined
     /** The cards that are there are edited, though nothing of the release changed, and none is posted. */
@@ -225,7 +226,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        // Each channel's card has what the routing leaves of this: the two are one card's conditions.
+        // The cards have what the routing leaves of this: the two are one job's conditions.
         const work = newWorkBudget()
         const routed = routeEvent(
             config,
@@ -259,6 +260,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             releaseId,
             event,
             left: work.left,
+            judge: cardJudgement(),
             project,
             config,
             revision: published.number,
@@ -354,6 +356,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             leased,
             holder,
             redraw,
+            judge,
             left
         }: {
             channel: Channel
@@ -363,6 +366,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             leased: CardMessageRow
             holder: string
             redraw: boolean
+            judge: CardJudgement
             /** What the routing left of the budget of a card's conditions. */
             left: number
         }
@@ -387,6 +391,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             runActions: options.runActions,
             now: clock.now(),
             log,
+            judge,
             left
         })
         const { edit } = cardSender({
@@ -515,6 +520,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                           leased,
                           holder,
                           redraw: context.redraw,
+                          judge: context.judge,
                           left: context.left
                       })
             }
@@ -523,18 +529,17 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const judged = { release, config: context.config, project: context.project, now }
         // What the rules say of each environment, asked once for the buttons and the recommendations. An
         // archived project's rules recommend nothing: nothing of it can be run.
-        const work = newWorkBudget(context.left)
-        const places =
-            event === 'release.ready' && !context.project.archived ? releasePlaces({ ...judged, work }) : []
+        const answers =
+            event === 'release.ready' && !context.project.archived
+                ? context.judge({ ...judged, revision: context.revision, left: context.left })
+                : undefined
+        const places = answers?.places ?? []
         // Asked before the buttons, which not every channel takes, so that every channel is recommended the same.
         const recommendations = releaseRecommendations({ ...judged, places })
         // A release that failed has nothing to run, nor has an archived project. A webhook cannot send a press
         // back (08 §10.1).
-        const buttons =
-            options.runActions && !context.project.archived && event === 'release.ready' && mode !== 'webhook'
-                ? releaseButtons({ ...judged, revision: context.revision, places })
-                : undefined
-        if (places.length > 0 && work.left < 0) {
+        const buttons = options.runActions && mode !== 'webhook' ? answers?.buttons() : undefined
+        if (places.length > 0 && answers?.spent()) {
             log.warn({ project: context.project.slug, channel: channel.id }, CARD_SPENT)
         }
         const input = releaseCardInput({

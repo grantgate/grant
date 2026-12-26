@@ -125,7 +125,7 @@ export function releasePlaces({
         : environments
 
     // One release at one moment: only the environment differs from place to place.
-    const asking = { work, shared: new Map() as SharedAnswers }
+    const shared: SharedAnswers = new Map()
 
     return places.flatMap((environment) => {
         const calendar = calendarAt(environment, now, config.project.timezone)
@@ -141,6 +141,7 @@ export function releasePlaces({
             calendar: calendar.state,
             now
         })
+        const asking = { work, shared, here: new Map() as SharedAnswers }
         const rules = evaluateActionRules(config.rules, context, asking)
 
         return [{ environment, calendar: calendar.state, context, rules, asking }]

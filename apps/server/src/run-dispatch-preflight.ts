@@ -367,11 +367,23 @@ async function judge(
         )
     }
     const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar.state))
-    if (required > admission.approvalsRequired)
+    if (required > admission.approvalsRequired) {
+        // A rule that there was no room for asks too (D-07.4). Where only such a one does, that is what is said.
+        const requiresApproval = effects.reasons.some(
+            ({ together, outcomes }) => !together && outcomes.requireApproval.includes(action.id)
+        )
+        const known = runApprovalRequirement(
+            action,
+            environment,
+            asksApproval({ ...effects, requiresApproval }, calendar.state)
+        )
         return refuseUnlessMoved(
             'dispatch_approvals_required',
-            `This run now needs ${required} ${required === 1 ? 'approval' : 'approvals'} and was admitted with ${admission.approvalsRequired}, so it was not sent. Start a new run so that it can be approved.`
+            known.required > admission.approvalsRequired
+                ? `This run now needs ${required} ${required === 1 ? 'approval' : 'approvals'} and was admitted with ${admission.approvalsRequired}, so it was not sent. Start a new run so that it can be approved.`
+                : `${TOO_MUCH_TOGETHER} So a rule that may ask for approval of the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
         )
+    }
     if (!(await requesterMayRun(store, scope, project.id, action, run.actorId, now)))
         return refuseUnlessMoved(
             'dispatch_requester_not_allowed',

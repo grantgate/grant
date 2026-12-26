@@ -38,7 +38,6 @@ import {
     RUN_CARD_JOB,
     RUN_CARD_PRIORITY,
     type RunCardPlacement,
-    releaseButtons,
     releaseCardEvent,
     releaseCardKey,
     routeRunEvent,
@@ -71,6 +70,7 @@ import {
     type Outcome,
     type Sent
 } from './card-delivery.ts'
+import { type CardJudgement, cardJudgement } from './card-judgement.ts'
 import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import {
@@ -108,6 +108,9 @@ interface Target {
     /** What finding the channel left of the budget of a card's conditions. */
     left?: number
 }
+
+/** A target as its job sends to it. */
+type Sending = Target & { judge: CardJudgement }
 
 /** A card under its lease, and how it goes to its channel. */
 interface Leased {
@@ -202,6 +205,7 @@ export function drawRunCard(
         runActions,
         now,
         log,
+        judge,
         left
     }: {
         channel: Channel
@@ -212,6 +216,8 @@ export function drawRunCard(
         runActions: boolean | undefined
         now: Date
         log: CardDeliveryOptions['log']
+        /** How the job that draws it asks the conditions. */
+        judge: CardJudgement
         /** What routing left of the budget of this card's conditions, where the card was routed. */
         left?: number | undefined
     }
@@ -244,11 +250,11 @@ export function drawRunCard(
         !archived &&
         !replaced &&
         mode !== 'webhook'
-    const work = offers ? newWorkBudget(left) : undefined
-    const buttons = work
-        ? releaseButtons({ release, config, project, now, revision: published.number, work })
+    const answers = offers
+        ? judge({ release, config, project, now, revision: published.number, left })
         : undefined
-    if (work && work.left < 0) log.warn({ project: project.slug, channel: channel.id }, CARD_SPENT)
+    const buttons = answers?.buttons()
+    if (answers?.spent()) log.warn({ project: project.slug, channel: channel.id }, CARD_SPENT)
     const { input, warnings } = runCardInput({
         ...facts,
         placement,
@@ -425,7 +431,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
 
     async function deliver(
         job: JobRow,
-        target: Target,
+        target: Sending,
         found: RunCardRead,
         signal: AbortSignal
     ): Promise<Outcome> {
@@ -475,7 +481,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
     async function send(
         orgId: string,
         runId: string,
-        { placement, channel, posts, redraw, left }: Target,
+        { placement, channel, posts, redraw, left, judge }: Sending,
         { card, connection, updateMode, leased, holder }: Leased
     ): Promise<Sent | 'busy' | 'moved' | undefined> {
         const found = await read(orgId, runId, true)
@@ -534,6 +540,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             runActions: options.runActions,
             now: clock.now(),
             log,
+            judge,
             left
         })
         const { post, edit } = cardSender({
@@ -619,6 +626,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         }
 
         const targets: Target[] = []
+        const judge = cardJudgement()
 
         for (const placement of placements) {
             targets.push(...(await targetsOf(job.orgId, found, placement)))
@@ -631,7 +639,8 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
 
             if (only && !only.includes(channel.id)) continue
 
-            outcomes.push(await attempt(channel.id, () => deliver(job, { ...target, redraw }, found, signal)))
+            const sending = { ...target, redraw, judge }
+            outcomes.push(await attempt(channel.id, () => deliver(job, sending, found, signal)))
         }
 
         await finish(job, signal, outcomes, {

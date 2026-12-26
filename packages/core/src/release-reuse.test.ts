@@ -269,6 +269,20 @@ describe('what the places of a release share', () => {
         expect([named, bound].map(times)).toEqual([4, 4])
     })
 
+    it('asks an action’s condition that reads the environment once at each place, whoever asks', () => {
+        const where = 'environment.id != "x"'
+        const config = configOf([], [action('ship', where, EVERYWHERE)])
+        const ship = config.actions[0] as (typeof config.actions)[number]
+        asked.length = 0
+
+        const places = placesOf(config)
+        // As a card's recommendations do, ahead of its buttons.
+        for (const { context, asking } of places) actionAvailability(ship, context, asking)
+        releaseButtons({ release, config, project, now: NOW, revision: 1, places })
+
+        expect(asked.filter((each) => each === where)).toHaveLength(places.length)
+    })
+
     it('shares nothing between one reading of the places and the next', () => {
         const config = configOf([rule('release.tag.startsWith("v1")', 0)], plain)
         asked.length = 0

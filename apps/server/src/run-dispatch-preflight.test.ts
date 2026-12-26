@@ -777,6 +777,20 @@ describe('conditions that together take more than one check may', () => {
         )
     })
 
+    it('say so where only a rule that there is no room for asks for an approval', async () => {
+        const rules = [rule('asks', `!(${COSTLY})`, { requireApproval: ['ship'] })]
+        const runId = await queued({ action: { availability }, rules })
+        budget.units = 1500
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_approvals_required',
+                `${together} a rule that may ask for approval of the action \`ship\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+            )
+        )
+    })
+
     it('keep a run from being sent where a rule of its action finds no room after that', async () => {
         const rules = [rule('gate', `!(${COSTLY})`, { disable: ['ship'] })]
         const runId = await queued({ action: { availability }, rules })

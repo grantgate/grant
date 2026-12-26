@@ -14,7 +14,7 @@ import {
     type WorkBudget
 } from '@grantgate/expression'
 import { TOO_MUCH_TOGETHER } from './action-rules.ts'
-import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
+import { newWorkBudget } from './work-budget.ts'
 
 type Input = Action['inputs'][number]
 export type RunInputValue = string | number | boolean | string[] | null
@@ -249,7 +249,7 @@ export function validateRunInputs(
                 if (!(error instanceof ExpressionError)) throw error
                 // With the budget of the whole run spent, a value that the condition would have hidden is not
                 // to be taken for it being shown.
-                if (error.message === WORK_SPENT) {
+                if (error.together) {
                     add(input.key, UNJUDGED)
                     continue
                 }

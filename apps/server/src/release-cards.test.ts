@@ -3165,6 +3165,31 @@ describe('release cards', () => {
             expect((await buttons()(release))[0]).toHaveLength(offered)
         })
 
+        /** Three channels that every release goes to, each with buttons to press. */
+        const toThree = () =>
+            publish((document) => {
+                withAction(document)
+                const channel = document.channels[0]
+                document.channels = ['releases', 'oncall', 'audit'].map((id) => ({
+                    ...channel,
+                    id,
+                    target: `spaces/${id}`
+                }))
+                document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'oncall', 'audit'] }]
+            })
+
+        it('asks the conditions once for all the channels of a release’s card', async () => {
+            await toThree()
+            const release = await announce()
+            budget.made = 0
+
+            const offered = await buttons()(release)
+
+            expect(offered.map((each) => each.length)).toEqual([1, 1, 1])
+            // The routing’s own, and one that the three cards have the answers of.
+            expect(budget.made).toBe(2)
+        })
+
         it('offers nothing to press on the card of an archived project', async () => {
             await publish(withAction)
             const release = await announce()
