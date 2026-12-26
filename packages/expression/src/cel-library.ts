@@ -9,8 +9,12 @@
 //   and arguments, a method its name, receiver and arguments, and a macro's step is an `accuPush` where it
 //   adds to a list;
 // - `debugTypeDeep` is still the one thing that goes into a value to name its type, listing every key of a
-//   map, for the values of the nodes that `markProgram` marks and no other (cel-library.test.ts), and `==`
-//   and `in` still list those of both maps before they tell their number;
+//   map, and still a method of the evaluator that calls itself for what a list or a map holds;
+// - it still does so for the values of the nodes that `markProgram` marks and no other
+//   (cel-library.test.ts);
+// - an operator or a function is still picked by the kind of a value and of what a list holds, no deeper,
+//   and the names of types and the choice for each two of them are still all that is kept of a value;
+// - `==` and `in` still list the keys of both maps before they tell their number;
 // - a parameter of type `ast` still registers a macro, with `typeCheck`, `evaluate` and `async`;
 // - `1u` still evaluates to an object of the class every `uint` is of;
 // - a regex, the one thing whose cost grows faster than what it reads, still only runs in Grant's functions.
@@ -28,6 +32,8 @@ interface Node {
 interface Evaluator {
     run(node: object, context: unknown): unknown
     tryEval(node: object, context: unknown): unknown
+    debugType(value: unknown): unknown
+    debugTypeDeep(value: unknown): unknown
 }
 
 /** What a macro is given to check and to run its parts with. */
@@ -126,6 +132,8 @@ const FAILURE_UNITS = 200
 const ITEM_UNITS = 4
 /** How deep a value may be nested: going through one takes a stack frame for each level. */
 const MAX_DEPTH = 256
+/** How many levels of a value the library names: what it picks by a type goes by one. */
+const NAMED_LEVELS = 2
 
 /** What the running evaluation may still do. Outside one there is no limit. */
 let left = Number.POSITIVE_INFINITY
@@ -281,15 +289,13 @@ function spend(use: Use, value: unknown): void {
 }
 
 /**
- * What the library goes through to name the type of a value (`debugTypeDeep`): the first item of each list,
- * and for a map all its keys, to take the first. It does so again every time.
+ * What the library goes through to name the type of a value (`debugTypeDeep`), to the levels it is given: the
+ * first item of each list, and for a map all its keys, to take the first. It does so again every time.
  */
 function typing(value: unknown): number {
     let units = 0
 
-    for (let depth = 0; typeof value === 'object' && value !== null; depth += 1) {
-        if (depth >= MAX_DEPTH) refuse(NESTED)
-
+    for (let level = 0; level < NAMED_LEVELS && typeof value === 'object' && value !== null; level += 1) {
         if (Array.isArray(value)) {
             value = value[0]
         } else if (value instanceof Map) {
@@ -405,6 +411,33 @@ function checkKey(key: unknown): void {
     }
 }
 
+/** How many times a type has been asked for by way of Grant, in this process. */
+let naming = 0
+
+/**
+ * The library names the type of a value as deep as it goes, and keeps every name, and its choice of operator
+ * for each two of them, for as long as the process lives: data nested in ever new ways fills the memory. It
+ * is given the names of a few levels, and below them the kind alone, which picks the same.
+ */
+function nameFewLevels(evaluator: Evaluator): void {
+    const { debugTypeDeep } = evaluator
+    let level = 0
+
+    evaluator.debugTypeDeep = function (this: Evaluator, value) {
+        naming += 1
+
+        if (level === NAMED_LEVELS) return this.debugType(value)
+
+        level += 1
+
+        try {
+            return debugTypeDeep.call(this, value)
+        } finally {
+            level -= 1
+        }
+    }
+}
+
 /**
  * Has the evaluator of `env` pass every node it runs by Grant, which counts what it does, holds what it makes
  * to a length and refuses a computed key that is none: what stands between `[` and `]` is compiled as written,
@@ -473,6 +506,16 @@ export function guard(env: Environment): Evaluator {
         if (over) throw over
 
         return result
+    }
+
+    nameFewLevels(evaluator)
+
+    // An operator asks for the name of a value's type one way, and a call another: both are tried.
+    const before = naming
+    env.parse('dyn(dyn(1)) == 1')({})
+
+    if (naming - before < 2) {
+        throw new Error('The CEL library no longer names the type of a value through `debugTypeDeep`')
     }
 
     return evaluator
