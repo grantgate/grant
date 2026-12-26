@@ -16,6 +16,7 @@ import {
     type Logger,
     MASK,
     MAX_PROVIDER_MESSAGE,
+    RUN_TOKEN_LENGTH,
     type StatusReport,
     textAround,
     type ValidationIssue
@@ -669,9 +670,16 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
         async preview(request: DispatchRequest): Promise<DispatchPreview> {
             return beforeDispatch(ctx.log, async () => {
                 const config = requireConfig(request.config)
-                // Whatever token the context came with, what is shown carries the mask.
-                const grantContext = request.grantContext && { ...request.grantContext, token: MASK }
-                const inputs = buildInputs({ ...request, ...(grantContext && { grantContext }) }, config)
+                // Whatever token the context came with, the request is measured with one as long as a run's
+                // own, as GitHub's limit counts it, and shown with the mask.
+                const { grantContext } = request
+                const inputsWith = (token: string) =>
+                    buildInputs(
+                        { ...request, ...(grantContext && { grantContext: { ...grantContext, token } }) },
+                        config
+                    )
+                inputsWith('x'.repeat(RUN_TOKEN_LENGTH))
+                const inputs = inputsWith(MASK)
                 const runDetails = await github().acceptsRunDetails()
 
                 if (!runDetails && needsMarker(config, request)) {

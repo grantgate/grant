@@ -5,7 +5,8 @@ import {
     type DispatchRequest,
     type Executor,
     type GrantContext,
-    MASK
+    MASK,
+    RUN_TOKEN_LENGTH
 } from '@grantgate/connector-sdk'
 import {
     createTestContext,
@@ -17,6 +18,7 @@ import {
 } from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { github } from './index.ts'
+import { MAX_INPUT_BYTES } from './limits.ts'
 
 const RUN_ID = '0193d1f2-7a00-7000-8000-00000000c0de'
 const TOKEN = 'grant_run_secretsecretsecret'
@@ -1442,6 +1444,19 @@ describe('a preview (US-024)', () => {
         expect(shown.notes).toContain(
             'An older GitHub Enterprise Server refuses return_run_details, which Grant finds out when it sends: it then does not start the run, as it could not find it without grant_context.'
         )
+    })
+
+    it('measures the request with a token as long as a run’s own, as it is sent, not with the mask', async () => {
+        /** The request whose inputs, once sent, come to `over` bytes more than the limit. */
+        const sized = (over: number) => {
+            const context = { ...request().grantContext, token: 'x'.repeat(RUN_TOKEN_LENGTH) }
+            const others = ['release_tag', 'v1.4.2', 'notes', 'grant_context', JSON.stringify(context)]
+
+            return request({}, { notes: 'n'.repeat(MAX_INPUT_BYTES - others.join('').length + over) })
+        }
+
+        expect((await preview(sized(0))).request.body).toContain(MASK)
+        await expect(preview(sized(1))).rejects.toThrow('The inputs add up to more than 60 KB.')
     })
 
     it('reads no secret, asks GitHub nothing and keeps nothing', async () => {
