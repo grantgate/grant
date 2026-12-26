@@ -16,7 +16,8 @@
         "@grantgate/expression#test": {
             "dependsOn": ["^build"],
             "outputs": ["coverage/**"],
-            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/expressions.md"]
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/expressions.md"],
+            "env": ["FUZZ_RUNS", "FUZZ_SEED"]
         },
         "dev": {
             "dependsOn": ["^build"],
