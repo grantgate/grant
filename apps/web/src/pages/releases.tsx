@@ -15,10 +15,11 @@ import type {
     ReleaseView
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
 import { CreatedNote } from './release-created.tsx'
-import { typesTakingManual } from './release-form.ts'
+import { type Created, typesTakingManual, useCreating } from './release-form.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
 export interface ReleaseSearch {
@@ -355,6 +356,7 @@ function ReleaseList({
     })
     const [typed, setTyped] = useState(search.q ?? '')
     const archived = useListedProject(project, organization).found?.archived === true
+    const creating = useCreating(project, organization)
 
     // The box shows the search applied: the URL can change under it (a link without one, back, forward).
     useEffect(() => {
@@ -385,7 +387,18 @@ function ReleaseList({
 
     return (
         <>
-            <ProjectNav project={project} current="releases" organization={organization} />
+            <ProjectNav project={project} current="releases" organization={organization} saysAccess={false} />
+            {creating.ready && creating.blocked === null && (
+                <p>
+                    <Link
+                        to="/projects/$project/releases/new"
+                        params={{ project }}
+                        className="inline-block rounded-md bg-brand px-4 py-2 font-medium text-white"
+                    >
+                        Create release
+                    </Link>
+                </p>
+            )}
             <form onSubmit={find} className="flex flex-wrap items-end gap-3" aria-label="Filter releases">
                 <label className="block">
                     <span className="text-sm font-medium">Tag</span>
@@ -446,6 +459,12 @@ function ReleaseList({
             <ErrorNote error={releases.error} />
             {/* A project that is not there fails both: say it once. */}
             {!releases.error && <ErrorNote error={config.error} />}
+            {/* Why there is no button to create one, where the roles could not be read. */}
+            <AccessNote
+                access={creating.access}
+                unknown="So this page cannot say whether you may create releases."
+                besides={releases.error ?? config.error}
+            />
             {releases.data && items.length === 0 && (
                 <p>
                     {search.q || search.type || (search.status && search.status !== 'all')
@@ -565,7 +584,11 @@ function ReleaseDetail({
     organization: PinnedOrganization
 }) {
     const { id: org, client, stopped } = organization
-    const created = useRouterState({ select: (state) => state.location.state.created })
+    const navigate = useNavigate()
+    // Where the router has arrived, not where it is going, whose state is for another page.
+    const arrived = useRouterState({ select: (state) => state.resolvedLocation })
+    const carried = arrived?.state.created
+    const [created, setCreated] = useState<Created>()
     const detail = useQuery({
         queryKey: ['release', org, releaseId],
         queryFn: () => client.release(releaseId),
@@ -576,6 +599,18 @@ function ReleaseDetail({
         queryFn: () => client.config(project),
         enabled: !stopped
     })
+
+    // What became of a send is said once: a reload, or coming back here, does not say it again.
+    useEffect(() => {
+        if (!carried) return
+        setCreated(carried)
+        void navigate({
+            to: '/projects/$project/releases/$releaseId',
+            params: { project, releaseId },
+            replace: true,
+            state: {}
+        })
+    }, [carried, navigate, project, releaseId])
 
     if (detail.isPending) {
         return (
@@ -590,6 +625,7 @@ function ReleaseDetail({
         return (
             <>
                 <ProjectNav project={project} current="releases" organization={organization} />
+                {created?.releaseId === releaseId && <CreatedNote created={created} />}
                 <ErrorNote error={detail.error} />
             </>
         )

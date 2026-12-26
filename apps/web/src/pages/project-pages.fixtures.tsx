@@ -176,6 +176,8 @@ export const server = {
     releaseMade: null as null | Partial<CreatedRelease>,
     /** Holds the answer to creating a release until released. */
     holdRelease: null as Promise<void> | null,
+    /** Holds a read of one release, answered as the server has it when released. */
+    holdReleaseGet: null as Promise<void> | null,
     /** How `/me` answers: as usual, down, or with the session ended. */
     me: 'ok' as 'ok' | 'down' | 'ended',
     /** The organization the session works in, shared by every tab, or none. */
@@ -557,7 +559,10 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.holdArchive ? server.holdArchive.then(answer) : answer()
     }
 
-    if (url === '/api/v1/projects/web/releases' && method === 'POST') {
+    // By id or by slug, as the server finds it.
+    const postedTo = url.match(/^\/api\/v1\/projects\/([^/]+)\/releases$/)?.[1]
+
+    if (method === 'POST' && server.projects.some(({ id, slug }) => postedTo === id || postedTo === slug)) {
         const refused = server.releaseProblem
 
         server.releaseProblem = null
@@ -832,17 +837,21 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 
     if (url.startsWith('/api/v1/releases/') && method === 'GET') {
         const id = decodeURIComponent(url.slice('/api/v1/releases/'.length))
-        const release = server.releases.find((each) => each.id === id)
+        const answer = () => {
+            const release = server.releases.find((each) => each.id === id)
 
-        return release
-            ? json(200, {
-                  release,
-                  changes: server.releaseChanges[id] ?? [],
-                  project: server.projects.find((project) => project.id === release.projectId),
-                  events: (server.releaseEvents[id] ?? []).slice(-50),
-                  olderEvents: (server.releaseEvents[id] ?? []).length > 50
-              })
-            : json(404, { code: 'not_found', detail: 'There is no such release in this organization.' })
+            return release
+                ? json(200, {
+                      release,
+                      changes: server.releaseChanges[id] ?? [],
+                      project: server.projects.find((project) => project.id === release.projectId),
+                      events: (server.releaseEvents[id] ?? []).slice(-50),
+                      olderEvents: (server.releaseEvents[id] ?? []).length > 50
+                  })
+                : json(404, { code: 'not_found', detail: 'There is no such release in this organization.' })
+        }
+
+        return server.holdReleaseGet ? server.holdReleaseGet.then(answer) : answer()
     }
 
     if (url.startsWith('/api/v1/projects/typo/')) {
@@ -1031,6 +1040,7 @@ export function scriptedPages() {
             releaseProblem: null,
             releaseMade: null,
             holdRelease: null,
+            holdReleaseGet: null,
             gone: false,
             renamedTo: null,
             holdCheck: null,
