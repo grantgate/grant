@@ -36,10 +36,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   with the permission to configure the project. Send `{"release": {"id": "…"}}`, or
   `{"sample": {"tag": "v1.2.3", "fields": {}}}` for a release made up for the request, with the `environment`,
   `inputs` and `reason` you would start it with. It answers what a start by you would find (availability,
-  rules, calendar, run list, confirmation, approvals, lock and rerun) and the request the action would send,
-  with `••••` where a secret or a credential goes. It reads the draft where there is one, or what is published
-  with `"config": "published"`. Nothing is written or sent, no secret is opened and no provider is asked, so
-  what only the provider knows, such as a default branch, is left as words. You may ask 30 times a minute.
+  rules, calendar, run list, confirmation, approvals, lock and rerun), whether publishing the draft would be
+  refused for this action, whether the send would be refused for its connection, its secrets or where the
+  request goes, and the request the action would send, with `••••` where a secret or a credential goes. It
+  reads the draft where there is one, or what is published with `"config": "published"`. Nothing is written or
+  sent, no secret is opened, no provider is asked and no name is looked up, so what only the provider or the
+  network knows, such as a default branch or where a name leads, is left to the run. You may ask 30 times a
+  minute.
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,

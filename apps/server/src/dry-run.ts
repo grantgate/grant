@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// What an action would do for a release, without doing it (US-024, 09 §13.3): the checks a run start makes,
-// told of the person asking, and the request its executor would send, its secrets masked. Nothing is written
-// or sent: the connector is given a context that can reach no provider and opens no secret. Nothing of the
-// request is logged.
+// What an action would do for a release, without doing it (US-024, 09 §13.3): the checks a run start and its
+// send make, told of the person asking, and the request its executor would send, its secrets masked. Nothing
+// is written or sent: the connector is given a context that can reach no provider and opens no secret, and no
+// name is looked up. Nothing of the request is logged.
 
 import { ORG_ROLES, permissionsOfOrgRole } from '@grantgate/auth'
 import { parseDuration, resultModeOf } from '@grantgate/config-model'
@@ -15,7 +15,15 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type ConfigToolPorts, configurableProject, triedConfig } from './config-tools.ts'
 import * as api from './dry-run.docs.ts'
-import { type Check, type CheckPorts, judge, type Say, type Tried } from './dry-run-checks.ts'
+import {
+    type Check,
+    type CheckPorts,
+    judge,
+    judgeConfiguration,
+    judgeSend,
+    type Say,
+    type Tried
+} from './dry-run-checks.ts'
 import { noRequest, type Previewed, type PreviewPorts, requestOf } from './dry-run-request.ts'
 import { sampleRelease } from './dry-run-sample.ts'
 import { problem } from './problem.ts'
@@ -93,7 +101,7 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
             const which = asked.config ?? ((await store.getOpenRevision(project.id)) ? 'draft' : 'published')
             const read = await triedConfig(c, store, project, which)
             if (!read.ok) return read.response
-            const { config, revisionId } = read
+            const { config, revisionId, revision } = read
             const action = config.actions.find(({ id }) => id === c.req.param('actionId'))
             const environment = config.environments.find(({ id }) => id === asked.environment) ?? null
 
@@ -171,10 +179,12 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
             const say: Say = (check, outcome, message) => checks.push({ check, outcome, message })
             const calendar = calendarAt(environment, now, config.project.timezone)
             let sent: Previewed
+            let built = false
 
             if (project.archived) {
                 say('project', 'blocks', 'This project is archived, so nothing can be run in it.')
             }
+            await judgeConfiguration(which, revision, tried, ports, say)
 
             if (calendar.kind === 'unavailable') {
                 // visibleWhen, rules and templates would have no facts to read.
@@ -183,6 +193,7 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
             } else {
                 const { inputs, approvals } = await judge(tried, calendar.state, ports, say)
 
+                built = inputs !== undefined
                 sent = inputs
                     ? await requestOf(
                           { ...tried, calendar: calendar.state, inputs, reason: asked.reason, approvals },
@@ -190,7 +201,8 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
                       )
                     : noRequest('Correct the inputs first.')
             }
-            // Not part of the answer.
+            await judgeSend(tried, sent, built, ports, say)
+            // Said as checks above.
             const { blocked: _, ...answered } = sent
 
             return c.json({
