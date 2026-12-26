@@ -76,6 +76,30 @@ run token. It asks for an uncompressed answer with `Accept-Encoding: identity`. 
 these, `Host`, `Content-Type`, `Content-Length` or the other headers of the connection itself, nor
 `Content-Encoding`, `Content-Range` and `Range`.
 
+## An example
+
+For release `v2.3.0` of the project `shop-web`, with the field `image`, the input `replicas` at 3 and Alice
+pressing the button, the settings above with this mapping:
+
+```json
+{
+    "image": "{{ release.fields.image }}",
+    "replicas": "{{ inputs.replicas }}",
+    "notes": "Requested by {{ actor.name }}"
+}
+```
+
+send, on a connection whose base URL is `https://deploy.acme.example`:
+
+```http
+POST https://deploy.acme.example/apps/shop-web/deploys
+Authorization: Bearer <API_TOKEN>
+```
+
+```json
+{ "image": "ghcr.io/acme/shop:2.3.0", "replicas": 3, "notes": "Requested by Alice" }
+```
+
 ## Results
 
 Use `callback`, `manual` or `fire_and_forget`. Grant cannot read a status from an HTTP target.

@@ -18,6 +18,33 @@ describe('what a condition may call', () => {
         expect([...new Set(there)].sort()).toEqual([...CALLABLE[kind], ...REFUSED[kind]].sort())
     })
 
+    it('has on the docs page every call that CEL does not have, and no other of them', () => {
+        // What the CEL language definition has, the macros among them. An optional's methods are of no use
+        // without optional values.
+        const cel = new Set(
+            'all bool bytes contains double duration dyn endsWith exists exists_one filter getDate getDayOfMonth getDayOfWeek getDayOfYear getFullYear getHours getMilliseconds getMinutes getMonth getSeconds has int map matches size startsWith string timestamp uint hasValue none of value'.split(
+                ' '
+            )
+        )
+        // The test runs on Node; the package's own types stay free of it.
+        type Fs = { readFileSync(path: string, encoding: 'utf8'): string }
+        const node = globalThis as unknown as { process: { getBuiltinModule(id: 'node:fs'): Fs } }
+        const { dirname } = import.meta as unknown as { dirname: string }
+        const page = node.process
+            .getBuiltinModule('node:fs')
+            .readFileSync(`${dirname}/../../../apps/docs/src/content/docs/expressions.md`, 'utf8')
+        const section = page.split('\n## What Grant adds\n')[1]?.split('\n## ')[0] ?? ''
+        // A name in a code span, alone or as what is called there.
+        const listed = [...section.matchAll(/`([^`]+)`/g)].flatMap(([, code]) =>
+            [...(code as string).matchAll(/^(\w+)$|(\w+)\(/g)].map(
+                (found) => found[1] ?? (found[2] as string)
+            )
+        )
+        const added = [...CALLABLE.function, ...CALLABLE.method].filter((name) => !cel.has(name))
+
+        expect([...new Set(listed)].filter((name) => !cel.has(name)).sort()).toEqual(added.sort())
+    })
+
     it.each([
         ['release.tag.startWith("v")', 'There is no `.startWith()`; did you mean `.startsWith()`?'],
         ['siz(release.tag) > 0', 'There is no `siz()`; did you mean `size()`?'],
