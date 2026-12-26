@@ -42,7 +42,7 @@ import { memberIssues } from './member-check.ts'
 import { PATTERNS_TOO_LARGE, type PatternCheck, patternCap } from './pattern-cap.ts'
 import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
-import { defaultRefusal } from './run-inputs.ts'
+import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
 
@@ -366,6 +366,27 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
     for (const [a, action] of config.actions.entries()) {
         for (const [i, input] of action.inputs.entries()) {
+            // A choice with nothing to choose from. Options loaded from a URL are told of as such (CFG-506).
+            const bare = takesOptions(input.type) && !input.options?.static && !input.options?.remote
+            const noOptions = (message: string, severity?: 'warning') =>
+                configIssue(
+                    config,
+                    'CFG-102',
+                    ['actions', a, 'inputs', i, 'options', 'static'],
+                    message,
+                    undefined,
+                    severity
+                )
+
+            const unanswered = `A required \`${input.type}\` with no options can never be answered, so a run that shows it is refused. List the choices in \`options.static\`, or remove the input.`
+
+            // Shown to every run, it stops every run. With a condition it may stop only some, as below.
+            if (bare && input.required && input.visibleWhen === null) {
+                // Published before Grant said so, so a transfer only warns of it.
+                report(noOptions(unanswered), true)
+                continue
+            }
+
             // Both are for a draft to repair: a document published before these checks may hold one.
             const wrong = (code: string, message: string) =>
                 report(configIssue(config, code, ['actions', a, 'inputs', i, 'default'], message), true)
@@ -384,6 +405,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
             const refusal = cap.field(['actions', a, 'inputs', i, 'default'], () => defaultRefusal(judged))
 
             if (refusal) wrong('CFG-103', `A run that keeps this default would be refused. ${refusal}`)
+            else if (bare) {
+                const unused = `This \`${input.type}\` has no options, so nothing can be chosen. List the choices in \`options.static\`, or remove the input.`
+                report(noOptions(input.required ? unanswered : unused, 'warning'))
+            }
         }
     }
 

@@ -79,6 +79,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   some runs can still work it is a warning to acknowledge instead: of an input that has a `visibleWhen`, and of
   approvers where an approval is not always asked for. Checking an import only warns, and what is published
   already runs as it did.
+- A required `select` or `multiselect` that lists no options is refused too (`CFG-102`), as no run that shows it
+  can answer it. Where it has a `visibleWhen`, or is optional, it is a warning to acknowledge. Checking an
+  import only warns, and what is published already runs as it did.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,
