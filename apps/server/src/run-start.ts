@@ -65,6 +65,7 @@ import {
     projectRolesOf,
     recheckAccess,
     runView,
+    SEND_LESS,
     timeWindowOf,
     unusableId
 } from './run-shared.ts'
@@ -590,14 +591,23 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     ...(namesTeamsOnly(allow) && { teamsOnly: true })
                 })
             }
-            const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN', why?: string) =>
+            // A condition that could not be judged is for a builder to correct: nothing the person who
+            // pressed can refresh or choose would change it.
+            const unavailableAction = (
+                reason: 'AVAILABILITY' | 'VISIBLE_WHEN',
+                failed: { expressionError?: string; detail?: string; tooLarge?: string } = {}
+            ) =>
                 refuse({
                     status: 409,
                     code: 'run.unavailable',
                     title: 'Action unavailable',
-                    detail: why
-                        ? `${why} Ask a project builder to simplify them.`
-                        : 'Refresh the release, or choose an action available for its current status and environment.',
+                    detail: failed.tooLarge
+                        ? `${failed.tooLarge} ${SEND_LESS}`
+                        : failed.detail
+                          ? `${failed.detail} Ask a project builder to simplify them.`
+                          : failed.expressionError
+                            ? `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${failed.expressionError}). A project builder has to correct it and publish.`
+                            : 'Refresh the release, or choose an action available for its current status and environment.',
                     reason
                 })
             const judgedTooOften = () =>
@@ -666,18 +676,22 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const starved = () => work.left < 0 && had < whole
                 const available = actionAvailability(action, context, { work })
                 if (starved()) return judgedTooOften()
-                if (!available.visible) return unavailableAction(available.reason, available.detail)
+                if (!available.visible) return unavailableAction(available.reason, available)
                 const effects = ruleEffectsFor(
                     evaluateActionRules(config.rules, context, { work }),
                     action.id
                 )
                 if (starved()) return judgedTooOften()
+                // With a value too large to read, every rule fails alike: the release is what to look at.
+                const tooLarge = effects.reasons.find((applied) => applied.tooLarge)?.tooLarge
                 if (blockedByRules(effects))
                     return refuse({
                         status: 409,
                         code: 'run.rule_blocked',
                         title: 'A project rule blocks this action',
-                        detail: 'Choose another action, or ask a project builder to review the matching rules.',
+                        detail: tooLarge
+                            ? `${tooLarge} ${SEND_LESS}`
+                            : 'Choose another action, or ask a project builder to review the matching rules.',
                         reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
                     })
                 // Policies come before approvals, confirmation and step-up (12 §13.2), so that nobody

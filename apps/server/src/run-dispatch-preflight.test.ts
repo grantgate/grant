@@ -859,6 +859,28 @@ describe('a condition that cannot be evaluated', () => {
     })
 })
 
+describe('a release with a value too large for its conditions to be read', () => {
+    const availability = { releaseTypes: ['web'], environments: ['staging'], visibleWhen: 'true' }
+
+    it.each<[string, Patch, string]>([
+        ['the action’s own condition', { action: { availability } }, 'dispatch_action_hidden'],
+        ['a rule', { rules: [rule('gate', 'false', { disable: ['ship'] })] }, 'dispatch_rule_blocked']
+    ])('is laid on the release, not on %s', async (_what, patch, reason) => {
+        const runId = await queued(patch)
+        expect(await judge(runId)).toEqual(sends)
+        const fields = JSON.stringify({ images: Array(1001).fill('x') })
+        exec('UPDATE release SET fields = ? WHERE id = ?', fields, releaseId)
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                reason,
+                'Something in this release is too large for the conditions to be read: `release.fields.images`. So this run was not sent. Send less in it when the release is announced. Then start a new run.'
+            )
+        )
+    })
+})
+
 describe('the person who asked for the run', () => {
     const denied = (runId: string) =>
         refused(

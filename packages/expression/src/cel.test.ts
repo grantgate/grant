@@ -241,6 +241,14 @@ describe('limits', () => {
         })
     })
 
+    it('tells whoever words it that the value is at fault, and where it is', () => {
+        const held = { release: { fields: { images: many(1001) } } }
+
+        expect(() => evaluateCondition('release.tag == ""', held)).toThrowError(
+            expect.objectContaining({ code: 'EXP-203', oversized: 'release.fields.images' })
+        )
+    })
+
     it('checks the bounds once for the conditions asked of one activation', () => {
         let walks = 0
         const held = new Proxy(

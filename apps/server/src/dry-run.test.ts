@@ -462,6 +462,40 @@ describe('what a start would find', () => {
         expect(messageOf(shown, 'availability')).toMatch(/could not be evaluated \(EXP-\d+\)/)
     })
 
+    it('lays a value too large to read on the release, and not on the condition', async () => {
+        await publishFor('http')
+        await draft((action) => {
+            ;(action.availability as { visibleWhen?: string }).visibleWhen = 'true'
+        })
+        const fields = JSON.stringify({ images: Array(1001).fill('x') })
+        exec('UPDATE release SET fields = ? WHERE id = ?', fields, releaseId)
+
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown).availability).toBe('blocks')
+        expect(messageOf(shown, 'availability')).toBe(
+            'Something in this release is too large for the conditions to be read: `release.fields.images`. So a start would be refused. Send less in it when the release is announced.'
+        )
+    })
+
+    it('says what to do where a rule cannot read a value of the release', async () => {
+        const action = actionFor('http', await connect('http'))
+
+        await publish({
+            action: { guards: {}, ...action },
+            rules: [rule('gate', 'No.', { disable: ['ship'] })]
+        })
+        const fields = JSON.stringify({ images: Array(1001).fill('x') })
+        exec('UPDATE release SET fields = ? WHERE id = ?', fields, releaseId)
+
+        expect(messagesOf(await tried(onStaging()), 'rules')).toEqual([
+            [
+                'blocks',
+                'gate: Rule could not be evaluated: gate. Something in this release is too large for the conditions to be read: `release.fields.images`. Send less in it when the release is announced. (EXP-203)'
+            ]
+        ])
+    })
+
     it('does not pass a lock by an environment the draft does not have', async () => {
         await publishFor('http')
         await draft((action) => {

@@ -39,7 +39,7 @@ import { connectionOf, type Previewed, type PreviewPorts, type RequestFacts } fr
 import { CHECK_CONTEXT } from './project-config.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type DispatchFacts, sourcesTaken } from './run-dispatch-request.ts'
-import { calendarHold, liveRoles, mayRunAction, needsStepUp } from './run-shared.ts'
+import { calendarHold, liveRoles, mayRunAction, needsStepUp, SEND_LESS } from './run-shared.ts'
 
 const MIN_REASON = 10
 /** As many publish errors as one check names. */
@@ -199,6 +199,8 @@ export async function judge(
             'blocks',
             `This action is not offered for a ${release.releaseTypeId} release that is ${release.status}, ${where}.`
         )
+    } else if (!available.visible && available.tooLarge) {
+        say('availability', 'blocks', `${available.tooLarge} So a start would be refused. ${SEND_LESS}`)
     } else if (!available.visible && available.detail) {
         say('availability', 'blocks', `${available.detail} So a start would be refused. Simplify them.`)
     } else if (!available.visible && available.expressionError) {
@@ -215,8 +217,9 @@ export async function judge(
 
     const effects = ruleEffectsFor(evaluateActionRules(config.rules, context, { work }), action.id)
 
-    for (const { ruleId, reason, outcomes, expressionError } of effects.reasons) {
-        const said = `${ruleId}: ${reason}${expressionError ? ` (${expressionError})` : ''}`
+    for (const { ruleId, reason, outcomes, expressionError, tooLarge } of effects.reasons) {
+        const advice = tooLarge ? ` ${SEND_LESS}` : ''
+        const said = `${ruleId}: ${reason}${advice}${expressionError ? ` (${expressionError})` : ''}`
         const does = (outcome: 'hide' | 'disable' | 'warn' | 'requireApproval') =>
             outcomes[outcome].includes(action.id)
 
