@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Critical vulnerabilities that scan-image.sh lets through for a while: one that the image cannot be rid of
+# yet, such as one whose fix the base image was not rebuilt with. Each entry is reviewed, says why in
+# `statement`, and ends by itself: from the day in `expired_at` (UTC) the scan fails on it again.
+#
+# The file has one form, and the scan refuses any other line. Either `vulnerabilities: []`, or
+# `vulnerabilities:` and for each entry these three lines, indented like this, in this order, in plain ASCII,
+# with no quotes, the statement starting with a letter or a digit:
+#
+#   vulnerabilities:
+#       - id: CVE-2022-1664
+#         statement: The base image is not rebuilt with the fix yet, and Grant never unpacks an archive.
+#         expired_at: 2027-01-31
+vulnerabilities: []

@@ -10,6 +10,11 @@ services:
         profiles: [sqlite]
         build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
         ports: ["8080:8080"]
+        # Grant writes only to /data. Told to stop, it gives requests and jobs under way 20 s and ends within
+        # 30, so Docker waits a little longer than that.
+        read_only: true
+        init: true
+        stop_grace_period: 35s
         environment:
             GRANT_BASE_URL: ${GRANT_BASE_URL}
             GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}
@@ -31,6 +36,11 @@ services:
         profiles: [postgres]
         build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
         ports: ["8080:8080"]
+        # Grant writes only to /data. Told to stop, it gives requests and jobs under way 20 s and ends within
+        # 30, so Docker waits a little longer than that.
+        read_only: true
+        init: true
+        stop_grace_period: 35s
         environment:
             GRANT_BASE_URL: ${GRANT_BASE_URL}
             GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}

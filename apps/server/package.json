@@ -5,6 +5,9 @@
     "description": "Grant server: REST API, workers and the dashboard's static files in one Node process (09).",
     "license": "Apache-2.0",
     "type": "module",
+    "files": [
+        "dist"
+    ],
     "scripts": {
         "build": "tsc -p tsconfig.build.json",
         "dev": "node --watch --env-file-if-exists=../../.env.local src/main.ts",

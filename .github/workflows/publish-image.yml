@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: Apache-2.0
+# Channel `edge`: the image of a commit of main that passed CI, for linux/amd64 and linux/arm64. Each is built
+# on a runner of its own architecture and pushed by digest, with no tag, and what was pushed is then started
+# and scanned. The two digests are joined into one index. Where each of the three was built is attested, and
+# what each architecture's image holds (its SBOM), under that image's digest. The tags come last, so a run
+# that fails or is cancelled leaves `edge` as it was. A `sha-` tag is written once: a run again of a commit
+# builds another image, and both tags stay with the first. Only ci.yml calls this, for a push to main, after
+# its other jobs.
+name: Publish image
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+# `shell: bash` is what stops a step at a failure within a pipe too.
+defaults:
+    run:
+        shell: bash
+
+env:
+    IMAGE: ghcr.io/grantgate/grant
+
+jobs:
+    build:
+        name: Build, test and push ${{ matrix.arch }}
+        strategy:
+            matrix:
+                include:
+                    - { arch: amd64, runner: ubuntu-24.04 }
+                    - { arch: arm64, runner: ubuntu-24.04-arm }
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 30
+        permissions:
+            contents: read
+            packages: write
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Log in to the registry
+              env:
+                  TOKEN: ${{ github.token }}
+              run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            # A builder of a pinned version, which can push without a tag. No build cache is kept between
+            # runs, so nothing that another run left behind gets into a published image.
+            - name: Set up the builder
+              run: |
+                  image="$(deploy/docker/tool-image.sh buildkit)"
+                  docker buildx create --use --driver docker-container --driver-opt "image=$image"
+            - name: Build and push by digest
+              id: push
+              env:
+                  ARCH: ${{ matrix.arch }}
+              run: |
+                  docker buildx build --platform "linux/$ARCH" --file deploy/docker/Dockerfile \
+                      --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+                      --provenance=false --sbom=false \
+                      --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+                      --metadata-file "$RUNNER_TEMP/build.json" .
+                  digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")"
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  printf '%s\n' "$digest" > "$RUNNER_TEMP/digest-$ARCH"
+            - name: Start what was pushed
+              env:
+                  DIGEST: ${{ steps.push.outputs.digest }}
+              run: |
+                  docker pull "$IMAGE@$DIGEST"
+                  deploy/docker/test-image.sh "$IMAGE@$DIGEST"
+            - name: Scan it and list what it holds
+              env:
+                  ARCH: ${{ matrix.arch }}
+                  DIGEST: ${{ steps.push.outputs.digest }}
+              run: deploy/docker/scan-image.sh "$IMAGE@$DIGEST" "$RUNNER_TEMP/sbom-$ARCH.spdx.json"
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: image-${{ matrix.arch }}
+                  path: |
+                      ${{ runner.temp }}/digest-${{ matrix.arch }}
+                      ${{ runner.temp }}/sbom-${{ matrix.arch }}.spdx.json
+                  if-no-files-found: error
+                  retention-days: 1
+
+    tag:
+        name: Join, attest and tag
+        needs: build
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            packages: write
+            id-token: write
+            attestations: write
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  pattern: image-*
+                  merge-multiple: true
+                  path: images
+            - name: Log in to the registry
+              env:
+                  TOKEN: ${{ github.token }}
+              run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            - name: Join the two into one index, with no tag
+              id: index
+              run: |
+                  annotations=(
+                      --annotation "index:org.opencontainers.image.description=Self-hosted dashboard that gates, triggers and records releases and deploys on the CI you have."
+                      --annotation "index:org.opencontainers.image.licenses=Apache-2.0"
+                      --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
+                      --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+                  )
+                  amd64="$(<images/digest-amd64)"
+                  arm64="$(<images/digest-arm64)"
+                  sources=("$IMAGE@$amd64" "$IMAGE@$arm64")
+                  # An index can be pushed without a tag only by its digest, which is that of its bytes: they
+                  # are asked for first. buildx takes a wrong digest without a word, so what is there is
+                  # looked up.
+                  docker buildx imagetools create --dry-run "${annotations[@]}" "${sources[@]}" > index.json
+                  digest="sha256:$(printf '%s' "$(<index.json)" | sha256sum | cut -d' ' -f1)"
+                  docker buildx imagetools create --tag "$IMAGE@$digest" "${annotations[@]}" "${sources[@]}"
+                  docker buildx imagetools inspect "$IMAGE@$digest" > /dev/null
+                  printf 'digest=%s\namd64=%s\narm64=%s\n' "$digest" "$amd64" "$arm64" >> "$GITHUB_OUTPUT"
+            # One step for each: the action pushes an attestation to the registry only where it has one
+            # subject.
+            - name: Attest where the index was built
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.index.outputs.digest }}
+                  push-to-registry: true
+                  create-storage-record: false
+            - name: Attest where the amd64 image was built
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.index.outputs.amd64 }}
+                  push-to-registry: true
+                  create-storage-record: false
+            - name: Attest where the arm64 image was built
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.index.outputs.arm64 }}
+                  push-to-registry: true
+                  create-storage-record: false
+            - name: Attest what the amd64 image holds
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.index.outputs.amd64 }}
+                  sbom-path: images/sbom-amd64.spdx.json
+                  push-to-registry: true
+                  create-storage-record: false
+            - name: Attest what the arm64 image holds
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ env.IMAGE }}
+                  subject-digest: ${{ steps.index.outputs.arm64 }}
+                  sbom-path: images/sbom-arm64.spdx.json
+                  push-to-registry: true
+                  create-storage-record: false
+            - name: Tag it
+              env:
+                  DIGEST: ${{ steps.index.outputs.digest }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  digest="$DIGEST"
+                  sha="$IMAGE:sha-${GITHUB_SHA:0:7}"
+                  # The `sha-` tag is asked for first. Only "not found" means that there is none: a registry
+                  # that does not answer, or answers with an error, fails the step, so that nothing is written
+                  # over.
+                  if kept="$(docker buildx imagetools inspect "$sha" --format '{{.Manifest.Digest}}' \
+                      2> err.txt)"; then
+                      of="$(docker buildx imagetools inspect "$IMAGE@$kept" --raw |
+                          jq -r '.annotations["org.opencontainers.image.revision"]')"
+                      if [[ $of == "$GITHUB_SHA" ]]; then
+                          echo "::notice::$sha exists already and stays at $kept."
+                          digest="$kept"
+                      else
+                          echo "::warning::$sha names the image of commit $of, not of this one: it stays."
+                      fi
+                  elif [[ $(tail -n 1 err.txt) == "ERROR: $sha: not found" ]]; then
+                      docker buildx imagetools create --tag "$sha" "$IMAGE@$digest"
+                  else
+                      cat err.txt >&2
+                      echo "::error::The answer above was not understood as \"not found\", so it is not" \
+                          "known whether $sha exists. Run the job again if the registry failed. If the" \
+                          "answer says there is no such tag, buildx words it anew: teach this step."
+                      exit 1
+                  fi
+                  # A run of an older commit, one run again for instance, must not take `edge` back to it.
+                  head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+                  if [[ $head != "$GITHUB_SHA" ]]; then
+                      echo "::notice::main is at ${head:0:7} by now: \`edge\` is left to that commit's run."
+                      exit 0
+                  fi
+                  docker buildx imagetools create --tag "$IMAGE:edge" "$IMAGE@$digest"
