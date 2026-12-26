@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# The fuzz test of the expression engine, far longer than `pnpm test` runs it, with another seed each night.
+# A failure names the seed and the case. Repeat it with the `seed` input of this workflow, or locally:
+#   FUZZ_RUNS=100000 FUZZ_SEED=<seed> pnpm --filter @grantgate/expression exec vitest run src/fuzz.test.ts
+name: Fuzz
+
+on:
+    schedule:
+        - cron: "41 19 * * *"
+    workflow_dispatch:
+        inputs:
+            seed:
+                description: Seed of an earlier run to repeat
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    expressions:
+        name: Expression engine
+        runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version-file: .nvmrc
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm turbo run build --filter=@grantgate/expression...
+            - name: Fuzz
+              env:
+                  FUZZ_RUNS: "100000"
+                  # Read as data, never as part of the script.
+                  GIVEN_SEED: ${{ inputs.seed }}
+              run: |
+                  seed="${GIVEN_SEED:-$((RANDOM * 32768 + RANDOM))}"
+                  [[ "$seed" =~ ^-?[0-9]{1,10}$ ]] || { echo "A seed is a whole number of up to ten digits."; exit 1; }
+                  echo "FUZZ_SEED=$seed"
+                  FUZZ_SEED="$seed" pnpm --filter @grantgate/expression exec vitest run src/fuzz.test.ts
