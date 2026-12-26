@@ -156,6 +156,15 @@ const RUN_HERE = [
     'passkeys.md#A lost passkey:sql'
 ]
 const NOT_RUN = [
+    // Commands of Docker and the GitHub CLI against the published image, which no test has.
+    'container-image.md#Run it with Compose:sh',
+    'container-image.md#Run it with Compose:sh',
+    'container-image.md#Or with docker run:sh',
+    'container-image.md#A volume from an earlier build:sh',
+    'container-image.md#Check where an image came from:sh',
+    'container-image.md#Check where an image came from:sh',
+    'container-image.md#Pin a digest:sh',
+    'container-image.md#Build it yourself:sh',
     // A step of GitHub Actions, run by its runner.
     'connectors/github.md#Report from the workflow:yaml',
     // A call to a running server; legacy-release-routes.test.ts sends such payloads.
