@@ -2,73 +2,28 @@
 // Grant extensions to CEL (.plan/07 §3.6) and the RE2-backed regex every pattern goes through (D-07.1).
 // Pure functions only: no I/O, no clock, no randomness.
 
-import { RE2JS } from 're2js'
 import { ExpressionError } from './issues.ts'
-
-export const MAX_PATTERN = 512
-/** What the compiled patterns that are kept may come to, in instructions: about 100 MB at the worst. */
-const MAX_KEPT = 500_000
-const patterns = new Map<string, RE2JS>()
-let kept = 0
-
-/** Whether re2() has `pattern` compiled, and would not compile it again. */
-export const isKept = (pattern: string) => patterns.has(pattern)
-
-/** Linear-time regex (RE2). The JS RegExp engine backtracks, so it is never used on user patterns. */
-export function re2(pattern: string): RE2JS {
-    let compiled = patterns.get(pattern)
-
-    if (compiled) {
-        // The one used last goes last, so what an evaluation has compiled stays as long for it as in an
-        // empty store, and it is charged the same whatever was compiled before.
-        patterns.delete(pattern)
-        patterns.set(pattern, compiled)
-    } else {
-        if (pattern.length > MAX_PATTERN) {
-            throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
-        }
-
-        try {
-            compiled = RE2JS.compile(pattern)
-        } catch {
-            throw new ExpressionError('EXP-130', `\`${pattern}\` is not a valid RE2 regex`)
-        }
-
-        kept += compiled.programSize()
-
-        // The longest unused go first, for their number or for what they hold.
-        for (const [old, held] of patterns) {
-            if (patterns.size < 1000 && kept <= MAX_KEPT) break
-
-            patterns.delete(old)
-            kept -= held.programSize()
-        }
-
-        patterns.set(pattern, compiled)
-    }
-
-    return compiled
-}
+import { groupNames, searched } from './re2-library.ts'
 
 /** The whole of `value` matches `pattern`, as if it were anchored at both ends. */
-export const re2FullMatch = (value: string, pattern: string) => re2(pattern).matcher(value).matches()
+export const re2FullMatch = (value: string, pattern: string) =>
+    searched(value, pattern, (matcher) => matcher.matches())
 
 /** The named groups of the first match of `pattern` in `value`, or undefined when nothing matches. */
 export function re2Groups(value: string, pattern: string): Record<string, string> | undefined {
-    const compiled = re2(pattern)
-    const matcher = compiled.matcher(value)
+    const names = re2GroupNames(pattern)
 
-    if (!matcher.find()) {
-        return undefined
-    }
+    return searched(value, pattern, (matcher) => {
+        if (!matcher.find()) return undefined
 
-    return Object.fromEntries(
-        Object.keys(compiled.namedGroups()).flatMap((name) => {
-            const group = matcher.group(name)
+        return Object.fromEntries(
+            names.flatMap((name) => {
+                const group = matcher.group(name)
 
-            return group === null ? [] : [[name, group]]
-        })
-    )
+                return group === null ? [] : [[name, group]]
+            })
+        )
+    })
 }
 
 export interface Re2Match {
@@ -84,24 +39,25 @@ export interface Re2Match {
  * pass over the rest of the value whatever the pattern.
  */
 export function re2Find(value: string, pattern: string, from = 0): Re2Match | undefined {
-    const matcher = re2(pattern).matcher(value)
+    return searched(value, pattern, (matcher, added) => {
+        if (from > value.length || !matcher.find(from)) return undefined
 
-    if (from > value.length || !matcher.find(from)) {
-        return undefined
-    }
-
-    return {
-        groups: Array.from({ length: matcher.groupCount() + 1 }, (_, index) => matcher.group(index) ?? ''),
-        start: matcher.start(),
-        end: matcher.end()
-    }
+        return {
+            groups: Array.from(
+                { length: matcher.groupCount() + 1 - added },
+                (_, index) => matcher.group(index && index + added) ?? ''
+            ),
+            start: matcher.start(),
+            end: matcher.end()
+        }
+    })
 }
 
-/** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */
-export const re2GroupNames = (pattern: string) => Object.keys(re2(pattern).namedGroups())
+export const re2GroupNames = groupNames
 
 /** CEL `matches` is a search, not a full match. */
-export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()
+export const re2Matches = (value: string, pattern: string) =>
+    searched(value, pattern, (matcher) => matcher.find())
 
 export function globToRe2(glob: string): string {
     let out = '^'
@@ -140,7 +96,7 @@ export function globToRe2(glob: string): string {
     return `${out}$`
 }
 
-export const globMatches = (value: string, glob: string) => re2(globToRe2(glob)).matcher(value).matches()
+export const globMatches = (value: string, glob: string) => re2FullMatch(value, globToRe2(glob))
 
 // Strings. Every function whose output can outgrow its input is capped, because the static cost bound
 // counts calls, not lengths (.plan/07 §7.2: result strings ≤ 64 KB).

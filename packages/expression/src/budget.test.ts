@@ -317,8 +317,9 @@ describe('what one evaluation may do', () => {
             const compile = vi.spyOn(RE2JS, 'compile')
 
             expect(given(source)).toMatchObject({ value: false })
-            // One with brackets is compiled once, to learn that it can be.
-            expect(compile.mock.calls.length).toBeLessThanOrEqual(1)
+            // One with brackets is compiled once, to learn that it can be. A glob's pattern starts with `^`, and
+            // one compile of such a pattern takes RE2 twice.
+            expect(compile.mock.calls.length).toBeLessThanOrEqual(2)
         }
     )
 

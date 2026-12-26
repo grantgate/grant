@@ -6,7 +6,8 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { celDefinitions, compileCel, evaluateCel } from './cel.ts'
 import { BUDGET, spent } from './cel-library.ts'
-import { globMatches, re2 } from './functions.ts'
+import { globMatches, globToRe2, re2FullMatch, re2Matches } from './functions.ts'
+import { checkPattern, isKept } from './re2-library.ts'
 
 const filled = (unit: string, length: number) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length)
 const LONG = 65_536
@@ -287,8 +288,13 @@ const COSTS: [why: string, signatures: string[], worst: string[]][] = [
             each('release.tag.matches("(?:a|a|a|a|a|a|a|a){60}[0-9]") || true'),
             each('c.matches(c + ".{1000}.{1000}.{1000}.{1000}.{1000}") || true'),
             each('c.matches("(?i)[B-\\\\x{1E942}]{30}" + c) || true'),
+            // Many wide ranges, read three times over: from the start, and to a quote that nothing ends.
+            each(`c.matches("(?i)^[${'B-\u{1E942}'.repeat(100)}]" + c + "\\\\Q") || true`),
             each('c.matches("\\\\pL{1000}" + c) || true'),
-            each('release.long.matches(release.long + c) || true')
+            each('release.long.matches(release.long + c) || true'),
+            // Anchored over a long text, past what re2js backtracks through: each instruction at each character.
+            each('release.long.matches("^[^\\\\n]*$") || true'),
+            each('release.long.matches("^(?:a*){100}[0-9]") || true')
         ]
     ],
     [
@@ -490,12 +496,108 @@ const UNREACHABLE = [
 const LONGEST_MS = 30_000
 
 it('keeps compiled patterns by what they hold, not only by their number', () => {
-    const first = re2('.{1000}0')
-
-    expect(re2('.{1000}0')).toBe(first)
-    for (let index = 1; index <= 600; index += 1) re2(`.{1000}${index}`)
-    expect(re2('.{1000}0')).not.toBe(first)
+    checkPattern('.{1000}0')
+    expect(isKept('.{1000}0')).toBe(true)
+    for (let index = 1; index <= 600; index += 1) checkPattern(`.{1000}${index}`)
+    expect(isKept('.{1000}0')).toBe(false)
 }, 60_000)
+
+// The test runs on Node; the package's own types stay free of it. Vitest runs it with --expose-gc.
+const host = globalThis as unknown as {
+    gc: () => void
+    process: { memoryUsage(): { heapUsed: number; external: number } }
+}
+const MEGABYTE = 1024 * 1024
+
+/** What `work` leaves held, in MB: on the heap and in the typed arrays outside it. */
+function retained(work: () => void): number {
+    const used = () => {
+        host.gc()
+        host.gc()
+        const { heapUsed, external } = host.process.memoryUsage()
+
+        return (heapUsed + external) / MEGABYTE
+    }
+    const before = used()
+
+    work()
+
+    return used() - before
+}
+
+describe('what compiled patterns hold', () => {
+    const each = (count: number, pattern: (index: number) => string) => () => {
+        for (let index = 0; index < count; index += 1) checkPattern(pattern(index))
+    }
+
+    // As many ranges as few characters can write: each of these folds to tens of them.
+    const scattered = 'ɐ-ʯⱠ-Ɀƀ-ɏ꜠-ꟿᲀ-Ჿ'
+    // Each fills the store with one shape and searches with all of it, as a search makes a pattern hold more.
+    it.each([
+        ['folded ranges written out', (i: number) => `(?i)^[${scattered}]{980}${i}`, 'a'],
+        ['words that a search looks for', (i: number) => `(?:ab|cd|ef|gh){32}${i}`, 'abcdefgh'],
+        ['many words', (i: number) => `(?:ab|c|de|f){100}${i}`, 'abcde'],
+        ['words in many places', (i: number) => `${'(?:ab|c|de|f|gh|i|jk|l){2}'.repeat(16)}${i}`, 'abcde'],
+        ['captures repeated', (i: number) => `(?:${'()'.repeat(32)}){990}${i}`, 'a'],
+        ['threads of a search', (i: number) => `(?:a?){1000}x${i}`, 'a'.repeat(100)],
+        ['threads of one from the start', (i: number) => `^(?:a?){1000}x${i}`, 'a'.repeat(1000)],
+        ['threads of one with a group', (i: number) => `(a{0,1000})b${i}`, 'a'.repeat(100)],
+        ['classes', (i: number) => `${i}${'\\pL'.repeat(169)}`.slice(0, 512), 'a'],
+        ['ordinary ones', (i: number) => `^release/v\\d+-${i}$`, 'release/v1-1'],
+        ['ordinary ones with alternatives', (i: number) => `^(feat|fix|docs)(\\([^)]*\\))?: ${i}`, 'fix: 1']
+    ])('is under 100 MB with the store full of %s', (name, pattern, text) => {
+        // Which drops what was there.
+        each(1000, (i) => `flush ${i} before ${name}`)()
+
+        expect(
+            retained(() => {
+                for (let index = 0; index < 1000; index += 1) {
+                    re2Matches(text, pattern(index))
+                    re2FullMatch(text, pattern(index))
+
+                    if (!isKept(pattern(0))) break
+                }
+            })
+        )
+            // Less what was dropped of the flush, some 5 MB.
+            .toBeLessThan(95)
+    })
+
+    // Counted for more than it holds, a pattern in use is dropped, and each search compiles it again.
+    it('keeps a thousand ordinary globs', () => {
+        const globs = Array.from({ length: 1000 }, (_, i) =>
+            globToRe2(`services/payments-gateway-${i}/src/main/resources/**/*.sql`)
+        )
+
+        for (const glob of globs) checkPattern(glob)
+
+        expect(globs.filter((glob) => !isKept(glob))).toEqual([])
+    })
+
+    it('keeps the long anchored patterns that a condition tests each text against', () => {
+        const patterns = Array.from({ length: 7 }, (_, i) => `^${i}${'a'.repeat(498)}`)
+        const body = patterns.map((_, i) => `!c.matches(release.p${i})`).join(' && ')
+        const named = Object.fromEntries(patterns.map((pattern, i) => [`p${i}`, pattern]))
+        const out = evaluate(`["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].all(c, ${body})`, named)
+
+        expect(out.error).toBeUndefined()
+        expect(patterns.filter((pattern) => !isKept(pattern))).toEqual([])
+    })
+
+    // A pattern cut out of a long text is a view of it, which as a key would keep all of it.
+    it('is no more than the patterns where they are cut out of long texts', () => {
+        const held = retained(() => {
+            for (let index = 0; index < 500; index += 1) {
+                const message = `^release/${index}-and-the-rest-of-the-line\n`.padEnd(65_536, 'x')
+
+                checkPattern(message.split('\n')[0] as string)
+                checkPattern(message.substring(1, 30))
+            }
+        })
+
+        expect(held).toBeLessThan(10)
+    })
+})
 
 describe('every function a condition can call', () => {
     it('is on the list of what holds it', () => {

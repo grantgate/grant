@@ -33,8 +33,9 @@
 // cel.ts relies on two things more: `argTypes` on a checked call, and `start` and `end` on a node.
 
 import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
-import { isKept, MAX_PATTERN, MAX_STRING, re2 } from './functions.ts'
+import { MAX_STRING } from './functions.ts'
 import { ExpressionError } from './issues.ts'
+import { isKept, MAX_PATTERN, programSize, TOO_LARGE, writtenOut } from './re2-library.ts'
 
 interface Node {
     op: string
@@ -226,22 +227,53 @@ export function chargeSearching(text: string, needle: string): void {
 
 /** A flag that folds case: RE2 then goes through every character of a range when it compiles. */
 const FOLDING = /\(\?[imsU-]*i/
+/** A range that ends past ASCII, as its character or as \x{…}, which can take in over 100,000 characters. */
+const WIDE_RANGE = /-(?:\P{ASCII}|\\x\{)/gu
 
-/** Compiling a regex takes time for each of its characters, tens of milliseconds at the worst. */
-const compilingRegex = (pattern: string) =>
-    // A longer one is refused before it is compiled (functions.ts).
-    Math.min(pattern.length, MAX_PATTERN) * (FOLDING.test(pattern) ? 8000 : 1000)
+/** Compiling a regex takes time for each of its characters, and more for each of a long one. */
+const compilingRegex = (pattern: string) => {
+    // A longer one is refused before it is compiled (re2-library.ts).
+    const length = Math.min(pattern.length, MAX_PATTERN)
+    const long = 600 * Math.max(0, length - 256)
+
+    if (!FOLDING.test(pattern)) return 1000 * length + long
+
+    // Folding case, RE2 takes up to 2 ms to go through a wide range, and reads a pattern up to three times, as
+    // one that starts with `^` or that it refuses; what the characters are charged for covers one.
+    return 8000 * length + long + 40_000 * (pattern.slice(0, MAX_PATTERN).match(WIDE_RANGE)?.length ?? 0)
+}
+
+/**
+ * A repetition writes out what it repeats, up to 400 bytes an instruction, more than the characters tell. Past
+ * 1000 instructions it is charged by that memory: one evaluation writes out some 400,000.
+ */
+const expanding = (pattern: string) => 25 * Math.max(0, writtenOut(pattern) - 1000)
+
+/** What `compile` gives of a regex that a condition reads, which has one more way out of a size refusal. */
+export function inCondition<Result>(compile: () => Result): Result {
+    try {
+        return compile()
+    } catch (error) {
+        if ((error as Error).message === TOO_LARGE) {
+            ;(error as Error).message += ', or check the length with size()'
+        }
+
+        throw error
+    }
+}
 
 /**
  * A search by RE2 takes up to the size of the pattern for each character, and is charged for that ahead of it,
  * whatever it turns out to take. Compiling is charged ahead too, as a pattern that does not compile is again
  * each time.
  */
-export function chargeSearch(pattern: string, characters: number, compiling = compilingRegex(pattern)): void {
+export function chargeSearch(pattern: string, characters: number, compiling?: number): void {
     // Once to an evaluation, and again each time that it has been dropped and has to be compiled.
-    if (!patterns?.has(pattern) || !isKept(pattern)) charge(compiling, SEARCH)
+    if (!patterns?.has(pattern) || !isKept(pattern)) {
+        charge((compiling ?? compilingRegex(pattern)) + expanding(pattern), SEARCH)
+    }
 
-    const size = re2(pattern).programSize()
+    const size = inCondition(() => programSize(pattern))
 
     patterns ??= new Set()
     patterns.add(pattern)
@@ -681,9 +713,13 @@ export function checkProgram<Result>(program: { ast?: ASTNode; check(): Result }
     try {
         return program.check()
     } finally {
-        release(program.ast)
-        lent.clear()
-        checking = undefined
+        try {
+            release(program.ast)
+        } finally {
+            // Also when that could not be done, as where the stack has run out.
+            lent.clear()
+            checking = undefined
+        }
     }
 }
 
