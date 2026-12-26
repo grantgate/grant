@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
     ConnectorError,
+    type DispatchPreview,
     type DispatchRequest,
     type Executor,
-    type GrantContext
+    type GrantContext,
+    MASK
 } from '@grantgate/connector-sdk'
 import {
     createTestContext,
@@ -1392,5 +1394,109 @@ describe('status, cancel and correlate', () => {
         await executor.dispatch(request())
 
         expect(await executor.correlate?.(request(), since)).toBeUndefined()
+    })
+})
+
+describe('a preview (US-024)', () => {
+    const preview = (asked: DispatchRequest) => executor.preview?.(asked) as Promise<DispatchPreview>
+    const dispatched = () => requests().filter((sent) => sent.operation === 'dispatch')
+
+    /** The preview, checked against what a dispatch of the same request then sends. */
+    async function sameAsSent(asked: DispatchRequest) {
+        const shown = await preview(asked)
+
+        await executor.dispatch(asked)
+        const received = dispatched().at(-1)
+
+        expect(shown.request.method).toBe(received?.method)
+        expect(shown.request.url).toBe(received?.url)
+        expect(shown.request.headers).toEqual({ ...received?.headers, authorization: `Bearer ${MASK}` })
+        expect(shown.request.body).toBe(received?.body.replaceAll(TOKEN, MASK))
+
+        return shown
+    }
+
+    it('shows what is then sent, the tokens masked', async () => {
+        const shown = await sameAsSent(request())
+
+        expect(shown.request.body).toContain('return_run_details')
+        expect(shown.request.body).toContain(`\\"token\\":\\"${MASK}\\"`)
+        expect(shown.notes).toEqual([
+            'GitHub’s token is asked for when the run is sent.',
+            'An older GitHub Enterprise Server refuses return_run_details, which Grant finds out when it sends: it then sends the request without it.'
+        ])
+        expect(shown.secrets).toEqual([])
+    })
+
+    it('says nothing of older servers for GitHub itself', async () => {
+        ctx.connection = { ...ctx.connection, config: { clientId: fake.clientId } }
+
+        expect((await preview(request())).notes).toEqual([
+            'GitHub’s token is asked for when the run is sent.'
+        ])
+    })
+
+    it('says that an older server would not start a run it could not find again', async () => {
+        const shown = await preview(request({ includeGrantContext: false }))
+
+        expect(shown.notes).toContain(
+            'An older GitHub Enterprise Server refuses return_run_details, which Grant finds out when it sends: it then does not start the run, as it could not find it without grant_context.'
+        )
+    })
+
+    it('reads no secret, asks GitHub nothing and keeps nothing', async () => {
+        const read = vi.fn(async (): Promise<never> => {
+            throw new Error('a preview read a secret')
+        })
+        const written = vi.fn()
+
+        ctx.secrets = { get: read, getOptional: read }
+        ctx.kv = { get: ctx.kv.get, set: written, delete: written }
+        const shown = await preview(request())
+
+        expect(read).not.toHaveBeenCalled()
+        expect(written).not.toHaveBeenCalled()
+        expect(requests()).toEqual([])
+        expect(ctx.logs).toEqual([])
+        expect(JSON.stringify(shown)).not.toContain(TOKEN)
+    })
+
+    it('says that an unnamed ref is looked up when the run is sent', async () => {
+        const shown = await preview(request({ ref: undefined }))
+
+        expect(JSON.parse(shown.request.body ?? '')).toMatchObject({
+            ref: '(the default branch, looked up when sent)'
+        })
+        expect(shown.notes).toContain(
+            'The action names no ref: the default branch is looked up when the run is sent.'
+        )
+        expect(requests()).toEqual([])
+    })
+
+    it('follows what Grant has learned of an older GitHub server', async () => {
+        await setup({ rejectsRunDetailsKey: true })
+        await executor.dispatch(request())
+        const shown = await sameAsSent(request())
+
+        expect(shown.request.body).not.toContain('return_run_details')
+
+        const noMarker = request({ includeGrantContext: false })
+        const refused = await dispatchError(preview(noMarker))
+
+        expect(refused.message).toBe((await dispatchError(executor.dispatch(noMarker))).message)
+    })
+
+    it.each([
+        ['settings that are incomplete', request({ repo: '' })],
+        [
+            'more inputs than GitHub takes',
+            request({}, Object.fromEntries(Array.from({ length: 30 }, (_, at) => [`in_${at}`, 'x'])))
+        ]
+    ])('fails as a send would for %s', async (_, asked) => {
+        const shown = await dispatchError(preview(asked))
+
+        expect(shown.message).toBe((await dispatchError(executor.dispatch(asked))).message)
+        expect(shown.options.sentToProvider).toBe('no')
+        expect(requests()).toEqual([])
     })
 })

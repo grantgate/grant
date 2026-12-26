@@ -10,6 +10,9 @@ export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_
 /** Bumped on breaking changes; the loader refuses connectors built for another version (D-11.2). */
 export const SDK_VERSION = 1
 
+/** What stands where a secret or a credential goes in anything that is only shown. */
+export const MASK = '••••'
+
 export interface ExecutorManifest {
     kind: ExecutorKind
     displayName: string
@@ -316,8 +319,30 @@ export interface ValidationIssue {
  */
 export type ExecutorValidator = (input: ExecutorValidationInput) => ValidationIssue[]
 
+/** The request a dispatch would send, to be shown to a person (US-024). */
+export interface DispatchPreview {
+    request: {
+        method: string
+        url: string
+        /** Names in lower case. */
+        headers: Record<string, string>
+        /** The text as it would be sent. */
+        body?: string
+    }
+    /** The secrets the request refers to, by name. */
+    secrets: string[]
+    /** What only sending can tell, in words. */
+    notes: string[]
+}
+
 export interface Executor {
     dispatch(request: DispatchRequest): Promise<DispatchResult>
+    /**
+     * What `dispatch` would send for this request, byte for byte but where `MASK` stands for a secret or a
+     * credential. It reads no secret, gets no token, sends nothing and keeps nothing: what only the provider
+     * knows is said in `notes`. Fails with the error `dispatch` would give before it sends anything.
+     */
+    preview?(request: DispatchRequest): Promise<DispatchPreview>
     status?(ref: ExternalRef, state: Record<string, unknown> | undefined): Promise<StatusReport>
     cancel?(ref: ExternalRef): Promise<void>
     /** Finds a run started by an uncertain dispatch (09 §8.4). */
