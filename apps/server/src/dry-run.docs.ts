@@ -2,6 +2,7 @@
 
 import { slug } from '@grantgate/config-model'
 import { z } from 'zod'
+import type { RouteDoc } from './api-docs.ts'
 import { TRIED_CONFIGS } from './config-tools.ts'
 import { cursorUuid } from './paging.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -102,3 +103,33 @@ export const dryRun = z.strictObject({
     result: z.strictObject({ mode: z.string(), timeoutMs: z.number() }),
     notes: z.array(z.string())
 })
+
+export const dryRunAction: RouteDoc = {
+    id: 'dryRunAction',
+    summary:
+        'What an action would do for a release, without doing it: the checks a start and its send make, and the request it would send, secrets masked. Nothing is written or sent, and no name is looked up. A person may ask 30 times a minute.',
+    caller: 'member',
+    answers: { 200: dryRun },
+    answerHeaders: ['cache-control'],
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['not_found', 'config.no_draft', 'project.not_published'],
+        409: ['config.unreadable'],
+        422: [
+            'config.invalid',
+            'validation.failed',
+            // What an announcement of the sample would be refused with.
+            'release.invalid_tag',
+            'release.invalid_commit',
+            'release.unknown_type',
+            'release.no_matching_type',
+            'release.ambiguous_type',
+            'release.version_unreadable',
+            'release.invalid_pattern',
+            'release.invalid_fields',
+            'release.missing_fields'
+        ],
+        429: ['rate_limited']
+    },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
+}

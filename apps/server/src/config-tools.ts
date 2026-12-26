@@ -48,7 +48,12 @@ export async function configurableProject(
     const access = await inProject(allowed.access, roles, project.id, clock.now())
 
     return access.permissions.has('project.configure')
-        ? { ok: true as const, project, userId: allowed.access.session.user.id }
+        ? {
+              ok: true as const,
+              project,
+              userId: allowed.access.session.user.id,
+              userName: allowed.access.session.user.name
+          }
         : {
               ok: false as const,
               response: forbidden(

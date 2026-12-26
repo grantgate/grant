@@ -247,6 +247,14 @@ async function webApp() {
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             runStart: { store, clock, ids, log },
+            dryRun: {
+                store,
+                roles: store,
+                clock,
+                baseUrl: config.GRANT_BASE_URL,
+                privateAccess: config.GRANT_EGRESS_ALLOW_PRIVATE,
+                log
+            },
             runReads: { store, clock, ids, log },
             links: { store, tokens: linkTokens },
             legacyRelease: {

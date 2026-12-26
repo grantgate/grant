@@ -22,6 +22,7 @@ import { appErrorHandler, type ErrorLog } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
+import { type DryRunOptions, dryRunRoutes } from './dry-run.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
 import { type LegacyDeployResultOptions, legacyDeployResult } from './legacy-release-deploy.ts'
@@ -105,6 +106,8 @@ export interface AppOptions {
             onEvent?: ConnectionRouteOptions['onEvent']
         }
         runStart?: Omit<RunStartOptions, 'auth'>
+        /** Trying an action against a release, without running it. */
+        dryRun?: Omit<DryRunOptions, 'auth'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
@@ -359,6 +362,10 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.runStart) {
             app.route('/api/v1/runs', runStartRoutes({ auth: identity.auth, ...identity.runStart }))
+        }
+
+        if (identity.dryRun) {
+            app.route('/api/v1/projects', dryRunRoutes({ auth: identity.auth, ...identity.dryRun }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.

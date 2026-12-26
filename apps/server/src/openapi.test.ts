@@ -40,6 +40,12 @@ const identity: Everything = {
     },
     connections: { ...stores, vault: unused },
     runStart: stores,
+    dryRun: {
+        ...stores,
+        roles: unused,
+        baseUrl: 'https://grant.example',
+        privateAccess: { cidrs: [], hostnames: [] }
+    },
     runReads: stores,
     runDecisions: stores,
     runWork: stores,

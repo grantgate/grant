@@ -32,6 +32,14 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   `manual` source that has a `source` or a `workflow`, which never matches; its `conclusion` is not read
   either, without a warning. `enrich` does nothing yet, and there is no warning for it: a release has the
   authors and changes that CI sends.
+- Try an action before you run it with `POST /api/v1/projects/{project}/actions/{action}/dry-run`, signed in
+  with the permission to configure the project. Send `{"release": {"id": "…"}}`, or
+  `{"sample": {"tag": "v1.2.3", "fields": {}}}` for a release made up for the request, with the `environment`,
+  `inputs` and `reason` you would start it with. It answers what a start by you would find (availability,
+  rules, calendar, run list, confirmation, approvals, lock and rerun) and the request the action would send,
+  with `••••` where a secret or a credential goes. It reads the draft where there is one, or what is published
+  with `"config": "published"`. Nothing is written or sent, no secret is opened and no provider is asked, so
+  what only the provider knows, such as a default branch, is left as words. You may ask 30 times a minute.
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,
