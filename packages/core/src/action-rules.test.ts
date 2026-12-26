@@ -14,7 +14,8 @@ import {
     actionAvailability,
     actionRuleVersion,
     evaluateActionRules,
-    ruleEffectsFor
+    ruleEffectsFor,
+    tooLargeToRead
 } from './action-rules.ts'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import type { IdGenerator } from './ports.ts'
@@ -132,6 +133,10 @@ describe('a release with a value too large to read', () => {
     })
     const words = (named: string) =>
         `Something in this release is too large for the conditions to be read: \`${named}\`.`
+    const read = (named: string) => ({
+        words: words(named),
+        advice: 'Send less in it when the release is announced.'
+    })
 
     it.each<[object, string]>([
         [{ tag: long }, 'release.tag'],
@@ -144,7 +149,7 @@ describe('a release with a value too large to read', () => {
             visible: false,
             reason: 'VISIBLE_WHEN',
             expressionError: 'EXP-203',
-            tooLarge: words(named)
+            tooLarge: read(named)
         })
     })
 
@@ -158,9 +163,21 @@ describe('a release with a value too large to read', () => {
                 {
                     reason: `Rule could not be evaluated: Gate. ${words('release.fields.images')}`,
                     expressionError: 'EXP-203',
-                    tooLarge: words('release.fields.images')
+                    tooLarge: read('release.fields.images')
                 }
             ]
+        })
+    })
+
+    it.each([
+        'actor.name',
+        'project.name',
+        'environment.variables.note',
+        'event.actor.name',
+        'event.run.requestedBy.name'
+    ])('is named in neutral words, without advice, where it is `%s`', (path) => {
+        expect(tooLargeToRead(path)).toEqual({
+            words: `A value the conditions are given is too large for them to be read: \`${path}\`.`
         })
     })
 

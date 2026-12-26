@@ -16,6 +16,8 @@ export {
     offeredEffects,
     ruleEffectsFor,
     TOO_MUCH_TOGETHER,
+    type TooLarge,
+    tooLargeSaid,
     writtenRelease
 } from './action-rules.ts'
 export {

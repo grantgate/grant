@@ -30,6 +30,8 @@ import {
     runReleaseSnapshot,
     runRuleContext,
     storedText,
+    type TooLarge,
+    tooLargeSaid,
     validateRunInputs
 } from '@grantgate/core'
 import type {
@@ -65,7 +67,6 @@ import {
     projectRolesOf,
     recheckAccess,
     runView,
-    SEND_LESS,
     timeWindowOf,
     unusableId
 } from './run-shared.ts'
@@ -595,14 +596,14 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             // pressed can refresh or choose would change it.
             const unavailableAction = (
                 reason: 'AVAILABILITY' | 'VISIBLE_WHEN',
-                failed: { expressionError?: string; detail?: string; tooLarge?: string } = {}
+                failed: { expressionError?: string; detail?: string; tooLarge?: TooLarge } = {}
             ) =>
                 refuse({
                     status: 409,
                     code: 'run.unavailable',
                     title: 'Action unavailable',
                     detail: failed.tooLarge
-                        ? `${failed.tooLarge} ${SEND_LESS}`
+                        ? tooLargeSaid(failed.tooLarge)
                         : failed.detail
                           ? `${failed.detail} Ask a project builder to simplify them.`
                           : failed.expressionError
@@ -690,7 +691,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         code: 'run.rule_blocked',
                         title: 'A project rule blocks this action',
                         detail: tooLarge
-                            ? `${tooLarge} ${SEND_LESS}`
+                            ? tooLargeSaid(tooLarge)
                             : 'Choose another action, or ask a project builder to review the matching rules.',
                         reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
                     })
@@ -798,7 +799,9 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         status: 422,
                         code: 'validation.failed',
                         title: 'Invalid run inputs',
-                        detail: 'Correct the listed inputs and retry.',
+                        detail: inputs.untold
+                            ? 'Whether a listed input is shown cannot be told for this run. Each one says why.'
+                            : 'Correct the listed inputs and retry.',
                         errors: inputs.issues
                     })
 

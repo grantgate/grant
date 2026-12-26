@@ -219,7 +219,7 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
                 say('calendar', 'blocks', 'The calendar of the environment cannot be read.')
                 sent = noRequest('Correct the calendar of the environment first.')
             } else {
-                const { inputs, approvals } = await judge(tried, calendar.state, ports, say)
+                const { inputs, untold, approvals } = await judge(tried, calendar.state, ports, say)
 
                 built = inputs !== undefined
                 sent = inputs
@@ -227,7 +227,11 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
                           { ...tried, calendar: calendar.state, inputs, reason: asked.reason, approvals },
                           ports
                       )
-                    : noRequest('Correct the inputs first.')
+                    : noRequest(
+                          untold
+                              ? 'No request is shown, as whether an input is shown cannot be told. The inputs check says why.'
+                              : 'Correct the inputs first.'
+                      )
             }
             await judgeSend(tried, sent, built, ports, say)
             // Said as checks above.

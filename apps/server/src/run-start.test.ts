@@ -1999,6 +1999,40 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    const unreadable = async (required: boolean) => {
+        const why = { key: 'why', label: 'Why', type: 'text', required, visibleWhen: 'release.tag == "x"' }
+        await publish({ action: { inputs: [why] } })
+        authDb()
+            .$client.prepare('UPDATE release SET fields = ? WHERE id = ?')
+            .run(JSON.stringify({ images: Array(1001).fill('x') }), releaseId)
+    }
+
+    it('refuses an input whose condition cannot be read where the answer matters', async () => {
+        await unreadable(true)
+
+        const response = await start(person('owner'))
+
+        expect(response.status).toBe(422)
+        expect(await json(response)).toMatchObject({
+            code: 'validation.failed',
+            detail: 'Whether a listed input is shown cannot be told for this run. Each one says why.',
+            errors: [
+                {
+                    pointer: '/inputs/why',
+                    message:
+                        'Something in this release is too large for the conditions to be read: `release.fields.images`. So whether this input is shown cannot be told. Send less in it when the release is announced.'
+                }
+            ]
+        })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('starts without an optional input that is left empty, whose condition cannot be read', async () => {
+        await unreadable(false)
+
+        expect((await start(person('owner'))).status).toBe(201)
+    })
+
     it('refuses a start whose conditions together take more than one may, and says so', async () => {
         const owner = person('owner')
         const together = expect.stringContaining('together take too much')

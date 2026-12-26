@@ -3150,6 +3150,24 @@ describe('release cards', () => {
             expect(warnings.join()).not.toContain('check its condition')
         })
 
+        it('names in the log the value of a release that is too large for a route to be read', async () => {
+            await publish((document) => {
+                document.routing = [{ id: 'sized', when: 'event.release.tag != ""', channels: ['releases'] }]
+            })
+            const release = await announce('ready', 'v1.4.2', { fields: { images: Array(1001).fill('x') } })
+
+            await run(release)
+
+            expect(logged).toContainEqual(
+                expect.objectContaining({
+                    route: 'sized',
+                    code: 'EXP-203',
+                    message:
+                        'a route of a release card was left out. Something in this release is too large for the conditions to be read: `event.release.fields.images`. Send less in it when the release is announced.'
+                })
+            )
+        })
+
         it.each([
             ['its routing asks nothing', 'true', 1],
             ['its routing leaves no room for it', COSTLY, 0]

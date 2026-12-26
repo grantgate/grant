@@ -259,6 +259,24 @@ describe('the checks of a preview', () => {
         expect(shown.requestError).toBe('Correct the inputs first.')
     })
 
+    it('asks for no correction where it cannot be told whether an input is shown', async () => {
+        await publishFor('http')
+        await draft((action) => {
+            const why = { key: 'why', label: 'Why', type: 'text', required: true }
+            action.inputs = [{ ...why, visibleWhen: 'release.tag == "x"' }]
+        })
+        const fields = JSON.stringify({ images: Array(1001).fill('x') })
+        exec('UPDATE release SET fields = ? WHERE id = ?', fields, releaseId)
+
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown).inputs).toBe('blocks')
+        expect(shown.request).toBeNull()
+        expect(shown.requestError).toBe(
+            'No request is shown, as whether an input is shown cannot be told. The inputs check says why.'
+        )
+    })
+
     it('says that an action is not offered without its environment', async () => {
         await publishFor('http')
 

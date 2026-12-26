@@ -155,6 +155,29 @@ describe('release cards', () => {
         ])
     })
 
+    it('says of a route that a value of the release is too large, and no more of it than is named', () => {
+        const config = configOf((document) => {
+            document.routing = [{ id: 'one', when: 'event.release.tag == "v1"', channels: ['oncall'] }]
+        })
+        const base = activation(config)
+        const fields = { payload: { 'someone@acme.test': 'x'.repeat(64 * 1024 + 1) } }
+        const event = { ...base.event, release: { tag: 'v1', fields } }
+
+        expect(routeEvent(config, { ...base, event })).toMatchObject({
+            channels: [],
+            failed: [
+                {
+                    routeId: 'one',
+                    code: 'EXP-203',
+                    tooLarge: {
+                        words: 'Something in this release is too large for the conditions to be read: `event.release.fields.payload`.',
+                        advice: 'Send less in it when the release is announced.'
+                    }
+                }
+            ]
+        })
+    })
+
     it('lets routes written for run events pass release events by, to the default channel', () => {
         // The example of 03 §11.
         const config = configOf((document) => {

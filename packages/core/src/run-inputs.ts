@@ -13,7 +13,7 @@ import {
     re2FullMatch,
     type WorkBudget
 } from '@grantgate/expression'
-import { TOO_MUCH_TOGETHER } from './action-rules.ts'
+import { TOO_MUCH_TOGETHER, tooLargeSaid, tooLargeToRead } from './action-rules.ts'
 import { newWorkBudget } from './work-budget.ts'
 
 type Input = Action['inputs'][number]
@@ -26,7 +26,8 @@ export interface RunInputIssue {
 
 type InputResult =
     | { ok: true; inputs: Record<string, RunInputValue> }
-    | { ok: false; issues: RunInputIssue[] }
+    /** `untold`: every issue is an input of which it cannot be told whether it is shown. */
+    | { ok: false; issues: RunInputIssue[]; untold?: true }
 
 const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
 export const inputTypeSupported = (type: Input['type']) => supported.has(type)
@@ -57,7 +58,9 @@ function onStep(value: number, base: number, step: number): boolean {
 
 const UNSEARCHED =
     'The conditions and input patterns of this configuration together take too much for this release, so this value was not checked. Enter a shorter one, or ask a project builder to simplify them.'
-const UNJUDGED = `${TOO_MUCH_TOGETHER} So whether this input is shown cannot be told. Ask a project builder to simplify them.`
+const UNTOLD = 'So whether this input is shown cannot be told.'
+const UNJUDGED = `${TOO_MUCH_TOGETHER} ${UNTOLD} Ask a project builder to simplify them.`
+const unread = (path: string) => tooLargeSaid(tooLargeToRead(path), UNTOLD)
 
 /** What compiling a pattern takes, without the share of its units that a check of a config asks at least. */
 const compilingPattern = newPatternCap(0).price
@@ -242,6 +245,7 @@ export function validateRunInputs(
         ])
     )
     const activation = { ...context, inputs: inputsActivation(fields, values) }
+    let untold = 0
     for (const input of fields) {
         const value = values[input.key]
         let visible = true
@@ -254,6 +258,15 @@ export function validateRunInputs(
                 // to be taken for it being shown.
                 if (error.together) {
                     add(input.key, UNJUDGED)
+                    untold++
+                    continue
+                }
+                if (error.oversized !== undefined) {
+                    // Refused only where the answer matters. Otherwise the run goes on as if it were hidden.
+                    if (value !== null || input.required || !inputSupported(input)) {
+                        add(input.key, unread(error.oversized))
+                        untold++
+                    }
                     continue
                 }
                 // A failed expression must not hide a required field (07 §8.1).
@@ -274,7 +287,7 @@ export function validateRunInputs(
             add(input.key, 'Enter a value for this required input.')
         }
     }
-    if (issues.length) return { ok: false, issues }
+    if (issues.length) return { ok: false, issues, ...(untold === issues.length && { untold: true }) }
 
     // Secret fields are not persisted, even when hidden and omitted from the request.
     for (const input of fields) {
