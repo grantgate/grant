@@ -189,6 +189,7 @@ describe('what the places of a release share', () => {
         action('tell', null, [])
     ]
 
+    // Slow by nature: every pair of atoms, asked of each place both ways. A busy runner takes over 2 s.
     it('answers every rule as asking it of each place does', () => {
         const seen = new Set<string>()
 
@@ -208,7 +209,7 @@ describe('what the places of a release share', () => {
         }
         // Rules that hold and rules that fail are both among them.
         expect([...seen]).toEqual(expect.arrayContaining(['held', 'EXP-200']))
-    })
+    }, 30_000)
 
     it('answers every action condition as asking it of each place does, each action for itself', () => {
         const own = 'action.id == "a1" && release.tag.startsWith("v")'

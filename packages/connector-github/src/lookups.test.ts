@@ -169,6 +169,7 @@ describe('the repositories of a GitHub connection', () => {
         expect(JSON.stringify(ctx.logs)).not.toContain('acme')
     })
 
+    // Slow by nature: over a thousand repositories to read. A busy runner stretches it towards 5 s.
     it('reads a page of each account before the second page of any', async () => {
         const { lookup, sent } = await connected({ repos: { ...many(1100), ...many(2, 42) } })
 
@@ -188,7 +189,7 @@ describe('the repositories of a GitHub connection', () => {
             'per_page=100&page=1',
             'per_page=100&page=2'
         ])
-    })
+    }, 30_000)
 
     it('keeps what it read of an account whose later page fails', async () => {
         const { fake, ctx, lookup } = await connected({ repos: many(150) })
@@ -247,6 +248,7 @@ describe('the repositories of a GitHub connection', () => {
         expect(sent().filter((path) => path.includes('/99/'))).toEqual([])
     })
 
+    // Slow by nature: over a thousand repositories to read. A busy runner stretches it towards 5 s.
     it('does not count what runs nothing towards its thousand', async () => {
         const archived = Object.fromEntries(
             Object.keys(many(600)).map((name) => [`${name}-old`, repo(41, { archived: true })])
@@ -256,7 +258,7 @@ describe('the repositories of a GitHub connection', () => {
         const found = await lookup('repos')
 
         expect([found.items.length, found.incomplete]).toEqual([500, false])
-    })
+    }, 30_000)
 
     it('goes on past a short page while GitHub links a next one, for accounts too', async () => {
         const { lookup } = await connected({
@@ -330,6 +332,7 @@ describe('the repositories of a GitHub connection', () => {
         ])
     })
 
+    // Slow by nature: over a thousand repositories to read. A busy runner stretches it towards 5 s.
     it('stops at a thousand', async () => {
         const { lookup, sent } = await connected({ repos: many(1100) })
 
@@ -337,7 +340,7 @@ describe('the repositories of a GitHub connection', () => {
 
         expect([found.items.length, found.incomplete]).toEqual([1000, true])
         expect(sent().filter((path) => path.startsWith('/installation/repositories'))).toHaveLength(10)
-    })
+    }, 30_000)
 
     it('starts on no account once most of its time is gone, and answers those it has read', async () => {
         const installations = Object.assign({}, ...Array.from({ length: 6 }, (_, at) => many(1, 100 + at)))

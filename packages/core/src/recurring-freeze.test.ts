@@ -236,7 +236,8 @@ describe('recurringFreezeAt', () => {
         expect(inZone(zone, '0 0 * * *', '2h', at(now))).toEqual({ kind: 'active', endsAt: at(end) })
     })
 
-    it('agrees with a minute-by-minute reading of each zone', { timeout: 60_000 }, () => {
+    // Slow by nature: every minute back, in every zone. A busy runner has taken 50 s over it.
+    it('agrees with a minute-by-minute reading of each zone', { timeout: 120_000 }, () => {
         // An independent check: project every minute back from now in the zone itself, and take the
         // latest minute whose wall time the cron matches, or that the clock skipped over.
         const zones = [
