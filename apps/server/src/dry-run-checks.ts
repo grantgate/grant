@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-// What a run start would find of an action, told as checks (US-024, 09 §13.3). Nothing is written or sent.
+// What a run start, publishing the draft and sending the run would each find of an action, told as checks
+// (US-024, 09 §13.3). Nothing is written or sent.
 
 import { isRunApproverEligible } from '@grantgate/auth'
+import {
+    type Action,
+    type ConfigIssue,
+    type Environment,
+    EXECUTOR_CAPABILITIES,
+    type ProjectConfig
+} from '@grantgate/config-model'
 import {
     actionAvailability,
     asksApproval,
     type CalendarState,
+    checkConfig,
     evaluateActionRules,
     matchesActionTarget,
     ruleEffectsFor,
@@ -14,14 +23,26 @@ import {
     runRuleContext,
     validateRunInputs
 } from '@grantgate/core'
-import { type ProjectRoleStore, type RunStore, usableAccountId } from '@grantgate/db'
+import {
+    type ConnectionStore,
+    type ProjectRoleStore,
+    type RevisionRow,
+    type RunStore,
+    usableAccountId
+} from '@grantgate/db'
 import type { z } from 'zod'
+import { configMembers } from './config-members.ts'
+import { orgConnections } from './connectors.ts'
 import type * as api from './dry-run.docs.ts'
-import type { PreviewPorts, RequestFacts } from './dry-run-request.ts'
-import type { DispatchFacts } from './run-dispatch-request.ts'
+import { connectionOf, type Previewed, type PreviewPorts, type RequestFacts } from './dry-run-request.ts'
+import { CHECK_CONTEXT } from './project-config.ts'
+import { matchesRevisionHash } from './revision-hash.ts'
+import { type DispatchFacts, sourcesTaken } from './run-dispatch-request.ts'
 import { calendarHold, liveRoles, mayRunAction, needsStepUp } from './run-shared.ts'
 
 const MIN_REASON = 10
+/** As many publish errors as one check names. */
+const MAX_NAMED = 10
 
 type Asked = z.infer<typeof api.dryRunBody>
 export type Check = z.infer<typeof api.dryRun>['checks'][number]
@@ -29,6 +50,7 @@ export type Say = (check: Check['check'], outcome: Check['outcome'], message: st
 
 export interface CheckPorts extends PreviewPorts {
     store: PreviewPorts['store'] &
+        Pick<ConnectionStore, 'listConnectionKinds'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<RunStore, 'findRunHolds'>
 }
@@ -39,6 +61,110 @@ export interface Tried extends Omit<RequestFacts, 'calendar' | 'inputs' | 'reaso
     orgRole: string
     projectRoles: Parameters<typeof mayRunAction>[1]['projectRoles']
     asked: Asked
+}
+
+/**
+ * The publish errors that are about the action, or about what bears on it here: the environment, the
+ * release's type, the rules that name it, and the sources a workflow takes its repository or branch from.
+ */
+function concerning(
+    issues: readonly ConfigIssue[],
+    config: ProjectConfig,
+    action: Action,
+    environment: Environment | null,
+    releaseTypeId: string
+) {
+    const its = {
+        actions: config.actions.indexOf(action),
+        environments: environment ? config.environments.indexOf(environment) : -1,
+        releaseTypes: config.releaseTypes.findIndex((type) => type.id === releaseTypeId)
+    }
+    const taken =
+        action.executor.kind === 'github.workflow_dispatch'
+            ? Object.values(sourcesTaken(action.executor.config, config.sources))
+            : []
+    const sources = taken.flatMap((source) => (source ? [config.sources.indexOf(source)] : []))
+    const names = (at: number) => {
+        const then = config.rules[at]?.then
+
+        return (
+            then !== undefined &&
+            [...then.hide, ...then.disable, ...then.warn, ...then.requireApproval, then.recommend].includes(
+                action.id
+            )
+        )
+    }
+
+    return issues.filter(
+        ({ pointer: [section, at] }) =>
+            (section === 'actions' && at === its.actions) ||
+            (section === 'environments' && at === its.environments) ||
+            (section === 'releaseTypes' && at === its.releaseTypes) ||
+            (section === 'sources' && sources.includes(at as number)) ||
+            (section === 'rules' && names(at as number))
+    )
+}
+
+/** What a start would refuse, or publishing the draft would, before anything is judged of the run. */
+export async function judgeConfiguration(
+    which: 'draft' | 'published',
+    revision: RevisionRow,
+    tried: Tried,
+    ports: CheckPorts,
+    say: Say
+) {
+    const { project, config, action, environment, release, now } = tried
+
+    if (which === 'published') {
+        if (matchesRevisionHash(revision)) {
+            say('configuration', 'passes', 'The published configuration is as it was published.')
+        } else {
+            say(
+                'configuration',
+                'blocks',
+                'The published configuration could not be verified, so a start would be refused. Ask a Grant administrator to check the stored revision.'
+            )
+        }
+
+        return
+    }
+
+    const scope = { orgId: project.orgId }
+    const { errors } = checkConfig(revision.document, {
+        ...CHECK_CONTEXT,
+        connections: await orgConnections(ports.store)(project.orgId),
+        members: configMembers(await ports.store.listApprovalCandidates(scope, project.id, now))
+    })
+    const its = concerning(errors, config, action, environment, release.releaseTypeId)
+    // As publishing asks it, before it looks at the document.
+    const behind = revision.baseRevisionId !== project.publishedRevisionId
+
+    if (behind) {
+        say(
+            'configuration',
+            'blocks',
+            'Another revision was published after this draft was written, so publishing it would be refused. Read the published configuration again, reapply the change and write it as a new draft.'
+        )
+    }
+
+    if (its.length > 0) {
+        const named = its
+            .slice(0, MAX_NAMED)
+            .map(({ code, path, message }) => `${path}: ${message} (${code}).`)
+        const more = its.length > named.length ? ` And ${its.length - named.length} more.` : ''
+
+        say('configuration', 'blocks', `Publishing this draft would be refused. ${named.join(' ')}${more}`)
+    } else if (behind) {
+        // Said above: nothing here passes.
+    } else if (errors.length > 0) {
+        say(
+            'configuration',
+            'passes',
+            'No publish error is about this action, but other errors keep this draft from being published.'
+        )
+    } else {
+        say('configuration', 'passes', 'The draft has no error that would keep it from being published.')
+    }
 }
 
 /** What a start would find of each thing it judges, in the order it judges them. */
@@ -247,4 +373,36 @@ export async function judge(
     }
 
     return { ...(inputs.ok && { inputs: inputs.inputs }), approvals: needed }
+}
+
+/** Whether what was built could be sent: judged of the connection, and of the request itself. */
+export async function judgeSend(tried: Tried, sent: Previewed, built: boolean, ports: CheckPorts, say: Say) {
+    const { action, project } = tried
+    const { kind, connection } = action.executor
+    // Where no request was asked for, nothing has read the connection yet.
+    const blocked = built ? sent.blocked : (await connectionOf(action, project.orgId, ports)).problems
+
+    for (const why of blocked) say('connection', 'blocks', why)
+
+    if (blocked.length === 0) {
+        if (!connection && !EXECUTOR_CAPABILITIES[kind].connection) {
+            say('connection', 'passes', 'This action needs no connection.')
+        } else if (sent.request === null) {
+            say(
+                'connection',
+                'not_judged',
+                'The connection is on and has what its kind always needs. Which secrets the request names, and where it goes, cannot be judged without a request.'
+            )
+        } else {
+            say('connection', 'passes', 'Nothing here keeps a run from being sent.')
+        }
+    }
+
+    const { requestError } = sent
+
+    if (requestError === undefined) say('request', 'passes', 'The request could be built.')
+    else if (!built) say('request', 'not_judged', requestError)
+    else if (blocked.includes(requestError)) {
+        say('request', 'not_judged', 'There is no request without the connection.')
+    } else say('request', 'blocks', requestError)
 }

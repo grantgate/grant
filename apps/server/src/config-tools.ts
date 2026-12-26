@@ -4,7 +4,7 @@
 
 import { type ConfigIssue, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
-import type { ConfigStore, ProjectRow } from '@grantgate/db'
+import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
 import type { Context } from 'hono'
 import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -64,7 +64,9 @@ export async function configurableProject(
           }
 }
 
-type Read = { ok: true; revisionId: string; config: ProjectConfig } | { ok: false; response: Response }
+type Read =
+    | { ok: true; revisionId: string; config: ProjectConfig; revision: RevisionRow }
+    | { ok: false; response: Response }
 
 /** The open draft or the published configuration, read as publish reads a document, or why not. */
 export async function triedConfig(
@@ -100,7 +102,7 @@ export async function triedConfig(
     }
     const parsed = parseConfig(revision.document)
 
-    if (parsed.config) return { ok: true, revisionId: revision.id, config: parsed.config }
+    if (parsed.config) return { ok: true, revisionId: revision.id, config: parsed.config, revision }
 
     return no(
         which === 'draft'

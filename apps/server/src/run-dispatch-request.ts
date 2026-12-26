@@ -176,13 +176,29 @@ function configOf({ action }: DispatchFacts['snapshot'], activation: Activation)
     )
 }
 
-/** A workflow without a repository or ref of its own takes them from the project's source (03 §8.4). */
+/**
+ * The project's GitHub sources that a workflow takes a repository (`repo`) and a branch (`ref`) from, where
+ * it names none of its own (03 §8.4).
+ */
+export function sourcesTaken(
+    written: Record<string, unknown>,
+    sources: DispatchFacts['snapshot']['config']['sources']
+) {
+    const github = sources.filter((source) => source.kind === 'github')
+    const named = String(written.repo ?? github[0]?.repo).toLowerCase()
+
+    return {
+        repo: written.repo === undefined ? github[0] : undefined,
+        // Only the branch of the repository being dispatched to: another's would be a guess.
+        ref: written.ref === undefined ? github.find((each) => each.repo.toLowerCase() === named) : undefined
+    }
+}
+
+/** The settings of a workflow, with what the project's sources give for what it leaves out. */
 function withSourceDefaults(config: Record<string, unknown>, { config: project }: DispatchFacts['snapshot']) {
-    const github = project.sources.filter((source) => source.kind === 'github')
-    const repo = config.repo ?? github[0]?.repo
-    // Only the branch of the repository being dispatched to: another's would be a guess.
-    const source = github.find((each) => each.repo.toLowerCase() === String(repo).toLowerCase())
-    const ref = config.ref ?? source?.defaultBranch
+    const taken = sourcesTaken(config, project.sources)
+    const repo = config.repo ?? taken.repo?.repo
+    const ref = config.ref ?? taken.ref?.defaultBranch
 
     return { ...config, ...(repo !== undefined && { repo }), ...(ref !== undefined && { ref }) }
 }

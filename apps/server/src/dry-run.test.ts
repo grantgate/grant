@@ -453,3 +453,213 @@ describe('what a start would find', () => {
         expect(outcomes(await tried(onStaging()))).toMatchObject({ lock: 'passes', rerun: 'passes' })
     })
 })
+
+/** A connection that holds its secrets, as the settings page leaves one. */
+async function holding(config: Record<string, unknown> = { baseUrl: HTTP_URL }) {
+    const id = ids.next()
+
+    await store.createConnection({
+        id,
+        orgId,
+        kind: 'http',
+        name: `Acme target ${id}`,
+        config,
+        connectorVersion: '0.0.0',
+        createdBy: requester,
+        now: requestTime,
+        secrets: [
+            {
+                id: ids.next(),
+                name: 'API_TOKEN',
+                version: 1,
+                ciphertext: '',
+                wrappedDek: '',
+                kekId: '',
+                fingerprint: ''
+            }
+        ]
+    })
+
+    return id
+}
+
+describe('what publishing the draft would find', () => {
+    it('refuses a lock by environment with no environments', async () => {
+        await publishFor('http')
+        await draft((action) => {
+            action.availability = { releaseTypes: ['web'], environments: [] }
+            action.lock = { scope: 'environment' }
+        })
+        const shown = await tried({ release: { id: releaseId } })
+
+        expect(outcomes(shown).configuration).toBe('blocks')
+        expect(messageOf(shown, 'configuration')).toMatch(/CFG-211/)
+    })
+
+    it('says of a draft’s other errors that they are not about this action', async () => {
+        await publishFor('http')
+        await draftDocument((document) => {
+            document.rules = [rule('other', 'No', { warn: ['gone'] }, 'release.nothing(')]
+        })
+        const shown = await tried(onStaging())
+
+        expect(messagesOf(shown, 'configuration')).toEqual([
+            ['passes', expect.stringContaining('other errors keep this draft from being published')]
+        ])
+    })
+})
+
+describe('what else publishing the draft would find', () => {
+    it('does not pass a draft that was written before what is published now', async () => {
+        await publishFor('http')
+        await draft(() => {})
+        exec("UPDATE config_revision SET base_revision_id = NULL WHERE status = 'draft'")
+        const shown = await tried(onStaging())
+
+        expect(messagesOf(shown, 'configuration')).toEqual([
+            ['blocks', expect.stringContaining('Another revision was published after this draft was written')]
+        ])
+    })
+
+    it('blocks for an error of the release’s own type', async () => {
+        await publishFor('http')
+        await draftDocument((document) => {
+            const [type] = document.releaseTypes as { detection: { sources: object[] } }[]
+
+            type?.detection.sources.push({ kind: 'manual', source: 'nowhere' })
+        })
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown).configuration).toBe('blocks')
+        expect(messageOf(shown, 'configuration')).toContain('releaseTypes[web]')
+    })
+
+    it.each<[string, string[], string]>([
+        ['its repository', ['repo'], 'blocks'],
+        ['its branch', ['ref'], 'blocks'],
+        ['neither', [], 'passes']
+    ])('judges a source a workflow takes %s from', async (_, left, outcome) => {
+        await publishFor('github')
+        await draftDocument((document) => {
+            document.sources = [
+                { id: 'app', connection: NO_ID, kind: 'github', repo: 'acme/app', defaultBranch: 'main' }
+            ]
+            const [action] = document.actions as { executor: { config: Record<string, unknown> } }[]
+
+            for (const key of left) delete action?.executor.config[key]
+        })
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown).configuration).toBe(outcome)
+    })
+})
+
+describe('what a send would find', () => {
+    async function ready(more: object = {}, connection?: string) {
+        const action = actionFor('http', connection ?? (await holding()), more)
+
+        await publish({ action: { guards: {}, ...action } })
+    }
+
+    it('passes a connection that can be used and a request that can be built', async () => {
+        await ready()
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown)).toMatchObject({
+            configuration: 'passes',
+            connection: 'passes',
+            request: 'passes'
+        })
+    })
+
+    it('names a secret the connection does not have', async () => {
+        await publishFor('http')
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown)).toMatchObject({ connection: 'blocks', request: 'passes' })
+        expect(messageOf(shown, 'connection')).toMatch(/has no secret API_TOKEN, so a send would fail/)
+    })
+
+    it('says that a connection turned off sends nothing, and still shows the request', async () => {
+        await ready()
+        exec("UPDATE connection SET status = 'disabled'")
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown).connection).toBe('blocks')
+        expect(messageOf(shown, 'connection')).toMatch(/is turned off, so a run would not be sent/)
+        expect(shown.request).not.toBeNull()
+    })
+
+    it('judges the connection when the inputs keep the request from being built', async () => {
+        await ready()
+        exec("UPDATE connection SET status = 'disabled'")
+        const shown = await tried(onStaging({ inputs: { nope: 'x' } }))
+
+        expect(outcomes(shown)).toMatchObject({ connection: 'blocks', request: 'not_judged' })
+    })
+
+    it('says once that a connection is gone', async () => {
+        await ready()
+        await draft((action) => {
+            ;(action.executor as { connection: string }).connection = NO_ID
+        })
+        const shown = await tried(onStaging())
+
+        expect(outcomes(shown)).toMatchObject({ connection: 'blocks', request: 'not_judged' })
+        expect(shown.requestError).toBe(
+            'The action has no connection, or it is gone. Choose one for the action.'
+        )
+        // And publishing the draft would be refused for it.
+        expect(messageOf(shown, 'configuration')).toMatch(/CFG-200/)
+    })
+
+    it('names stand-in approvers where a run would have real ones', async () => {
+        await ready({
+            mapping: { by: '{{ run.approvedBy[0].name }}' },
+            guards: { approvals: { required: 1 } }
+        })
+        const shown = await tried(onStaging())
+
+        expect(shown.requestError).toBeUndefined()
+        expect(shown.request?.body).toBe('{"by":"Approver 1"}')
+        expect(shown.notes).toContain('The approvers are stand-ins, one for each approval the run needs.')
+    })
+
+    it('refuses an address that is never called, with no name looked up', async () => {
+        await ready({}, await holding({ baseUrl: 'http://10.0.0.5' }))
+        const shown = await tried(onStaging())
+
+        expect(messagesOf(shown, 'connection')).toEqual([
+            ['blocks', expect.stringMatching(/^Grant would not send this: /)]
+        ])
+    })
+
+    it('judges what a connection holds also where no request is built', async () => {
+        const refused = onStaging({ inputs: { nope: 'x' } })
+
+        await publishFor('github')
+        const lacking = await tried(refused)
+
+        expect(messagesOf(lacking, 'connection')).toEqual([
+            ['blocks', expect.stringContaining('has no secret PRIVATE_KEY')]
+        ])
+    })
+
+    it('judges a connection’s address also where no request is built', async () => {
+        await ready({}, await holding({ baseUrl: 'http://10.0.0.5' }))
+        const shown = await tried(onStaging({ inputs: { nope: 'x' } }))
+
+        expect(outcomes(shown)).toMatchObject({ connection: 'blocks', request: 'not_judged' })
+    })
+
+    it.each<[string, object, object, string]>([
+        ['the inputs are refused', {}, { inputs: { nope: 'x' } }, 'not_judged'],
+        ['a template fails', { mapping: { by: '{{ run.approvedBy[0].name }}' } }, {}, 'blocks']
+    ])('does not pass a connection where %s', async (_, action, asked, request) => {
+        await ready(action)
+        const shown = await tried(onStaging(asked))
+
+        expect(shown.request).toBeNull()
+        expect(outcomes(shown)).toMatchObject({ connection: 'not_judged', request })
+    })
+})
