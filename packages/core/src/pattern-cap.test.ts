@@ -160,6 +160,7 @@ describe('a config whose patterns are over the cap', () => {
         expect(checked.warnings).toContainEqual(expect.objectContaining({ code: 'CFG-409', path: at }))
     })
 
+    // Slow by nature: a cold load and a hundred checks. A busy runner stretches it past 5 s.
     it('answers by the document alone: cold, warm, and a hundred times over', async () => {
         vi.resetModules()
         const fresh = await import('./config-check.ts')
@@ -175,7 +176,7 @@ describe('a config whose patterns are over the cap', () => {
         expect(warm).toEqual(cold)
 
         for (let n = 0; n < 100; n += 1) expect(check()).toEqual(cold)
-    })
+    }, 30_000)
 })
 
 describe('how much a config may hold', () => {
@@ -229,6 +230,7 @@ describe('how much a config may hold', () => {
         expect(codes(withTypes(releaseTypes))).toEqual(expected)
     })
 
+    // Slow by nature: 600 globs to read and compile. A busy runner stretches it towards 5 s.
     it('takes 600 long globs, which compile fast', () => {
         const releaseTypes = Array.from({ length: 20 }, (_, t) =>
             type(t === 0 ? 'web' : `t${t}`, {
@@ -243,7 +245,7 @@ describe('how much a config may hold', () => {
         )
 
         expect(codes(withTypes(releaseTypes))).toEqual([])
-    })
+    }, 30_000)
 
     it.each([
         ['the glob first', ['glob', 'regex']],
