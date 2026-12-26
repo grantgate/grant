@@ -168,6 +168,23 @@ export interface ReleaseView {
     changesCount: number
 }
 
+/** A release as a person sends it: each field by its key. */
+export interface NewRelease {
+    tag: string
+    type?: string
+    commit?: string
+    ref?: string
+    url?: string
+    fields?: Record<string, unknown>
+}
+
+/** What was made of a release sent by hand, and what is to be known of it. */
+export interface CreatedRelease {
+    outcome: 'created' | 'unchanged' | 'updated' | 'status_changed' | 'reannounced'
+    release: ReleaseView
+    warnings: Array<{ field: string; message: string }>
+}
+
 /** A change as the server shows it: what it says is text from outside. */
 export interface ReleaseChangeView {
     sha: string
@@ -727,6 +744,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 events: ReleaseEventView[]
                 olderEvents: boolean
             }>(`${API_BASE_PATH}/releases/${encodeURIComponent(id)}`),
+        /** A release made by hand: created, or what is said of the one already there (200). */
+        createRelease: (project: string, release: NewRelease) =>
+            post<CreatedRelease>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/releases`,
+                release
+            ),
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),

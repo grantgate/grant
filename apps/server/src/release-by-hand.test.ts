@@ -274,6 +274,17 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         expect(await jobs()).toEqual(['notify.card'])
     })
 
+    // The dashboard's form is built from these three reads: the role that creates must be enough for them.
+    it('lets someone with only the deployer role read what a release is created from', async () => {
+        const read = (path: string) =>
+            app.request(`${BASE}/api/v1/projects${path}`, { headers: deployer.headers })
+        const [list, mine, published] = [await read(''), await read('/web/me'), await read('/web/config')]
+
+        expect([list.status, mine.status, published.status]).toEqual([200, 200, 200])
+        expect(await mine.json()).toMatchObject({ permissions: expect.arrayContaining(['release.create']) })
+        expect(await published.json()).toMatchObject({ document: { releaseTypes: expect.any(Array) } })
+    })
+
     it.each(['owner', 'admin'])('lets an organization %s create one', async (role) => {
         expect((await create({ tag: 'v1.0.0' }, person(role))).status).toBe(201)
     })
