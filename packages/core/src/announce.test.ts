@@ -1375,6 +1375,30 @@ describe('a release a person creates (03 §7.2 `manual`)', () => {
         }
     )
 
+    // A page whose send got no answer says that sending the same again is safe.
+    it('answers the same send again as unchanged, whatever kind its fields are, and writes nothing', async () => {
+        const s = setup()
+        const of = (key: string, type: string) => ({ ...optional, key, type }) as never
+        const releaseTypes = types({}, [of('count', 'number'), of('extra', 'json'), of('due', 'datetime')])
+        const fields = {
+            artifact: 'app.aab',
+            count: '3',
+            extra: { b: 1, a: [true, null] },
+            due: '2026-12-26T10:30:00+07:00'
+        }
+        const send = {
+            ...byHand(),
+            releaseTypes,
+            ref: 'main',
+            url: 'https://acme.test/r/1',
+            payload: { fields }
+        }
+        await s.announce(send)
+
+        expect(await s.announce(send)).toMatchObject({ ok: true, outcome: 'unchanged' })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
     it('takes a shorter SHA of the commit as the same send', async () => {
         const s = setup()
         await s.announce(byHand())
