@@ -126,6 +126,19 @@ export const timeWindowOf = ({ validFrom, validUntil }: CalendarState) => ({
     until: validUntil
 })
 
+/** The project roles a member holds at `at`: a binding that has run out is none. */
+export const liveRoles = (
+    member: {
+        projectRoles: readonly ProjectRole[]
+        roleExpiries: Partial<Record<ProjectRole, Date | null>>
+    },
+    at: Date
+) =>
+    member.projectRoles.filter((role) => {
+        const expires = member.roleExpiries[role]
+        return expires === null || (expires !== undefined && expires > at)
+    })
+
 /** The roles held, with those that come with them (12 §12). */
 export function projectRolesOf(held: readonly ProjectRole[], orgAdmin: boolean): ProjectRole[] {
     const roles = new Set(held)

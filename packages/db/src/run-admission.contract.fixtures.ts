@@ -44,6 +44,7 @@ import {
     type GuardedCallbackResultStore,
     type NewJob,
     type NewRun,
+    type RunHoldQuery,
     runJobKey,
     type Store,
     TIME_WINDOW_ERROR,
@@ -3948,6 +3949,79 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
         }
     )
+
+    it('reads what would hold a run back, as the write would find it, and writes nothing', async () => {
+        const lockKey = `run:${releaseId}`
+        const asked = (more: Partial<RunHoldQuery> = {}): RunHoldQuery => ({
+            orgId,
+            projectId,
+            releaseId,
+            actionId: 'ship',
+            environmentId: null,
+            lockKey,
+            envKey: null,
+            envExclusive: false,
+            releaseRevision: 1,
+            rerun: 'after_failure',
+            now: clock.now(),
+            ...more
+        })
+
+        expect(await store.findRunHolds(asked())).toEqual({ lock: null, rerun: null })
+        const first = { ...press(), lockKey }
+        const made = await store.createRun(first)
+        expect(made.created).toBe(true)
+        const events = await store.listRunEvents(first.id)
+        const holder = { id: first.id, number: made.created ? made.run.number : 0, status: 'queued' }
+
+        expect(await store.findRunHolds(asked())).toEqual({ lock: holder, rerun: holder })
+        // Another target, no lock and no rule: nothing holds it.
+        expect(await store.findRunHolds(asked({ lockKey: null, rerun: 'always' }))).toEqual({
+            lock: null,
+            rerun: null
+        })
+        expect(await store.findRunHolds(asked({ releaseId: ids.next(), lockKey: 'run:other' }))).toEqual({
+            lock: null,
+            rerun: null
+        })
+        expect(await store.findRunHolds(asked({ orgId: ids.next() }))).toEqual({ lock: null, rerun: null })
+        expect(await store.listRunEvents(first.id)).toEqual(events)
+
+        expect(
+            await store.transition({ id: first.id, from: ['queued'], to: 'succeeded', now: clock.now() })
+        ).toBe(true)
+        expect(await store.findRunHolds(asked())).toEqual({
+            lock: null,
+            rerun: { ...holder, status: 'succeeded' }
+        })
+    })
+
+    it('counts no run whose approval is overdue, as the write expires it first', async () => {
+        const lockKey = `run:${releaseId}`
+        const { run, due } = await waitingRun('after_failure', lockKey)
+        const at = (now: Date): RunHoldQuery => ({
+            orgId,
+            projectId,
+            releaseId,
+            actionId: 'ship',
+            environmentId: null,
+            lockKey,
+            envKey: null,
+            envExclusive: false,
+            releaseRevision: 1,
+            rerun: 'after_failure',
+            now
+        })
+        const waiting = { id: run.id, number: 1, status: 'awaiting_approval' }
+
+        expect(await store.findRunHolds(at(new Date(due.getTime() - 1)))).toEqual({
+            lock: waiting,
+            rerun: waiting
+        })
+        expect(await store.findRunHolds(at(due))).toEqual({ lock: null, rerun: null })
+        // Nothing was written: it still waits for the sweep or the next write.
+        expect((await store.getRun(run.id))?.status).toBe('awaiting_approval')
+    })
 
     it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {
         const first = press()

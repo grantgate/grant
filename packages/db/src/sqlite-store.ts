@@ -250,7 +250,7 @@ const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission
                 AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
                 AND row_version = ${admission.releaseRowVersion})`
 
-const conflictingRunLock = (input: NewRun) => sql`
+const conflictingRunLock = (input: Pick<NewRun, 'lockKey' | 'envKey' | 'envExclusive'>) => sql`
     (${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))`
 
@@ -462,6 +462,27 @@ export function createSqliteStore(
         return undefined
     }
 
+    const findRunHolds: RunStore['findRunHolds'] = async (query) => {
+        // An overdue approval holds nothing: the write expires it first.
+        const live = sql`NOT (status = 'awaiting_approval' AND expires_at IS NOT NULL
+            AND expires_at <= ${iso(query.now)})`
+        const [lock] = await db.all<RunRow>(sql`
+            SELECT id, number, status FROM run
+            WHERE org_id = ${query.orgId} AND project_id = ${query.projectId}
+              AND status IN (${lockHoldingList}) AND (${conflictingRunLock(query)}) AND ${live}
+            LIMIT 1`)
+        const [rerun] =
+            query.rerun === 'always'
+                ? []
+                : await db.all<RunRow>(
+                      rerunBlocker(query.rerun, sql`${sameRunTarget(query, query)} AND ${live}`)
+                  )
+        const held = (row: RunRow | undefined) =>
+            row ? { id: row.id, number: row.number, status: row.status } : null
+
+        return { lock: held(lock), rerun: held(rerun) }
+    }
+
     const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
         const access = target?.access
         if (access && !Number.isFinite(access.at.getTime())) return undefined
@@ -616,6 +637,7 @@ export function createSqliteStore(
                 throw new Error('Could not confirm replay approval expiry. Retry the original request.')
             }
         },
+        findRunHolds,
         findRunRequest,
         async getRunAdmission({ orgId }, id) {
             const [row] = await db
