@@ -35,7 +35,43 @@ const value = (node: ConfigNode, options: RenderOptions = mapping) => render(nod
 const error = (node: ConfigNode, options: RenderOptions = mapping) =>
     render(node, activation, options).error?.code
 
+const node = globalThis as unknown as {
+    process: {
+        memoryUsage(): { heapUsed: number }
+        getBuiltinModule(id: 'node:v8'): { setFlagsFromString(flags: string): void }
+        getBuiltinModule(id: 'node:vm'): { runInNewContext(code: string): () => void }
+    }
+}
+node.process.getBuiltinModule('node:v8').setFlagsFromString('--expose-gc')
+const collect = node.process.getBuiltinModule('node:vm').runInNewContext('gc')
+
 describe('parseTemplate', () => {
+    it('keeps a long text, and a long argument, each in one piece', () => {
+        const held = () => {
+            collect()
+
+            return node.process.memoryUsage().heapUsed
+        }
+        const before = held()
+        const long = 'x'.repeat(9000)
+        const read = Array.from({ length: 50 }, (_, at) => [
+            parseTemplate(`${at}${long}`),
+            parseTemplate(`{{ release.tag | default("${at}${long}") }}`)
+        ])
+
+        // Some 2 MB, with the sources. Put together a character at a time, it was some 30.
+        expect(held() - before).toBeLessThan(10_000_000)
+        expect(read.flat().every(({ ast }) => ast)).toBe(true)
+    })
+
+    it('keeps nothing of what is too long to be read', () => {
+        const long = 'a'.repeat(10_001)
+        const first = parseTemplate(long)
+
+        expect(first.issues).toMatchObject([{ code: 'TPL-132' }])
+        expect(parseTemplate(long)).not.toBe(first)
+    })
+
     it('splits text, escapes and interpolations', () => {
         expect(parseTemplate('a \\{{ b }} {{ release.tag | lower }}').ast?.parts).toEqual([
             { kind: 'text', value: 'a {{ b }} ' },

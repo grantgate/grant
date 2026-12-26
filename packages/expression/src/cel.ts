@@ -42,7 +42,8 @@ import {
     semver,
     semverCompare,
     semverSatisfies,
-    timeOfDay
+    timeOfDay,
+    withinLargest
 } from './functions.ts'
 import { ExpressionError, type Issue, issue } from './issues.ts'
 import { CONVERSIONS, LITERALS, ownMethod, registerStrict, STRICT_NAMES } from './strict.ts'
@@ -482,12 +483,22 @@ function checkGlob(glob: string): void {
     sincePublished(() => compiledGlob(glob, pattern, () => re2(pattern)))(glob)
 }
 
-/** Whether a range was taken when an alternative was not read past one that takes 0.0.0. */
+/**
+ * Whether publishing took a range before this: it read numbers of any size, and no alternative past the first
+ * that took 0.0.0.
+ */
 function takenOnce(range: string): boolean {
-    const alternatives = range.split('||').map((each) => each.trim())
+    const alternatives = withinLargest(range)
+        .split('||')
+        .map((each) => each.trim())
+
+    if (alternatives.includes('')) return false
 
     try {
-        return !alternatives.includes('') && alternatives.some((each) => semverSatisfies('0.0.0', each))
+        // Stops where it stopped then.
+        alternatives.some((each) => semverSatisfies('0.0.0', each))
+
+        return true
     } catch {
         return false
     }

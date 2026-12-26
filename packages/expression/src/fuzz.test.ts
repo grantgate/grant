@@ -2,8 +2,8 @@
 // Fuzz of the CEL parser and evaluator (.plan/07 §14): nothing is thrown but what the engine reports, nothing
 // runs or grows past its limits, and no expression reads what a value inherits. `pnpm test` runs it briefly
 // with a fixed seed; the Fuzz workflow runs it far longer each night. Set FUZZ_RUNS and FUZZ_SEED to repeat
-// one. A property stops after five minutes, however many runs were asked for, so that one that hangs still
-// says its case before the job is over.
+// one. Without a seed, and in the Fuzz workflow, a property stops after FUZZ_MINUTES, however many runs
+// were asked for, so that one that hangs still says its case before the job is over. Each says how many ran.
 import fc from 'fast-check'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CALLABLE } from './calls.ts'
@@ -17,19 +17,38 @@ type Vm = {
     Script: new (code: string) => { runInContext(context: object, options: { timeout: number }): unknown }
 }
 const node = globalThis as unknown as {
-    process: { env: Record<string, string | undefined>; getBuiltinModule(id: 'node:vm'): Vm }
+    process: {
+        env: Record<string, string | undefined>
+        stdout: { write(text: string): void }
+        getBuiltinModule(id: 'node:vm'): Vm
+    }
 }
 const vm = node.process.getBuiltinModule('node:vm')
 
+// A run that repeats a seed goes through every case, unless it is told a time: the one looked for is among
+// them. Shrinking a case that hangs takes as long as the hang each time, so elsewhere what was found by the
+// limit is what is reported.
+const MINUTES = Number(node.process.env.FUZZ_MINUTES || (node.process.env.FUZZ_SEED ? 0 : 5))
 const SETTINGS = {
     numRuns: Number(node.process.env.FUZZ_RUNS || 500),
     seed: Number(node.process.env.FUZZ_SEED || 20_261_226),
-    // Shrinking a case that hangs takes as long as the hang each time: what was found by then is reported.
-    interruptAfterTimeLimit: 5 * 60_000
+    ...(MINUTES > 0 && { interruptAfterTimeLimit: MINUTES * 60_000 })
+}
+
+/** Runs `property`, and says how many cases it came to: one that the limit stops passes with fewer. */
+function run<Case>(name: string, property: fc.IProperty<Case>): void {
+    const details = fc.check(property, SETTINGS)
+
+    if (details.failed) throw new Error(fc.defaultReportMessage(details), { cause: details.errorInstance })
+
+    // The environment's console does not reach the job's log.
+    node.process.stdout.write(`${name}: ${details.numRuns} of ${SETTINGS.numRuns} cases ran\n`)
 }
 /** What only a hang reaches: a whole budget takes about a second on an idle machine. */
 const TOO_LONG_MS = 20_000
-const TIMEOUT = { timeout: 30 * 60_000 }
+// A test's limit ends well after its property's own. Where a property has none, as for a seed that is repeated
+// and goes through every case, the test has none either.
+const TIMEOUT = { timeout: MINUTES > 0 ? (MINUTES + 20) * 60_000 : 0 }
 
 const sandbox: { work?: () => unknown } = {}
 const isolate = vm.createContext(sandbox)
@@ -339,8 +358,8 @@ function check(source: string, at: ContextId, activation: Record<string, unknown
 describe('fuzz', () => {
     it.each(SOURCES)(
         'throws nothing and keeps its limits for %s',
-        (_kind, source) => {
-            fc.assert(fc.property(source, context, sized(fc.date({ noInvalidDate: true })), check), SETTINGS)
+        (kind, source) => {
+            run(kind, fc.property(source, context, sized(fc.date({ noInvalidDate: true })), check))
         },
         TIMEOUT.timeout
     )
@@ -395,13 +414,13 @@ describe('fuzz', () => {
         it(
             'makes none, for any expression of data',
             () => {
-                fc.assert(
+                run(
+                    'expressions of data',
                     fc.property(source, context, values(fc.constant(null)), (written, at, activation) => {
                         reads = 0
                         check(written, at, activation)
                         expect(reads, written).toBe(0)
-                    }),
-                    SETTINGS
+                    })
                 )
             },
             TIMEOUT.timeout

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { compileCel } from './cel.ts'
 import {
     globMatches,
     re2Find,
@@ -207,5 +208,30 @@ describe('timeOfDay', () => {
         expect(() => timeOfDay(new Date(0), 'Mars/Olympus')).toThrowError(
             expect.objectContaining({ code: 'EXP-404' })
         )
+    })
+})
+
+describe('a published range that is refused now', () => {
+    const found = (range: string) =>
+        compileCel(`semverSatisfies(release.tag, "${range}")`, 'rule.when').issues[0]
+
+    // Once read with numbers of any size, and no further than the first alternative that took 0.0.0.
+    it.each([
+        '>=99999999999999999999.0.0',
+        '<99999999999999999999.0.0 || oops',
+        '99999999999999999999.x || 1.x',
+        '^9223372036854775808.1.0',
+        '<=1.99999999999999999999'
+    ])('is only warned of in a transfer: %s', (range) => {
+        expect(found(range)).toMatchObject({ code: 'EXP-402', wasAllowed: true })
+    })
+
+    it.each([
+        '99999999999999999999 || oops',
+        '>=99999999999999999999.0.0 || ^x.y',
+        '99999999999999999999 ||'
+    ])('was never taken: %s', (range) => {
+        expect(found(range)).toMatchObject({ code: 'EXP-402' })
+        expect(found(range)).not.toHaveProperty('wasAllowed')
     })
 })

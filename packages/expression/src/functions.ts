@@ -200,6 +200,10 @@ const TOO_LARGE = `larger than ${MAX_PART}, the largest a version may have`
 const part = (digits: string) =>
     digits.length <= 19 && BigInt(digits) <= MAX_PART ? BigInt(digits) : undefined
 
+/** `range` with every number past the largest a version may have as that one. */
+export const withinLargest = (range: string) =>
+    range.replace(/[1-9]\d{18,}/g, (digits) => (part(digits) === undefined ? `${MAX_PART}` : digits))
+
 export function semver(value: string): SemVer {
     // Trusted constant pattern, bounded input: JS RegExp is fine here.
     const match = SEMVER.exec(value.trim())
