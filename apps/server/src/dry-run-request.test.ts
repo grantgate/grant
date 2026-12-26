@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // The request a preview shows: made as the dispatch job makes it, with nothing within a connector's reach.
 
+import { createRunTokens } from '@grantgate/auth'
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import {
     type ConnectorContext,
     ConnectorError,
     type ConnectorModule,
     MASK,
-    parseEgressAllowPrivate
+    parseEgressAllowPrivate,
+    RUN_TOKEN_LENGTH
 } from '@grantgate/connector-sdk'
 import { calendarAt, parseVersion, type ReleaseRecord, versionSortKey } from '@grantgate/core'
 import type { ConnectionRow } from '@grantgate/db'
@@ -443,5 +445,9 @@ describe('what a preview leaves out', () => {
         }
 
         expect((await requestOf(facts(checklist), ports())).notes).not.toContain(added)
+    })
+
+    it('measures with a token as long as the ones Grant issues', async () => {
+        expect((await createRunTokens().issue()).token).toHaveLength(RUN_TOKEN_LENGTH)
     })
 })

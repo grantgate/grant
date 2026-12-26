@@ -12,6 +12,8 @@ export const SDK_VERSION = 1
 
 /** What stands where a secret or a credential goes in anything that is only shown. */
 export const MASK = '••••'
+/** How long a run's token (`grant_run_…`) is, for a preview to measure a request as it will be sent. */
+export const RUN_TOKEN_LENGTH = 59
 
 export interface ExecutorManifest {
     kind: ExecutorKind
@@ -339,8 +341,9 @@ export interface Executor {
     dispatch(request: DispatchRequest): Promise<DispatchResult>
     /**
      * What `dispatch` would send for this request, byte for byte but where `MASK` stands for a secret or a
-     * credential. It reads no secret, gets no token, sends nothing and keeps nothing: what only the provider
-     * knows is said in `notes`. Fails with the error `dispatch` would give before it sends anything.
+     * credential, and without the headers the way out adds, such as `user-agent` and `content-length`. It
+     * reads no secret, gets no token, sends nothing and keeps nothing: what only the provider knows is said
+     * in `notes`. Fails with the error `dispatch` would give before it sends anything.
      */
     preview?(request: DispatchRequest): Promise<DispatchPreview>
     status?(ref: ExternalRef, state: Record<string, unknown> | undefined): Promise<StatusReport>
