@@ -17,7 +17,7 @@
             "dependsOn": ["^build"],
             "outputs": ["coverage/**"],
             "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/expressions.md"],
-            "env": ["FUZZ_RUNS", "FUZZ_SEED"]
+            "env": ["FUZZ_MINUTES", "FUZZ_RUNS", "FUZZ_SEED"]
         },
         "@grantgate/server#test": {
             "dependsOn": ["^build"],

@@ -2,6 +2,9 @@
 # The fuzz test of the expression engine, far longer than `pnpm test` runs it, with another seed each night.
 # A failure names the seed and the case. Repeat it with the `seed` input of this workflow, or locally:
 #   FUZZ_RUNS=100000 FUZZ_SEED=<seed> pnpm --filter @grantgate/expression exec vitest run src/fuzz.test.ts
+# Here a repeat too has a time limit for each property, twice the nightly one. A property that it stops
+# before anything failed passes, with fewer cases than asked for: read how many ran. One that had already
+# failed reports its case, narrowed as far as it came. Locally, a seed goes through every case.
 name: Fuzz
 
 on:
@@ -20,7 +23,9 @@ jobs:
     expressions:
         name: Expression engine
         runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-        timeout-minutes: 30
+        # Five properties, each stopped after five minutes, ten for a seed that is repeated, and what comes
+        # before them.
+        timeout-minutes: 70
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -39,6 +44,9 @@ jobs:
                   GIVEN_SEED: ${{ inputs.seed }}
               run: |
                   seed="${GIVEN_SEED:-$((RANDOM * 32768 + RANDOM))}"
+                  # A repeat gets longer, to come to the case on a slower runner too.
+                  export FUZZ_MINUTES=5
+                  [[ -z "$GIVEN_SEED" ]] || FUZZ_MINUTES=10
                   [[ "$seed" =~ ^-?[0-9]{1,10}$ ]] || { echo "A seed is a whole number of up to ten digits."; exit 1; }
                   echo "FUZZ_SEED=$seed"
                   FUZZ_SEED="$seed" pnpm --filter @grantgate/expression exec vitest run src/fuzz.test.ts

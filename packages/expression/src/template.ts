@@ -240,7 +240,8 @@ class InterpolationParser {
 
     private quoted(): string {
         const quote = this.source[this.pos]
-        let value = ''
+        // Joined at the end, as the text between interpolations is.
+        const value: string[] = []
 
         this.pos++
 
@@ -248,13 +249,13 @@ class InterpolationParser {
             const char = this.source[this.pos]
 
             if (char === '\\' && this.source[this.pos + 1] === quote) {
-                value += quote
+                value.push(quote as string)
                 this.pos += 2
             } else if (char === quote) {
                 this.pos++
-                return value
+                return value.join('')
             } else {
-                value += char
+                value.push(char as string)
                 this.pos++
             }
         }
@@ -365,6 +366,9 @@ function findClose(source: string, from: number): number {
 const parseCache = new Map<string, { ast?: TemplateAst; issues: Issue[] }>()
 
 export function parseTemplate(source: string): { ast?: TemplateAst; issues: Issue[] } {
+    // What is too long to be read is not worth keeping either, and its key would be as long.
+    if (source.length > TEMPLATE_LIMITS.sourceChars) return parseUncached(source)
+
     const hit = parseCache.get(source)
 
     if (hit) {
@@ -390,14 +394,15 @@ function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
     }
 
     const parts: TemplatePart[] = []
-    let text = ''
+    // In pieces, and joined into one: a string that is put together a character at a time is kept as that many.
+    let text: string[] = []
     let pos = 0
     let interpolations = 0
 
     try {
         while (pos < source.length) {
             if (source.startsWith('\\{{', pos)) {
-                text += '{{'
+                text.push('{{')
                 pos += 3
             } else if (source.startsWith('{{', pos)) {
                 const close = findClose(source, pos + 2)
@@ -420,15 +425,15 @@ function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
                     )
                 }
 
-                if (text) {
-                    parts.push({ kind: 'text', value: text })
-                    text = ''
+                if (text.length > 0) {
+                    parts.push({ kind: 'text', value: text.join('') })
+                    text = []
                 }
 
                 parts.push(new InterpolationParser(source, pos + 2, close).parse())
                 pos = close + 2
             } else {
-                text += source[pos]
+                text.push(source[pos] as string)
                 pos++
             }
         }
@@ -439,8 +444,8 @@ function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
         throw error
     }
 
-    if (text) {
-        parts.push({ kind: 'text', value: text })
+    if (text.length > 0) {
+        parts.push({ kind: 'text', value: text.join('') })
     }
 
     return { ast: { parts }, issues: [] }
