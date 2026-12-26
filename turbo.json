@@ -13,6 +13,11 @@
             "outputs": ["coverage/**"],
             "env": ["GRANT_TEST_PG_URL", "GRANT_REQUIRE_PG"]
         },
+        "@grantgate/expression#test": {
+            "dependsOn": ["^build"],
+            "outputs": ["coverage/**"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/expressions.md"]
+        },
         "dev": {
             "dependsOn": ["^build"],
             "cache": false,

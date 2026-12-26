@@ -724,6 +724,7 @@ const advice = (message: string): Issue => ({ code: 'EXP-124', severity: 'warnin
 
 const LIBRARY_CODES: Record<string, string> = {
     division_by_zero: 'EXP-201',
+    modulo_by_zero: 'EXP-201',
     no_such_key: 'EXP-200',
     index_out_of_bounds: 'EXP-202',
     integer_overflow: 'EXP-206',

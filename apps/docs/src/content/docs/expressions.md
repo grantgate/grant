@@ -1,12 +1,28 @@
 ---
 
 title: Expressions
-description: The language of conditions in rules, visibility and routing.
+description: The language of conditions in rules, visibility and routing, and where it differs from CEL.
 ---
 
 A condition is written in [CEL](https://github.com/google/cel-spec/blob/master/doc/langdef.md), the Common
 Expression Language. Grant evaluates one for the `when` of a rule or a route, and for when an action or an
-input is shown.
+input is shown. Text in cards and requests is filled in with `{{ path }}` templates instead, which run no
+expressions.
+
+Publishing says what is wrong with a condition, where it can tell. When one cannot be evaluated all the same,
+a rule still disables what it names to disable or hide, shows its warning and requires its approval, but
+recommends nothing; an action is hidden; an input is shown; and a route sends nowhere.
+
+## What Grant adds
+
+- `pathsChanged("apps/api/**")`: whether the release changes a path that the glob matches.
+- `text.glob("release/*")`, `semver(tag)`, `semverCompare(a, b)`, `semverSatisfies(tag, "^1.2.0")` and
+  `timeOfDay(now, "Asia/Bangkok")`.
+- On text: `trim`, `split`, `replace`, `substring`, `indexOf`, `lastIndexOf`, `lowerAscii` and `upperAscii`;
+  on a list of text, `join`.
+
+`matches()` runs on [RE2](https://github.com/google/re2/wiki/Syntax), so it has no backreferences and cannot
+take exponential time.
 
 ## Limits
 
@@ -27,6 +43,38 @@ input is shown.
   much: search the first line, as in `c.message.split("\n", 2)[0]`, or write patterns that share a part as
   one, with `|`.
 
-A condition past a limit cannot be evaluated. A rule then still disables what it names to disable or hide,
-shows its warning and requires its approval, but recommends nothing; an action is hidden; an input is shown;
-and a route sends nowhere. `||` and `exists()` do not get past a limit, as they do past other errors.
+A condition past a limit cannot be evaluated. `||` and `exists()` do not get past a limit, as they do past
+other errors.
+
+## Where Grant differs from CEL
+
+The first three are on purpose. The rest are what the engine does not have, or does in another way.
+
+- `has(x.y)` is false where `x` is anything but a map, such as text, a list or a time. CEL raises an error
+  there.
+- `type()`, `cel.bind()` and the optional syntax (`a.?b`, `.or()`) are not allowed.
+- Comprehensions nest at most two deep, and an expression that could cost too much is refused.
+- A number cannot start with a dot: write `0.5`.
+- No field or key can be named `__proto__`.
+- A name cannot start with a dot.
+- The items of a list or map literal must be of one type.
+- `has()` takes a plain path such as `has(a.b.c)`, not one with an index such as `has(a[0].b)`.
+- There is no `matches(text, pattern)`: write `text.matches(pattern)`.
+- A time or a duration cannot be turned into an `int` or a `string`, nor into its own type again.
+- `int()` does not take a `uint`.
+- `duration("0")` is refused: write `duration("0s")`.
+- `json()` cannot read bytes that were joined with `+`.
+- `a == b < c` is read as `a == (b < c)`, not as `(a == b) < c`. Publishing warns of it.
+- A duration written before a time, as in `duration("1h") + now`, is taken for a duration. Publishing warns of
+  it.
+- Text is ordered by UTF-16 units, so characters such as emoji sort before some that CEL puts first.
+- Times are kept to the millisecond.
+- `getMilliseconds()` of a duration is its whole length in milliseconds.
+- A map literal with the same key twice keeps the last value.
+- A map literal drops a key named `constructor` or `prototype`.
+- A map of the facts with a key named `constructor` cannot be read, except with `has()`.
+- A map literal takes a `double` or `null` as a key.
+- A whole number outside the range of `int` can be written, or reached by negating or dividing the smallest
+  one.
+- A time before year 1 or after year 9999 reached by adding to a time, and a sum of durations past the longest
+  one, are not errors.
