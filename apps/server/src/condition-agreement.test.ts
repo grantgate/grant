@@ -370,8 +370,11 @@ function findings(change: Change) {
         ({ code }) => /^(EXP-|CFG-209|CFG-210)/.test(code) && code !== 'EXP-123'
     )
 
-    if (checked.errors.length > names.filter(({ severity }) => severity === 'error').length) {
-        throw new Error(JSON.stringify(checked.errors))
+    // The action declares inputs of every type, to read their names: some can't be run yet (CFG-506).
+    const errors = checked.errors.filter(({ code }) => code !== 'CFG-506')
+
+    if (errors.length > names.filter(({ severity }) => severity === 'error').length) {
+        throw new Error(JSON.stringify(errors))
     }
 
     return names

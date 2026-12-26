@@ -32,7 +32,7 @@ import {
 } from '@grantgate/core'
 import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
-import { MODULES, registryOf } from './connectors.ts'
+import { type LocalExecutorKind, MODULES, registryOf, runsLocally } from './connectors.ts'
 import { errorFields, logFields } from './error-text.ts'
 import { DeferJob, JOB_TIMEOUT_MS, type JobHandler, PermanentJobError, wait } from './jobs.ts'
 import {
@@ -350,9 +350,14 @@ export function runDispatchHandler({
                 : 'done'
         }
 
+        /** What is run without a connector: one for each kind that publish takes as run by the server. */
+        const local: Record<LocalExecutorKind, (verdict: Verdict) => Promise<Step>> = {
+            'manual.checklist': startChecklist
+        }
+
         async function send(verdict: Verdict): Promise<Step> {
             const { kind } = verdict.snapshot.action.executor
-            if (kind === 'manual.checklist') return startChecklist(verdict)
+            if (runsLocally(kind)) return local[kind](verdict)
             const seen = watch()
             const refuse = refusing(verdict)
             const executor = executorOf(verdict, seen)

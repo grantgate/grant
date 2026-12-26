@@ -60,6 +60,39 @@ function said(
 }
 
 describe('what the members allow', () => {
+    const teams = { groups: ['leads'] }
+    /** `documentWith`, with the approvers that production names. */
+    const productionApproves = (approvers: object, action: object = {}) => {
+        const document = documentWith(action)
+        const environments = document.environments.map((environment) =>
+            environment.id === 'production'
+                ? { ...environment, policies: { approvals: { approvers } } }
+                : environment
+        )
+
+        return { ...document, environments }
+    }
+
+    it.each([
+        ['run', documentWith({ guards: { run: teams } }), { canRun: false, approvers: () => 5 }],
+        ['approve by the action', documentWith({ guards: { approve: teams } }), {}],
+        ['approve by the environment', productionApproves(teams), {}]
+    ])('leaves teams alone on who may %s to the refusal of the list', (_who, document, members) => {
+        const { errors, warnings } = said(document, members)
+
+        expect(errors.map(({ code }) => code)).toEqual(['CFG-506'])
+        expect(warnings).toEqual([])
+    })
+
+    it('counts the approvers where the action’s own list takes the place of one of teams alone', () => {
+        const document = productionApproves(teams, { guards: { approve: { roles: ['approver'] } } })
+        const { errors, warnings } = said(document)
+
+        // The list that no run can come to is only warned of (CFG-506), which is not of the members.
+        expect(errors).toEqual([])
+        expect(warnings.map(({ code }) => code)).toEqual(['CFG-713'])
+    })
+
     it('warns that nobody can run an action, and stops nothing', () => {
         const { errors, warnings } = said(documentWith(), { canRun: false, approvers: () => 5 })
 

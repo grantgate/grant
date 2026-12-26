@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { type Action, type Environment, parseDuration } from '@grantgate/config-model'
+import { type Action, type Environment, type ProjectConfig, parseDuration } from '@grantgate/config-model'
 import { DEFAULT_GUARDRAILS } from './guardrails.ts'
 
 const MIN_EXPIRY_MS = 60_000
 const DEFAULT_EXPIRY_MS = 86_400_000
 const MAX_EXPIRY_MS = 30 * DEFAULT_EXPIRY_MS
+
+/** The list that says who may approve a run of the action there: its own, or else the environment's. */
+export const approverList = (
+    action: Pick<Action, 'guards'>,
+    environment: Pick<Environment, 'policies'> | null
+) => action.guards.approve ?? environment?.policies.approvals.approvers
+
+/** Where the action is run: in its environments, or without one where it names none. */
+export function actionPlaces(
+    config: Pick<ProjectConfig, 'environments'>,
+    action: Pick<Action, 'availability'>
+) {
+    const ids = new Set(action.availability.environments)
+
+    return ids.size ? config.environments.filter(({ id }) => ids.has(id)) : [null]
+}
 
 /** Resolve approval requirements without choosing the clock that starts the deadline. */
 export function runApprovalRequirement(

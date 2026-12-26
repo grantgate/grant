@@ -206,7 +206,7 @@ export {
     type RunApprovalDecision,
     type RunApprovalOutcome
 } from './run-approval-decision.ts'
-export { runApprovalPolicy, runApprovalRequirement } from './run-approval-policy.ts'
+export { approverList, runApprovalPolicy, runApprovalRequirement } from './run-approval-policy.ts'
 export {
     type AuthenticatedRun,
     appendRunEventByCallback,
@@ -287,4 +287,5 @@ export {
     type StartSetupResult,
     startSetup
 } from './setup.ts'
+export { namesTeamsOnly } from './unavailable.ts'
 export { newWorkBudget } from './work-budget.ts'

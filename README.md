@@ -34,8 +34,9 @@ Grant is not feature-complete. On `main` you can:
   card has no buttons, as a press cannot come back from it.
 - Check the structure and internal references of a project JSON file locally with
   `grant project validate ./project.json`. It does not check card blocks, expressions, templates, database
-  storage, connections, the settings each action's connector needs, or organization policy. For those checks,
-  use server-side validation on the project draft or export envelope.
+  storage, connections, the settings each action's connector needs, organization policy, or what this version
+  cannot run (`CFG-506`). For those checks, use server-side validation on the project draft or export
+  envelope.
 - Give members of the organization project roles (`project_admin`, `builder`, `deployer`, `approver`,
   `viewer`), for good or for up to 30 days, over HTTP; a member who creates a project becomes its project admin.
 - Keep an organization's connections (a GitHub App, Google Chat, an HTTP endpoint) with write-only,

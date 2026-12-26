@@ -29,8 +29,11 @@ type InputResult =
     | { ok: false; issues: RunInputIssue[] }
 
 const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
+export const inputTypeSupported = (type: Input['type']) => supported.has(type)
+/** Whether an answer to an input of this type is a choice among the options it lists. */
+export const takesOptions = (type: Input['type']) => type === 'select' || type === 'multiselect'
 /** A field of any other kind is refused even when empty: an action that shows one cannot be run yet. */
-export const inputSupported = (input: Input) => supported.has(input.type) && !input.options?.remote
+export const inputSupported = (input: Input) => inputTypeSupported(input.type) && !input.options?.remote
 const storable = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)
 const stepBase = (input: Input) => input.validation.min ?? 0
 const integerInput = (input: Input) =>

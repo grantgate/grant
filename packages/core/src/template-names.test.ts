@@ -107,8 +107,13 @@ function documentOf({
     }
 }
 
-const checked = (change: Change, transfer = false) =>
-    checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS, transfer })
+/** The action declares inputs of every type, to read their names: that some can't be run yet is not judged. */
+const checked = (change: Change, transfer = false) => {
+    const found = checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS, transfer })
+    const judged = ({ code }: { code: string }) => code !== 'CFG-506'
+
+    return { ...found, errors: found.errors.filter(judged), warnings: found.warnings.filter(judged) }
+}
 
 /** What publishing says of names, as `severity CODE path`. */
 const findings = (change: Change) => {

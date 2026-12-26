@@ -11,6 +11,7 @@ import {
     configIssue,
     diffConfig,
     EXECUTOR_CAPABILITIES,
+    type ExecutorKind,
     type Guardrails,
     headerNameHider,
     holdsSecretDefault,
@@ -43,6 +44,7 @@ import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { defaultRefusal } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
+import { unavailableIssues } from './unavailable.ts'
 
 export { DEFAULT_GUARDRAILS } from './guardrails.ts'
 
@@ -63,6 +65,8 @@ export interface ConfigCheckContext {
     transfer?: boolean
     /** What the connectors say of their executors' settings; without it they are not asked. */
     executorChecks?: ExecutorChecks
+    /** The executor kinds the server can run (CFG-506); without it no kind is refused. */
+    executorKinds?: ReadonlySet<ExecutorKind>
     /** What the members may do, for CFG-700 and CFG-713; without it they are not asked. */
     members?: ConfigMembers
 }
@@ -408,6 +412,9 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     }
 
     if (context.members) issues.push(...memberIssues(config, context.members))
+
+    // Published before Grant said so, so a transfer only warns of it.
+    for (const issue of unavailableIssues(config, context.executorKinds)) report(issue, true)
 
     // Last: a connector is not to repeat what has been said above.
     for (const issue of executorIssues(config, context.executorChecks ?? new Map(), issues, requireBound)) {

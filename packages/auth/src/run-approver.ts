@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
+import { approverList } from '@grantgate/core'
 import { ORG_ROLES, permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
 
 interface ApproverCandidate {
@@ -17,7 +18,7 @@ export function runApproverPrincipals(
     action: Pick<Action, 'guards'>,
     environment: Pick<Environment, 'policies'> | null
 ) {
-    const principals = action.guards.approve ?? environment?.policies.approvals.approvers
+    const principals = approverList(action, environment)
     const named =
         principals && (principals.roles.length || principals.users.length || principals.groups.length)
 

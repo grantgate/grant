@@ -39,7 +39,7 @@ import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
 import { tooManyChecks } from './check-limit.ts'
 import { configMembers } from './config-members.ts'
-import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
+import { EXECUTOR_CHECKS, type OrgConnections, RUNNABLE_EXECUTORS } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import {
     forbidden,
@@ -123,7 +123,8 @@ export const CHECK_CONTEXT = {
     connections: new Map<string, OrgConnection>() as ReadonlyMap<string, OrgConnection>,
     guardrails: DEFAULT_GUARDRAILS,
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope,
-    executorChecks: EXECUTOR_CHECKS
+    executorChecks: EXECUTOR_CHECKS,
+    executorKinds: RUNNABLE_EXECUTORS
 }
 
 const draftBody = z.strictObject({

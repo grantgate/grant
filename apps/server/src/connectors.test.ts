@@ -4,14 +4,20 @@
 import { EXECUTOR_CAPABILITIES } from '@grantgate/config-model'
 import { manifest as manualChecklist } from '@grantgate/connector-manual'
 import type { ConnectorModule } from '@grantgate/connector-sdk'
+import { createTestContext } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import {
     CONNECTORS,
     EXECUTOR_CHECKS,
     executorChecks,
+    LOCAL_EXECUTORS,
     logExecutorChecksTo,
+    MODULES,
     orgConnectionOf,
-    orgConnections
+    orgConnections,
+    RUNNABLE_EXECUTORS,
+    runnableExecutors,
+    runsLocally
 } from './connectors.ts'
 
 /** Every manifest this server knows, offered or not. The checklist declares its executor before it can run it. */
@@ -116,5 +122,30 @@ describe('the settings checks (CFG-502)', () => {
         expect(() => check?.({ config: {}, mappingKeys: [] })).toThrow(thrown)
         expect(logged).toEqual([[{ kind: 'http.request', errorName: 'TypeError' }, expect.any(String)]])
         expect(JSON.stringify(logged)).not.toContain('token-1')
+    })
+})
+
+// What publish takes as runnable (CFG-506) is read from the connectors a run is sent by.
+describe('the executors the server can run', () => {
+    it('are its own and those its connectors declare', () => {
+        expect([...RUNNABLE_EXECUTORS].sort()).toEqual([
+            'github.workflow_dispatch',
+            'http.request',
+            'manual.checklist'
+        ])
+        expect([...runnableExecutors([])]).toEqual([...LOCAL_EXECUTORS])
+    })
+
+    it.each([...MODULES])('has in %s an executor for each kind its manifest declares', (_id, module) => {
+        const executors = module.create(createTestContext()).executors ?? {}
+        const declared = module.manifest.executors?.map(({ kind }) => kind) ?? []
+
+        expect(Object.keys(executors).sort()).toEqual(declared.sort())
+    })
+
+    it('tells the kinds it runs itself from those a connector sends', () => {
+        expect(runsLocally('manual.checklist')).toBe(true)
+        expect(runsLocally('http.request')).toBe(false)
+        expect(runsLocally('grant.internal')).toBe(false)
     })
 })

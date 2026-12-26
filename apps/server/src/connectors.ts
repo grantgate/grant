@@ -66,6 +66,26 @@ export const executorChecks = (modules: Iterable<Pick<ConnectorModule, 'validato
         )
     )
 
+/** The kinds the server runs itself, with no connector. A run is dispatched by this list too. */
+export const LOCAL_EXECUTORS = ['manual.checklist'] as const satisfies readonly ExecutorKind[]
+export type LocalExecutorKind = (typeof LOCAL_EXECUTORS)[number]
+export const runsLocally = (kind: ExecutorKind): kind is LocalExecutorKind =>
+    (LOCAL_EXECUTORS as readonly ExecutorKind[]).includes(kind)
+
+/**
+ * The kinds this server can run: its own, and those the connectors it runs with declare. An action of any
+ * other kind is refused at publish (CFG-506).
+ */
+export const runnableExecutors = (
+    modules: Iterable<Pick<ConnectorModule, 'manifest'>>
+): ReadonlySet<ExecutorKind> =>
+    new Set([
+        ...LOCAL_EXECUTORS,
+        ...[...modules].flatMap(({ manifest }) => manifest.executors?.map(({ kind }) => kind) ?? [])
+    ])
+
+export const RUNNABLE_EXECUTORS = runnableExecutors(MODULES.values())
+
 /** The kinds whose connector writes a snippet for an action. */
 export const EXECUTOR_SNIPPETS: ExecutorSnippets = new Map(
     [...MODULES.values()].flatMap((module) => Object.entries(module.snippets ?? {}))
