@@ -23,7 +23,9 @@ import {
     ruleEffectsFor,
     runApprovalRequirement,
     runRuleContext,
-    TOO_MUCH_TOGETHER
+    TOO_MUCH_TOGETHER,
+    type TooLarge,
+    tooLargeSaid
 } from '@grantgate/core'
 import {
     type ConfigStore,
@@ -41,7 +43,7 @@ import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connector
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type RunDispatchSnapshot, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import { calendarHold, mayRunAction, SEND_LESS, timeWindowOf } from './run-shared.ts'
+import { calendarHold, mayRunAction, timeWindowOf } from './run-shared.ts'
 
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ConnectionStore, 'getConnection'> &
@@ -159,6 +161,13 @@ function expiryOf(
         message: `This run has been waiting to be sent since ${instant}, ${limit}, so it was not sent. Request the run again if it is still wanted.`,
         instant
     }
+}
+
+/** What is said of a run that was not sent because a value is over a size limit. */
+const notSent = (tooLarge: TooLarge) => {
+    const said = tooLargeSaid(tooLarge, 'So this run was not sent.')
+
+    return tooLarge.advice ? `${said} Then start a new run.` : said
 }
 
 /** Whether the person who asked may still run the action: membership, `action.run` and the run list. */
@@ -339,7 +348,7 @@ async function judge(
         return refuseUnlessMoved(
             'dispatch_action_hidden',
             available.tooLarge
-                ? `${available.tooLarge} So this run was not sent. ${SEND_LESS} Then start a new run.`
+                ? notSent(available.tooLarge)
                 : available.detail
                   ? `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
                   : available.expressionError
@@ -363,7 +372,7 @@ async function judge(
         return refuseUnlessMoved(
             'dispatch_rule_blocked',
             tooLarge
-                ? `${tooLarge} So this run was not sent. ${SEND_LESS} Then start a new run.`
+                ? notSent(tooLarge)
                 : matched.length
                   ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
                   : failed

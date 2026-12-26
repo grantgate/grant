@@ -142,9 +142,10 @@ describe('where the budget of a unit of work is spent', () => {
         expect(little.left).toBeLessThan(0)
         // However long the words of the refusal are, and a message is cut in its middle past 200 characters.
         for (const work of [none(), { ...none(), why: 'too much together, '.repeat(20) }]) {
-            expect(validateRunInputs(action.inputs, {}, given, work)).toMatchObject(
-                refused('why', 'whether this input is shown')
-            )
+            expect(validateRunInputs(action.inputs, {}, given, work)).toMatchObject({
+                ...refused('why', 'whether this input is shown'),
+                untold: true
+            })
         }
         expect(validateRunInputs(action.inputs, { note: 'ok' }, given).ok).toBe(true)
     })

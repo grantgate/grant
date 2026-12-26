@@ -44,7 +44,9 @@ import {
     runCardInput,
     runCardKey,
     runCardPlacements,
-    selectCardTemplate
+    selectCardTemplate,
+    type TooLarge,
+    tooLargeSaid
 } from '@grantgate/core'
 import type {
     CardMessageRow,
@@ -187,10 +189,12 @@ const TOO_MUCH =
 export const CARD_SPENT = `a card may lack buttons or recommendations: ${TOO_MUCH}`
 
 /** What is logged of a route that a card left out. */
-export const routeLeftOut = (card: 'release' | 'run', failed: { together?: true }) =>
+export const routeLeftOut = (card: 'release' | 'run', failed: { together?: true; tooLarge?: TooLarge }) =>
     failed.together
         ? `a route of a ${card} card was left out: ${TOO_MUCH}`
-        : `a route of a ${card} card could not be evaluated and was left out; check its condition`
+        : failed.tooLarge
+          ? `a route of a ${card} card was left out. ${tooLargeSaid(failed.tooLarge)}`
+          : `a route of a ${card} card could not be evaluated and was left out; check its condition`
 
 /** A run's card drawn for a channel, and what is written down when it is sent. */
 export function drawRunCard(

@@ -12,6 +12,7 @@ import {
     nullRulesOutTrue,
     type WorkBudget
 } from '@grantgate/expression'
+import { type TooLarge, tooLargeToRead } from './action-rules.ts'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
@@ -209,6 +210,8 @@ export interface RoutedChannels {
         errorName?: string
         /** Refused for what all the conditions take together, and not for anything in itself. */
         together?: true
+        /** What is to be said where it is the release that is at fault, and not the route. */
+        tooLarge?: TooLarge
         message: string
     }>
 }
@@ -355,6 +358,9 @@ export function routeEvent(
                     ? {
                           code: refusal.code,
                           ...(refusal.together && { together: true as const }),
+                          ...(refusal.oversized !== undefined && {
+                              tooLarge: tooLargeToRead(refusal.oversized)
+                          }),
                           // The engine can quote the values the condition read.
                           message: cardText(refusal.message)
                       }

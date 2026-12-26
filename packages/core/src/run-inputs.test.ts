@@ -142,6 +142,57 @@ describe('run inputs', () => {
         })
     })
 
+    describe('with a value too large for a condition to be read', () => {
+        const long = 'x'.repeat(64 * 1024 + 1)
+        const release = { fields: { payload: { 'someone@acme.test': long } } }
+        const words =
+            'Something in this release is too large for the conditions to be read: `release.fields.payload`. So whether this input is shown cannot be told. Send less in it when the release is announced.'
+        const note = (extra: Partial<Input> = {}) =>
+            field('text', { key: 'note', required: false, visibleWhen: 'false', ...extra })
+        const judged = (fields: Input[], values: Record<string, unknown> = {}) =>
+            validateRunInputs(fields, values, { ...context, release })
+
+        it.each<[string, Input, Record<string, unknown>]>([
+            ['a value was sent', note(), { note: 'sent' }],
+            ['one is required', note({ required: true }), {}],
+            ['its type cannot be run', note({ type: 'user' }), {}]
+        ])('refuses the input where %s, and names the value', (_why, input, values) => {
+            expect(judged([input], values)).toEqual({
+                ok: false,
+                untold: true,
+                issues: [{ pointer: '/inputs/note', code: 'invalid_input', message: words }]
+            })
+        })
+
+        it('goes on as if an optional input with no value were hidden', () => {
+            expect(judged([note()])).toEqual({ ok: true, inputs: { note: null } })
+        })
+
+        it('does not say that nothing can be told where another input is at fault too', () => {
+            const refused = judged([note({ required: true }), field('text', { key: 'why' })])
+
+            expect(refused).toMatchObject({
+                ok: false,
+                issues: [{ pointer: '/inputs/note' }, { pointer: '/inputs/why' }]
+            })
+            expect(refused).not.toHaveProperty('untold')
+        })
+
+        it('names a value that is not of the release, and advises nothing that cannot work', () => {
+            const why = field('text', { key: 'why', visibleWhen: 'actor.name == "x"' })
+
+            expect(validateRunInputs([why], {}, { ...context, actor: { name: long } })).toMatchObject({
+                untold: true,
+                issues: [
+                    {
+                        message:
+                            'A value the conditions are given is too large for them to be read: `actor.name`. So whether this input is shown cannot be told.'
+                    }
+                ]
+            })
+        })
+    })
+
     it('omits a hidden secret input even when the request explicitly sends null', () => {
         const credential = field('secret', { key: 'credential', visibleWhen: 'false' })
         const note = field('text', { key: 'note', required: false })

@@ -22,6 +22,7 @@ import {
     runApprovalPolicy,
     runLocks,
     runRuleContext,
+    tooLargeSaid,
     validateRunInputs
 } from '@grantgate/core'
 import {
@@ -39,7 +40,7 @@ import { connectionOf, type Previewed, type PreviewPorts, type RequestFacts } fr
 import { CHECK_CONTEXT } from './project-config.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type DispatchFacts, sourcesTaken } from './run-dispatch-request.ts'
-import { calendarHold, liveRoles, mayRunAction, needsStepUp, SEND_LESS } from './run-shared.ts'
+import { calendarHold, liveRoles, mayRunAction, needsStepUp } from './run-shared.ts'
 
 const MIN_REASON = 10
 /** As many publish errors as one check names. */
@@ -185,7 +186,7 @@ export async function judge(
     calendar: CalendarState,
     ports: CheckPorts,
     say: Say
-): Promise<{ inputs?: DispatchFacts['snapshot']['admission']['inputs']; approvals: number }> {
+): Promise<{ inputs?: DispatchFacts['snapshot']['admission']['inputs']; untold?: true; approvals: number }> {
     const { project, config, action, environment, release, sample, person, asked, now } = tried
     const context = runRuleContext({ release, config, project, environment, calendar, now })
     const where = environment ? `in ${environment.name}` : 'without an environment'
@@ -200,7 +201,7 @@ export async function judge(
             `This action is not offered for a ${release.releaseTypeId} release that is ${release.status}, ${where}.`
         )
     } else if (!available.visible && available.tooLarge) {
-        say('availability', 'blocks', `${available.tooLarge} So a start would be refused. ${SEND_LESS}`)
+        say('availability', 'blocks', tooLargeSaid(available.tooLarge, 'So a start would be refused.'))
     } else if (!available.visible && available.detail) {
         say('availability', 'blocks', `${available.detail} So a start would be refused. Simplify them.`)
     } else if (!available.visible && available.expressionError) {
@@ -218,7 +219,7 @@ export async function judge(
     const effects = ruleEffectsFor(evaluateActionRules(config.rules, context, { work }), action.id)
 
     for (const { ruleId, reason, outcomes, expressionError, tooLarge } of effects.reasons) {
-        const advice = tooLarge ? ` ${SEND_LESS}` : ''
+        const advice = tooLarge?.advice ? ` ${tooLarge.advice}` : ''
         const said = `${ruleId}: ${reason}${advice}${expressionError ? ` (${expressionError})` : ''}`
         const does = (outcome: 'hide' | 'disable' | 'warn' | 'requireApproval') =>
             outcomes[outcome].includes(action.id)
@@ -392,7 +393,7 @@ export async function judge(
         say('rerun', 'passes', 'The rerun rule allows a run.')
     }
 
-    return { ...(inputs.ok && { inputs: inputs.inputs }), approvals: needed }
+    return { ...(inputs.ok ? { inputs: inputs.inputs } : { untold: inputs.untold }), approvals: needed }
 }
 
 /** Whether what was built could be sent: judged of the connection, and of the request itself. */

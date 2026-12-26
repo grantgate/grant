@@ -190,8 +190,8 @@ you publish:
   export. Past that it answers 429 with `Retry-After`.
 - `grant project validate <file>`, where you have built the CLI from source. It needs no server and reads a
   document or an export file. It checks the shape, unique ids, references between ids, time zones and the size
-  limit, but no expression, template, card block, connection, connector's action settings, organization policy
-  or what this version cannot run (`CFG-506`).
+  limit, but no expression, template, card block, connection, connector's action settings, organization policy,
+  what this version cannot run (`CFG-506`) or whether a `select` or `multiselect` has options (`CFG-102`).
 
 ## Releases made by hand
 
@@ -379,7 +379,9 @@ is published already runs as it did.
 An action’s `visibleWhen` that fails, or gives something other than true or false, offers no button. A run asked
 for all the same is refused, saying that the condition is broken and that a project builder has to correct it.
 Where it is a value of the release that is over a size limit, so that no condition can be read for that release,
-the refusal says that instead, and names the value.
+the refusal says that instead, and names the value. An input with a `visibleWhen` is then refused too where
+the answer matters: a value was sent for it, it is required, or its type cannot be run. An optional input left
+empty is taken as not shown. A route that cannot be read is logged with the value’s name.
 
 A route that fails sends nowhere, and the default channel is then not used. The one exception is a route that
 could not have matched anyway, the values that are null being what they are: nothing is under a null, and

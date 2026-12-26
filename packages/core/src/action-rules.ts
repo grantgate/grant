@@ -40,14 +40,35 @@ export function actionRuleVersion(version: ReturnType<typeof releaseNamespace>['
 export const TOO_MUCH_TOGETHER =
     'The conditions of this configuration together take too much for this release.'
 
-/** What a user reads where a value of the release is over a size limit, so that no condition can be read. */
-const tooLargeToRead = (path: string) => {
-    // A custom field has the key that the configuration chose. What is under it is the release's own data.
-    const parts = path.split('.')
-    const named = (parts[1] === 'fields' ? parts.slice(0, 3) : parts).join('.')
-
-    return `Something in this release is too large for the conditions to be read: \`${named}\`.`
+/** A value over a size limit, as a user reads of it: what is wrong, and what to do where there is something. */
+export interface TooLarge {
+    words: string
+    /** Only of a value of the release, which can be sent smaller. */
+    advice?: string
 }
+
+/** What a user reads where a value is over a size limit, so that no condition can be read. */
+export const tooLargeToRead = (path: string): TooLarge => {
+    const parts = path.split('.')
+    // A route reads the release under `event`.
+    const at = parts[0] === 'event' ? 1 : 0
+
+    if (parts[at] !== 'release') {
+        return { words: `A value the conditions are given is too large for them to be read: \`${path}\`.` }
+    }
+
+    // A custom field has the key that the configuration chose. What is under it is the release's own data.
+    const named = (parts[at + 1] === 'fields' ? parts.slice(0, at + 3) : parts).join('.')
+
+    return {
+        words: `Something in this release is too large for the conditions to be read: \`${named}\`.`,
+        advice: 'Send less in it when the release is announced.'
+    }
+}
+
+/** The same in one piece, with `so` saying what came of it. */
+export const tooLargeSaid = ({ words, advice }: TooLarge, so?: string) =>
+    [words, so, advice].filter(Boolean).join(' ')
 
 export type ActionAvailability =
     | { visible: true }
@@ -57,8 +78,8 @@ export type ActionAvailability =
           expressionError?: string
           /** What is to be said besides the code. */
           detail?: string
-          /** What is to be said where it is the release that is at fault, and not the condition. */
-          tooLarge?: string
+          /** What is to be said where it is a value that is at fault, and not the condition. */
+          tooLarge?: TooLarge
       }
 
 /**
@@ -230,7 +251,7 @@ export interface AppliedActionRule {
     /** Refused for what all the conditions take together, and not for anything in itself. */
     together?: true
     /** Of {@link ActionAvailability}: the release is at fault, and not the rule. */
-    tooLarge?: string
+    tooLarge?: TooLarge
     outcomes: Readonly<Rule['then']>
 }
 
@@ -278,7 +299,7 @@ export function evaluateActionRules(
 
             unsaid ||= Boolean(error.together && rule.then.recommend)
             const tooLarge = error.oversized === undefined ? undefined : tooLargeToRead(error.oversized)
-            const why = error.together ? TOO_MUCH_TOGETHER : tooLarge
+            const why = error.together ? TOO_MUCH_TOGETHER : tooLarge?.words
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
             applied.push({
                 ruleId: rule.id,
