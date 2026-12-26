@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the budget is calibrated against: the conditions people write have to pass with room to spare, and
+// every function a condition can call has to be held by it with the worst that can be given to it.
+
+import fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
+import { celDefinitions, compileCel, evaluateCel } from './cel.ts'
+import { BUDGET, spent } from './cel-library.ts'
+import { globMatches, re2 } from './functions.ts'
+
+const filled = (unit: string, length: number) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length)
+const LONG = 65_536
+
+const evaluate = (source: string, release: Record<string, unknown>) => {
+    const { program, issues } = compileCel(source, 'rule.when')
+
+    expect(issues.filter(({ severity }) => severity === 'error')).toEqual([])
+
+    return evaluateCel(program as NonNullable<typeof program>, { release, now: new Date(0) })
+}
+
+const paths = Array.from({ length: 1000 }, (_, i) => `apps/web/src/${filled('a', 77)}${10_000 + i}`)
+const release = (message: number) => ({
+    changedPaths: paths,
+    changes: Array.from({ length: 250 }, (_, i) => ({
+        message: filled(`fix(api): handle case ${i}.\nWhat changed, and why it did. `, message)
+    }))
+})
+
+const CONVENTIONAL = [
+    '^(feat|fix|docs|chore|refactor|perf|test|build|ci|style|revert)(\\\\([^)]*\\\\))?!?: .+',
+    '^(feat|fix|docs|chore)(\\\\(.+\\\\))?!?: ',
+    '^(build|ci|chore|fix|feat)(\\\\([a-z0-9-]+\\\\))?: .{1,72}',
+    '^(\\\\w+)(\\\\([\\\\w\\\\s/.-]+\\\\))?!?:\\\\s.+',
+    '(?i)^(feat|fix|perf|refactor)(\\\\(api\\\\))?!?: \\\\S'
+]
+const everyChange = (body: string) => `release.changes.all(c, ${body})`
+const matches = (pattern: string) => `c.message.matches("${pattern}")`
+const globs = (names: string[], glob: (name: string) => string) =>
+    names.map((name) => `pathsChanged("${glob(name)}")`).join(' || ')
+
+const SERVICES = ['payments', 'billing', 'orders', 'ledger', 'invoices', 'refunds', 'payouts']
+const MIGRATIONS = globs(SERVICES, (s) => `services/${s}-gateway/src/main/resources/db/migration/**/*.sql`)
+/** Every path starts as these do and none ends them: RE2 looks at each path for each. */
+const ANYWHERE = globs(
+    ['migrations', 'db', 'sql', 'schema', 'billing', 'auth', 'infra', 'terraform', 'helm'],
+    (name) => `apps/**/${name}/**`
+)
+
+describe('ordinary conditions on a large release', () => {
+    it.each([
+        ['five conventional-commit patterns', everyChange(CONVENTIONAL.map(matches).join(' && '))],
+        [
+            'five of them, each over all changes, and two globs',
+            `${CONVENTIONAL.map((pattern) => everyChange(matches(pattern))).join(' && ')} && !(pathsChanged("**/*.sql") || pathsChanged("apps/**/migrations/**"))`
+        ],
+        ['seven migration globs', `!(${MIGRATIONS} || pathsChanged("**/*.sql") || pathsChanged("docs/**"))`],
+        ['nine globs that RE2 has to look at every path for', `!(${ANYWHERE})`]
+    ])('passes with half the budget to spare: %s', (_, source) => {
+        expect(evaluate(source, release(200))).toMatchObject({ value: true })
+        expect(spent).toBeLessThan(BUDGET / 2)
+    })
+
+    it.each([
+        ['one conventional-commit pattern', everyChange(matches(CONVENTIONAL[0] as string))],
+        ['seven migration globs', `!(${MIGRATIONS})`]
+    ])('passes on the largest facts: %s', (_, source) => {
+        expect(evaluate(source, release(2000))).toMatchObject({ value: true })
+    })
+
+    it('passes on the largest facts when the first line is searched, as the refusal says', () => {
+        const three = CONVENTIONAL.slice(0, 3)
+        const line = (pattern: string) => `c.message.split("\\n", 2)[0].matches("${pattern}")`
+
+        expect(evaluate(everyChange(three.map(matches).join(' && ')), release(2000))).toMatchObject({
+            error: { code: 'EXP-203', message: expect.stringContaining('such as the first line') }
+        })
+        expect(evaluate(everyChange(three.map(line).join(' && ')), release(2000))).toMatchObject({
+            value: true
+        })
+    })
+
+    it.each([
+        ['**/*.md', 'README.md'],
+        ['**/*.md', 'docs/a.md'],
+        ['a/**/b', 'a/b'],
+        ['a**/c', 'ac'],
+        ['**/x', 'x'],
+        ['a/*', 'a/b'],
+        ['a?c', 'abc'],
+        ['[ab]c', 'bc'],
+        ['a]b', 'a]b'],
+        ['', ''],
+        ['apps/web', 'apps/web']
+    ])('still matches %s with %s', (glob, path) => {
+        expect(evaluate(`release.path.glob("${glob}")`, { path })).toMatchObject({ value: true })
+    })
+
+    it('matches a glob as before, whatever it starts and ends with', () => {
+        const written = (...parts: string[]) =>
+            fc.array(fc.constantFrom(...parts), { maxLength: 6 }).map((each) => each.join(''))
+        const glob = written('a', 'b', '/', '.', '*', '**', '**/', '?', '[ab]', '[!a]', ']')
+        const path = written('a', 'b', '/', '.', 'ab', ']')
+        const { program } = compileCel('release.path.glob(release.glob)', 'rule.when')
+
+        fc.assert(
+            fc.property(glob, path, (glob, path) => {
+                const out = evaluateCel(program as NonNullable<typeof program>, { release: { path, glob } })
+
+                expect(out.value).toBe(globMatches(path, glob))
+            }),
+            { numRuns: 3000, seed: 7 }
+        )
+    })
+})
+
+// ── Every function ─────────────────────────────────────────────────────────────────────────────────
+
+const facts = {
+    tag: filled('a', 10_000),
+    long: filled('a', LONG),
+    needle: `ab${filled('a', 8000)}`,
+    mixed: filled('éA', LONG),
+    spaces: filled(' ', LONG),
+    emoji: filled('😀', 64_000),
+    commas: filled(',', LONG),
+    half: filled('a', 30_000),
+    digits: filled('1', LONG),
+    version: `1.0.0-${filled('1.', 64_000)}1`,
+    ranges: filled('>1.0.0 ', 63_000),
+    units: filled('1ns', LONG - (LONG % 3)),
+    json: `{"a":[${filled('[1,2,3,4,5,6,7,8],', 60_000)}[]]}`,
+    fields: Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${i}`, filled('v', 100)])),
+    // A map as large as json() reads one, and the same again.
+    wide: Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`k${i}`, 1])),
+    again: Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`k${i}`, 1])),
+    // Each comparator of this range is read against the prerelease.
+    ranged: filled('>1.0.0-1 ', 63_000),
+    large: `1.0.0-${filled('9', 60_000)}`,
+    changedPaths: paths
+}
+
+/** `names` as methods of a time, with `zone` given to each. */
+const clock = (grant: string, zone: string) =>
+    [
+        'getDate',
+        'getDayOfMonth',
+        'getDayOfWeek',
+        'getDayOfYear',
+        'getFullYear',
+        'getHours',
+        'getMilliseconds',
+        'getMinutes',
+        'getMonth',
+        'getSeconds'
+    ].map((name) => `google.protobuf.Timestamp.${grant}${name}(${zone}): int`)
+const both = (of: string, returns: string, ...args: string[]) =>
+    args.flatMap((arg) => [`string.${of}(${arg}): ${returns}`, `string.grant_${of}(${arg}): ${returns}`])
+
+/** At each of ten thousand items, which the budget does not let it reach with anything that costs much. */
+function each(body: string) {
+    return `release.tag.split("").all(c, ${body})`
+}
+/** As many times as the static bound allows one glob over every path. */
+const nine = (body: string) => `[1, 2, 3, 4, 5, 6, 7, 8, 9].all(x, ${body})`
+
+/** Each function, why the budget holds it, and the worst that can be given to it. */
+const COSTS: [why: string, signatures: string[], worst: string[]][] = [
+    [
+        'gives its argument back',
+        ['dyn(dyn): dyn'],
+        [each('dyn(release.long) != c'), each('dyn(release.wide) != null')]
+    ],
+    ['reads a word', ['bool(bool): bool', 'bool(string): bool'], [each('bool(release.long) || true')]],
+    [
+        'charged for the characters or keys it counts',
+        ['size(string): int', 'string.size(): int', 'size(bytes): int', 'bytes.size(): int'],
+        [each('size(release.long) > 0 && release.long.size() > 0'), each('size(bytes(release.long)) > 0')]
+    ],
+    [
+        'charged for the items or keys',
+        [
+            'size(list<dyn>): int',
+            'list<dyn>.size(): int',
+            'size(map<dyn, dyn>): int',
+            'map<dyn, dyn>.size(): int'
+        ],
+        [
+            each('size(release.changedPaths) > 0'),
+            each('size(release.fields) + release.fields.size() > 0'),
+            each('size(release.wide) + release.wide.size() > 0')
+        ]
+    ],
+    [
+        'charged for what they read and what they make',
+        ['bytes(string): bytes', 'bytes(bytes): bytes', 'string(bytes): string', 'bytes.string(): string'],
+        [
+            each('bytes(bytes(release.long)).size() > 0'),
+            each('string(bytes(release.long)) != bytes(release.long).string()')
+        ]
+    ],
+    [
+        'read a text once, which is charged as their argument',
+        [
+            ...['double(double)', 'double(int)', 'double(uint)', 'double(string)'].map((s) => `${s}: double`),
+            ...[
+                'grant_double(int)',
+                'grant_double(uint)',
+                'grant_double(double)',
+                'grant_double(string)'
+            ].map((s) => `${s}: dyn`)
+        ],
+        [each('double(release.digits) > 0.0 || true')]
+    ],
+    [
+        'read a text once, which is charged as their argument',
+        [
+            ...['int(int)', 'int(double)', 'int(string)'].map((s) => `${s}: int`),
+            ...['grant_int(int)', 'grant_int(double)', 'grant_int(string)'].map((s) => `${s}: dyn`),
+            ...['uint(int)', 'uint(uint)', 'uint(double)', 'uint(string)'].map((s) => `${s}: uint`),
+            ...['grant_uint(int)', 'grant_uint(uint)', 'grant_uint(double)', 'grant_uint(string)'].map(
+                (s) => `${s}: dyn`
+            )
+        ],
+        [each('int(release.digits) > 0 || true'), each('uint(release.digits) > 0u || true')]
+    ],
+    [
+        'give back a text of the facts, or a short one',
+        ['string', 'bool', 'int', 'uint', 'double'].map((of) => `string(${of}): string`),
+        [each('string(release.long) != c')]
+    ],
+    [
+        'look at one end of the text',
+        ['string.startsWith(string): bool', 'string.endsWith(string): bool'],
+        [
+            each('release.long.startsWith(release.needle) || release.long.endsWith(release.needle) || true'),
+            each(
+                'release.long.startsWith(release.long + c) || release.long.endsWith(c + release.long) || true'
+            )
+        ]
+    ],
+    [
+        'charged for a long needle',
+        both('contains', 'bool', 'string'),
+        [
+            each('release.long.contains(release.needle) || true'),
+            each('release.long.contains(release.long + c) || true')
+        ]
+    ],
+    [
+        'charged for a long needle, and as their argument',
+        both('indexOf', 'int', 'string', 'string, int'),
+        [
+            each('release.long.indexOf(release.needle) < 0 || true'),
+            each('release.emoji.indexOf("z", 30000) < 0'),
+            each('release.long.indexOf(release.long + c) < 0')
+        ]
+    ],
+    [
+        'charged for every needle',
+        both('lastIndexOf', 'int', 'string', 'string, int'),
+        [
+            each('release.long.lastIndexOf(release.needle) < 0 || true'),
+            each('release.long.lastIndexOf(release.long + c) < 0')
+        ]
+    ],
+    [
+        'one pass to the place, charged as their argument',
+        both('substring', 'string', 'int', 'int, int'),
+        [each('release.emoji.substring(30000) != c')]
+    ],
+    [
+        'charged for each run of letters that is put back by itself',
+        [...both('lowerAscii', 'string', ''), ...both('upperAscii', 'string', '')],
+        [
+            each('release.mixed.lowerAscii() != c'),
+            each('release.mixed.upperAscii() != c'),
+            each('release.long.upperAscii() != c')
+        ]
+    ],
+    ['one pass, charged as its argument', ['string.trim(): string'], [each('release.spaces.trim() != c')]],
+    [
+        'charged for each instruction at each character, and for compiling',
+        ['string.matches(string): bool', 'string.grant_re2_matches(string): bool'],
+        [
+            each('release.long.matches("[ab]{200}[cd]") || true'),
+            each('release.tag.matches("(?:a|a|a|a|a|a|a|a){60}[0-9]") || true'),
+            each('c.matches(c + ".{1000}.{1000}.{1000}.{1000}.{1000}") || true'),
+            each('c.matches("(?i)[B-\\\\x{1E942}]{30}" + c) || true'),
+            each('c.matches("\\\\pL{1000}" + c) || true'),
+            each('release.long.matches(release.long + c) || true')
+        ]
+    ],
+    [
+        'stops past the longest list, and is charged for a long separator',
+        both('split', 'list<string>', 'string', 'string, int'),
+        [
+            each('size(release.commas.split(",")) > 0 || true'),
+            each('size(release.long.split(release.needle)) > 0'),
+            each('size(release.long.split("", 1)) > 0'),
+            each('size(release.tag.split("")) > 0'),
+            each('size(release.long.split(release.long + c)) > 0')
+        ]
+    ],
+    [
+        'charged for the list and for the text it makes, which is checked first',
+        [
+            'list<string>.join(): string',
+            'list<string>.join(string): string',
+            'list<dyn>.grant_join(): string',
+            'list<dyn>.grant_join(string): string'
+        ],
+        [
+            'release.changedPaths.join(",") != ""',
+            each('["a", "b"].join(release.half) != c'),
+            each('release.changedPaths.join(release.long) != c || true')
+        ]
+    ],
+    [
+        'charged for every byte, and for every list and item it makes',
+        ['bytes.json(): map<dyn, dyn>'],
+        [each('bytes(release.json).json() != {}')]
+    ],
+    [
+        'charged as their argument and for what they make',
+        ['bytes.hex(): string', 'bytes.base64(): string'],
+        [each('bytes(release.half).hex() != c'), each('bytes(release.half).base64() != c')]
+    ],
+    ['reads one byte', ['bytes.at(int): int'], [each('bytes(release.long).at(60000) > 0')]],
+    [
+        'read a text once, which is charged as their argument',
+        [
+            'timestamp(string): google.protobuf.Timestamp',
+            'timestamp(int): google.protobuf.Timestamp',
+            'grant_timestamp(string): dyn',
+            'grant_timestamp(int): dyn'
+        ],
+        [each('timestamp(release.long) < now || true'), each('timestamp("2026-01-31T09:00:00Z") > now')]
+    ],
+    [
+        'charged for each character, as it is read part by part',
+        ['duration(string): google.protobuf.Duration', 'grant_duration(string): dyn'],
+        [each('duration(release.units) > duration("1h") || true')]
+    ],
+    [
+        'read a number',
+        ['getHours', 'getMinutes', 'getSeconds', 'getMilliseconds'].map(
+            (name) => `google.protobuf.Duration.${name}(): int`
+        ),
+        [each('duration("1h").getHours() + duration("1s").getMilliseconds() > 0')]
+    ],
+    [
+        'read a field of a time as UTC',
+        [...clock('', ''), 'google.protobuf.Timestamp.grant_getDayOfYear(): int'],
+        [each('now.getDayOfYear() + now.getFullYear() + now.getDate() > 0')]
+    ],
+    [
+        'charged for reading the clock of a zone',
+        [...clock('', 'string'), ...clock('grant_', 'string')],
+        [
+            each(
+                'now.getDayOfYear("America/Argentina/ComodRivadavia") + now.getHours("Asia/Kathmandu") >= 0'
+            ),
+            each('now.getHours(c + release.long) >= 0 || true')
+        ]
+    ],
+    [
+        'charged for making a formatter',
+        ['timeOfDay(google.protobuf.Timestamp, string): string'],
+        [each('timeOfDay(now, "Asia/Kathmandu") != c'), each('timeOfDay(now, c + release.long) != c || true')]
+    ],
+    [
+        'reads names alone',
+        ['has(ast): bool', 'grant_has(ast): bool'],
+        [each('has(release.fields.k1) && has(release.fields)')]
+    ],
+    [
+        'run each part as a node, which is charged',
+        [
+            'list<dyn>.all(ast, ast): bool',
+            'list<dyn>.exists(ast, ast): bool',
+            'list<dyn>.exists_one(ast, ast): bool',
+            'list<dyn>.map(ast, ast): list<dyn>',
+            'list<dyn>.map(ast, ast, ast): list<dyn>',
+            'list<dyn>.filter(ast, ast): list<dyn>'
+        ],
+        ['release.changedPaths.map(p, p).filter(p, true).exists_one(p, p == "") || true']
+    ],
+    [
+        'charged path by path, as a search',
+        ['grant_paths_changed(dyn, string): bool'],
+        [
+            nine('pathsChanged("**a**a**a*z")'),
+            nine('pathsChanged("apps/**/*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*z")'),
+            nine('pathsChanged(string(x) + release.long) || true'),
+            nine('pathsChanged("**a" + string(x) + "[") || true')
+        ]
+    ],
+    [
+        'charged for a long needle and for each character it takes apart',
+        ['string.replace(string, string): string'],
+        [
+            each('release.long.replace("a", "") != c'),
+            each('release.long.replace(release.needle, "") != c'),
+            each('release.long.replace("", "x") != c || true'),
+            each('release.long.replace(release.half, release.long) != c || true'),
+            each('release.long.replace("a", release.long) != c || true')
+        ]
+    ],
+    [
+        'charged as a search, and for writing the glob out',
+        ['string.glob(string): bool'],
+        [
+            each('release.long.glob("**a**a**z") || true'),
+            each('release.long.glob(release.long + c) || true'),
+            each('release.long.glob(release.tag + c) || true')
+        ]
+    ],
+    [
+        'one pass, charged as its argument',
+        ['semver(string): map<dyn, dyn>'],
+        [each('semver(release.version).major >= 0'), each('semver(release.long).major >= 0 || true')]
+    ],
+    [
+        'charged for both versions',
+        ['semverCompare(string, string): int'],
+        [
+            each('semverCompare(release.version, release.version + "1") < 1'),
+            each('semverCompare(release.large, release.large + "9") < 1')
+        ]
+    ],
+    [
+        'charged for the range',
+        ['semverSatisfies(string, string): bool'],
+        [
+            each('semverSatisfies("1.0.0", release.ranges) || true'),
+            each('semverSatisfies(release.version, "^1") || true'),
+            each('semverSatisfies(release.version, release.ranged) || true'),
+            each('semverSatisfies(release.large, release.ranged) || true')
+        ]
+    ]
+]
+
+/**
+ * The operators are in no registry: each with the largest it can be given on both sides. Of a map, the
+ * library lists every key to name its type, and `==` and `in` list those of both before they tell their number.
+ */
+const OPERATORS = [
+    each('release.long == release.long + c || release.long < release.long + c || true'),
+    each('(release.long + release.long).size() > 0 || true'),
+    each('release.changedPaths == release.changedPaths + [] && release.changedPaths != []'),
+    each('release.wide == release.again'),
+    each('c in release.wide || release.long in release.changedPaths || true'),
+    each('(release.wide ? true : true) || !release.wide || -release.wide > 0 || true'),
+    each('(release.wide || false) || (release.wide && true) || true'),
+    each('[release.wide] in [[{}]] || true'),
+    'release.wide in release.tag.split("").map(c, {})',
+    '[release.wide] in release.tag.split("").map(c, [{}])'
+]
+
+/** Refused when a condition is saved, or Grant's own way in. */
+const UNREACHABLE = [
+    ...[
+        'string',
+        'bool',
+        'int',
+        'uint',
+        'double',
+        'map<dyn, dyn>',
+        'list<dyn>',
+        'bytes',
+        'null',
+        'type',
+        'google.protobuf.Timestamp',
+        'google.protobuf.Duration',
+        'OptionalNamespace',
+        'CelNamespace'
+    ].map((of) => `type(${of}): type`),
+    'optional<dyn>.hasValue(): bool',
+    'optional<A>.value(): A',
+    'optional<dyn>.or(ast): optional<dyn>',
+    'optional<dyn>.orValue(ast): dyn',
+    'OptionalNamespace.none(): optional<T>',
+    'OptionalNamespace.of(A): optional<A>',
+    'CelNamespace.bind(ast, dyn, ast): dyn',
+    'grant_evaluator(): bool'
+]
+
+/** A unit is about 100 ns at the worst, a second for the budget: this is there for what hangs. */
+const LONGEST_MS = 30_000
+
+it('keeps compiled patterns by what they hold, not only by their number', () => {
+    const first = re2('.{1000}0')
+
+    expect(re2('.{1000}0')).toBe(first)
+    for (let index = 1; index <= 600; index += 1) re2(`.{1000}${index}`)
+    expect(re2('.{1000}0')).not.toBe(first)
+}, 60_000)
+
+describe('every function a condition can call', () => {
+    it('is on the list of what holds it', () => {
+        const listed = [...COSTS.flatMap(([, signatures]) => signatures), ...UNREACHABLE]
+
+        expect(
+            celDefinitions('rule.when')
+                .functions.map(({ signature }) => signature)
+                .sort()
+        ).toEqual(listed.sort())
+    })
+
+    it.each([
+        'type(release.tag) == string',
+        'optional.of(1).hasValue()',
+        'cel.bind(a, 1, a == 1)',
+        'grant_evaluator()'
+    ])('is refused when it is saved: %s', (source) => {
+        expect(compileCel(source, 'rule.when').program).toBeUndefined()
+    })
+
+    it.each([...COSTS.flatMap(([, , worst]) => worst), ...OPERATORS])(
+        'is held to the budget: %s',
+        (source) => {
+            const out = evaluate(source, facts)
+
+            expect(out.ms).toBeLessThan(LONGEST_MS)
+        }
+    )
+})
