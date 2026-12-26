@@ -41,7 +41,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   sends today, the answer has a `warning` that says so. A `conclusion` of `api` or `manual` is left out, as
   no sender says one. It stores nothing.
   Matching that takes more than 5 seconds in one request is stopped: shorten the slow pattern, or send fewer tags.
-  A server process runs one test at a time, and takes 30 a minute from a person.
+  A server process runs one test at a time, and takes 30 a minute from a person. A draft whose tag, branch and
+  version patterns are over the limit on patterns (`CFG-409`) gets 422 with that error, and no tag
+  is tested; `"config": "published"` still works.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
   the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
   Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where
@@ -170,7 +172,8 @@ blocks, connections or the size limit. Two things check more before you publish:
 
 - **Check** on the Configuration page, or `POST /api/v1/projects/{project}/config/validate` with
   `{"document": …}`, signed in as someone who may configure the project. The server checks the document as
-  publishing would.
+  publishing would. A server process takes 15 a minute from a person of these calls, counted together: this
+  one, checking an export, importing, publishing and approving. Past that it answers 429 with `Retry-After`.
 - `grant project validate <file>`, where you have built the CLI from source. It needs no server and reads a
   document or an export file. It checks the shape, unique ids, references between ids, time zones and the size
   limit, but no expression, template, card block, connection, connector's action settings or organization

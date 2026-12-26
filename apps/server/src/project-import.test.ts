@@ -521,6 +521,26 @@ describe('importing a project over HTTP', () => {
         })
     })
 
+    it('takes 15 checks of an export a minute from a person, and says when to send more', async () => {
+        const owner = person('owner')
+        const check = (who: { headers: Record<string, string> }) =>
+            post('/import/check', who.headers, { envelope: exported() })
+        for (let sent = 0; sent < 15; sent++) expect((await check(owner)).status).toBe(200)
+
+        const over = await check(owner)
+
+        expect(over.status).toBe(429)
+        expect(over.headers.get('retry-after')).toBe('60')
+        expect(await json(over)).toMatchObject({
+            code: 'rate_limited',
+            detail: expect.stringContaining('15 times a minute')
+        })
+        // Counted for each person, and for a minute.
+        expect((await check(person('owner'))).status).toBe(200)
+        now = new Date(now.getTime() + 60_000)
+        expect((await check(owner)).status).toBe(200)
+    })
+
     it('refuses whoever may not import before reading the body', async () => {
         const huge = `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
 

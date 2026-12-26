@@ -26,11 +26,13 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { tooManyChecks } from './check-limit.ts'
 import type { OrgConnections } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
 import * as api from './project-import.docs.ts'
+import type { RateLimit } from './rate-limit.ts'
 
 export interface ImportRouteOptions {
     auth: OrgAuth
@@ -41,6 +43,8 @@ export interface ImportRouteOptions {
     grantVersion: string
     /** The organization's connections: an id the document names must be one of them (CFG-200). */
     connections: OrgConnections
+    /** A person's checks, shared with the routes of a project's configuration. */
+    checks: RateLimit
     onEvent?: (event: { type: 'project.created'; projectId: string; orgId: string; actor: string }) => void
 }
 
@@ -228,6 +232,12 @@ export function importRoutes(options: ImportRouteOptions) {
         await next()
     }
 
+    /** Asked before the body is read, so that a refused call's is not. */
+    const limited: MiddlewareHandler<Importing> = async (c, next) => {
+        if (!options.checks.take(c.get('importer').session.user.id)) return tooManyChecks(c)
+        await next()
+    }
+
     const invalidBody = (c: Context, issues: Array<{ pointer: string; code: string; message: string }>) =>
         problem(c, {
             status: 422,
@@ -241,7 +251,7 @@ export function importRoutes(options: ImportRouteOptions) {
         })
 
     app.post('/import/check', describe(api.checkImport, checkBody))
-    app.post('/import/check', authorize, tooLarge, async (c) => {
+    app.post('/import/check', authorize, limited, tooLarge, async (c) => {
         const body = await readBody(c, checkBody)
 
         if (!body.ok) {
@@ -256,7 +266,7 @@ export function importRoutes(options: ImportRouteOptions) {
     })
 
     app.post('/import', describe(api.importProject, importBody))
-    app.post('/import', authorize, tooLarge, async (c) => {
+    app.post('/import', authorize, limited, tooLarge, async (c) => {
         const body = await readBody(c, importBody)
 
         if (!body.ok) {

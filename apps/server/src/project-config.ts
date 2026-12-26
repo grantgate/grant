@@ -37,6 +37,7 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
+import { tooManyChecks } from './check-limit.ts'
 import { configMembers } from './config-members.ts'
 import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
 import { errorFields } from './error-text.ts'
@@ -52,6 +53,7 @@ import {
 import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import * as api from './project-config.docs.ts'
+import type { RateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -102,6 +104,8 @@ export interface ConfigRouteOptions {
     roles: ProjectRoles & Pick<ProjectRoleStore, 'listApprovalCandidates'>
     clock: Clock
     ids: IdGenerator
+    /** A person's checks, shared with the import routes. */
+    checks: RateLimit
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
     connections: OrgConnections
     onEvent?: (event: ConfigEvent) => void
@@ -1257,6 +1261,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return found.response
         }
 
+        if (!options.checks.take(found.access.session.user.id)) return tooManyChecks(c)
+
         // No body checks the draft; a body brings its own document.
         const tooLarge = await limit(c, async () => {})
         if (tooLarge) return tooLarge
@@ -1458,6 +1464,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         const { project, access } = found
+        if (!options.checks.take(access.session.user.id)) return tooManyChecks(c)
         const tooLarge = await limit(c, async () => {})
         if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)
@@ -1614,6 +1621,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
+        if (!options.checks.take(userId)) return tooManyChecks(c)
         const tooLarge = await limit(c, async () => {})
         if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)

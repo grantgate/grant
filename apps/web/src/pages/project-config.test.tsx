@@ -671,6 +671,32 @@ describe('a project configuration', () => {
         })
     })
 
+    it('says at once that it was asked to check too often, and does not ask again by itself', async () => {
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        server.once = {
+            status: 429,
+            body: { code: 'rate_limited', detail: 'Wait a minute, then try again.' }
+        }
+        await render('/projects/web')
+
+        expect(sent('POST', '/config/validate')).toHaveLength(1)
+        expect(container.textContent).toContain('Wait a minute, then try again.')
+        expect(button('Approve and publish')?.disabled).toBe(true)
+
+        await press('Retry check')
+        expect(sent('POST', '/config/validate')).toHaveLength(2)
+        expect(button('Approve and publish')?.disabled).toBe(false)
+    })
+
+    it('asks again by itself after a check that failed for a moment', async () => {
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        server.once = { status: 503, body: { code: 'unavailable', detail: 'Try again.' } }
+        await render('/projects/web')
+
+        expect(sent('POST', '/config/validate')).toHaveLength(2)
+        expect(button('Approve and publish')?.disabled).toBe(false)
+    })
+
     it('lets someone else approve it, once they have read its warnings', async () => {
         server.draft = {
             id: 'r-1',

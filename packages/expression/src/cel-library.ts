@@ -292,8 +292,7 @@ export function inCondition<Result>(compile: () => Result): Result {
 
 /**
  * A search by RE2 takes up to the size of the pattern for each character, and is charged for that ahead of it,
- * whatever it turns out to take. Compiling is charged ahead too, as a pattern that does not compile is again
- * each time.
+ * whatever it turns out to take. Compiling is charged ahead too, before it is known that the pattern compiles.
  */
 export function chargeSearch(pattern: string, characters: number, compiling?: number): void {
     // Once to an evaluation, and again each time that it has been dropped and has to be compiled.

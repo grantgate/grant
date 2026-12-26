@@ -19,6 +19,7 @@ import { describe } from './api-docs.ts'
 import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, type ErrorLog } from './app-error.ts'
+import { checkLimit } from './check-limit.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
@@ -278,6 +279,7 @@ export function createApp(options: AppOptions): Hono {
         if (identity.projects) {
             const { store, clock, ids } = identity.projects
             const connections = orgConnections(store, identity.connections?.registry)
+            const checks = checkLimit(clock)
 
             app.route(
                 '/api/v1/projects',
@@ -299,6 +301,7 @@ export function createApp(options: AppOptions): Hono {
                     ids,
                     grantVersion: version,
                     connections,
+                    checks,
                     onEvent: identity.projects.onProjectEvent
                 })
             )
@@ -325,6 +328,7 @@ export function createApp(options: AppOptions): Hono {
                     clock,
                     ids,
                     connections,
+                    checks,
                     onEvent: identity.projects.onConfigEvent,
                     log
                 })
