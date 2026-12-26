@@ -2,7 +2,7 @@
 
 A self-hosted dashboard for managing releases and deploys on top of your existing CI.
 
-> **Status: pre-alpha.** Grant is not ready for production use. Follow the roadmap in GitHub Discussions.
+> **Status: pre-alpha.** Grant is not ready for production use.
 
 Today, Grant tracks releases and posts Google Chat cards of releases and of runs, and runs an action on your CI
 once the configured checks pass. The ready card of a release has a button for each action that can be run for
@@ -149,10 +149,10 @@ new one starts, or split into `web` and `worker` first and upgrade `web` first.
 ## Repository layout
 
 ```text
-apps/        server (Hono, Node), web (React + Vite), worker (Workers edition), docs (Starlight)
+apps/        server (Hono, Node), web (React + Vite), docs (Starlight), worker (Workers edition, not built yet)
 packages/    config-model, expression, card-model, core, db, auth, ui, connector-*, sdk, cli
-actions/     grant-action for GitHub Actions
-deploy/      docker (image + compose), helm
+actions/     grant-action for GitHub Actions, not built yet
+deploy/      docker (image + compose); no Helm chart yet
 templates/   reserved for built-in project templates
 examples/    anonymized example projects
 ```

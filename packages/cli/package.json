@@ -1,7 +1,7 @@
 {
     "name": "@grantgate/cli",
     "version": "0.0.0",
-    "description": "The `grant` command line: announce releases, report run results, import and export projects.",
+    "description": "The `grant` command line: announce releases, report run results and check project files.",
     "license": "Apache-2.0",
     "type": "module",
     "repository": {

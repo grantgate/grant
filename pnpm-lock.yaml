@@ -220,6 +220,9 @@ importers:
       '@astrojs/starlight':
         specifier: 0.43.2
         version: 0.43.2(astro@7.4.13(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1))(supports-color@7.2.0)(typescript@7.0.2)
+      '@grantgate/config-model':
+        specifier: workspace:*
+        version: link:../../packages/config-model
       astro:
         specifier: 7.4.13
         version: 7.4.13(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1)

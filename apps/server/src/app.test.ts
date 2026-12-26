@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { projectConfigJsonSchema } from '@grantgate/config-model'
+import { projectConfigJsonSchemaText } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import { probeApp } from './app.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -25,7 +25,8 @@ describe('server routes', () => {
 
         expect(response.status).toBe(200)
         expect(response.headers.get('content-type')).toBe('application/schema+json')
-        expect(await response.json()).toEqual(projectConfigJsonSchema())
+        // The docs build holds its file to the same text.
+        expect(await response.text()).toBe(projectConfigJsonSchemaText())
     })
 
     it('answers only the probes for a worker', async () => {

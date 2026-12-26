@@ -2,7 +2,7 @@
     "name": "@grantgate/worker",
     "version": "0.0.0",
     "private": true,
-    "description": "Cloudflare Workers lite edition of Grant (D-03, Phase 6).",
+    "description": "Cloudflare Workers edition of Grant (D-03): not built yet, only type-checked.",
     "license": "Apache-2.0",
     "type": "module",
     "scripts": {

@@ -1,7 +1,7 @@
 {
     "name": "@grantgate/connector-github",
     "version": "0.0.0",
-    "description": "GitHub App connector: SCM, release sources and workflow_dispatch executor (11).",
+    "description": "GitHub App connector: starts GitHub Actions workflows, follows their runs and lists what the App reaches (11).",
     "license": "Apache-2.0",
     "type": "module",
     "repository": {

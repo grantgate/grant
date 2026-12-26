@@ -52,4 +52,4 @@ reviewed version. For security-sensitive changes, check the invariants in [AGENT
 
 ## Getting help
 
-Ask in GitHub Discussions, category "Contributors".
+Ask on the issue or pull request you are working on.

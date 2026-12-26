@@ -276,22 +276,22 @@ describe('validateReferences', () => {
         [
             'neither',
             [],
-            'nothing can create a release of `site`: add the source `api` to announce them from CI with the action or the API, or add the source `manual` to create them by hand'
+            'nothing can create a release of `site`: add the source `api` to announce them from CI over the API, or add the source `manual` to create them by hand'
         ],
         [
             '`api`',
             [{ kind: 'api' }],
-            'this source creates nothing: announce releases of `site` from CI with the action or the API'
+            'this source creates nothing: announce releases of `site` from CI over the API'
         ],
         [
             '`manual`',
             [{ kind: 'manual' }],
-            'this source creates nothing: create releases of `site` by hand, or add the source `api` to announce them from CI with the action or the API'
+            'this source creates nothing: create releases of `site` by hand, or add the source `api` to announce them from CI over the API'
         ],
         [
             '`api` and `manual`',
             [{ kind: 'api' }, { kind: 'manual' }],
-            'this source creates nothing: announce releases of `site` from CI with the action or the API, or create them by hand'
+            'this source creates nothing: announce releases of `site` from CI over the API, or create them by hand'
         ]
     ])('says what creates the releases of a type that lists %s besides', (_, others, instead) => {
         expect(unread([tag, ...others]).map(({ message }) => message)).toEqual([
@@ -324,7 +324,7 @@ describe('validateReferences', () => {
         }
     )
 
-    const announced = 'to announce them from CI with the action or the API'
+    const announced = 'to announce them from CI over the API'
 
     it.each([
         [
@@ -353,7 +353,7 @@ describe('validateReferences', () => {
         [
             'one `api` source that matches beside one that never does',
             [{ kind: 'api', source: 'repo' }, { kind: 'api' }],
-            'this source creates nothing: announce releases of `site` from CI with the action or the API'
+            'this source creates nothing: announce releases of `site` from CI over the API'
         ]
     ])('does not count among what creates releases: %s', (_, others, instead) => {
         const [warned] = unread([tag, ...others])

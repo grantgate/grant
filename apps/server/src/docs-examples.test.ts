@@ -7,7 +7,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { runInNewContext } from 'node:vm'
-import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import {
+    PROJECT_CONFIG_SCHEMA_ID,
+    parseConfig,
+    projectConfigJsonSchemaText,
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
 import { MASK } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import {
@@ -20,6 +25,7 @@ import {
 import { openSqlite } from '@grantgate/db'
 import { type ContextId, compileCel, evaluateCel, render } from '@grantgate/expression'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
 import { MODULES } from './connectors.ts'
 import { dryRun } from './dry-run.docs.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
@@ -143,6 +149,7 @@ const RUN_HERE = [
     'connectors/http.md#An example:json',
     'connectors/http.md#An example:http',
     'connectors/http.md#An example:json',
+    'index.md#Editing with the JSON Schema:json',
     'index.md#Trying an action:js',
     'older-release-route.md#Turn it on:json',
     'passkeys.md#A lost passkey:sql',
@@ -631,6 +638,19 @@ it('sends the HTTP example as its page says', async () => {
         expect(sent?.headers[name.toLowerCase()]).toBe(value.replace('<API_TOKEN>', 'token-1'))
     }
     expect(JSON.parse(sent?.body ?? 'null')).toEqual(json(page, 'An example', 1))
+})
+
+it('has the schema at the address of the editor’s settings, and names the file the docs site holds', async () => {
+    const page = 'index.md'
+    const section = 'Editing with the JSON Schema'
+    const [mapped] = json(page, section)['json.schemas'] as { url: string }[]
+    const app = createApp({ version: 'test', baseUrl: BASE })
+    const answer = await app.request(new URL(mapped?.url ?? '').pathname)
+
+    expect(answer.status).toBe(200)
+    expect(await answer.text()).toBe(projectConfigJsonSchemaText())
+    // The docs build puts the file where the `$id` says, so the page’s link follows the schema’s version.
+    expect(prose.get(`${page}#${section}`)).toContain(`](${new URL(PROJECT_CONFIG_SCHEMA_ID).pathname})`)
 })
 
 it('reads the settings of the older release route', () => {

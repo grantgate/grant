@@ -1,7 +1,7 @@
 {
     "name": "@grantgate/sdk",
     "version": "0.0.0",
-    "description": "Typed client for the Grant REST API, generated from OpenAPI.",
+    "description": "Typed client for the parts of the Grant REST API that CI calls: announcing releases and reporting runs.",
     "license": "Apache-2.0",
     "type": "module",
     "repository": {

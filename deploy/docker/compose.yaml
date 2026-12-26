@@ -3,11 +3,11 @@
 # docker compose --profile postgres up      (Grant + Postgres)
 # Both need GRANT_BASE_URL, GRANT_MASTER_KEY and one GRANT_AUTH_* login provider in .env next to this file.
 # The first start logs a one-time setup link (docker compose logs): open it to become the instance admin.
+# No image is published: Compose builds one from this checkout. Add --build after you update the source.
 
 services:
     grant-sqlite:
         profiles: [sqlite]
-        image: ghcr.io/grantgate/grant:edge
         build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
         ports: ["8080:8080"]
         environment:
@@ -29,7 +29,6 @@ services:
 
     grant-postgres:
         profiles: [postgres]
-        image: ghcr.io/grantgate/grant:edge
         build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
         ports: ["8080:8080"]
         environment:

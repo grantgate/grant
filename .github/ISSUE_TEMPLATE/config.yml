@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-    - name: Question or idea
-      url: https://github.com/grantgate/grant/discussions
-      about: Ask in GitHub Discussions.
+    - name: Question
+      url: https://github.com/grantgate/grant#readme
+      about: Start with the README. To propose a change, use the feature request form.
     - name: Security vulnerability
       url: https://github.com/grantgate/grant/security/advisories/new
       about: Report privately. Never open a public issue for a vulnerability.
