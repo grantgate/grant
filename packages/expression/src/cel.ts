@@ -29,7 +29,9 @@ import {
     inCondition,
     keepKnownNames,
     markProgram,
-    registerInternals
+    registerInternals,
+    spending,
+    type WorkBudget
 } from './cel-library.ts'
 import { type Asked, affords, noting, OverCap, unjudgedInRun } from './compile-cap.ts'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
@@ -1027,7 +1029,11 @@ function bounded(context: ContextId, activation: Record<string, unknown>) {
         : { scoped }
 }
 
-function run(program: CompiledProgram, given: ReturnType<typeof bounded>): Evaluation {
+function run(
+    program: CompiledProgram,
+    given: ReturnType<typeof bounded>,
+    work: WorkBudget | undefined
+): Evaluation {
     if (given.error) {
         return { error: given.error, ms: 0 }
     }
@@ -1035,7 +1041,7 @@ function run(program: CompiledProgram, given: ReturnType<typeof bounded>): Evalu
     const started = clock.now()
 
     try {
-        const value = normalize(program.evaluate(given.scoped))
+        const value = normalize(spending(work, () => program.evaluate(given.scoped)))
         const ms = clock.now() - started
 
         if (BOOLEAN_CONTEXTS.includes(program.context) && typeof value !== 'boolean') {
@@ -1048,15 +1054,24 @@ function run(program: CompiledProgram, given: ReturnType<typeof bounded>): Evalu
     }
 }
 
-export function evaluateCel(program: CompiledProgram, activation: Record<string, unknown>): Evaluation {
-    return run(program, bounded(program.context, activation))
+/** `work` is the budget that the unit of work shares, where there is more to it than one condition. */
+export function evaluateCel(
+    program: CompiledProgram,
+    activation: Record<string, unknown>,
+    work?: WorkBudget
+): Evaluation {
+    return run(program, bounded(program.context, activation), work)
 }
 
 /**
  * {@link evaluateCondition} for many conditions of one activation, which is walked for its bounds once: it
  * must stay as it is while they are asked.
  */
-export function conditionsOn(activation: Record<string, unknown>, context: ContextId = 'rule.when') {
+export function conditionsOn(
+    activation: Record<string, unknown>,
+    context: ContextId = 'rule.when',
+    work?: WorkBudget
+) {
     let given: ReturnType<typeof bounded> | undefined
 
     return (source: string): boolean => {
@@ -1071,7 +1086,7 @@ export function conditionsOn(activation: Record<string, unknown>, context: Conte
 
         given ??= bounded(context, activation)
 
-        const { value, error } = run(program, given)
+        const { value, error } = run(program, given, work)
 
         if (error) {
             throw new ExpressionError(error.code, error.message)
@@ -1085,7 +1100,8 @@ export function conditionsOn(activation: Record<string, unknown>, context: Conte
 export function evaluateCondition(
     source: string,
     activation: Record<string, unknown>,
-    context: ContextId = 'rule.when'
+    context: ContextId = 'rule.when',
+    work?: WorkBudget
 ): boolean {
-    return conditionsOn(activation, context)(source)
+    return conditionsOn(activation, context, work)(source)
 }

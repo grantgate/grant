@@ -137,6 +137,7 @@ export async function publish(
         project?: object
         rules?: object[]
         channels?: object[]
+        routing?: object[]
         cards?: object[]
     } = {}
 ) {
@@ -155,6 +156,7 @@ export async function publish(
         actions: [{ ...action, guards: oneApproval, ...patch.action }],
         rules: patch.rules ?? [],
         channels: patch.channels ?? [],
+        routing: patch.routing ?? [],
         cards: patch.cards ?? []
     })
     if (!config) throw new Error(JSON.stringify(issues))

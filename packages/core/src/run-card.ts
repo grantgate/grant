@@ -8,6 +8,7 @@
 // before it was sent and asked nobody has no such card, so its release's card says that it failed.
 
 import type { CardEvent, ProjectConfig, RunStatus } from '@grantgate/config-model'
+import type { WorkBudget } from '@grantgate/expression'
 import { calendarAt } from './calendar.ts'
 import { cardLink, cardText } from './card-values.ts'
 import type { ReleaseRecord, RunResult } from './ports.ts'
@@ -460,13 +461,14 @@ function unknownNames(facts: RunCardFacts): UnknownNames {
  * later one has replaced, or a name, address or id Grant lacks. It is not a failure, so the run's news still
  * reaches the other routes' channels or the default one.
  */
-export function routeRunEvent(facts: RunCardFacts): RoutedChannels {
+export function routeRunEvent(facts: RunCardFacts, work?: WorkBudget): RoutedChannels {
     const { config, admitted, run, placement, project, now } = facts
     const event = runEventNamespace(facts, true)
     const routed = routeEvent(
         config,
         { event, project: projectNamespace(project, config), now },
-        unknownNames(facts)
+        unknownNames(facts),
+        work
     )
     const action = actionIn(config, run.actionId) ?? actionIn(admitted, run.actionId)
     const ids = new Set(routed.channels.map((channel) => channel.id))

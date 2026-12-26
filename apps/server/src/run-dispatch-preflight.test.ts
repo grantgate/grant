@@ -25,6 +25,11 @@ import {
     tearDown
 } from './run-decision.fixtures.ts'
 import { LONGEST_PUT_OFF_MS, preflightRunDispatch, SEND_WITHIN_MS } from './run-dispatch-preflight.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
 
 const rule = (id: string, when: string, outcomes: object) => ({
     id,
@@ -734,6 +739,55 @@ describe('the policy now', () => {
                 runId,
                 'dispatch_action_hidden',
                 'The action `ship` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.'
+            )
+        )
+    })
+})
+
+describe('conditions that together take more than one check may', () => {
+    const availability = { releaseTypes: ['web'], environments: ['staging'], visibleWhen: COSTLY }
+    const together = 'The conditions of this configuration together take too much for this release. So'
+
+    it('keep a run of an action whose own condition there is no room for from being sent', async () => {
+        const runId = await queued({ action: { availability } })
+        budget.units = 100
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_action_hidden',
+                `${together} this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+            )
+        )
+    })
+
+    it('name a rule that is broken by itself, whatever there was no room for after it', async () => {
+        const gate = rule('gate', `!(${COSTLY})`, { disable: ['ship'] })
+        const runId = await queued({ action: { availability }, rules: [gate] })
+        const broken = rule('broken', 'release.fields.nope == "a"', { disable: ['ship'] })
+        await republish({ action: { availability }, rules: [broken, gate] })
+        budget.units = 1500
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_rule_blocked',
+                expect.stringMatching(/could not be evaluated \(rule `broken`, EXP-\d+\), so this run/)
+            )
+        )
+    })
+
+    it('keep a run from being sent where a rule of its action finds no room after that', async () => {
+        const rules = [rule('gate', `!(${COSTLY})`, { disable: ['ship'] })]
+        const runId = await queued({ action: { availability }, rules })
+        expect(await judge(runId)).toEqual(sends)
+        budget.units = 1500
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_rule_blocked',
+                `${together} a rule for the action \`ship\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
             )
         )
     })

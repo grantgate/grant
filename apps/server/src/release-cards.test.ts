@@ -30,7 +30,7 @@ import {
     versionSortKey
 } from '@grantgate/core'
 import { type CardLease, type CardRecord, type JobRow, openSqlite } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import {
@@ -40,6 +40,7 @@ import {
     type ReleaseCardOptions,
     releaseCardHandler
 } from './release-cards.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
 
 let now = new Date('2026-12-11T10:00:00Z')
 const clock = { now: () => now }
@@ -57,6 +58,10 @@ interface Sent {
     threadKey?: string
     title: string
 }
+
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
 
 describe('release cards', () => {
     let dir: string
@@ -3117,6 +3122,48 @@ describe('release cards', () => {
                 )
             }
         }
+
+        it('says in the log, once, that a card lacks what there was no room to judge', async () => {
+            budget.units = 100
+            await publish((document) => {
+                withAction(document)
+                document.actions[0].availability.visibleWhen = COSTLY
+                // The first is judged while there is room; what is left after the second is nothing.
+                document.routing = [
+                    { id: 'all', when: 'true', channels: ['releases'] },
+                    { id: 'costly', when: COSTLY, channels: ['releases'] }
+                ]
+            })
+            const release = await announce()
+
+            await buttons()(release)
+
+            const slug = (await store.getProject(project))?.slug
+            expect(logged.filter((line) => JSON.stringify(line).includes('together take too much'))).toEqual([
+                expect.objectContaining({ message: expect.stringContaining('a route of a release card') }),
+                expect.objectContaining({
+                    message: expect.stringContaining('a card may lack buttons'),
+                    project: slug,
+                    channel: 'releases'
+                })
+            ])
+            expect(warnings.join()).not.toContain('check its condition')
+        })
+
+        it.each([
+            ['its routing asks nothing', 'true', 1],
+            ['its routing leaves no room for it', COSTLY, 0]
+        ] as const)('offers an action with a costly condition where %s', async (_case, when, offered) => {
+            budget.units = 1500
+            await publish((document) => {
+                withAction(document)
+                document.actions[0].availability.visibleWhen = COSTLY
+                document.routing = [{ id: 'all', when, channels: ['releases'] }]
+            })
+            const release = await announce()
+
+            expect((await buttons()(release))[0]).toHaveLength(offered)
+        })
 
         it('offers nothing to press on the card of an archived project', async () => {
             await publish(withAction)

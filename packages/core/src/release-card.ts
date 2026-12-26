@@ -9,7 +9,8 @@ import {
     evaluateCondition,
     MAX_FACT_CHANGES,
     mentionedNames,
-    nullRulesOutTrue
+    nullRulesOutTrue,
+    type WorkBudget
 } from '@grantgate/expression'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
@@ -17,6 +18,7 @@ import type { ReleaseRecord } from './ports.ts'
 import type { KeptChange } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import type { FieldValue } from './release-type.ts'
+import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
 
 export { releaseCardEvent }
 
@@ -205,6 +207,8 @@ export interface RoutedChannels {
         code?: string
         /** Of anything else thrown: its class. */
         errorName?: string
+        /** Refused for what all the conditions take together, and not for anything in itself. */
+        together?: true
         message: string
     }>
 }
@@ -286,11 +290,16 @@ function without(scope: object, paths: readonly NamePath[]): Record<string, unkn
  * over a failed side, and a false `&&`. No value is ever guessed for one. A failure that is not theirs is
  * thrown on, to fail the route as any other would; where both sides fail, CEL keeps one of the two.
  */
-function isTrueWithout(when: string, activation: Record<string, unknown>, paths: readonly NamePath[]) {
+function isTrueWithout(
+    when: string,
+    activation: Record<string, unknown>,
+    paths: readonly NamePath[],
+    work: WorkBudget
+) {
     const scope = without(activation, paths)
 
     try {
-        return evaluateCondition(when, scope, 'routing.when')
+        return evaluateCondition(when, scope, 'routing.when', work)
     } catch (error) {
         const message = asExpressionError(error)?.message
 
@@ -315,7 +324,8 @@ function isTrueWithout(when: string, activation: Record<string, unknown>, paths:
 export function routeEvent(
     config: ProjectConfig,
     activation: Record<string, unknown>,
-    unknown?: UnknownNames
+    unknown?: UnknownNames,
+    work: WorkBudget = newWorkBudget()
 ): RoutedChannels {
     const ids: string[] = []
     const failed: RoutedChannels['failed'] = []
@@ -329,8 +339,8 @@ export function routeEvent(
 
             matches =
                 hidden.length > 0
-                    ? isTrueWithout(route.when, activation, hidden)
-                    : evaluateCondition(route.when, activation, 'routing.when')
+                    ? isTrueWithout(route.when, activation, hidden, work)
+                    : evaluateCondition(route.when, activation, 'routing.when', work)
         } catch (error) {
             const refusal = asExpressionError(error)
 
@@ -342,8 +352,12 @@ export function routeEvent(
             failed.push({
                 routeId: route.id,
                 ...(refusal
-                    ? // The engine can quote the values the condition read.
-                      { code: refusal.code, message: cardText(refusal.message) }
+                    ? {
+                          code: refusal.code,
+                          ...(refusal.message === WORK_SPENT && { together: true as const }),
+                          // The engine can quote the values the condition read.
+                          message: cardText(refusal.message)
+                      }
                     : // Not the engine's words: whatever it is, only its class is kept.
                       {
                           errorName: classOf(error),

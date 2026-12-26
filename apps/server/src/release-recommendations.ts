@@ -27,9 +27,9 @@ export function releaseRecommendations({
     /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
     places?: ReleasePlaces
 }): CardRecommendation[] {
-    return places.flatMap(({ environment, context, rules, shared }) => {
+    return places.flatMap(({ environment, context, rules, asking }) => {
         const action = config.actions.find(({ id }) => id === rules.recommendedActionId)
-        const effects = action && offeredEffects(action, context, rules, shared)
+        const effects = action && offeredEffects(action, context, rules, asking)
 
         if (!action || !effects) return []
 

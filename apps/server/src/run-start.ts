@@ -22,6 +22,7 @@ import {
     type IdGenerator,
     matchesActionTarget,
     type NewJob,
+    newWorkBudget,
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
@@ -590,12 +591,14 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         allow.users.length === 0 && { teamsOnly: true })
                 })
             }
-            const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN') =>
+            const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN', why?: string) =>
                 refuse({
                     status: 409,
                     code: 'run.unavailable',
                     title: 'Action unavailable',
-                    detail: 'Refresh the release, or choose an action available for its current status and environment.',
+                    detail: why
+                        ? `${why} Ask a project builder to simplify them.`
+                        : 'Refresh the release, or choose an action available for its current status and environment.',
                     reason
                 })
             if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
@@ -604,6 +607,10 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             let refreshedCandidates = false
             const governed = hasCalendarPolicy(environment)
             const stepUp = needsStepUp(action, environment)
+            // The passes below ask the conditions again, as what they read may have changed. Each pass is a unit
+            // of work of its own, and they take two of those at the most between them. A start that is judged
+            // from the beginning again (retried) has them anew.
+            let spare: number | undefined
             // Re-evaluate time-sensitive validation after the candidate query, without an unbounded retry.
             for (;;) {
                 // The store holds the write to the calendar's window, and to the end of step-up freshness, by
@@ -637,9 +644,17 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     calendar: calendar.state,
                     now
                 })
-                const available = actionAvailability(action, context)
-                if (!available.visible) return unavailableAction(available.reason)
-                const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
+                // What the action's condition, the rules and the inputs' conditions may take together.
+                const work = newWorkBudget()
+                spare ??= 2 * work.left
+                const had = Math.min(work.left, spare)
+                work.left = had
+                const available = actionAvailability(action, context, { work })
+                if (!available.visible) return unavailableAction(available.reason, available.detail)
+                const effects = ruleEffectsFor(
+                    evaluateActionRules(config.rules, context, { work }),
+                    action.id
+                )
                 if (blockedByRules(effects))
                     return refuse({
                         status: 409,
@@ -724,7 +739,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
                     })
                 }
-                const inputs = validateRunInputs(action.inputs, request.inputs, {
+                const given = {
                     ...context,
                     action: {
                         id: action.id,
@@ -744,7 +759,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         groups: [],
                         source: 'web'
                     }
-                })
+                }
+                const inputs = validateRunInputs(action.inputs, request.inputs, given, work)
                 if (!inputs.ok)
                     return refuse({
                         status: 422,
@@ -753,6 +769,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: 'Correct the listed inputs and retry.',
                         errors: inputs.issues
                     })
+
+                spare -= had - work.left
 
                 const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
                     action,

@@ -162,10 +162,10 @@ function both(config: ReturnType<typeof configOf>) {
     const places = placesOf(config)
 
     return {
-        shared: places.map(({ context, rules, shared }) => ({
+        shared: places.map(({ context, rules, asking }) => ({
             rules,
-            available: config.actions.map((each) => actionAvailability(each, context, shared)),
-            offered: config.actions.map((each) => offeredEffects(each, context, rules, shared))
+            available: config.actions.map((each) => actionAvailability(each, context, asking)),
+            offered: config.actions.map((each) => offeredEffects(each, context, rules, asking))
         })),
         straight: places.map(({ context }) => {
             const rules = evaluateActionRules(config.rules, context)
@@ -277,7 +277,8 @@ describe('what the places of a release share', () => {
         const [second] = placesOf(config)
 
         expect(asked).toHaveLength(2)
-        expect(first?.shared).not.toBe(second?.shared)
+        expect(first?.asking.shared).not.toBe(second?.asking.shared)
+        expect(first?.asking.work).not.toBe(second?.asking.work)
     })
 
     it('gives the same buttons with the places handed in as without', () => {

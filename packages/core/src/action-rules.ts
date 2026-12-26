@@ -2,8 +2,15 @@
 // Pure action availability and ordered project rules (.plan/03 §8.1 and §9, 07 §8, 12 §13.2).
 
 import type { Action, ReleaseStatus, Rule } from '@grantgate/config-model'
-import { conditionsOn, ExpressionError, evaluateCondition, render } from '@grantgate/expression'
+import {
+    conditionsOn,
+    ExpressionError,
+    evaluateCondition,
+    render,
+    type WorkBudget
+} from '@grantgate/expression'
 import type { releaseNamespace } from './release-card.ts'
+import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
 
 /** The caller supplies the current release and policy facts, and a single time for the whole evaluation. */
 export interface ActionRuleContext {
@@ -29,9 +36,19 @@ export function actionRuleVersion(version: ReturnType<typeof releaseNamespace>['
     }
 }
 
+/** What a user reads where the conditions together took more than one unit of work may. */
+export const TOO_MUCH_TOGETHER =
+    'The conditions of this configuration together take too much for this release.'
+
 export type ActionAvailability =
     | { visible: true }
-    | { visible: false; reason: 'AVAILABILITY' | 'VISIBLE_WHEN'; expressionError?: string }
+    | {
+          visible: false
+          reason: 'AVAILABILITY' | 'VISIBLE_WHEN'
+          expressionError?: string
+          /** What is to be said besides the code. */
+          detail?: string
+      }
 
 /**
  * The release as a template writes it. A condition reads null for a list Grant was told none of
@@ -49,6 +66,14 @@ export const writtenRelease = <Release extends Record<string, unknown>>(release:
  * One that reads no environment answers the same in each, so it is asked once.
  */
 export type SharedAnswers = Map<string, { holds: boolean } | { error: ExpressionError }>
+
+/** What the conditions of one unit of work are asked with. */
+export interface Asking {
+    /** What they may take together. Left out, the call has a budget of its own. */
+    work?: WorkBudget
+    /** What was answered already, for places that differ in their environment only. */
+    shared?: SharedAnswers
+}
 
 /** What `ask` answers of `source`; `key` says what else than the environment it is asked about. */
 function answered(shared: SharedAnswers | undefined, key: string, source: string, ask: () => boolean) {
@@ -131,7 +156,7 @@ export function matchesActionTarget(
 export function actionAvailability(
     action: Action,
     context: ActionRuleContext,
-    shared?: SharedAnswers
+    { work = newWorkBudget(), shared }: Asking = {}
 ): ActionAvailability {
     const { release, environment } = context
     const availability = action.availability
@@ -157,7 +182,8 @@ export function actionAvailability(
                 evaluateCondition(
                     visibleWhen,
                     actionConditionActivation(activation, context.unavailableReleaseFacts),
-                    'action.visibleWhen'
+                    'action.visibleWhen',
+                    work
                 )
             )
 
@@ -167,7 +193,12 @@ export function actionAvailability(
         } catch (error) {
             if (!(error instanceof ExpressionError)) throw error
 
-            return { visible: false, reason: 'VISIBLE_WHEN', expressionError: error.code }
+            return {
+                visible: false,
+                reason: 'VISIBLE_WHEN',
+                expressionError: error.code,
+                ...(error.message === WORK_SPENT && { detail: TOO_MUCH_TOGETHER })
+            }
         }
     }
 
@@ -179,6 +210,8 @@ export interface AppliedActionRule {
     reason: string
     /** EXP-* code when a condition failed; never includes activation values. */
     expressionError?: string
+    /** Refused for what all the conditions take together, and not for anything in itself. */
+    together?: true
     outcomes: Readonly<Rule['then']>
 }
 
@@ -194,14 +227,14 @@ const MAX_REASON_LENGTH = 300
 export function evaluateActionRules(
     rules: readonly Rule[],
     context: ActionRuleContext,
-    shared?: SharedAnswers
+    { work = newWorkBudget(), shared }: Asking = {}
 ): ActionRules {
     const activation = activationOf(context)
     const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
     // A reason is a template.
     const written = { ...activation, release: writtenRelease(activation.release) }
     // Every rule is asked of the same facts.
-    const holds = conditionsOn(condition, 'rule.when')
+    const holds = conditionsOn(condition, 'rule.when', work)
     let recommendedActionId: string | null = null
     const applied: AppliedActionRule[] = []
 
@@ -224,8 +257,12 @@ export function evaluateActionRules(
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
             applied.push({
                 ruleId: rule.id,
-                reason: `Rule could not be evaluated: ${rule.name}`,
+                reason:
+                    error.message === WORK_SPENT
+                        ? `Rule could not be evaluated: ${rule.name}. ${TOO_MUCH_TOGETHER}`
+                        : `Rule could not be evaluated: ${rule.name}`,
                 expressionError: error.code,
+                ...(error.message === WORK_SPENT && { together: true as const }),
                 outcomes: {
                     disable: [...rule.then.disable, ...rule.then.hide],
                     hide: [],
@@ -296,9 +333,9 @@ export function offeredEffects(
     action: Action,
     context: ActionRuleContext,
     rules: ActionRules,
-    shared?: SharedAnswers
+    asking?: Asking
 ): ActionRuleEffects | undefined {
-    if (!actionAvailability(action, context, shared).visible) return undefined
+    if (!actionAvailability(action, context, asking).visible) return undefined
     const effects = ruleEffectsFor(rules, action.id)
     return blockedByRules(effects) ? undefined : effects
 }
