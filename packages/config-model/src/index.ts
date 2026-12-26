@@ -72,7 +72,12 @@ export {
     type Severity
 } from './issues.ts'
 export { cloneJson, jsonByteLength, type WalkStep, walkJson } from './json.ts'
-export { PROJECT_CONFIG_SCHEMA_ID, projectConfigJsonSchema, schemaWords } from './json-schema.ts'
+export {
+    PROJECT_CONFIG_SCHEMA_ID,
+    projectConfigJsonSchema,
+    projectConfigJsonSchemaText,
+    schemaWords
+} from './json-schema.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { type ParseResult, parseConfig } from './parse.ts'
 export {

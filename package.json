@@ -1,7 +1,7 @@
 {
     "name": "grant",
     "private": true,
-    "description": "Design your own release buttons. Approve from chat. Self-hosted and free.",
+    "description": "Design your own release buttons and press them in chat. Self-hosted and free.",
     "license": "Apache-2.0",
     "type": "module",
     "packageManager": "pnpm@12.26.0",

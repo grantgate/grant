@@ -7,8 +7,8 @@ Grant can trigger production deploys, so we treat security reports as our top pr
 Report privately through GitHub's "Report a vulnerability" button on the Security tab, or email
 security@grantgate.dev. Please do not open a public issue.
 
-Include the affected version, the edition (Docker SQLite, Postgres, Helm or Workers), reproduction steps
-and the impact you expect.
+Include the affected version, how you run Grant (Docker with SQLite or Postgres, or from source),
+reproduction steps and the impact you expect.
 
 ## What to expect
 

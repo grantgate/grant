@@ -88,7 +88,7 @@ function opening(sources: readonly DetectionSource[], kind: SentKind): string {
 
 /** What to do about a source that nothing acts on, by what else its release type lists. */
 function instead(type: string, sources: readonly DetectionSource[]): string {
-    const announced = 'from CI with the action or the API'
+    const announced = 'from CI over the API'
     const byHand = sources.some((source) => takesSent(source, 'manual'))
 
     if (sources.some((source) => takesSent(source, 'api'))) {

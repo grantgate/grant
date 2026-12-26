@@ -2,7 +2,7 @@
 // HTTP routes. Composition of adapters into core ports happens in main.ts (09 §5.1).
 
 import { type Auth, sessionCookieName } from '@grantgate/auth'
-import { projectConfigJsonSchema, SCHEMA_VERSION } from '@grantgate/config-model'
+import { projectConfigJsonSchemaText, SCHEMA_VERSION } from '@grantgate/config-model'
 import type {
     AnnouncePorts,
     ApiTokenPorts,
@@ -189,7 +189,7 @@ export function createApp(options: AppOptions): Hono {
     // For editors and other tools (03 §18): the same for everyone, so it needs no sign-in.
     app.get('/api/v1/schema/project-config.json', describe(api.configSchema))
     app.get('/api/v1/schema/project-config.json', (c) => {
-        configSchema ??= JSON.stringify(projectConfigJsonSchema())
+        configSchema ??= projectConfigJsonSchemaText()
 
         return c.body(configSchema, 200, { 'content-type': 'application/schema+json' })
     })

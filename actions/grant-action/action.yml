@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 name: Grant
-description: Announce a release to Grant, or report the result of a Grant run.
+description: Not built yet. It is to announce a release to Grant, or report the result of a Grant run.
 author: Grant contributors
 inputs:
     command:

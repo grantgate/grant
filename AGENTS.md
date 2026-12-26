@@ -41,9 +41,9 @@ apps/worker     Cloudflare Workers edition (Phase 6), type-checked only for now
 apps/docs       Starlight documentation site (EN, TH)
 packages/       @grantgate/* libraries: config-model, expression, card-model, core, db, auth,
                 ui, connector-sdk, connector-<name>, sdk, cli
-actions/        grant-action for GitHub Actions
-deploy/         Dockerfile, compose.yaml, Helm chart
-templates/      built-in project templates · examples/ anonymized example projects
+actions/        grant-action for GitHub Actions, not built yet
+deploy/         Dockerfile, compose.yaml; no Helm chart yet
+templates/      reserved for built-in project templates · examples/ anonymized example projects
 ```
 
 ## Architecture rules

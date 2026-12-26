@@ -23,6 +23,9 @@ export function projectConfigJsonSchema() {
     }
 }
 
+/** The schema as a server serves it and as the docs site publishes it: the same text. */
+export const projectConfigJsonSchemaText = () => JSON.stringify(projectConfigJsonSchema())
+
 /** The parts of a JSON Schema that say what may stand under a key or an index. */
 interface Shape {
     $ref?: string

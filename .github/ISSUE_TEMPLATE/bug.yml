@@ -13,7 +13,7 @@ body:
       id: edition
       attributes:
           label: Edition
-          options: [Docker + SQLite, Docker + Postgres, Helm, Cloudflare Workers]
+          options: [Docker + SQLite, Docker + Postgres, From source]
       validations:
           required: true
     - type: input

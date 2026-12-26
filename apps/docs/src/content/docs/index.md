@@ -26,7 +26,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   archived, so that they offer their actions once more: the cards Grant edits in place, not those of channels
   that hear each change as a reply or a new message.
 - A release type's detection sources say where its releases may come from. Two work today: `api`, for CI that
-  announces with the action, the CLI or the API, and `manual`, for creating one by hand. `scm_tag`,
+  announces over the API, and `manual`, for creating one by hand. `scm_tag`,
   `scm_release` and `ci_run` can be configured and published, but Grant detects no release from them yet, and
   it does not read `matching.paths`: validating and publishing warn of each. They warn too of an `api` or
   `manual` source that has a `source` or a `workflow`, which never matches; its `conclusion` is not read
@@ -44,7 +44,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   A server process runs one test at a time, and takes 30 a minute from a person.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
   the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
-  Only actions that start a GitHub Actions workflow have one. Its report step uses `curl`; `npx @grantgate/cli`
+  Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where
+  the action's result mode is `callback` and it sends `grant_context`. That step uses `curl`; `npx @grantgate/cli`
   can take its place only once the CLI is published.
 - Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
   and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
@@ -86,9 +87,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   webhook channel's card has no buttons, as a press cannot come back from it, and neither has the card of a
   connection without a signer, as Grant could not check a press.
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
-- Point an editor at the JSON Schema of the project configuration, `GET /api/v1/schema/project-config.json`, by
-  mapping your files to it in the editor's settings (`json.schemas` in VS Code): a `$schema` key in the document
-  itself is refused.
+- Have your editor check a project configuration as you write it, against its
+  [JSON Schema](#editing-with-the-json-schema).
 - Read the HTTP API of your instance in a browser at `/api/docs`, or as OpenAPI 3.1 at
   `GET /api/v1/openapi.json`, with the error codes of each operation.
 - Approve a run awaiting approval with `POST /api/v1/runs/{runId}/approve` and an optional `{"comment": "…"}`,
@@ -123,11 +123,52 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   calendar answer stops holding before the run is saved, Grant checks the request again, and after three
   attempts returns `503 run.outside_window` without creating a run.
 
+## Editing with the JSON Schema
+
+An editor that knows the JSON Schema of a file completes its fields and marks what does not fit. Every instance
+serves the schema of a project configuration at `GET /api/v1/schema/project-config.json`, with no sign-in, and
+this site holds it as a file at [`/schema/project-config.v1.json`](/schema/project-config.v1.json), where `v1`
+is the `schemaVersion` of the documents it describes. Point your editor at your instance's, which matches the
+version you run.
+
+A `$schema` key in the document itself is refused, so map your files to the schema in the editor's settings. In
+VS Code, in `.vscode/settings.json`, with your instance's address:
+
+```json
+{
+    "json.schemas": [
+        {
+            "fileMatch": ["/grant/*.json"],
+            "url": "https://grant.example.com/api/v1/schema/project-config.json"
+        }
+    ]
+}
+```
+
+VS Code downloads an address that `json.schemas` lists, in a workspace you trust. If it still says the location
+is untrusted, add the address to `json.schemaDownload.trustedDomains`.
+
+The schema describes the configuration document itself, as the Configuration page shows it. An export file holds
+that document under `document`, so do not map export files to it.
+
+A document that fits the schema may still be refused at publish. The schema does not check that ids are unique
+or that a reference names something, rules across fields, patterns, time zones, expressions, templates, card
+blocks, connections or the size limit. Two things check more before you publish:
+
+- **Check** on the Configuration page, or `POST /api/v1/projects/{project}/config/validate` with
+  `{"document": …}`, signed in as someone who may configure the project. The server checks the document as
+  publishing would.
+- `grant project validate <file>`, where you have built the CLI from source. It needs no server and reads a
+  document or an export file. It checks the shape, unique ids, references between ids, time zones and the size
+  limit, but no expression, template, card block, connection, connector's action settings or organization
+  policy.
+
 ## Releases made by hand
 
-Let CI announce your releases wherever it can, with `grant release announce` or the API: it sends the commit,
-authors, changes and build status, and keeps them up to date as the build goes. Create a release by hand when CI
-cannot: for something built outside CI, to try a release type, or for a tag CI never announced.
+Let CI announce your releases wherever it can, over the API, or with `grant release announce` where you have
+built the CLI: an announcement sends the commit, authors, changes and build status, and keeps them up to date as
+the build goes. Create a release by hand when CI cannot: for something built outside CI, to try a release type,
+or for a tag CI never announced.
 
 **Create release** on a project's releases page asks for what the release type asks for. It is offered when you
 may create releases in the project, a published release type's detection has the source `manual`, and the

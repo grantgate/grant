@@ -2,7 +2,7 @@
     "name": "@grantgate/grant-action",
     "version": "0.0.0",
     "private": true,
-    "description": "GitHub Action that announces releases and reports run results to Grant (P-03, Phase 3).",
+    "description": "GitHub Action to announce releases and report run results to Grant (P-03): not built yet.",
     "license": "Apache-2.0",
     "type": "module"
 }
