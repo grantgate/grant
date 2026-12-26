@@ -509,6 +509,40 @@ describe('what publishing the draft would find', () => {
     })
 })
 
+describe('a draft with more patterns than a configuration may have', () => {
+    /** Adds 1,000 paths to the release types, where there is room for some 900 patterns. */
+    const tooMany = (document: Record<string, unknown[]>) => {
+        const [type] = document.releaseTypes as object[]
+
+        document.releaseTypes = Array.from({ length: 20 }, (_, t) => ({
+            ...type,
+            id: t === 0 ? 'web' : `web-${t}`,
+            matching: {
+                tagPattern: { value: t === 0 ? 'v*' : `dry-${t}-*` },
+                paths: Array.from({ length: 50 }, (_, p) => `dry/${t}/${p}`)
+            }
+        }))
+    }
+
+    it('is answered with CFG-409, and nothing of it is tried', async () => {
+        await publishFor('http')
+        await draftDocument(tooMany)
+
+        for (const body of [onStaging(), { sample: { tag: 'v1.0.0' }, environment: 'staging' }]) {
+            const shown = await tried(body)
+
+            expect(shown).toMatchObject({
+                http: 422,
+                code: 'config.invalid',
+                errors: [{ code: 'CFG-409' }]
+            })
+            expect(shown).not.toHaveProperty('checks')
+        }
+        // What is published is tried as before.
+        expect((await tried(onStaging({ config: 'published' }))).http).toBe(200)
+    })
+})
+
 describe('what else publishing the draft would find', () => {
     it('does not pass a draft that was written before what is published now', async () => {
         await publishFor('http')

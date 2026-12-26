@@ -353,6 +353,31 @@ describe('importing a project over HTTP', () => {
         )
     })
 
+    it('takes an import with more patterns than a configuration may have, and says so', async () => {
+        const owner = person('owner')
+        const envelope = exported((file) => {
+            const [type] = file.document.releaseTypes
+
+            file.document.releaseTypes = Array.from({ length: 20 }, (_, t) => ({
+                ...type,
+                id: t === 0 ? 'web' : `web-${t}`,
+                matching: {
+                    tagPattern: { value: `import-${t}-*` },
+                    paths: Array.from({ length: 50 }, (_, p) => `import/${t}/${p}`)
+                }
+            }))
+        })
+        const over = expect.objectContaining({ code: 'CFG-409' })
+
+        const preview = await post('/import/check', owner.headers, { envelope })
+        expect((await json(preview)).warnings).toContainEqual(over)
+
+        const created = await post('/import', owner.headers, importing({ envelope }))
+        expect(created.status).toBe(201)
+        // Said of the draft, as publishing it would.
+        expect((await json(created)).errors).toContainEqual(over)
+    })
+
     it('warns about a legacy freeze but lets the owner import it as a draft', async () => {
         const owner = person('owner')
         const envelope = exported((file) => {

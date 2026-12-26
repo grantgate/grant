@@ -9,7 +9,7 @@ import {
     parseCalverFormat,
     type ReleaseType
 } from '@grantgate/config-model'
-import { type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
+import { compilingFreely, type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
 
 /** The type's version settings cannot be used as they are: the announce reports the type, not a bug. */
 export class VersionFormatError extends Error {
@@ -139,8 +139,10 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
     const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
     let found: ReleaseVersion | undefined
     let foundEnd = 0
+    // Grant writes this pattern from the format, so it is no part of what a config comes to.
+    const next = (from?: number) => compilingFreely(() => re2Find(tag, pattern, from))
 
-    for (let at = re2Find(tag, pattern); at; at = re2Find(tag, pattern, at.start + 1)) {
+    for (let at = next(); at; at = next(at.start + 1)) {
         const version =
             at.start >= foundEnd && !insideNumber(tag, at.start) && !digit(at.end) && calverOf(at, tokens)
 

@@ -4,6 +4,7 @@
 
 import type { ReleaseSourceKind, ReleaseType } from '@grantgate/config-model'
 import {
+    compilingFreely,
     ExpressionError,
     globMatches,
     parseTemplate,
@@ -429,7 +430,10 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 ? { value }
                 : { message: `must be one of ${(def.options ?? []).join(', ')}` }
         case 'image_ref':
-            return typeof value === 'string' && value.length <= 512 && re2FullMatch(value, IMAGE_REF)
+            // Grant's own pattern, which is no part of what a config comes to.
+            return typeof value === 'string' &&
+                value.length <= 512 &&
+                compilingFreely(() => re2FullMatch(value, IMAGE_REF))
                 ? { value }
                 : {
                       message:

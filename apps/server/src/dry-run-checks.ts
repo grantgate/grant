@@ -105,15 +105,32 @@ function concerning(
     )
 }
 
+/** Why publishing the draft would be refused. */
+export async function draftErrors(
+    revision: RevisionRow,
+    project: Tried['project'],
+    now: Date,
+    ports: CheckPorts
+) {
+    const scope = { orgId: project.orgId }
+    const { errors } = checkConfig(revision.document, {
+        ...CHECK_CONTEXT,
+        connections: await orgConnections(ports.store)(project.orgId),
+        members: configMembers(await ports.store.listApprovalCandidates(scope, project.id, now))
+    })
+
+    return errors
+}
+
 /** What a start would refuse, or publishing the draft would, before anything is judged of the run. */
-export async function judgeConfiguration(
+export function judgeConfiguration(
     which: 'draft' | 'published',
     revision: RevisionRow,
     tried: Tried,
-    ports: CheckPorts,
+    errors: Awaited<ReturnType<typeof draftErrors>>,
     say: Say
 ) {
-    const { project, config, action, environment, release, now } = tried
+    const { project, config, action, environment, release } = tried
 
     if (which === 'published') {
         if (matchesRevisionHash(revision)) {
@@ -129,12 +146,6 @@ export async function judgeConfiguration(
         return
     }
 
-    const scope = { orgId: project.orgId }
-    const { errors } = checkConfig(revision.document, {
-        ...CHECK_CONTEXT,
-        connections: await orgConnections(ports.store)(project.orgId),
-        members: configMembers(await ports.store.listApprovalCandidates(scope, project.id, now))
-    })
     const its = concerning(errors, config, action, environment, release.releaseTypeId)
     // As publishing asks it, before it looks at the document.
     const behind = revision.baseRevisionId !== project.publishedRevisionId

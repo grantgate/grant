@@ -3,7 +3,7 @@
 // Pure functions only: no I/O, no clock, no randomness.
 
 import { ExpressionError } from './issues.ts'
-import { groupNames, searched } from './re2-library.ts'
+import { checkPattern, groupNames, searched } from './re2-library.ts'
 
 /** The whole of `value` matches `pattern`, as if it were anchored at both ends. */
 export const re2FullMatch = (value: string, pattern: string) =>
@@ -54,6 +54,9 @@ export function re2Find(value: string, pattern: string, from = 0): Re2Match | un
 }
 
 export const re2GroupNames = groupNames
+
+/** Compiles the regex a glob is translated to, or says why it cannot be: under a cap, at the price of one. */
+export const checkGlobRegex = (pattern: string) => checkPattern(pattern, true)
 
 /** CEL `matches` is a search, not a full match. */
 export const re2Matches = (value: string, pattern: string) =>

@@ -2239,6 +2239,44 @@ describe('projects and their configuration over HTTP', () => {
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
+        it('refuses more patterns than a configuration may have, when validating and publishing', async () => {
+            const owner = person('owner')
+            await create(owner)
+            // Each pattern takes a share of the cap, and there is room for some 900: these are 1,020.
+            const document = documentOf('web', (document) => {
+                const [type] = document.releaseTypes
+
+                document.releaseTypes = Array.from({ length: 20 }, (_, t) => ({
+                    ...type,
+                    id: t === 0 ? 'web' : `web-${t}`,
+                    matching: {
+                        tagPattern: { value: `many-${t}-*` },
+                        paths: Array.from({ length: 50 }, (_, p) => `many/${t}/${p}`)
+                    }
+                }))
+            })
+            const over = {
+                code: 'CFG-409',
+                path: expect.stringMatching(/^releaseTypes\[web-17\]\.matching\./),
+                message: expect.stringMatching(
+                    /too many or too large together.*Shorten some or take some out/
+                )
+            }
+
+            const checked = await call(owner, 'POST', '/web/config/validate', { document })
+            expect(await checked.json()).toMatchObject({ valid: false, errors: [over] })
+
+            // A draft takes it, to be repaired there, and no number of tries publishes it.
+            expect((await write(owner, document)).status).toBe(201)
+
+            for (let tries = 0; tries < 3; tries += 1) {
+                const refused = await publish(owner, await tagOf(owner))
+
+                expect(refused.status).toBe(422)
+                expect(await refused.json()).toMatchObject({ code: 'config.invalid', errors: [over] })
+            }
+        })
+
         it('refuses a pattern that cannot be read, when validating and when publishing', async () => {
             const owner = person('owner')
             await create(owner)

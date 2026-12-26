@@ -7,6 +7,7 @@
 // (Prefilter); and the weights in held() and the count of programBound() still cover what a pattern comes to.
 
 import { type Matcher, RE2JS, RE2JSSyntaxException } from 're2js'
+import { payFor } from './compile-cap.ts'
 import { ExpressionError } from './issues.ts'
 
 export const MAX_PATTERN = 512
@@ -26,6 +27,27 @@ interface Kept {
 }
 const kept = new Map<string, Kept>()
 let total = 0
+
+/**
+ * What refused each pattern that is no regex or too large, so that it is not compiled again to be refused
+ * again: a refusal can take as long as a compile, and many conditions may hold the same one. As many as
+ * patterns are kept, each a few KB at the most.
+ */
+const refusals = new Map<string, { message: string; reason?: string; wasAllowed?: true }>()
+
+/** Keeps a refusal that the text alone makes: RE2's own, or of a size. */
+function remember(pattern: string, { message, reason, wasAllowed }: ExpressionError): void {
+    // One longer than a pattern may be is told at once.
+    if (pattern.length > MAX_PATTERN || (reason === undefined && !wasAllowed)) return
+
+    if (refusals.size >= 1000) refusals.delete(refusals.keys().next().value as string)
+
+    refusals.set(pattern, {
+        message,
+        ...(reason !== undefined && { reason }),
+        ...(wasAllowed && { wasAllowed })
+    })
+}
 
 // A class as RE2 reads it: a `]` may come first, then each item is a named class, a class escape, or a
 // character, `[` too, with the range that it begins, so that `[+-[:a:]` is a whole class: `+` to `[`, then `:`,
@@ -285,16 +307,27 @@ function compile(pattern: string): Omit<Kept, 'bytes'> {
  * for its words, up to 32 automata, each under 1 KB and 20 for each character of the pattern; under 12 KB for
  * a Unicode class; and what the text of the pattern takes.
  */
-const held = (pattern: string, compiled: RE2JS) =>
-    compiled.programSize() * 400 +
+const held = (pattern: string, instructions: number) =>
+    instructions * 400 +
     (pattern.includes('|') ? 32 * (1024 + 20 * pattern.length) : 0) +
     12_288 * unicodeClasses(pattern) +
     64 * (pattern.length + 64)
 
+/**
+ * The share of what is kept that `pattern` takes, by their number or by what they hold, whichever is more,
+ * told from its text. Patterns whose shares come to one at the most are all kept at once, with a tenth of
+ * each left for Grant's own.
+ */
+export const keptShare = (pattern: string) =>
+    Math.max(1 / (0.9 * 1000), held(pattern, writtenOut(pattern)) / (0.9 * MAX_KEPT))
+
 /** Whether `pattern` is compiled, and would not be compiled again. */
 export const isKept = (pattern: string) => kept.has(pattern)
 
-function find(pattern: string): Kept {
+function find(pattern: string, glob = false): Kept {
+    // Before what is kept is looked at, so that a cap answers the same with it or without.
+    payFor(pattern, glob)
+
     const found = kept.get(pattern)
 
     if (found) {
@@ -305,10 +338,29 @@ function find(pattern: string): Kept {
         return found
     }
 
+    const refused = refusals.get(pattern)
+
+    if (refused) {
+        // LRU: moved to the end
+        refusals.delete(pattern)
+        refusals.set(pattern, refused)
+
+        // An error of its own, which whoever gets it may add to.
+        throw Object.assign(new ExpressionError('EXP-130', refused.message), refused)
+    }
+
     // A copy that is its own text: one cut out of a long text would keep all of that, as long as it is kept.
     const own = JSON.parse(JSON.stringify(pattern)) as string
-    const built = compile(own)
-    const entry = { ...built, bytes: held(own, built.compiled) }
+    let built: ReturnType<typeof compile>
+
+    try {
+        built = compile(own)
+    } catch (error) {
+        remember(own, error as ExpressionError)
+        throw error
+    }
+
+    const entry = { ...built, bytes: held(own, built.compiled.programSize()) }
     total += entry.bytes
 
     // The longest unused go first, for their number or for what they hold.
@@ -324,9 +376,9 @@ function find(pattern: string): Kept {
     return entry
 }
 
-/** Compiles `pattern` and keeps it, or says why it is not one. */
-export function checkPattern(pattern: string): void {
-    find(pattern)
+/** Compiles `pattern` and keeps it, or says why it is not one. `glob` says that a glob is translated to it. */
+export function checkPattern(pattern: string, glob = false): void {
+    find(pattern, glob)
 }
 
 /** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */

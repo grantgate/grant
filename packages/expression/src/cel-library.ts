@@ -33,9 +33,10 @@
 // cel.ts relies on two things more: `argTypes` on a checked call, and `start` and `end` on a node.
 
 import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
+import type { PatternCap } from './compile-cap.ts'
 import { MAX_STRING } from './functions.ts'
 import { ExpressionError } from './issues.ts'
-import { isKept, MAX_PATTERN, programSize, TOO_LARGE, writtenOut } from './re2-library.ts'
+import { isKept, keptShare, MAX_PATTERN, programSize, TOO_LARGE, writtenOut } from './re2-library.ts'
 
 interface Node {
     op: string
@@ -248,6 +249,25 @@ const compilingRegex = (pattern: string) => {
  * 1000 instructions it is charged by that memory: one evaluation writes out some 400,000.
  */
 const expanding = (pattern: string) => 25 * Math.max(0, writtenOut(pattern) - 1000)
+
+/** A glob has no counted repetition and folds no case: its regex compiles in about 1 µs a character. */
+export const compilingGlob = (pattern: string) => 100 + 10 * pattern.length
+
+/**
+ * A cap of `units` for the regexes of one check. Each costs what compiling it is charged at here, or its share
+ * of the units by what it takes of the patterns kept, whichever is more: so those of a document under the cap
+ * are all kept compiled, and not compiled again each time that they are asked for.
+ */
+export const newPatternCap = (units: number): PatternCap => ({
+    price: (pattern, glob) =>
+        Math.max(
+            glob ? compilingGlob(pattern) : compilingRegex(pattern) + expanding(pattern),
+            Math.ceil(units * keptShare(pattern))
+        ),
+    left: units,
+    paid: new Map(),
+    refused: 0
+})
 
 /** What `compile` gives of a regex that a condition reads, which has one more way out of a size refusal. */
 export function inCondition<Result>(compile: () => Result): Result {

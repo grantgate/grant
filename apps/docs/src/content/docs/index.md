@@ -60,6 +60,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Patterns are RE2: no lookahead, lookbehind or backreference, and at most 512 characters, which for a glob are
   counted on the regex it makes. A version pattern also needs a group that RE2 reads as `major` or `value`.
   Checking an import only warns of these, and the draft it makes has to correct them before it is published.
+- The distinct patterns of a configuration, those in conditions too, may only be so many and so large together
+  (`CFG-409`). There is room for some 900 globs or short regexes, and fewer regexes that are long, repeat much,
+  as with `{1000}`, or fold case with `(?i)`: about 80 of 90 characters that do. The answer is told from their
+  text alone, so the same draft gets the same one every time. Validating and publishing refuse a draft over the
+  limit and name the first field found over it; fields after that are not judged, and neither may be some before
+  it in the document, as conditions are read before the patterns of release types and inputs. Checking an
+  import only warns, and what is published already runs as it did.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,
@@ -225,6 +232,7 @@ their branches or detection sources, so it may be taken where CI's announcement 
 and one that is not right is refused with the reason, such as a tag that no type or two types take, or a value
 of the wrong kind. Add the `environment`, `inputs` and `reason` you would start the run with. It reads the open
 draft, or what is published where there is none; `"config": "published"` asks of the published configuration.
+A draft over the limit on patterns (`CFG-409`) is answered with 422 and that error, and nothing of it is tried.
 
 Read the answer's `checks` first. They say what would happen to you, so someone with other roles can get others.
 Each has an `outcome` and a `message` that says why:
