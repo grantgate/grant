@@ -50,6 +50,23 @@ export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
 
 const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
 
+/**
+ * SQLite opens a database file it may not write for reading only, and says nothing until the first write,
+ * which with nothing to migrate comes much later. So one is made here and rolled back: `BEGIN IMMEDIATE`
+ * alone is refused for the `-wal` and the `-shm`, but not for the file itself. Anything else is no reason not
+ * to start: a lock another process holds for the whole timeout skips the question, and the first write tells.
+ */
+function refuseReadOnly(client: Database.Database) {
+    try {
+        client.exec('BEGIN IMMEDIATE')
+        client.pragma('user_version = 0')
+    } catch (error) {
+        if ((error as { code?: string }).code?.startsWith('SQLITE_READONLY')) throw error
+    } finally {
+        if (client.inTransaction) client.exec('ROLLBACK')
+    }
+}
+
 /** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
 export function openSqlite(path: string): GuardedCallbackResultStore & Store & SqliteRunDecisionStore {
     const client = new Database(path)
@@ -60,6 +77,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
 
         const db = drizzleSqlite({ client })
         migrateSqlite(db, { migrationsFolder: migrationsFolder('sqlite') })
+        refuseReadOnly(client)
 
         const driver: SqliteDriver = {
             db: db as unknown as SqliteDb,

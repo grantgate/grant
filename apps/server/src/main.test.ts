@@ -150,6 +150,21 @@ describe('starting', () => {
         }
     )
 
+    it('asks what is refused of the database it was given and the failure it got', async () => {
+        const refusedDatabase = vi.fn(() => 'refused: /data')
+        vi.doMock('./database-access.ts', () => ({ refusedDatabase }))
+        const failure = driverError('SQLITE_READONLY')
+        state.openSqlite = () => {
+            throw failure
+        }
+
+        await fails()
+        vi.doUnmock('./database-access.ts')
+
+        expect(refusedDatabase).toHaveBeenCalledWith(process.env.GRANT_DATABASE_URL, failure)
+        expect(errorsLogged()).toMatchObject([{ code: 'SQLITE_READONLY', msg: 'refused: /data' }])
+    })
+
     it('keeps its own word on a database URL it cannot read', async () => {
         process.env.GRANT_DATABASE_URL = `mysql://grant:${SECRET}@db/grant`
 
