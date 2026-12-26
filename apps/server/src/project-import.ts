@@ -324,6 +324,8 @@ export function importRoutes(options: ImportRouteOptions) {
         const document = bound.document as Record<string, unknown>
         document.project = { ...(document.project as Record<string, unknown>), ...body.value.project }
 
+        // The draft as publishing will judge it, at its own paths.
+        const publishing = checkConfig(document, { ...CHECK_CONTEXT, connections })
         // A value chosen for a placeholder can break the document (an email that is not one, say): the bound
         // document itself is read again, as publishing will read it, whatever the rest of the envelope is.
         const rooted = { document }
@@ -342,8 +344,9 @@ export function importRoutes(options: ImportRouteOptions) {
             ...storable(rooted, document),
             // A connection bound where it cannot serve (a GitHub one for a Google Chat channel, say), checked
             // at each place it is used as publishing will check it, whatever the placeholder declared.
-            ...checkConfig(document, { ...CHECK_CONTEXT, connections, requireBound: false })
-                .errors.filter(
+            // What a publish says of these is the same whether or not every placeholder has to be bound.
+            ...publishing.errors
+                .filter(
                     (issue) =>
                         issue.code === 'CFG-200' ||
                         issue.code === 'CFG-201' ||
@@ -405,10 +408,8 @@ export function importRoutes(options: ImportRouteOptions) {
         // The draft as written, not read back: someone may already have changed it.
         const draft = { id: draftId, draftVersion: 1 }
 
-        // The draft as publishing will judge it, at its own paths: what an import takes but publishing
-        // refuses, a connection not chosen yet included, is for the new draft to put right.
-        const publishing = checkConfig(document, { ...CHECK_CONTEXT, connections })
-
+        // What an import takes but publishing refuses, a connection not chosen yet included, is in `publishing`
+        // for the new draft to put right.
         return c.json(
             {
                 project: { id: projectId, ...body.value.project },

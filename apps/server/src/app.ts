@@ -108,7 +108,7 @@ export interface AppOptions {
         }
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Trying an action against a release, without running it. */
-        dryRun?: Omit<DryRunOptions, 'auth'>
+        dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
@@ -230,6 +230,10 @@ export function createApp(options: AppOptions): Hono {
 
     if (identity) {
         const clientIp = identity.clientIp ?? (() => null)
+        // A person's checks of a configuration, counted across all the routes that run one.
+        const checks = checkLimit(
+            (identity.projects ?? identity.dryRun)?.clock ?? options.clock ?? { now: () => new Date() }
+        )
 
         app.on(['GET', 'POST'], '/api/auth/*', (c) => identity.auth.handler(c.req.raw, clientIp(c)))
         app.route(
@@ -279,7 +283,6 @@ export function createApp(options: AppOptions): Hono {
         if (identity.projects) {
             const { store, clock, ids } = identity.projects
             const connections = orgConnections(store, identity.connections?.registry)
-            const checks = checkLimit(clock)
 
             app.route(
                 '/api/v1/projects',
@@ -307,7 +310,14 @@ export function createApp(options: AppOptions): Hono {
             )
             app.route(
                 '/api/v1/projects',
-                exportRoutes({ auth: identity.auth, store, roles: store, clock, grantVersion: version })
+                exportRoutes({
+                    auth: identity.auth,
+                    store,
+                    roles: store,
+                    clock,
+                    grantVersion: version,
+                    checks
+                })
             )
             app.route(
                 '/api/v1/projects',
@@ -369,7 +379,7 @@ export function createApp(options: AppOptions): Hono {
         }
 
         if (identity.dryRun) {
-            app.route('/api/v1/projects', dryRunRoutes({ auth: identity.auth, ...identity.dryRun }))
+            app.route('/api/v1/projects', dryRunRoutes({ auth: identity.auth, ...identity.dryRun, checks }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.

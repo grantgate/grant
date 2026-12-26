@@ -2305,7 +2305,7 @@ describe('projects and their configuration over HTTP', () => {
             expect(over.headers.get('retry-after')).toBe('60')
             expect(await over.json()).toMatchObject({
                 code: 'rate_limited',
-                detail: expect.stringContaining('15 times a minute')
+                detail: expect.stringContaining('15 calls a minute')
             })
             // Counted for each person, and for a minute.
             expect((await check(person('owner'))).status).toBe(200)
@@ -2313,7 +2313,7 @@ describe('projects and their configuration over HTTP', () => {
             expect((await check(owner)).status).toBe(200)
         })
 
-        it('counts validating, importing, publishing and approving together, and reads nothing it refuses', async () => {
+        it('counts every call that checks a configuration together, and reads nothing it refuses', async () => {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
@@ -2325,11 +2325,14 @@ describe('projects and their configuration over HTTP', () => {
                 () => call(admin, 'POST', '/import', { envelope: {} }),
                 () => publish(admin, etag),
                 () => decide(admin, revisionId, 'approve', etag),
+                () => call(admin, 'POST', '/web/export', { kind: 'grant.project' }),
                 validate
             ]
-            for (let round = 0; round < 3; round++) {
+            for (let round = 0; round < 2; round++) {
                 for (const send of each) expect((await send()).status).not.toBe(429)
             }
+            // Six calls each round, so three more make fifteen.
+            for (const send of each.slice(0, 3)) expect((await send()).status).not.toBe(429)
 
             for (const send of each) {
                 const over = await send()
@@ -2345,6 +2348,7 @@ describe('projects and their configuration over HTTP', () => {
                 '/import',
                 '/web/config/validate',
                 '/web/config/publish',
+                '/web/export',
                 `/web/config/revisions/${revisionId}/approve`
             ]) {
                 const over = await app.request(`${BASE}/api/v1/projects${path}`, {

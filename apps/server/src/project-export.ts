@@ -27,10 +27,12 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { tooManyChecks } from './check-limit.ts'
 import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
 import * as api from './project-export.docs.ts'
 import { atPaths, readImport } from './project-import.ts'
+import type { RateLimit } from './rate-limit.ts'
 
 export interface ExportRouteOptions {
     auth: OrgAuth
@@ -40,6 +42,8 @@ export interface ExportRouteOptions {
     clock: Clock
     /** This server's version, which the export says it came from. */
     grantVersion: string
+    /** A person's checks: an export is checked as it is made. */
+    checks: RateLimit
 }
 
 /** A document has at most 10 sources (03 §6). */
@@ -68,7 +72,7 @@ const exportBody = z.strictObject({
     revision: z.int().min(1).optional()
 })
 
-type Exporting = { Variables: { project: ProjectRow } }
+type Exporting = { Variables: { project: ProjectRow; userId: string } }
 
 /** How to leave out a repository still named at `pointer`: it depends on where it is. */
 function repoFix(config: ProjectConfig, pointer: readonly Segment[]) {
@@ -161,6 +165,13 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         }
 
         c.set('project', project)
+        c.set('userId', allowed.access.session.user.id)
+        await next()
+    }
+
+    /** Asked before the body is read, so that a refused call's is not. */
+    const limited: MiddlewareHandler<Exporting> = async (c, next) => {
+        if (!options.checks.take(c.get('userId'))) return tooManyChecks(c)
         await next()
     }
 
@@ -176,7 +187,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
     })
 
     app.post('/:project/export', describe(api.exportProject, exportBody))
-    app.post('/:project/export', authorize, tooLarge, async (c: Context<Exporting>) => {
+    app.post('/:project/export', authorize, limited, tooLarge, async (c: Context<Exporting>) => {
         const body = await readBody(c, exportBody)
 
         if (!body.ok) {
