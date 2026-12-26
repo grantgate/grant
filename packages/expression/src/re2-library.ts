@@ -7,7 +7,7 @@
 // (Prefilter); and the weights in held() and the count of programBound() still cover what a pattern comes to.
 
 import { type Matcher, RE2JS, RE2JSSyntaxException } from 're2js'
-import { payFor } from './compile-cap.ts'
+import { payFor, payForSearch } from './compile-cap.ts'
 import { ExpressionError } from './issues.ts'
 
 export const MAX_PATTERN = 512
@@ -384,13 +384,14 @@ export function checkPattern(pattern: string, glob = false): void {
 /** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */
 export const groupNames = (pattern: string) => Object.keys(find(pattern).compiled.namedGroups())
 
-/** The instructions of `pattern` as it is written: what a search is charged by. */
-export function programSize(pattern: string): number {
-    const { compiled, added } = find(pattern)
+// No pattern comes to fewer than 3, but one that matches nothing comes to 2 with or without the group.
+const sizeOf = ({ compiled, added }: Kept) => Math.max(compiled.programSize() - GROUP_INSTRUCTIONS * added, 3)
 
-    // No pattern comes to fewer than 3, but one that matches nothing comes to 2 with or without the group.
-    return Math.max(compiled.programSize() - GROUP_INSTRUCTIONS * added, 3)
-}
+/** The instructions of `pattern` as it is written: what a search is charged by. */
+export const programSize = (pattern: string) => sizeOf(find(pattern))
+
+/** What searching `characters` with a program of `size` instructions is charged at. */
+export const searchUnits = (size: number, characters: number) => size * (1 + (characters >>> 3))
 
 /** What compiling `pattern` would write out, by its text: nothing of one that is refused before that. */
 export function writtenOut(pattern: string): number {
@@ -412,7 +413,11 @@ export function searched<Result>(
     pattern: string,
     read: (matcher: Matcher, added: number) => Result
 ): Result {
-    const { compiled, added } = find(pattern)
+    const found = find(pattern)
+    const { compiled, added } = found
+    // Twice what a condition is charged: a program of tens of thousands of instructions takes up to about
+    // 200 ns a unit over a long text, where a compile takes under 100.
+    payForSearch(2 * searchUnits(sizeOf(found), value.length))
 
     try {
         return read(compiled.matcher(value), added)

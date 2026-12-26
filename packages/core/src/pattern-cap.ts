@@ -10,12 +10,12 @@ import { compilingWithin, newPatternCap, OverCap } from '@grantgate/expression'
  * Units of the evaluation budget, about 100 ns each at the worst: some 6 s at that, and 3 s for the slowest
  * patterns measured. 100 rules with a conventional-commit regex each, 30 of them folding case, and 50 globs
  * come to about half. As each pattern costs a share of these at least (newPatternCap), some 900 distinct ones
- * fit.
+ * fit. The search of every input default by its pattern comes off the same units.
  */
 export const PATTERN_UNITS = 60_000_000
 
 export const PATTERNS_TOO_LARGE =
-    'The patterns of this configuration are too many or too large together, so not all of them were judged, some earlier in it perhaps too. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first.'
+    'The patterns of this configuration are too many or too large together, so not all of them were judged, some earlier in it perhaps too. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first. Where this names a default, shorten it or its pattern.'
 
 /** One to a check. */
 export function patternCap(units = PATTERN_UNITS) {

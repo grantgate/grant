@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The way to bound what the regexes of a config take of a thread, as compiling one cannot be interrupted: each
-// is priced by its text before it is compiled, and together they have so many units. Nothing else is asked, so
-// the answer is the same on every machine, every time, and whatever is compiled already.
+// The way to bound what the regexes of a config take of a thread, as neither a compile nor a search can be
+// interrupted: each is priced before it is made, a compile by its text and a search by its program and text,
+// and together they have so many units. Nothing else is asked, so the answer is the same on every machine,
+// every time, and whatever is compiled already.
 
 /** What the regexes of one check may still cost (newPatternCap). Whatever is run with the same one shares it. */
 export interface PatternCap {
@@ -12,8 +13,8 @@ export interface PatternCap {
     /** What each pattern compiled here has been paid for with. */
     readonly paid: Map<string, number>
     /**
-     * How many times a pattern was refused, whatever became of the OverCap. From the first time on, every one
-     * that there is anything left to pay of is.
+     * How many times a pattern or a search was refused, whatever became of the OverCap. From the first time on,
+     * every search is, and every pattern that there is anything left to pay of.
      */
     refused: number
 }
@@ -21,12 +22,12 @@ export interface PatternCap {
 /** A regex asked for, and whether as what a glob is translated to. */
 export type Asked = readonly [pattern: string, glob: boolean]
 
-/** Thrown in place of a compile that there are no units for. It says nothing of what was written. */
+/** Thrown in place of a compile or a search that there are no units for. It says nothing of what was written. */
 export class OverCap extends Error {
     override name = 'OverCap'
 
     constructor() {
-        super('There were no units left to compile a regex')
+        super('There were no units left for a regex')
     }
 }
 
@@ -87,6 +88,11 @@ export function payFor(pattern: string, glob = false): void {
 
     take(cap, owed)
     cap.paid.set(pattern, price)
+}
+
+/** Takes a search off the cap, if there is one, as often as it is made: a check searches every default. */
+export function payForSearch(units: number): void {
+    if (current) take(current.cap, units)
 }
 
 /** What `run` gives, and the patterns it asked for in the order it did. */
