@@ -124,6 +124,58 @@ describe('action availability', () => {
     })
 })
 
+describe('a release with a value too large to read', () => {
+    const long = 'x'.repeat(64 * 1024 + 1)
+    const holding = (release: object): ActionRuleContext => ({
+        ...context,
+        release: { ...context.release, ...release }
+    })
+    const words = (named: string) =>
+        `Something in this release is too large for the conditions to be read: \`${named}\`.`
+
+    it.each<[object, string]>([
+        [{ tag: long }, 'release.tag'],
+        [{ changes: [{ message: long }] }, 'release.changes.message'],
+        [{ fields: { images: Array(1001).fill('x') } }, 'release.fields.images'],
+        // What is under a custom field is the release's own: a key there may be anything at all.
+        [{ fields: { payload: { 'someone@acme.test': long } } }, 'release.fields.payload']
+    ])('is what the refusal of a button is laid on: %#', (release, named) => {
+        expect(actionAvailability(action({ visibleWhen: 'true' }), holding(release))).toEqual({
+            visible: false,
+            reason: 'VISIBLE_WHEN',
+            expressionError: 'EXP-203',
+            tooLarge: words(named)
+        })
+    })
+
+    it('is told of by each rule that could not be read for it', () => {
+        const facts = holding({ fields: { images: Array(1001).fill('x') } })
+        const gate = rule('gate', { disable: ['ship'] }, { when: 'false', name: 'Gate' })
+
+        expect(effects([gate], 'ship', facts)).toMatchObject({
+            visibility: 'disabled',
+            reasons: [
+                {
+                    reason: `Rule could not be evaluated: Gate. ${words('release.fields.images')}`,
+                    expressionError: 'EXP-203',
+                    tooLarge: words('release.fields.images')
+                }
+            ]
+        })
+    })
+
+    it('is not what a condition that makes too much of a value is laid on', () => {
+        const facts = holding({ fields: { note: 'x'.repeat(20_000) } })
+        const visibleWhen = 'release.tag.replace("", release.fields.note) == ""'
+
+        expect(actionAvailability(action({ visibleWhen }), facts)).toEqual({
+            visible: false,
+            reason: 'VISIBLE_WHEN',
+            expressionError: 'EXP-203'
+        })
+    })
+})
+
 describe('project action rules', () => {
     it('scopes rules by release type and environment before evaluating their conditions', () => {
         const rules = [

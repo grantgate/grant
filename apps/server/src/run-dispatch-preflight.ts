@@ -41,7 +41,7 @@ import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connector
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type RunDispatchSnapshot, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import { calendarHold, mayRunAction, timeWindowOf } from './run-shared.ts'
+import { calendarHold, mayRunAction, SEND_LESS, timeWindowOf } from './run-shared.ts'
 
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ConnectionStore, 'getConnection'> &
@@ -338,11 +338,13 @@ async function judge(
     if (!available.visible)
         return refuseUnlessMoved(
             'dispatch_action_hidden',
-            available.detail
-                ? `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
-                : available.expressionError
-                  ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
-                  : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
+            available.tooLarge
+                ? `${available.tooLarge} So this run was not sent. ${SEND_LESS} Then start a new run.`
+                : available.detail
+                  ? `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                  : available.expressionError
+                    ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
+                    : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
         )
     const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context, { work }), action.id)
     if (blockedByRules(effects)) {
@@ -357,13 +359,16 @@ async function judge(
             .filter(({ expressionError, together }) => expressionError && !together)
             .map(({ ruleId, expressionError }) => `rule \`${ruleId}\`, ${expressionError}`)
             .join('; ')
+        const tooLarge = blocking.find((applied) => applied.tooLarge)?.tooLarge
         return refuseUnlessMoved(
             'dispatch_rule_blocked',
-            matched.length
-                ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
-                : failed
-                  ? `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
-                  : `${TOO_MUCH_TOGETHER} So a rule for the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+            tooLarge
+                ? `${tooLarge} So this run was not sent. ${SEND_LESS} Then start a new run.`
+                : matched.length
+                  ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
+                  : failed
+                    ? `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
+                    : `${TOO_MUCH_TOGETHER} So a rule for the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
         )
     }
     const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar.state))

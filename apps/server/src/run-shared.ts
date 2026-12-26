@@ -12,6 +12,9 @@ import { type Problem, problem } from './problem.ts'
 /** Who to ask when a run holds its lock and has not been sent to a provider (12 §12.3). */
 export const mayCancel = 'its requester, a project admin or an organization owner or admin can cancel it'
 
+/** What to do where a value of the release is too large for the conditions to be read. */
+export const SEND_LESS = 'Send less in it when the release is announced.'
+
 /**
  * No write takes an account id that is not stored as Grant writes ids, however often it is sent: the person is
  * told so, not that the run is busy. `meanwhile` says what else can end the run.

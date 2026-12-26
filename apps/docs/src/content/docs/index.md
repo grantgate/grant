@@ -366,6 +366,11 @@ and of what `size()`, `int()`, `timestamp()` and a few others answer. `release.v
 true, as the major version is a number, so a rule written so never applies. A JSON field holds what the
 project sends, so nothing is said of it, nor of a comparison with `null`.
 
+An action’s `visibleWhen` that fails, or gives something other than true or false, offers no button. A run asked
+for all the same is refused, saying that the condition is broken and that a project builder has to correct it.
+Where it is a value of the release that is over a size limit, so that no condition can be read for that release,
+the refusal says that instead, and names the value.
+
 A route that fails sends nowhere, and the default channel is then not used. The one exception is a route that
 could not have matched anyway, the values that are null being what they are: nothing is under a null, and
 neither `in` nor a comprehension can look in one. So `event.environment.id == "production"` of a release

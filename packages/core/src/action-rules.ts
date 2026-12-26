@@ -40,6 +40,15 @@ export function actionRuleVersion(version: ReturnType<typeof releaseNamespace>['
 export const TOO_MUCH_TOGETHER =
     'The conditions of this configuration together take too much for this release.'
 
+/** What a user reads where a value of the release is over a size limit, so that no condition can be read. */
+const tooLargeToRead = (path: string) => {
+    // A custom field has the key that the configuration chose. What is under it is the release's own data.
+    const parts = path.split('.')
+    const named = (parts[1] === 'fields' ? parts.slice(0, 3) : parts).join('.')
+
+    return `Something in this release is too large for the conditions to be read: \`${named}\`.`
+}
+
 export type ActionAvailability =
     | { visible: true }
     | {
@@ -48,6 +57,8 @@ export type ActionAvailability =
           expressionError?: string
           /** What is to be said besides the code. */
           detail?: string
+          /** What is to be said where it is the release that is at fault, and not the condition. */
+          tooLarge?: string
       }
 
 /**
@@ -202,7 +213,8 @@ export function actionAvailability(
                 visible: false,
                 reason: 'VISIBLE_WHEN',
                 expressionError: error.code,
-                ...(error.together && { detail: TOO_MUCH_TOGETHER })
+                ...(error.together && { detail: TOO_MUCH_TOGETHER }),
+                ...(error.oversized !== undefined && { tooLarge: tooLargeToRead(error.oversized) })
             }
         }
     }
@@ -217,6 +229,8 @@ export interface AppliedActionRule {
     expressionError?: string
     /** Refused for what all the conditions take together, and not for anything in itself. */
     together?: true
+    /** Of {@link ActionAvailability}: the release is at fault, and not the rule. */
+    tooLarge?: string
     outcomes: Readonly<Rule['then']>
 }
 
@@ -263,14 +277,15 @@ export function evaluateActionRules(
             if (!(error instanceof ExpressionError)) throw error
 
             unsaid ||= Boolean(error.together && rule.then.recommend)
+            const tooLarge = error.oversized === undefined ? undefined : tooLargeToRead(error.oversized)
+            const why = error.together ? TOO_MUCH_TOGETHER : tooLarge
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
             applied.push({
                 ruleId: rule.id,
-                reason: error.together
-                    ? `Rule could not be evaluated: ${rule.name}. ${TOO_MUCH_TOGETHER}`
-                    : `Rule could not be evaluated: ${rule.name}`,
+                reason: `Rule could not be evaluated: ${rule.name}${why ? `. ${why}` : ''}`,
                 expressionError: error.code,
                 ...(error.together && { together: true as const }),
+                ...(tooLarge && { tooLarge }),
                 outcomes: {
                     disable: [...rule.then.disable, ...rule.then.hide],
                     hide: [],

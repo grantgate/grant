@@ -1021,14 +1021,11 @@ function bounded(context: ContextId, activation: Record<string, unknown>) {
 
     const oversized = findOversized(scoped, '', 0)
 
-    return oversized
-        ? {
-              error: issue(
-                  'EXP-203',
-                  `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}; give it fewer`
-              )
-          }
-        : { scoped }
+    if (!oversized) return { scoped }
+
+    const why = `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}; give it fewer`
+
+    return { error: { ...issue('EXP-203', why), oversized: oversized.path } }
 }
 
 function run(
@@ -1091,7 +1088,9 @@ export function conditionsOn(
         const { value, error } = run(program, given, work)
 
         if (error) {
-            throw Object.assign(new ExpressionError(error.code, error.message), { together: error.together })
+            const { together, oversized } = error
+
+            throw Object.assign(new ExpressionError(error.code, error.message), { together, oversized })
         }
 
         return value as boolean

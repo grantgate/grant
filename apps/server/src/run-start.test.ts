@@ -1946,6 +1946,59 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    const elsewhere =
+        'Refresh the release, or choose an action available for its current status and environment.'
+    const brokenWords = (code: string) =>
+        `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${code}). A project builder has to correct it and publish.`
+
+    it.each([
+        ['gives text, not true or false', 'release.tag', brokenWords('EXP-122')],
+        ['reads a value the release does not have', 'release.fields.ticket == "a"', brokenWords('EXP-200')],
+        ['divides by zero', '1 / (environment.order - environment.order) == 1', brokenWords('EXP-201')],
+        ['reads what Grant does not record', 'release.commit.message == "a"', brokenWords('EXP-200')],
+        ['is false', 'release.tag == "v9.9.9"', elsewhere]
+    ])('words the refusal of a condition that %s', async (_what, visibleWhen, detail) => {
+        await publish({ action: { availability: { ...action.availability, visibleWhen } } })
+
+        const response = await start(person('owner'))
+
+        expect(response.status).toBe(409)
+        const answer = await json(response)
+        expect(answer).toMatchObject({ code: 'run.unavailable', reason: 'VISIBLE_WHEN', detail })
+        // Neither the condition nor what it read is for the person who pressed.
+        expect(JSON.stringify(answer)).not.toContain(visibleWhen)
+        expect(JSON.stringify(answer)).not.toContain('v1.2.0')
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it.each([
+        [
+            'the action’s condition',
+            { action: { availability: { ...action.availability, visibleWhen: 'release.tag != ""' } } },
+            { code: 'run.unavailable', reason: 'VISIBLE_WHEN' }
+        ],
+        [
+            'a rule',
+            { rules: [operation({ disable: ['ship'] }, 'release.tag == "x"')] },
+            { code: 'run.rule_blocked' }
+        ]
+    ])('lays it on the release where a value is too large for %s to be read', async (_what, setup, as) => {
+        await publish(setup)
+        const fields = { payload: { 'someone@acme.test': 'x'.repeat(64 * 1024 + 1) } }
+        authDb()
+            .$client.prepare('UPDATE release SET fields = ? WHERE id = ?')
+            .run(JSON.stringify(fields), releaseId)
+
+        const answer = await json(await start(person('owner')))
+
+        expect(answer).toMatchObject({
+            ...as,
+            detail: 'Something in this release is too large for the conditions to be read: `release.fields.payload`. Send less in it when the release is announced.'
+        })
+        expect(JSON.stringify(answer)).not.toContain('someone@acme.test')
+        expect(await store.listJobs()).toEqual([])
+    })
+
     it('refuses a start whose conditions together take more than one may, and says so', async () => {
         const owner = person('owner')
         const together = expect.stringContaining('together take too much')
