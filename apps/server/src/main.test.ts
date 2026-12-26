@@ -107,6 +107,7 @@ const fails = async () => {
 }
 
 describe('starting', () => {
+    // The first here to start the server, so it also loads all of it: on a busy runner that can pass 5 s.
     it('lists what to fix in the configuration, whole', async () => {
         delete process.env.GRANT_MASTER_KEY
 
@@ -115,7 +116,7 @@ describe('starting', () => {
         expect(consoleError.mock.calls[0]).toEqual([
             'Grant cannot start, the configuration is invalid:\n  GRANT_MASTER_KEY: is required'
         ])
-    })
+    }, 30_000)
 
     it('says only the class of anything else that stops the configuration loading', async () => {
         vi.doMock('./config.ts', () => ({

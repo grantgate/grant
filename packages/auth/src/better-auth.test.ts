@@ -1537,6 +1537,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         })
     })
 
+    // Slow by nature: 21 people sign in and enrol before the limit is tried, over a hundred requests with
+    // real signatures, one after another. A busy CI runner has needed more than the default 5 s for it.
     it('lets twenty people behind one address confirm with a passkey, and stops a twenty-first', async () => {
         const limited = createAuth({
             database: store.authDatabase,
@@ -1599,7 +1601,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             provider.push((await limited.handler(request, office)).status)
         }
         expect(provider).toEqual([200, 200, 200, 429])
-    })
+    }, 30_000)
 
     it('writes only the fixed text to the console when it is given no logger', async () => {
         const b = browser()

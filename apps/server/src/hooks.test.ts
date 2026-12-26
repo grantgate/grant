@@ -668,6 +668,7 @@ describe('the hook route', () => {
         }
     })
 
+    // Slow by nature: 600 requests, each with its token verified. A busy runner stretches it past 5 s.
     it('takes 600 verified requests a minute from a connection', async () => {
         const token = await addonToken()
         const body = chat.addonEvent('added', { user: USER })
@@ -680,7 +681,7 @@ describe('the hook route', () => {
         expect(response.headers.get('retry-after')).toBe('60')
         clock.advance(60_000)
         expect((await send({ body })).status).toBe(200)
-    })
+    }, 30_000)
 
     // Behind one proxy every request has one address, Google's with them.
     it('never turns a verified request away for what others sent from the same address', async () => {
@@ -744,6 +745,7 @@ describe('the hook route', () => {
         expect(lines.filter((line) => line.level === 'error')).toEqual([])
     })
 
+    // Slow by nature: 600 oversized requests, each verified. A busy runner stretches it past 5 s.
     it('counts a verified request before its body is read, one too large with it', async () => {
         const big = JSON.stringify({ ...pressed(), padding: 'x'.repeat(MAX_HOOK_BODY) })
         const token = await addonToken()
@@ -756,7 +758,7 @@ describe('the hook route', () => {
         expect(response.status).toBe(429)
         expect(response.headers.get('retry-after')).toBe('60')
         expect(body.pull).not.toHaveBeenCalled()
-    })
+    }, 30_000)
 
     it('fetches Google’s keys once for requests that arrive together', async () => {
         const forged = `${(await addonToken()).split('.').slice(0, 2).join('.')}.c2lnbmF0dXJl`

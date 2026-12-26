@@ -535,14 +535,19 @@ function mended(change: (condition: string) => Change, condition: string) {
 }
 
 describe('what publishing says of a name, and what the server finds', () => {
-    it.each(Object.keys(PLACES))('agree on every name of %s', (id) => {
-        const place = PLACES[id] as Place
-        const wrong = (NAMES[id] as Name[])
-            .flatMap(forms)
-            .flatMap((condition) => disagreement(place, condition))
+    // Slow by nature: publishing and the server are both asked of every name a place knows, in every form.
+    it.each(Object.keys(PLACES))(
+        'agree on every name of %s',
+        (id) => {
+            const place = PLACES[id] as Place
+            const wrong = (NAMES[id] as Name[])
+                .flatMap(forms)
+                .flatMap((condition) => disagreement(place, condition))
 
-        expect(wrong).toEqual([])
-    })
+            expect(wrong).toEqual([])
+        },
+        30_000
+    )
 
     // A required field may be missing on a release that is not ready, whichever statuses an action allows.
     it.each(Object.keys(PLACES))('agree on a required field of each status in %s', (id) => {
@@ -584,27 +589,32 @@ describe('what publishing says of a name, and what the server finds', () => {
         }
     })
 
-    it.each(Object.keys(PLACES))('agree once a condition does what each finding of it says, in %s', (id) => {
-        const place = PLACES[id] as Place
-        const wrong: string[] = []
-        let done = 0
+    // Slow by nature: every name in every form is published again after each thing its finding says to write.
+    it.each(Object.keys(PLACES))(
+        'agree once a condition does what each finding of it says, in %s',
+        (id) => {
+            const place = PLACES[id] as Place
+            const wrong: string[] = []
+            let done = 0
 
-        for (const condition of (NAMES[id] as Name[]).flatMap(forms)) {
-            let next = mended(place.change, condition)
-            let last = condition
+            for (const condition of (NAMES[id] as Name[]).flatMap(forms)) {
+                let next = mended(place.change, condition)
+                let last = condition
 
-            for (let round = 0; next && round < 3; round++) {
-                done++
-                last = next
-                next = mended(place.change, last)
+                for (let round = 0; next && round < 3; round++) {
+                    done++
+                    last = next
+                    next = mended(place.change, last)
+                }
+                if (last !== condition) wrong.push(...disagreement(place, last))
+                if (next) wrong.push(`${condition}: still told to write ${next}`)
             }
-            if (last !== condition) wrong.push(...disagreement(place, last))
-            if (next) wrong.push(`${condition}: still told to write ${next}`)
-        }
 
-        expect(done).toBeGreaterThan(0)
-        expect(wrong).toEqual([])
-    })
+            expect(done).toBeGreaterThan(0)
+            expect(wrong).toEqual([])
+        },
+        30_000
+    )
 
     it.each<[keyof typeof PLACES, string]>([
         ['rule.when', 'environment != null && environment.name == "x"'],
