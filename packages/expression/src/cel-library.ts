@@ -8,13 +8,16 @@
 // - a node still names its kind in `op` and holds its parts in `args`: a `[]` its key second, a call its name
 //   and arguments, a method its name, receiver and arguments, and a macro's step is an `accuPush` where it
 //   adds to a list;
+// - `debugTypeDeep` is still the one thing that goes into a value to name its type, listing every key of a
+//   map, for the values of the nodes that `markProgram` marks and no other (cel-library.test.ts), and `==`
+//   and `in` still list those of both maps before they tell their number;
 // - a parameter of type `ast` still registers a macro, with `typeCheck`, `evaluate` and `async`;
 // - `1u` still evaluates to an object of the class every `uint` is of;
 // - a regex, the one thing whose cost grows faster than what it reads, still only runs in Grant's functions.
 // cel.ts relies on two things more: `argTypes` on a checked call, and `start` and `end` on a node.
 
 import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
-import { MAX_STRING, re2 } from './functions.ts'
+import { MAX_PATTERN, MAX_STRING, re2 } from './functions.ts'
 import { ExpressionError } from './issues.ts'
 
 interface Node {
@@ -44,6 +47,8 @@ const CAPTURE = 'grant_evaluator'
 let captured: Evaluator | undefined
 /** How many nodes the guard has seen run, in this process. */
 let seen = 0
+/** What the last evaluation took of its budget: what the limits are calibrated against. */
+export let spent = 0
 
 const isNode = (value: unknown): value is Node =>
     typeof value === 'object' && value !== null && 'op' in value && 'args' in value
@@ -132,6 +137,10 @@ let weights: WeakMap<object, number> | undefined
 const failures = new WeakSet<object>()
 /** The patterns it has compiled. */
 let patterns: Set<string> | undefined
+/** The number of keys of each map it has named the type of, and what the first of them holds. */
+let listed: WeakMap<object, [keys: number, first: unknown]> | undefined
+/** What is looked for by `in`, under the node it is looked for in. */
+let sought: WeakMap<object, unknown> | undefined
 
 /** `why` says what is wrong and what to do about it. */
 function refuse(why: string): never {
@@ -169,22 +178,25 @@ export function chargeSearching(text: string, needle: string): void {
 /** A flag that folds case: RE2 then goes through every character of a range when it compiles. */
 const FOLDING = /\(\?[imsU-]*i/
 
+/** Compiling a regex takes time for each of its characters, tens of milliseconds at the worst. */
+const compilingRegex = (pattern: string) =>
+    // A longer one is refused before it is compiled (functions.ts).
+    Math.min(pattern.length, MAX_PATTERN) * (FOLDING.test(pattern) ? 8000 : 1000)
+
 /**
  * A search by RE2 takes up to the size of the pattern for each character, and is charged for that ahead of it,
- * whatever it turns out to take. Compiling one takes time for each character of the pattern, tens of
- * milliseconds at the worst, and is charged ahead too, as a pattern that does not compile is again each time.
+ * whatever it turns out to take. Compiling is charged ahead too, as a pattern that does not compile is again
+ * each time.
  */
-export function chargeSearch(pattern: string, characters: number): void {
-    // A longer one is refused before it is compiled (functions.ts).
-    const compiling = Math.min(pattern.length, 512) * (FOLDING.test(pattern) ? 8000 : 1000)
-
+export function chargeSearch(pattern: string, characters: number, compiling = compilingRegex(pattern)): void {
     if (!patterns?.has(pattern)) charge(compiling, SEARCH)
 
     const size = re2(pattern).programSize()
 
     patterns ??= new Set()
     patterns.add(pattern)
-    charge(size * (16 + (characters >>> 2)), SEARCH)
+    // RE2 takes up to about 10 ns for each instruction at each character, whichever way it matches.
+    charge(size * (1 + (characters >>> 3)), SEARCH)
 }
 
 /**
@@ -230,6 +242,8 @@ type Use =
     | 'key'
     /** Every item of it may be read. */
     | 'all'
+    /** The left side of `in`: read as whole, and compared with each item of a list. */
+    | 'sought'
     /** The right side of `in`: a list is read item by item, and of a map one key is looked up. */
     | 'searched'
     /** `size()`: the characters of a text are counted, and the keys of a map listed. */
@@ -240,13 +254,20 @@ type Use =
     | 'keys'
 
 const uses = new WeakMap<object, Use>()
+/** The nodes whose value an operator or a call names the type of, to pick what it does or to say it cannot. */
+const typed = new WeakSet<object>()
+/** What `in` looks in, under the node of what it looks for. */
+const ranges = new WeakMap<object, object>()
+
+/** Exported for its test, which holds the marked nodes to what the library names. */
+export const isNamed = (node: object) => typed.has(node)
 
 const keyCount = (value: unknown) => (isPlain(value) ? Object.keys(value).length : 0)
 
 function spend(use: Use, value: unknown): void {
     if (use === 'key') {
         checkKey(value)
-    } else if (use === 'all' || (use === 'searched' && Array.isArray(value))) {
+    } else if (use === 'all' || use === 'sought' || (use === 'searched' && Array.isArray(value))) {
         charge(weight(value) - 1)
     } else if (use === 'keys') {
         charge(keyCount(value))
@@ -257,6 +278,55 @@ function spend(use: Use, value: unknown): void {
     } else if (use === 'size') {
         charge(keyCount(value))
     }
+}
+
+/**
+ * What the library goes through to name the type of a value (`debugTypeDeep`): the first item of each list,
+ * and for a map all its keys, to take the first. It does so again every time.
+ */
+function typing(value: unknown): number {
+    let units = 0
+
+    for (let depth = 0; typeof value === 'object' && value !== null; depth += 1) {
+        if (depth >= MAX_DEPTH) refuse(NESTED)
+
+        if (Array.isArray(value)) {
+            value = value[0]
+        } else if (value instanceof Map) {
+            value = value.values().next().value
+        } else if (isPlain(value)) {
+            listed ??= new WeakMap()
+
+            let map = listed.get(value)
+
+            if (!map) {
+                const keys = Object.keys(value)
+                map = [keys.length, Object.getOwnPropertyDescriptor(value, keys[0] ?? '')?.value]
+                listed.set(value, map)
+            }
+
+            units += map[0]
+            value = map[1]
+        } else {
+            break
+        }
+
+        units += 1
+    }
+
+    return units
+}
+
+/** The keys of the maps in `value`, which `weight` has been through and found not too deep. */
+function keysWithin(value: unknown): number {
+    const within = (sum: number, item: unknown) => sum + keysWithin(item)
+
+    if (Array.isArray(value)) return value.reduce<number>(within, 0)
+    if (!isPlain(value)) return 0
+
+    const held = Object.values(value)
+
+    return held.reduce<number>(within, held.length)
 }
 
 /**
@@ -382,6 +452,17 @@ export function guard(env: Environment): Evaluator {
         if (use !== undefined) spend(use, value)
         if (MAKING.has(op)) made(value, op === 'accuPush')
 
+        // Only a list or a map is gone through to name its type.
+        if (typeof value === 'object' && typed.has(node)) charge(typing(value))
+
+        if (use === 'sought') {
+            sought ??= new WeakMap()
+            sought.set(ranges.get(node) as object, value)
+        }
+
+        // Each item is compared with what is looked for, which lists the keys of both maps every time.
+        if (use === 'searched' && Array.isArray(value)) charge(keysWithin(sought?.get(node)) * value.length)
+
         return value
     }
 
@@ -418,11 +499,21 @@ export function markProgram(node: unknown): void {
         if (isNode(child)) uses.set(child, as)
     }
 
+    // The library names what an operator or a call is given, to pick what to do with it, and what a `?:`,
+    // `||` or `&&` is given in place of a bool, to say so.
+    const mark = (child: unknown) => {
+        if (isNode(child)) typed.add(child)
+    }
+
+    if (op === '?:') mark((args as Node[])[0])
+    if (op === '||' || op === '&&' || OPERATORS.has(op)) for (const child of [args].flat()) mark(child)
+
     if (op === '[]') {
         use((args as Node[])[1], 'key')
     } else if (op === 'call') {
         const [name, given] = args as [string, Node[]]
 
+        given.forEach(mark)
         if (!PASSING.has(name)) for (const child of given) use(child, name === 'size' ? 'size' : 'all')
     } else if (op === 'rcall') {
         const [name, receiver, given] = args as [string, Node, Node[]]
@@ -430,14 +521,24 @@ export function markProgram(node: unknown): void {
         if (name === 'json') parsers.add(node)
 
         if (RANGING.has(name) && given[0]?.op === 'id') {
+            // A macro names nothing itself. It puts its predicate, which `map` alone may go without, into a
+            // `?:`, `||` or `&&`.
+            if (name !== 'map' || given.length === 3) mark(given[1])
             use(receiver, 'keys')
         } else {
+            for (const child of [receiver, ...given]) mark(child)
             use(receiver, name === 'size' ? 'size' : name === 'json' ? 'text' : 'all')
             for (const child of given) use(child, 'all')
         }
     } else if (OPERATORS.has(op)) {
         for (const child of [args].flat()) use(child, 'all')
-        if (op === 'in') use((args as Node[])[1], 'searched')
+
+        if (op === 'in') {
+            const [left, right] = args as [Node, Node]
+            use(left, 'sought')
+            use(right, 'searched')
+            ranges.set(left, right)
+        }
     }
 
     markProgram(args)
@@ -478,9 +579,12 @@ export function guarded<T>(root: ASTNode, evaluate: () => T): T {
 
         throw over ?? error
     } finally {
+        spent = BUDGET - left
         left = Number.POSITIVE_INFINITY
         over = undefined
         weights = undefined
         patterns = undefined
+        listed = undefined
+        sought = undefined
     }
 }

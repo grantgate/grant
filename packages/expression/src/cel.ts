@@ -13,7 +13,8 @@
 //   over the largest lists Grant ever passes in (LIMITS.cost below). That counts what is written, not how long
 //   a text is or what is built on the way, so every evaluation also has a budget that is counted as it runs
 //   (cel-library.ts). The guard there sees each node and what it makes, not what happens inside a function:
-//   a function registered without charge() for more than its arguments weigh is an uncharged path.
+//   a function registered without charge() for more than its arguments weigh is an uncharged path, and
+//   costs.test.ts lists every one there is.
 
 import { type ASTNode, Environment } from '@marcbachmann/cel-js'
 import { REFUSED, refusedCall } from './calls.ts'
@@ -28,11 +29,12 @@ import {
 } from './cel-library.ts'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
-    globMatches,
     globToRe2,
     joinStrings,
+    MAX_PATTERN,
     MAX_STRING,
     re2,
+    re2FullMatch,
     re2Matches,
     replaceAll,
     semver,
@@ -110,8 +112,55 @@ const COMPILED_NAMES = new RegExp(`\\b(?:${[...WRITTEN.keys()].join('|')})\\b`, 
 /** The methods that take nothing but text, by what they are compiled as. */
 const TEXT_METHODS = new Map([...METHODS].map(([name, own]) => [own, name]))
 
-/** A glob is anchored and simple: it is charged half of what any regex may take for a character. */
-const chargeGlob = (glob: string, characters: number) => chargeSearch(globToRe2(glob), characters >>> 1)
+/** Has `compile` compile the pattern of `glob`: the error of one that cannot be names the glob. */
+function compiledGlob(glob: string, pattern: string, compile: () => unknown): void {
+    if (pattern.length > MAX_PATTERN) {
+        const limit = `the pattern it makes may be at most ${MAX_PATTERN} characters`
+
+        throw new ExpressionError('EXP-403', `\`${glob}\` is too long a glob: ${limit}; write a shorter one`)
+    }
+
+    try {
+        compile()
+    } catch (error) {
+        if ((error as ExpressionError).code !== 'EXP-130') throw error
+
+        throw new ExpressionError('EXP-403', `\`${glob}\` is not a valid glob`)
+    }
+}
+
+/**
+ * Whether a text matches `glob`. What does not start and end as the glob does is told without RE2, and is not
+ * charged as a search.
+ */
+function globSearch(glob: string): (value: string) => boolean {
+    // Written out again for each call.
+    charge(glob.length)
+
+    const pattern = globToRe2(glob)
+    // A glob has no counted repetition and folds no case: its pattern compiles in about 1 µs a character.
+    const search = (characters: number) =>
+        compiledGlob(glob, pattern, () => chargeSearch(pattern, characters, 100 + 10 * pattern.length))
+
+    // Only what stands between brackets can make a pattern that RE2 refuses, and one that does fails whatever
+    // it is asked about. Any other is compiled for the first text that it may match.
+    if (glob.includes('[') && pattern.length <= MAX_PATTERN) search(0)
+
+    const head = glob.slice(0, /[*?[]/.exec(glob)?.index ?? glob.length)
+    const last = Math.max(glob.lastIndexOf('*'), glob.lastIndexOf('?'), glob.lastIndexOf(']'))
+    let tail = glob.slice(last + 1)
+
+    // The slash after `**` may stand for nothing.
+    if (glob[last - 1] === '*' && tail.startsWith('/')) tail = tail.slice(1)
+
+    return (value) => {
+        if (!value.startsWith(head) || !value.endsWith(tail)) return false
+
+        search(value.length)
+
+        return re2FullMatch(value, pattern)
+    }
+}
 
 const base = registerStrict(registerInternals(new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })))
     .registerFunction('string.grant_re2_matches(string): bool', (value: string, pattern: string) => {
@@ -127,16 +176,8 @@ const base = registerStrict(registerInternals(new Environment({ limits: { maxAst
 
         const texts = paths.filter((path) => typeof path === 'string')
 
-        // With no path there is nothing to search, and the glob is not read.
-        if (texts.length === 0) return false
-
-        // Each path is a search of its own: what starting one takes is counted as characters.
-        chargeGlob(
-            glob,
-            texts.reduce((sum, path) => sum + path.length + 64, 0)
-        )
-
-        return texts.some((path) => globMatches(path, glob))
+        // Path by path, and no further than the first that matches. With none, the glob is not read.
+        return texts.length > 0 && texts.some(globSearch(glob))
     })
     .registerFunction('string.replace(string, string): string', (value: string, from: string, to: string) => {
         chargeSearching(value, from)
@@ -147,11 +188,7 @@ const base = registerStrict(registerInternals(new Environment({ limits: { maxAst
     })
     .registerFunction('list.grant_join(): string', (list: unknown[]) => joinStrings(list))
     .registerFunction('list.grant_join(string): string', joinStrings)
-    .registerFunction('string.glob(string): bool', (value: string, glob: string) => {
-        chargeGlob(glob, value.length)
-
-        return globMatches(value, glob)
-    })
+    .registerFunction('string.glob(string): bool', (value: string, glob: string) => globSearch(glob)(value))
     .registerFunction('semver(string): map', (value: string) => new Map(Object.entries(semver(value))))
     .registerFunction('semverCompare(string, string): int', semverCompare)
     .registerFunction('semverSatisfies(string, string): bool', (value: string, range: string) => {
@@ -433,13 +470,39 @@ const sincePublished = (check: (value: string) => unknown) => (value: string) =>
     }
 }
 
+/** A glob was checked for its brackets from the start, and is compiled since some were published. */
+function checkGlob(glob: string): void {
+    const pattern = globToRe2(glob)
+
+    sincePublished(() => compiledGlob(glob, pattern, () => re2(pattern)))(glob)
+}
+
+/** Whether a range was taken when an alternative was not read past one that takes 0.0.0. */
+function takenOnce(range: string): boolean {
+    const alternatives = range.split('||').map((each) => each.trim())
+
+    try {
+        return !alternatives.includes('') && alternatives.some((each) => semverSatisfies('0.0.0', each))
+    } catch {
+        return false
+    }
+}
+
+function checkRange(range: string): void {
+    try {
+        semverSatisfies('0.0.0', range)
+    } catch (error) {
+        throw Object.assign(error as Error, takenOnce(range) && { wasAllowed: true })
+    }
+}
+
 const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>(
     [
         ...LITERALS.map(([name, index, check]) => [name, index, sincePublished(check)] as const),
         ['matches', 1, re2] as const,
-        ['glob', 1, globToRe2] as const,
-        ['pathsChanged', 0, globToRe2] as const,
-        ['semverSatisfies', 1, (range: string) => semverSatisfies('0.0.0', range)] as const,
+        ['glob', 1, checkGlob] as const,
+        ['pathsChanged', 0, checkGlob] as const,
+        ['semverSatisfies', 1, checkRange] as const,
         ['timeOfDay', 1, (zone: string) => timeOfDay(new Date(0), zone)] as const
     ].map(([name, index, check]) => [name, [index, check]])
 )
@@ -672,9 +735,12 @@ const LIBRARY_CODES: Record<string, string> = {
     unterminated_string: 'EXP-102'
 }
 
-/** A message may repeat a number or a text of any length: each is cut short. */
+/**
+ * A message may repeat a number or a text of any length. A long number is cut short, and a long message in
+ * the middle: what is wrong is often said after what it quotes.
+ */
 const short = (said: string) =>
-    said.replace(/\d{40,}/g, (digits) => `${digits.slice(0, 20)}…`).replace(/^(.{200}).+/su, '$1…')
+    said.replace(/\d{40,}/g, (digits) => `${digits.slice(0, 20)}…`).replace(/^(.{100}).+(.{100})$/su, '$1…$2')
 
 /**
  * Library errors become EXP issues. Ranges are kept only for errors in the source as written: after

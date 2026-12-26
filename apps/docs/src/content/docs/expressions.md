@@ -18,7 +18,14 @@ input is shown.
 - One evaluation may do about ten million steps of work. Reading a value is about one step, and comparing a
   list or looking through it counts its items each time. Some things cost much more: a search with `matches()`
   counts the size of its pattern at every character, building a text counts its length, and reading a clock in
-  a time zone is a thousand steps.
+  a time zone is a thousand steps. A map that is compared, searched with `key in map`, or given to a function
+  counts each of its keys every time.
+- A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled, and charged, once for each
+  different one that a text is searched with. A text that does not start and end as the glob does is not
+  searched.
+- Over long texts, such as the full messages of 250 changes, a second or third broad `matches()` may be too
+  much: search the first line, as in `c.message.split("\n", 2)[0]`, or write patterns that share a part as
+  one, with `|`.
 
 A condition past a limit cannot be evaluated. A rule then still disables what it names to disable or hide,
 shows its warning and requires its approval, but recommends nothing; an action is hidden; an input is shown;
