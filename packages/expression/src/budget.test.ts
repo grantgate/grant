@@ -196,11 +196,33 @@ describe('what one evaluation may do', () => {
         '-release.wide > 0',
         'release.wide == c',
         'int(release.wide) > 0',
-        'size([release.wide]) == 0',
         'release.wide.matches(c)',
         'c.contains(release.wide)'
     ])('charges for the keys of a map each time they are listed: %s', (body) => {
         expect(given(each(`${body} || true`), { wide })).toMatchObject(refused(WORK))
+    })
+
+    // A name says the kind of what a list holds: the library does not go into it for that.
+    it('lists no keys of a map that a list holds, to name the list', () => {
+        let listed = 0
+        const inner = new Proxy(
+            { a: 1 },
+            {
+                ownKeys: (target) => {
+                    listed += 1
+
+                    return Reflect.ownKeys(target)
+                }
+            }
+        )
+        const listedBy = (source: string) => {
+            listed = 0
+            expect(given(source, { inner })).toMatchObject({ value: true })
+
+            return listed
+        }
+
+        expect(listedBy('size([release.inner]) == 1')).toBe(listedBy('size([1]) == 1'))
     })
 
     // `==` lists the keys of both maps before it tells their number: once for every item `in` compares.
@@ -321,6 +343,42 @@ describe('what one evaluation may do', () => {
             code: 'EXP-403',
             message: expect.stringContaining(TOO_LONG)
         })
+    })
+
+    /** Short patterns, each another. A thousand are kept compiled. */
+    const patterns = (from: number, count: number) => Array.from({ length: count }, (_, i) => `q${from + i}`)
+    const none = 'release.items.all(p, !"a".matches(p))'
+    const cost = (source: string, items: string[]) => {
+        expect(given(source, { items, one: items[0] })).toMatchObject({ value: true })
+
+        return spent
+    }
+
+    it('charges again for a pattern that it has to compile again', () => {
+        // One more than are kept, of four characters at the most: two rounds of them are within the budget.
+        const all = Array.from({ length: 1001 }, (_, i) => `${i}`)
+        const lists = { items: all.slice(0, 500), more: all.slice(500) }
+        const round = `${none} && release.more.all(p, !"a".matches(p))`
+        const spentOn = (source: string) => {
+            expect(given(source, lists)).toMatchObject({ value: true })
+
+            return spent
+        }
+        const once = spentOn(round)
+
+        expect(spentOn(`${round} && ${round}`)).toBeGreaterThan(once * 1.9)
+    })
+
+    it('costs the same whatever was compiled before it', () => {
+        // Its first pattern is used, then 999 others are compiled, then it is used again.
+        const around = `!"a".matches(release.one) && ${none} && !"a".matches(release.one)`
+        const run = (from: number) => [`q${from}`, ...patterns(from + 1, 999)]
+
+        const cold = cost(around, run(20_000))
+        // Kept from a run before, and longer than what is kept with it.
+        cost(none, ['q30000', ...patterns(40_000, 999)])
+
+        expect(cost(around, run(30_000))).toBe(cold)
     })
 
     // Point 3: what was looked for before is not what is looked for now.

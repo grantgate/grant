@@ -12,8 +12,20 @@
 //   map, and still a method of the evaluator that calls itself for what a list or a map holds;
 // - it still does so for the values of the nodes that `markProgram` marks and no other
 //   (cel-library.test.ts);
-// - an operator or a function is still picked by the kind of a value and of what a list holds, no deeper,
-//   and the names of types and the choice for each two of them are still all that is kept of a value;
+// - an operator or a function is still picked by the kind of a value and of what a list holds, no deeper;
+// - the checker and the evaluator still make the type of a list or a map through the registry's getListType
+//   and getMapType, also where they unify two types or fill in a `list<T>`;
+// - a check still takes what it picks an operator or a function from off the registry, by operatorCandidates()
+//   and functionCandidates(), and what those hand out still keeps what it picked in private fields only, so
+//   that a new one with its public ones has picked nothing;
+// - a checked tree still keeps types nowhere but in `checkedType`, `leftStaticType`, `rightStaticType`,
+//   `argTypes` and the `iterCtx` of a loop, and what it picks from in `candidates`, and a run picks from
+//   nowhere else (cel-library.test.ts);
+// - the parser still asks the registry's findMacro about every call it reads;
+// - the loop of a macro is still the `alternate` in the `meta` of its node, and still keeps its last item,
+//   its last result and the context of the run in `iterCtx`;
+// - for longer than a program it still keeps only the names of types, the choice of operator for each two of
+//   them, and what it answers for each name it is asked for the macro of;
 // - `==` and `in` still list the keys of both maps before they tell their number;
 // - a parameter of type `ast` still registers a macro, with `typeCheck`, `evaluate` and `async`;
 // - `1u` still evaluates to an object of the class every `uint` is of;
@@ -21,7 +33,7 @@
 // cel.ts relies on two things more: `argTypes` on a checked call, and `start` and `end` on a node.
 
 import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
-import { MAX_PATTERN, MAX_STRING, re2 } from './functions.ts'
+import { isKept, MAX_PATTERN, MAX_STRING, re2 } from './functions.ts'
 import { ExpressionError } from './issues.ts'
 
 interface Node {
@@ -29,7 +41,36 @@ interface Node {
     args: unknown
 }
 
+/** A type as the library names it. */
+interface Named {
+    kind: string
+    name: string
+    /** What a list holds, or the values of a map. */
+    valueType?: Named
+    keyType?: Named
+    /** The same type for a value of any type, which each type has of its own. */
+    wrappedType: Named
+}
+
+/** What the library picks an operator or a function from. It keeps what it picked for each type, or two. */
+interface Candidates {
+    declarations: unknown[]
+    returnType: unknown
+    async: boolean
+    macro: unknown
+}
+
+interface Registry {
+    getType(name: string): Named
+    getListType(item: Named): Named
+    getMapType(key: Named, value: Named): Named
+    operatorCandidates(op: string): Candidates
+    functionCandidates(hasReceiver: boolean, name: string, args: number): Candidates
+    findMacro(name: string, hasReceiver: boolean, args: number): unknown
+}
+
 interface Evaluator {
+    registry: Registry
     run(node: object, context: unknown): unknown
     tryEval(node: object, context: unknown): unknown
     debugType(value: unknown): unknown
@@ -132,8 +173,8 @@ const FAILURE_UNITS = 200
 const ITEM_UNITS = 4
 /** How deep a value may be nested: going through one takes a stack frame for each level. */
 const MAX_DEPTH = 256
-/** How many levels of a value the library names: what it picks by a type goes by one. */
-const NAMED_LEVELS = 2
+/** How far into a value the library goes to name its type: what it holds is named by its kind. */
+const NAMED_LEVELS = 1
 
 /** What the running evaluation may still do. Outside one there is no limit. */
 let left = Number.POSITIVE_INFINITY
@@ -197,7 +238,8 @@ const compilingRegex = (pattern: string) =>
  * each time.
  */
 export function chargeSearch(pattern: string, characters: number, compiling = compilingRegex(pattern)): void {
-    if (!patterns?.has(pattern)) charge(compiling, SEARCH)
+    // Once to an evaluation, and again each time that it has been dropped and has to be compiled.
+    if (!patterns?.has(pattern) || !isKept(pattern)) charge(compiling, SEARCH)
 
     const size = re2(pattern).programSize()
 
@@ -383,6 +425,26 @@ function parsed(value: unknown): void {
 /** The nodes that can give what was not there before. */
 const MAKING = new Set(['+', 'call', 'rcall', 'list', 'accuPush'])
 
+/** A macro's loop, as it stands on the tree of a program. */
+interface Loop {
+    iterCtx: { reuse(parent: unknown): unknown; iterValue: unknown; accuValue: unknown }
+}
+
+/** The loops of the macros of each program, under its root. */
+const loops = new WeakMap<object, Loop[]>()
+
+/**
+ * Lets go of what the loops of a run keep on the tree of its program, which is kept to be run again: the item
+ * and the result they came to last, and by way of their context everything that the run was given.
+ */
+function forget(root: object): void {
+    for (const { iterCtx } of loops.get(root) ?? []) {
+        iterCtx.reuse(undefined)
+        iterCtx.iterValue = undefined
+        iterCtx.accuValue = undefined
+    }
+}
+
 /** Adds to `env` what the rest of this file needs, and the has() that `grant_has` names. */
 export function registerInternals(env: Environment): Environment {
     return env
@@ -411,13 +473,226 @@ function checkKey(key: unknown): void {
     }
 }
 
+/** The evaluator of `env`, as it hands itself to a function it calls. */
+function evaluatorOf(env: Environment): Evaluator {
+    captured = undefined
+    env.parse(`${CAPTURE}()`)({})
+
+    const evaluator = captured as Evaluator | undefined
+
+    if (!evaluator) {
+        throw new Error('The CEL library no longer hands its evaluator to a function it calls')
+    }
+
+    return evaluator
+}
+
+/**
+ * The parser asks for a macro of every call it reads, and the registry keeps what it found under each name it
+ * is asked about, for as long as the process lives. It is not asked about a name that nothing is registered
+ * under.
+ */
+export function keepKnownNames(env: Environment): Environment {
+    const { registry } = evaluatorOf(env)
+    const known = new Set(env.getDefinitions().functions.map(({ name }) => name))
+    const { findMacro } = registry
+    let asked = false
+
+    registry.findMacro = function (this: Registry, name, hasReceiver, args) {
+        asked = true
+
+        return known.has(name) ? findMacro.call(this, name, hasReceiver, args) : undefined
+    }
+
+    env.parse('grant_probe()')
+
+    if (!asked) {
+        throw new Error('The CEL library no longer asks its registry for the macro of a call')
+    }
+
+    return env
+}
+
+// ── What is kept of a type ─────────────────────────────────────────────────────────────────────────
+// The library keeps every type it names, and its choice of operator for each two of them, for as long as the
+// process lives, so what is nested in ever new ways fills the memory. A check has to have every type in full:
+// it gets types of its own, and picks from candidates of its own. Everywhere else a list or a map holds its
+// contents by their kind alone, which leaves some hundreds of names and picks the same operator or function.
+// That goes for the program that was checked too: once it has been, what is shared stands on its tree in place
+// of what was made to check it, so that neither it nor its runs keep anything of their own.
+
+/**
+ * How many characters the names of the types of one check may come to. A list nested as deep as the parser
+ * takes needs three quarters of it; types that double at every step pass it.
+ */
+const MAX_TYPE_NAMES = 4 * MAX_STRING
+
+/** What the running check has made, under the two things that each was made for. */
+let checking: Map<unknown, Map<unknown, unknown>> | undefined
+/** The same, each with the shared one that stands in its place once the check is over. */
+const lent = new Map<unknown, unknown>()
+/** What is left of that for the running check. Each time it takes candidates of its own counts one too. */
+let room = MAX_TYPE_NAMES
+
+/** What the running check made for `of` and `from`: made now, where this is the first time. */
+function once<Made>(of: unknown, from: unknown, make: () => Made): Made {
+    const under = checking?.get(of) ?? new Map<unknown, unknown>()
+    const made = (under.get(from) as Made | undefined) ?? make()
+
+    checking?.set(of, under.set(from, made))
+
+    return made
+}
+
+/** Has `registry` keep no type that a check names. */
+function keepNoTypes(registry: Registry): void {
+    // Looked up when asked, so that what stands there then is what answers.
+    const library = Object.getPrototypeOf(registry) as Registry
+    const Type = registry.getType('list').constructor as new (parts: object) => Named
+    // With its contents named by their kind: itself, where it holds nothing or is so named already.
+    const byKind = (type: Named) => (type.valueType ? registry.getType(type.kind) : type)
+    // Whether a running check needs a type of its own for what holds this one.
+    const deep = (type: Named) => checking && byKind(type) !== type
+    const named = (kept: Named, name: string, valueType: Named, keyType?: Named) => {
+        room -= name.length
+
+        if (room < 0) {
+            // Such a one was taken once, at what it cost.
+            const why = 'The types in this expression are too long to check; nest fewer lists and maps'
+
+            throw Object.assign(new ExpressionError('EXP-141', why), { wasAllowed: true as const })
+        }
+
+        const made = new Type({ kind: kept.kind, type: kept.kind, name, valueType, keyType })
+        lent.set(made, kept).set(made.wrappedType, kept.wrappedType)
+
+        return made
+    }
+
+    // One type for each thing it holds, as the library has it: it tells types apart by which object they are.
+    registry.getListType = (item) => {
+        const kept = library.getListType.call(registry, byKind(item))
+
+        return deep(item) ? once('list', item, () => named(kept, `list<${item.name}>`, item)) : kept
+    }
+
+    registry.getMapType = (...of) => {
+        // To write out a type with a placeholder the library asks by name, as for 'dyn'.
+        const [key, value] = of.map((each) =>
+            typeof each === 'string' ? registry.getType(each) : each
+        ) as typeof of
+        const kept = library.getMapType.call(registry, byKind(key), byKind(value))
+
+        return deep(key) || deep(value)
+            ? once(key, value, () => named(kept, `map<${key.name}, ${value.name}>`, value, key))
+            : kept
+    }
+
+    // The library's own candidates, but for what they have picked, which is private and so not copied. The
+    // types they build to match a template go by this registry too: the shared ones name the one they came by.
+    const own = (shared: Candidates) => {
+        if (!checking) return shared
+
+        room -= 1
+        const Own = shared.constructor as new (registry: Registry) => Candidates
+
+        return once('pick', shared, () => {
+            const mine = Object.assign(new Own(registry), shared, { registry })
+            lent.set(mine, shared)
+
+            return mine
+        })
+    }
+
+    registry.operatorCandidates = (...of) => own(library.operatorCandidates.apply(registry, of))
+    registry.functionCandidates = (...of) => own(library.functionCandidates.apply(registry, of))
+}
+
+/** A node of a checked tree, with what the checker left on it. */
+interface Checked extends Node {
+    candidates?: unknown
+    checkedType?: unknown
+    leftStaticType?: unknown
+    rightStaticType?: unknown
+    argTypes?: unknown[]
+    meta?: { alternate?: Checked }
+}
+
+interface Comprehension {
+    iterable: unknown
+    init: unknown
+    step: unknown
+    iterCtx?: { iterType?: unknown; accuType?: unknown }
+}
+
+/** Has `holder` hold under `at` what everything shares, where it holds what the check made. */
+function restore<Holder>(holder: Holder, at: keyof Holder): void {
+    const shared = lent.get(holder[at])
+
+    if (shared) holder[at] = shared as Holder[keyof Holder]
+}
+
+/** Puts on the tree of a checked program what everything shares, in place of what its check made. */
+function release(node: unknown): void {
+    if (Array.isArray(node)) {
+        for (const each of node) release(each)
+        return
+    }
+
+    if (!isNode(node)) return
+
+    const held = node as Checked
+
+    restore(held, 'candidates')
+    restore(held, 'checkedType')
+    restore(held, 'leftStaticType')
+    restore(held, 'rightStaticType')
+
+    const { argTypes } = held
+
+    if (argTypes) for (const at of argTypes.keys()) restore(argTypes, at)
+
+    // What a macro stands for is what was checked, and holds its parts: going through both would double the
+    // way at every macro in a chain.
+    if (held.meta?.alternate) {
+        release(held.meta.alternate)
+    } else if (held.op === 'comprehension') {
+        const { iterable, init, step, iterCtx } = held.args as Comprehension
+
+        for (const part of [iterable, init, step]) release(part)
+
+        if (iterCtx) {
+            restore(iterCtx, 'iterType')
+            restore(iterCtx, 'accuType')
+        }
+    } else {
+        release(held.args)
+    }
+}
+
+/**
+ * Type-checks a program of a guarded environment with every type in full, as the library has it, and leaves
+ * nothing that was made to do so on the program or anywhere else.
+ */
+export function checkProgram<Result>(program: { ast?: ASTNode; check(): Result }): Result {
+    checking = new Map()
+    room = MAX_TYPE_NAMES
+
+    try {
+        return program.check()
+    } finally {
+        release(program.ast)
+        lent.clear()
+        checking = undefined
+    }
+}
+
 /** How many times a type has been asked for by way of Grant, in this process. */
 let naming = 0
 
 /**
- * The library names the type of a value as deep as it goes, and keeps every name, and its choice of operator
- * for each two of them, for as long as the process lives: data nested in ever new ways fills the memory. It
- * is given the names of a few levels, and below them the kind alone, which picks the same.
+ * The library goes as far into a value as it goes to name its type, every time. Past what a run keeps of a
+ * name, it is given the kind alone.
  */
 function nameFewLevels(evaluator: Evaluator): void {
     const { debugTypeDeep } = evaluator
@@ -444,15 +719,7 @@ function nameFewLevels(evaluator: Evaluator): void {
  * so that its type is still checked.
  */
 export function guard(env: Environment): Evaluator {
-    captured = undefined
-    env.parse(`${CAPTURE}()`)({})
-
-    const evaluator = captured as Evaluator | undefined
-
-    if (!evaluator) {
-        throw new Error('The CEL library no longer hands its evaluator to a function it calls')
-    }
-
+    const evaluator = evaluatorOf(env)
     const { run, tryEval } = evaluator
 
     evaluator.run = function (this: Evaluator, node, context) {
@@ -508,6 +775,7 @@ export function guard(env: Environment): Evaluator {
         return result
     }
 
+    keepNoTypes(evaluator.registry)
     nameFewLevels(evaluator)
 
     // An operator asks for the name of a value's type one way, and a call another: both are tried.
@@ -516,6 +784,14 @@ export function guard(env: Environment): Evaluator {
 
     if (naming - before < 2) {
         throw new Error('The CEL library no longer names the type of a value through `debugTypeDeep`')
+    }
+
+    // A check of this makes a list type and a map type, named in 15 and 22 characters, and asks four times for
+    // what to pick from: a hook that the library passes by shows in what is left.
+    checkProgram(env.parse('size([[1]]) + size({"a": [1]}) == 3'))
+
+    if (room > MAX_TYPE_NAMES - 41) {
+        throw new Error('The CEL library no longer asks its registry for the types and candidates of a check')
     }
 
     return evaluator
@@ -528,16 +804,27 @@ const RANGING = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
 /** The calls that give their argument back, or read none of it. */
 const PASSING = new Set(['dyn', 'grant_has'])
 
-/** Marks on a checked program what each node does with the values under it. */
-export function markProgram(node: unknown): void {
+/** Marks on a checked program what each node does with the values under it, and finds its loops. */
+export function markProgram(root: ASTNode): void {
+    const found: Loop[] = []
+
+    markUnder(root, found)
+    loops.set(root, found)
+}
+
+function markUnder(node: unknown, found: Loop[]): void {
     if (Array.isArray(node)) {
-        node.forEach(markProgram)
+        for (const each of node) markUnder(each, found)
         return
     }
 
     if (!isNode(node)) return
 
     const { op, args } = node
+    const loop = (node as { meta?: { alternate?: { args?: Partial<Loop> } } }).meta?.alternate?.args
+
+    if (loop?.iterCtx) found.push(loop as Loop)
+
     const use = (child: unknown, as: Use) => {
         if (isNode(child)) uses.set(child, as)
     }
@@ -584,7 +871,7 @@ export function markProgram(node: unknown): void {
         }
     }
 
-    markProgram(args)
+    markUnder(args, found)
 }
 
 /**
@@ -629,5 +916,6 @@ export function guarded<T>(root: ASTNode, evaluate: () => T): T {
         patterns = undefined
         listed = undefined
         sought = undefined
+        forget(root)
     }
 }

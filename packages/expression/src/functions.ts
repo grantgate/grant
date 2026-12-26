@@ -6,16 +6,24 @@ import { RE2JS } from 're2js'
 import { ExpressionError } from './issues.ts'
 
 export const MAX_PATTERN = 512
-/** What the compiled patterns that are kept may come to, in instructions: some tens of megabytes. */
+/** What the compiled patterns that are kept may come to, in instructions: about 100 MB at the worst. */
 const MAX_KEPT = 500_000
 const patterns = new Map<string, RE2JS>()
 let kept = 0
+
+/** Whether re2() has `pattern` compiled, and would not compile it again. */
+export const isKept = (pattern: string) => patterns.has(pattern)
 
 /** Linear-time regex (RE2). The JS RegExp engine backtracks, so it is never used on user patterns. */
 export function re2(pattern: string): RE2JS {
     let compiled = patterns.get(pattern)
 
-    if (!compiled) {
+    if (compiled) {
+        // The one used last goes last, so what an evaluation has compiled stays as long for it as in an
+        // empty store, and it is charged the same whatever was compiled before.
+        patterns.delete(pattern)
+        patterns.set(pattern, compiled)
+    } else {
         if (pattern.length > MAX_PATTERN) {
             throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
         }
@@ -28,7 +36,7 @@ export function re2(pattern: string): RE2JS {
 
         kept += compiled.programSize()
 
-        // The oldest go first, for their number or for what they hold.
+        // The longest unused go first, for their number or for what they hold.
         for (const [old, held] of patterns) {
             if (patterns.size < 1000 && kept <= MAX_KEPT) break
 

@@ -75,15 +75,19 @@ A route reads the event, the project and the time.
   the longest lists there can be.
 - A list that a condition builds, as with `split()`, `+` or `json()`, may hold up to 10,000 items. A text
   that it builds may hold up to 65,536 characters. No value may be nested more than 256 deep.
+- The types in a condition may take up to 262,144 characters to name, where each level of a list or a map
+  names all that it holds. A condition written by hand stays far below that: it takes lists or maps nested
+  dozens deep, or maps that hold one another as key and as value more than a dozen deep.
 - The major, minor or patch number of a version may be no larger than 9223372036854775807.
 - One evaluation may do about ten million steps of work. Reading a value is about one step, and comparing a
   list or looking through it counts its items each time. Some things cost much more: a search with `matches()`
   counts the size of its pattern at every character, building a text counts its length, and reading a clock in
   a time zone is a thousand steps. A map that is compared, searched with `key in map`, or given to a function
   counts each of its keys every time.
-- A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled, and charged, once for each
-  different one that a text is searched with. A text that does not start and end as the glob does is not
-  searched.
+- A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled for each different one that
+  a text is searched with, and that is charged, as is each search. A text that does not start and end as the
+  glob does is not searched, but a glob with `[` in it is compiled even then, as it may be no glob at all.
+  About the last thousand patterns and globs are kept compiled; one that is compiled again is charged again.
 - Over long texts, such as the full messages of 250 changes, a second or third broad `matches()` may be too
   much: search the first line, as in `c.message.split("\n", 2)[0]`, or write patterns that share a part as
   one, with `|`.
