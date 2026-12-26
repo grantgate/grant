@@ -1,9 +1,38 @@
-.git
-.plan
-**/node_modules
-**/dist
-**/.turbo
-**/.astro
+# The build reads the workspace and nothing else, so nothing else is sent to it: what merely lies in a
+# checkout, a secret or a database above all, never reaches the build or the image.
+*
+!actions
+!apps
+!packages
+!LICENSE
+!NOTICE
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!turbo.json
+
+# And of what was let in: nothing hidden (.env files, caches, local settings), no key, no database and nothing
+# that was built outside.
+**/.*
+**/*.key
+**/*.pem
+# Database files by their whole ending: `*.sqlite*` would hide sources too, such as drizzle.sqlite.config.ts.
+**/*.db
+**/*.db-journal
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite-journal
+**/*.sqlite-shm
+**/*.sqlite-wal
+**/*.sqlite3
+**/*.sqlite3-journal
+**/*.sqlite3-shm
+**/*.sqlite3-wal
+**/*.log
+**/*.tsbuildinfo
 **/coverage
-.env*
-!.env.example
+**/data
+**/dist
+**/node_modules

@@ -5,3 +5,5 @@
 /packages/connector-sdk/           @grantgate/maintainers @grantgate/security
 /packages/connector-http/          @grantgate/maintainers @grantgate/security
 /.github/workflows/                @grantgate/maintainers @grantgate/security
+# What builds the published image, and the scripts that run while it can be pushed.
+/deploy/                           @grantgate/maintainers @grantgate/security
