@@ -22,6 +22,7 @@ import {
     type IdGenerator,
     matchesActionTarget,
     type NewJob,
+    namesTeamsOnly,
     newWorkBudget,
     ruleEffectsFor,
     runApprovalPolicy,
@@ -586,9 +587,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Not on the action’s run list',
                     detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.',
                     // Nobody is on such a list, whatever their role or email: the confirm page says so.
-                    ...(allow.groups.length > 0 &&
-                        allow.roles.length === 0 &&
-                        allow.users.length === 0 && { teamsOnly: true })
+                    ...(namesTeamsOnly(allow) && { teamsOnly: true })
                 })
             }
             const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN', why?: string) =>

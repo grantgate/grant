@@ -4,13 +4,15 @@
 
 import { type ConfigIssue, configIssue, type ProjectConfig, type Segment } from '@grantgate/config-model'
 import type { ConfigMembers } from './ports.ts'
-import { runApprovalRequirement } from './run-approval-policy.ts'
+import { actionPlaces, approverList, runApprovalRequirement } from './run-approval-policy.ts'
+import { namesTeamsOnly } from './unavailable.ts'
 
 export function* memberIssues(config: ProjectConfig, members: ConfigMembers): Generator<ConfigIssue> {
     for (const [a, action] of config.actions.entries()) {
         const at = (guard: string): Segment[] => ['actions', a, 'guards', guard]
 
-        if (!members.canRun(action)) {
+        // A list that names only teams is refused at the list (CFG-506), so it is not told of here as well.
+        if (!members.canRun(action) && !namesTeamsOnly(action.guards.run)) {
             const { roles, users, groups } = action.guards.run
             // A list names who of those able to run may: naming alone lets nobody run.
             const listed =
@@ -27,14 +29,11 @@ export function* memberIssues(config: ProjectConfig, members: ConfigMembers): Ge
             )
         }
 
-        // An action that names no environment is run without one.
-        const ids = new Set(action.availability.environments)
-        const places = ids.size ? config.environments.filter(({ id }) => ids.has(id)) : [null]
-
-        for (const environment of places) {
+        for (const environment of actionPlaces(config, action)) {
             // What a rule asks for on top depends on the release it is run for.
             const { required } = runApprovalRequirement(action, environment, false)
-            if (!required) continue
+            const list = approverList(action, environment)
+            if (!required || (list && namesTeamsOnly(list))) continue
             const eligible = members.approvers(action, environment)
             if (eligible >= required) continue
             const where = environment ? ` in \`${environment.id}\`` : ''

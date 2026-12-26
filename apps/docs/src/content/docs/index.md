@@ -72,6 +72,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   over it; fields after that are not judged, and neither may be some before it in the document, as conditions
   are read before the patterns of release types and inputs. Checking an import only warns, and what is
   published already runs as it did.
+- Validating and publishing refuse what this version cannot run (`CFG-506`), and name its field: an action whose
+  executor is not `github.workflow_dispatch`, `http.request` or `manual.checklist`, an input of type `release`,
+  `environment`, `user` or `secret`, options loaded from a URL (`options.remote`), and a list of who may run
+  an action, or approve one, that names only teams. The schema takes all of these, as they are planned. Where
+  some runs can still work it is a warning to acknowledge instead: of an input that has a `visibleWhen`, and of
+  approvers where an approval is not always asked for. Checking an import only warns, and what is published
+  already runs as it did.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,
@@ -170,7 +177,8 @@ that document under `document`, so do not map export files to it.
 
 A document that fits the schema may still be refused at publish. The schema does not check that ids are unique
 or that a reference names something, rules across fields, patterns, time zones, expressions, templates, card
-blocks, connections or the size limit. Two things check more before you publish:
+blocks, connections, the size limit or whether this version can run what it says. Two things check more before
+you publish:
 
 - **Check** on the Configuration page, or `POST /api/v1/projects/{project}/config/validate` with
   `{"document": …}`, signed in as someone who may configure the project. The server checks the document as
@@ -179,8 +187,8 @@ blocks, connections or the size limit. Two things check more before you publish:
   export. Past that it answers 429 with `Retry-After`.
 - `grant project validate <file>`, where you have built the CLI from source. It needs no server and reads a
   document or an export file. It checks the shape, unique ids, references between ids, time zones and the size
-  limit, but no expression, template, card block, connection, connector's action settings or organization
-  policy.
+  limit, but no expression, template, card block, connection, connector's action settings, organization policy
+  or what this version cannot run (`CFG-506`).
 
 ## Releases made by hand
 
