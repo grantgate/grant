@@ -13,6 +13,8 @@ export const exportProject: RouteDoc = {
         403: ['auth.forbidden'],
         404: ['not_found'],
         409: ['export.invalid', 'export.revision_changed', 'project.not_published'],
-        422: ['export.invalid']
-    }
+        422: ['export.invalid'],
+        429: ['rate_limited']
+    },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
 }

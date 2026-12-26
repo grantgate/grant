@@ -173,7 +173,8 @@ blocks, connections or the size limit. Two things check more before you publish:
 - **Check** on the Configuration page, or `POST /api/v1/projects/{project}/config/validate` with
   `{"document": …}`, signed in as someone who may configure the project. The server checks the document as
   publishing would. A server process takes 15 a minute from a person of these calls, counted together: this
-  one, checking an export, importing, publishing and approving. Past that it answers 429 with `Retry-After`.
+  one, publishing, approving, [trying a draft](#trying-an-action), exporting, and checking or importing an
+  export. Past that it answers 429 with `Retry-After`.
 - `grant project validate <file>`, where you have built the CLI from source. It needs no server and reads a
   document or an export file. It checks the shape, unique ids, references between ids, time zones and the size
   limit, but no expression, template, card block, connection, connector's action settings or organization
@@ -269,7 +270,8 @@ you:
 - what a run gets once it is started: its id, number and link, and who approves it;
 - what changes before you start: a lock, a freeze or a newly published configuration.
 
-So a dry run with nothing that blocks does not promise that the run succeeds. You may ask 30 times a minute.
+So a dry run with nothing that blocks does not promise that the run succeeds. You may ask 30 times a minute of
+what is published. A try of a draft checks it, and counts with your 15 checks a minute instead.
 
 ## A run after it is asked for
 

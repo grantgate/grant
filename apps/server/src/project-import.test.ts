@@ -484,6 +484,35 @@ describe('importing a project over HTTP', () => {
         })
     })
 
+    it('refuses a connection bound where it cannot serve, as publishing would', async () => {
+        const connection = ids.next()
+        await store.createConnection({
+            id: connection,
+            orgId: org,
+            kind: 'github',
+            name: 'Hub',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: 'u-1',
+            now: clock.now(),
+            secrets: []
+        })
+        // The placeholder of the executor, used by a chat channel too.
+        const envelope = exported((changed) => {
+            const channel = { id: 'chat', kind: 'google_chat', target: 'spaces/AAAA' }
+            changed.document.channels = [{ ...channel, connection: '${CONNECTION_GITHUB}' }]
+        })
+        const bindings = { REPO: 'acme/shop', CONNECTION_GITHUB: connection }
+
+        const refused = await post('/import', person('owner').headers, importing({ envelope, bindings }))
+
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ code: 'CFG-201', path: 'document.channels[chat].connection' }]
+        })
+        expect(created).toEqual([])
+    })
+
     it('announces a project only once it was created with its draft', async () => {
         app = build({
             createProject: async () => {
@@ -533,7 +562,7 @@ describe('importing a project over HTTP', () => {
         expect(over.headers.get('retry-after')).toBe('60')
         expect(await json(over)).toMatchObject({
             code: 'rate_limited',
-            detail: expect.stringContaining('15 times a minute')
+            detail: expect.stringContaining('15 calls a minute')
         })
         // Counted for each person, and for a minute.
         expect((await check(person('owner'))).status).toBe(200)

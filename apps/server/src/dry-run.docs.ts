@@ -107,7 +107,7 @@ export const dryRun = z.strictObject({
 export const dryRunAction: RouteDoc = {
     id: 'dryRunAction',
     summary:
-        'What an action would do for a release, without doing it: the checks a start and its send make, and the request it would send, secrets masked. Nothing is written or sent, and no name is looked up. A person may ask 30 times a minute.',
+        'What an action would do for a release, without doing it: the checks a start and its send make, and the request it would send, secrets masked. Nothing is written or sent, and no name is looked up. In a minute a person may try what is published 30 times, and a draft as often as their 15 checks of a configuration leave; no more than 90 calls in all, refused ones too.',
     caller: 'member',
     answers: { 200: dryRun },
     answerHeaders: ['cache-control'],

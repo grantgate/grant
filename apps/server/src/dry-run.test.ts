@@ -367,6 +367,49 @@ describe('who may try an action, on what', () => {
 
         expect(await tried(onStaging())).toMatchObject({ http: 429, code: 'rate_limited' })
     })
+
+    it('does not refuse a try of the draft for the previews of what is published', async () => {
+        await publishFor('http')
+        await draftDocument(() => {})
+        const published = () => tried(onStaging({ config: 'published' }))
+
+        for (let at = 0; at < 30; at++) expect((await published()).http).toBe(200)
+
+        expect(await published()).toMatchObject({
+            http: 429,
+            code: 'rate_limited',
+            detail: expect.stringContaining('what is published 30 times')
+        })
+        expect((await tried(onStaging())).http).toBe(200)
+    })
+
+    it('counts a try of the draft with the person’s checks, and not as a preview', async () => {
+        await publishFor('http')
+        await draftDocument(() => {})
+        const published = () => tried(onStaging({ config: 'published' }))
+
+        for (let at = 0; at < 15; at++) expect((await tried(onStaging())).http).toBe(200)
+
+        expect(await tried(onStaging())).toMatchObject({
+            http: 429,
+            code: 'rate_limited',
+            detail: expect.stringContaining('15 calls a minute')
+        })
+        for (let at = 0; at < 30; at++) expect((await published()).http).toBe(200)
+        expect((await published()).http).toBe(429)
+    })
+
+    it('bounds all that a person asks before the body is read, refused calls too', async () => {
+        await publishFor('http')
+
+        for (let at = 0; at < 90; at++) expect((await tried(onStaging())).http).toBe(at < 30 ? 200 : 429)
+
+        // Refused before what it says is looked at.
+        expect(await tried({ release: 'nothing' })).toMatchObject({
+            http: 429,
+            detail: expect.stringContaining('90 times a minute')
+        })
+    })
 })
 
 const rule = (id: string, reason: string, outcomes: object, when = 'true') => ({
