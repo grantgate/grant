@@ -57,6 +57,7 @@ import {
     clockSkewAnswer,
     freezeRefusal,
     inRunList,
+    liveRoles,
     mayCancel,
     needsStepUp,
     projectRolesOf,
@@ -296,12 +297,6 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     code: 'not_found',
                     title: 'Release not found',
                     detail: 'Choose a release in your current organization.'
-                })
-            type Candidate = Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>>[number]
-            const liveRoles = (candidate: Candidate, at: Date) =>
-                candidate.projectRoles.filter((role) => {
-                    const expires = candidate.roleExpiries[role]
-                    return expires === null || (expires !== undefined && expires > at)
                 })
             const readRequester = async () => {
                 try {

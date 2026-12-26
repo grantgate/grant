@@ -41,7 +41,12 @@ export interface DispatchActor extends DispatchPerson {
 
 export interface DispatchFacts {
     run: { id: string; number: number }
-    snapshot: RunDispatchSnapshot
+    /** Of the admission only what templates read must be there, so that a preview can make one up. */
+    snapshot: Omit<RunDispatchSnapshot, 'admission' | 'document'> & {
+        document?: unknown
+        admission: Partial<RunDispatchSnapshot['admission']> &
+            Pick<RunDispatchSnapshot['admission'], 'inputs' | 'reason'>
+    }
     project: ProjectRow
     release: ReleaseRecord
     /** What the preflight judged the environment's calendar to be, and when. */
@@ -64,8 +69,11 @@ export type BuiltDispatch =
           timeoutMs: number
           fireAndForget: boolean
       }
-    /** A template cannot be rendered. It says which and what to do, and quotes no value. */
-    | { ok: false; message: string }
+    /**
+     * A template cannot be rendered. It says which and what to do, and quotes no value: `message` to whoever
+     * reads of a run that was refused, `problem` alone to one who is only trying the action.
+     */
+    | { ok: false; message: string; problem: string }
 
 /** Why a template failed, in words that hold nothing of the values it read (07 §11.7). */
 const FAILURES: Record<string, string> = {
@@ -128,7 +136,7 @@ function rendered(node: unknown, field: string, activation: Activation, options:
 }
 
 /** The executor's settings, each rendered for where it stands (07 §11.6). */
-function configOf({ action }: RunDispatchSnapshot, activation: Activation) {
+function configOf({ action }: DispatchFacts['snapshot'], activation: Activation) {
     const { kind, config } = action.executor
     const setting = (value: unknown, path: string[]) => {
         const { target, secrets } = executorFieldPolicy(kind, path)
@@ -169,7 +177,7 @@ function configOf({ action }: RunDispatchSnapshot, activation: Activation) {
 }
 
 /** A workflow without a repository or ref of its own takes them from the project's source (03 §8.4). */
-function withSourceDefaults(config: Record<string, unknown>, { config: project }: RunDispatchSnapshot) {
+function withSourceDefaults(config: Record<string, unknown>, { config: project }: DispatchFacts['snapshot']) {
     const github = project.sources.filter((source) => source.kind === 'github')
     const repo = config.repo ?? github[0]?.repo
     // Only the branch of the repository being dispatched to: another's would be a guess.
@@ -179,7 +187,7 @@ function withSourceDefaults(config: Record<string, unknown>, { config: project }
     return { ...config, ...(repo !== undefined && { repo }), ...(ref !== undefined && { ref }) }
 }
 
-function mappingOf({ action }: RunDispatchSnapshot, activation: Activation): RenderedMapping {
+function mappingOf({ action }: DispatchFacts['snapshot'], activation: Activation): RenderedMapping {
     const target = EXECUTOR_CAPABILITIES[action.executor.kind].mapping
 
     if (target === null || Object.keys(action.mapping).length === 0) return { kind: 'none' }
@@ -201,12 +209,17 @@ const runUrlOf = (facts: DispatchFacts) =>
     `${baseOf(facts)}/projects/${encodeURIComponent(facts.project.slug)}/runs/${facts.run.number}`
 
 /** What to say of a template that stopped the run; any other error is not this one's to explain. */
-function templateMessage(error: unknown, actionId: string, not: 'sent' | 'started'): string {
+function templateFailed(error: unknown, actionId: string, not: 'sent' | 'started') {
     if (!(error instanceof TemplateFailure)) throw error
 
     const why = FAILURES[error.code] ?? 'cannot be rendered'
+    const problem = `The template in ${error.where} of the action \`${actionId}\` ${why}`
 
-    return `The template in ${error.where} of the action \`${actionId}\` ${why}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+    return {
+        ok: false as const,
+        problem,
+        message: `${problem}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+    }
 }
 
 /** What templates read (07 §4): the same release, project and environment names rules read. */
@@ -264,7 +277,9 @@ export interface ChecklistText {
     items: Record<string, string>
 }
 
-export type RenderedChecklist = { ok: true; text: ChecklistText } | { ok: false; message: string }
+export type RenderedChecklist =
+    | { ok: true; text: ChecklistText }
+    | { ok: false; message: string; problem: string }
 
 /**
  * The templates of a checklist's `instructions` and item texts, rendered as a request's settings are: its ids
@@ -304,7 +319,7 @@ export function renderChecklist(facts: DispatchFacts, { instructions, items }: C
             }
         }
     } catch (error) {
-        return { ok: false, message: templateMessage(error, action.id, 'started') }
+        return templateFailed(error, action.id, 'started')
     }
 }
 
@@ -322,7 +337,7 @@ export function buildDispatchRequest(facts: DispatchFacts): BuiltDispatch {
         config = configOf(snapshot, activation)
         mapping = mappingOf(snapshot, activation)
     } catch (error) {
-        return { ok: false, message: templateMessage(error, action.id, 'sent') }
+        return templateFailed(error, action.id, 'sent')
     }
 
     if (kind === 'github.workflow_dispatch') config = withSourceDefaults(config, snapshot)

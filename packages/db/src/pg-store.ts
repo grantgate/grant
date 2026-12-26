@@ -188,7 +188,7 @@ export const sameRunTarget = (
         AND release_id = ${input.releaseId}::uuid AND release_revision = ${admission.releaseRevision}
         AND action_id = ${input.actionId} AND environment_id IS NOT DISTINCT FROM ${input.environmentId}::text`
 
-const conflictingRunLock = (input: NewRun) => sql`
+const conflictingRunLock = (input: Pick<NewRun, 'lockKey' | 'envKey' | 'envExclusive'>) => sql`
     (${input.lockKey}::text IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
 
@@ -411,6 +411,27 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         return undefined
     }
 
+    const findRunHolds: RunStore['findRunHolds'] = async (query) => {
+        // An overdue approval holds nothing: the write expires it first.
+        const live = sql`NOT (status = 'awaiting_approval' AND expires_at IS NOT NULL
+            AND expires_at <= ${query.now.toISOString()}::timestamptz)`
+        const lock = await db.execute<RunRow>(sql`
+            SELECT id, number, status FROM run
+            WHERE org_id = ${query.orgId}::uuid AND project_id = ${query.projectId}::uuid
+              AND status IN (${lockHoldingList}) AND (${conflictingRunLock(query)}) AND ${live}
+            LIMIT 1`)
+        const rerun =
+            query.rerun === 'always'
+                ? undefined
+                : await db.execute<RunRow>(
+                      rerunBlocker(query.rerun, sql`${sameRunTarget(query, query)} AND ${live}`)
+                  )
+        const held = (row: RunRow | undefined) =>
+            row ? { id: row.id, number: row.number, status: row.status } : null
+
+        return { lock: held(lock.rows[0]), rerun: held(rerun?.rows[0]) }
+    }
+
     const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
         if (!isUuid(orgId) || (target && ![target.projectId, target.releaseId].every(isUuid)))
             return undefined
@@ -607,6 +628,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 throw new Error('Could not confirm replay approval expiry. Retry the original request.')
             }
         },
+        findRunHolds,
         findRunRequest,
         async getRunAdmission({ orgId }, id) {
             if (!isUuid(orgId) || !isUuid(id)) return undefined

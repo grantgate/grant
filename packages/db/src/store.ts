@@ -390,7 +390,36 @@ export interface DueRunQuery {
  */
 export const runJobKey = (runId: string, job: 'dispatch' | 'reconcile') => `run:${runId}:${job}`
 
+/** A run that is not being made, to ask what would hold it back. */
+export type RunHoldQuery = Pick<
+    NewRun,
+    | 'orgId'
+    | 'projectId'
+    | 'releaseId'
+    | 'actionId'
+    | 'environmentId'
+    | 'lockKey'
+    | 'envKey'
+    | 'envExclusive'
+    | 'now'
+> & { releaseRevision: number; rerun: RerunPolicy }
+
+export type HeldBy = Pick<RunRow, 'id' | 'number' | 'status'>
+
+export interface RunHolds {
+    /** A run that holds the lock this one would take. */
+    lock: HeldBy | null
+    /** The run the rerun rule would refuse this one for. */
+    rerun: HeldBy | null
+}
+
 export interface RunStore extends RunRepository {
+    /**
+     * What would hold such a run back at `query.now`, found as `createRun` finds it, writing nothing. For
+     * showing only: the write judges again. An approval overdue by then holds nothing, as the write expires it
+     * first.
+     */
+    findRunHolds(query: RunHoldQuery): Promise<RunHolds>
     /** Oldest ids first, so a caller that pages with `after` sees every due run however long any stays due. */
     listDueRuns(query: DueRunQuery): Promise<DueRun[]>
     /**
