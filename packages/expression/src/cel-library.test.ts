@@ -1,8 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Environment } from '@marcbachmann/cel-js'
-import { describe, expect, it, vi } from 'vitest'
-import { compileCel, evaluateCel } from './cel.ts'
-import { guard, guarded, isNamed, markProgram, registerInternals } from './cel-library.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { celDefinitions, compileCel, evaluateCel } from './cel.ts'
+import {
+    guard,
+    guarded,
+    isNamed,
+    keepKnownNames,
+    markProgram,
+    registerInternals,
+    spent
+} from './cel-library.ts'
+
+afterEach(() => {
+    vi.restoreAllMocks()
+})
+
+/** The classes of the library that are not exported, by way of a program of its own. */
+function internals() {
+    const program = new Environment({ unlistedVariablesAreDyn: true }).parse('a == b')
+    program({ a: 1, b: 1 })
+    const { candidates } = program.ast as unknown as {
+        candidates: { registry: { getType(name: string): object } }
+    }
+
+    return {
+        registry: Object.getPrototypeOf(candidates.registry),
+        candidates: Object.getPrototypeOf(candidates),
+        Type: candidates.registry.getType('list').constructor
+    }
+}
+
+/** Has `source` parsed give `instead` of the library's program, as a library that works another way would. */
+function answering(source: string, instead: (program: object) => unknown) {
+    const { parse } = Environment.prototype
+
+    vi.spyOn(Environment.prototype, 'parse').mockImplementation(function (this: Environment, written) {
+        if (written !== source) return parse.call(this, written)
+
+        return instead(parse.call(this, 'true')) as ReturnType<typeof parse>
+    })
+}
 
 describe('the guard on the library’s evaluator', () => {
     const setUp = () => {
@@ -42,7 +80,21 @@ describe('the guard on the library’s evaluator', () => {
         } as never)
 
         expect(() => guard(registerInternals(new Environment()))).toThrow('names the type of a value')
-        vi.restoreAllMocks()
+    })
+
+    it('refuses to start where a check goes about the registry some other way', () => {
+        // A check that asks the registry for nothing, as one of a library that keeps its types elsewhere.
+        answering('size([[1]]) + size({"a": [1]}) == 3', (program) =>
+            Object.assign(program, { check: () => ({ valid: true, type: 'bool' }) })
+        )
+
+        expect(() => guard(registerInternals(new Environment()))).toThrow('candidates of a check')
+    })
+
+    it('refuses to start where the parser asks for the macro of a call some other way', () => {
+        answering('grant_probe()', (program) => program)
+
+        expect(() => keepKnownNames(registerInternals(new Environment()))).toThrow('the macro of a call')
     })
 })
 
@@ -66,13 +118,10 @@ describe('the types the library keeps', () => {
     }
 
     it('are few, however many ways the values are nested', () => {
-        // What is put in the caches goes through these, which a program of the library's own leads to.
-        const program = new Environment({ unlistedVariablesAreDyn: true }).parse('a == b')
-        program({ a: 1, b: 1 })
-        const { candidates } = program.ast as unknown as { candidates: { registry: object } }
-        const registry = Object.getPrototypeOf(candidates.registry)
+        // What is put in the caches goes through these.
+        const { registry, candidates } = internals()
         const types = ['getListType', 'getMapType'].map((name) => vi.spyOn(registry, name as never))
-        const pairs = vi.spyOn(Object.getPrototypeOf(candidates), 'findBinaryOverload' as never)
+        const pairs = vi.spyOn(candidates, 'findBinaryOverload' as never)
         const { program: condition } = compileCel(
             'release.items.all(i, i.a != i.b || size([i.a]) == 0 || true)',
             'rule.when'
@@ -95,7 +144,66 @@ describe('the types the library keeps', () => {
         expect(named.size).toBeGreaterThan(10)
         expect(named.size).toBeLessThan(100)
         expect(chosen.size).toBeLessThan(4000)
-        vi.restoreAllMocks()
+    })
+
+    /** A list or a map written to `depth`, around any kind of literal. */
+    const literal = (depth: number): string => {
+        const leaves = ['1', '1u', '1.5', '"a"', 'b"a"', 'true', 'null', 'now', 'duration("1s")']
+
+        if (depth === 0) return leaves[below(leaves.length)] as string
+
+        const inner = literal(depth - 1)
+        const key = ['1', '1u', '"a"', 'true'][below(4)] as string
+
+        return below(2) ? `[${inner}]` : `{${key}: ${inner}}`
+    }
+
+    it('are few, however deep and varied the literals of the conditions that are checked', () => {
+        // What the library itself names is what it keeps: a check's own types do not go through these.
+        const { registry } = internals()
+        const types = ['getListType', 'getMapType'].map((name) => vi.spyOn(registry, name as never))
+
+        for (let run = 0; run < 1000; run += 1) {
+            // A list built by a macro nests as one that is written does. The comparison goes last: a
+            // check stops where it fails.
+            compileCel(
+                `size([${literal(12)}, ${literal(12)}]) > 0 || size([${literal(2)}].map(x, [x]).map(y, {1: y})) > ${run} || ${literal(1 + below(4))} == ${literal(1 + below(4))}`,
+                'rule.when'
+            )
+        }
+
+        const named = new Set(types.flatMap((spy) => spy.mock.results.map(({ value }) => value)))
+
+        expect(named.size).toBeGreaterThan(20)
+        expect(named.size).toBeLessThan(250)
+    })
+
+    // Were one declared, a check would make a second object of it, and the two would not be taken for one.
+    it('hold no list or map among those that are declared', () => {
+        const declared = celDefinitions('rule.when').functions.flatMap(
+            ({ returnType, receiverType, params }) => [
+                returnType,
+                receiverType ?? '',
+                ...params.map(({ type }) => type)
+            ]
+        )
+        const program = new Environment({ unlistedVariablesAreDyn: true }).parse('a == b')
+        program({ a: 1, b: 1 })
+        const { registry } = (program.ast as unknown as { candidates: { registry: object } }).candidates
+        const operators = ['!_', '-_', '!=', '==', 'in', '+', '-', '*', '/', '%', '<', '<=', '>', '>=']
+
+        for (const op of operators) {
+            const { declarations } = (
+                registry as { operatorCandidates(op: string): { declarations: Record<string, object>[] } }
+            ).operatorCandidates(op)
+
+            for (const { leftType, rightType, returnType } of declarations) {
+                declared.push(...[leftType, rightType, returnType].filter(Boolean).map(String))
+            }
+        }
+
+        expect(declared.filter((name) => name.includes('<')).length).toBeGreaterThan(3)
+        expect(declared.filter((name) => /<.*</.test(name))).toEqual([])
     })
 
     // What picks an operator or a function is the kind of a value, and of what a list holds.
@@ -242,7 +350,132 @@ describe('the values the library names', () => {
             }
         }
 
-        vi.restoreAllMocks()
         expect([...marked(compiled.ast)].sort()).toEqual([...seen].sort())
+    })
+})
+
+describe('what is kept of a condition that was read', () => {
+    it('is nothing for a name the parser has not heard of', () => {
+        const { registry } = internals()
+        const asked = vi.spyOn(registry, 'functionCandidates' as never)
+
+        for (let run = 0; run < 20; run += 1) {
+            const { issues } = compileCel(
+                `unheard${run}(1) || "a".unheard${run}() || all${run}(2)`,
+                'rule.when'
+            )
+
+            expect(issues).toMatchObject([{ code: 'EXP-121' }])
+        }
+
+        const kept = (asked.mock.calls as unknown as [boolean, string][]).filter(([, name]) =>
+            /\d$/.test(name)
+        )
+
+        expect(kept).toEqual([])
+    })
+
+    it('is nothing of what is too long to be read', () => {
+        const long = `${'1'.repeat(3000)} == 1`
+        const first = compileCel(long, 'rule.when')
+
+        expect(first.issues).toMatchObject([{ code: 'EXP-140' }])
+        expect(compileCel(long, 'rule.when')).not.toBe(first)
+    })
+
+    // The library leaves on the tree of a program the list it went through last, and all that it was given.
+    // It keeps what it picked for each type, or two, that it was asked about.
+    const node = globalThis as unknown as {
+        process: {
+            getBuiltinModule(id: 'node:v8'): {
+                setFlagsFromString(flags: string): void
+                queryObjects(of: unknown, options: { format: 'count' | 'summary' }): unknown
+            }
+            getBuiltinModule(id: 'node:vm'): { runInNewContext(code: string): () => void }
+        }
+        setTimeout(done: () => void, ms: number): void
+    }
+    node.process.getBuiltinModule('node:v8').setFlagsFromString('--expose-gc')
+    const collect = node.process.getBuiltinModule('node:vm').runInNewContext('gc')
+
+    it.each([
+        'release.items.all(i, i != "")',
+        'release.items.exists(i, i == "z")',
+        'release.items.all(i, ["a", "b"].exists(j, j == i))',
+        'size(release.items.filter(i, true)) > 0 && release.items.exists_one(i, i == "a")',
+        // Which fails part of the way through.
+        'release.items.all(i, i > 1)'
+    ])('is nothing of what a run of it was given: %s', async (source) => {
+        const { program } = compileCel(source, 'rule.when')
+        const run = () => {
+            const items = ['a', 'b']
+            evaluateCel(program as NonNullable<typeof program>, { release: { items }, now: new Date(0) })
+
+            return new WeakRef(items)
+        }
+        const kept = run()
+
+        // What a WeakRef was made of is held until the task that made it is done.
+        await new Promise<void>((done) => node.setTimeout(done, 0))
+        collect()
+
+        expect(spent).toBeGreaterThan(0)
+        expect(kept.deref()).toBeUndefined()
+    })
+
+    // Every operator that takes what it is given, over each two kinds of value, in conditions that are kept.
+    const KINDS = ['1', '1u', '1.5', '"a"', 'null', '[1]', '[["a"]]', '{"a": 1}']
+        .map((value) => `dyn(${value})`)
+        .join()
+    const PICKING = ['==', '!=', '<', '+', '-', 'in'].map((op) => `dyn(a ${op} b) == 0`).join(' || ')
+    const conditions = (n: number) => [
+        `[${KINDS}].all(a, [${KINDS}].all(b, ${PICKING} || true)) || ${n} == -1`,
+        `[[[[7]]]] + [[[[8]]]] == release.x || [[[[1]]]] != release.x || size([[[[2]]]]) > ${n}`,
+        `[[[[[3]]]]].all(x, x == x) && [[[["a"]]]].exists(x, x in [x]) && [[[[4]]]].exists_one(x, true) && ${n} > -1`,
+        `size([[[[5]]]].map(y, [y]).filter(z, size(z) > 0).map(w, w != [], {1: w})) > ${n} || -dyn(${n}) == 0`,
+        `[{"a": [[[1]]]}].all(m, has(m.a)) && size({[[[now]]]: {"b": [[[1]]]}}) > ${n} && [[["c"]]][0][0].join() == "c"`
+    ]
+
+    it('is nothing that was made to check it, also once it has run', async () => {
+        const { candidates, Type } = internals()
+        const v8 = node.process.getBuiltinModule('node:v8')
+        const run = (n: number) => {
+            for (const source of conditions(n)) {
+                const { program, issues } = compileCel(source, 'rule.when')
+
+                expect(issues.filter(({ severity }) => severity === 'error')).toEqual([])
+                evaluateCel(program as NonNullable<typeof program>, { release: { x: [1] }, now: new Date(0) })
+            }
+        }
+        const settle = async () => {
+            await new Promise<void>((done) => node.setTimeout(done, 0))
+            collect()
+        }
+        const pickers = () => v8.queryObjects(candidates.constructor, { format: 'count' }) as number
+        // Alive with more in it than the kinds of what it holds, which is what a run names.
+        const deep = () =>
+            (v8.queryObjects(Type, { format: 'summary' }) as string[])
+                .map((each) => /\bname: '([^']*)'/.exec(each)?.[1] ?? each)
+                .map((name) => name.replace(/^dyn<(.*)>$/, '$1'))
+                .filter((name) => /<[^>]*</.test(name.replace(/list<dyn>|map<dyn, dyn>/g, 'x')))
+                // Declared by the library, for a constant of its own.
+                .filter((name) => name !== 'map<string, map<string, type>>')
+
+        await settle()
+
+        // Other tests have run programs of the library’s own, which keep what they name.
+        const earlier = deep().length
+
+        run(0)
+        await settle()
+
+        const before = pickers()
+
+        for (let n = 1; n <= 10; n += 1) run(n)
+        await settle()
+
+        expect(deep().length).toBeLessThanOrEqual(earlier)
+        // Fifty programs more, and what is picked from is still only what everything shares.
+        expect(pickers() - before).toBeLessThan(5)
     })
 })

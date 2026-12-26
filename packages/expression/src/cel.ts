@@ -22,8 +22,10 @@ import {
     charge,
     chargeSearch,
     chargeSearching,
+    checkProgram,
     guard,
     guarded,
+    keepKnownNames,
     markProgram,
     registerInternals
 } from './cel-library.ts'
@@ -202,6 +204,9 @@ const base = registerStrict(registerInternals(new Environment({ limits: { maxAst
 
         return timeOfDay(at, zone)
     })
+
+// What is parsed here is as a user wrote it, before anything is refused.
+keepKnownNames(base)
 
 const environments = new Map<ContextId, Environment>()
 
@@ -784,6 +789,9 @@ export function compileCel(
     source: string,
     context: ContextId
 ): { program?: CompiledProgram; issues: Issue[] } {
+    // What is too long to be read is not worth keeping either, and its key would be as long.
+    if (source.length > LIMITS.sourceChars) return compileUncached(source, context)
+
     const key = `${context}\u0000${source}`
     const hit = cache.get(key)
 
@@ -828,7 +836,7 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
             return { issues: [toIssue(error, 'EXP-100', false)] }
         }
 
-        const checked = compiled.check()
+        const checked = checkProgram(compiled)
 
         if (!checked.valid) {
             return { issues: [toIssue(checked.error, 'EXP-120', false)] }
@@ -841,7 +849,7 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
         }
 
         if (BOOLEAN_CONTEXTS.includes(context) && checked.type !== 'bool' && checked.type !== 'dyn') {
-            return { issues: [issue('EXP-122', `Expression must return bool, not ${checked.type}`)] }
+            return { issues: [issue('EXP-122', short(`Expression must return bool, not ${checked.type}`))] }
         }
 
         markProgram(compiled.ast)
