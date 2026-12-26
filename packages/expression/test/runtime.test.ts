@@ -13,8 +13,9 @@ import { golden } from './golden.ts'
 // the library to what a condition may do (cel-library.ts, calls.ts) and keeps it from reading more loosely
 // than CEL does (strict.ts), and from 96 KB for what keeps the library from filling the memory: what it keeps
 // of types and templates, and from 97 KB, of compiled patterns (re2-library.ts), which left almost no room
-// under 98 KB.
-const GZIP_BUDGET = 99 * 1024
+// under 98 KB. Raised from 99 KB for what tells which names a condition takes for true or false
+// (comparisons.ts), which did not fit in the 46 bytes left.
+const GZIP_BUDGET = 100 * 1024
 
 async function bundle(entry: string): Promise<string> {
     const output = await build({

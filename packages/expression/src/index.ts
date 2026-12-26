@@ -14,7 +14,13 @@ export {
     MAX_FACT_CHANGES
 } from './cel.ts'
 export { newPatternCap, type WorkBudget } from './cel-library.ts'
-export { type Comparison, comparisonsOf, type Operand } from './comparisons.ts'
+export {
+    type Comparison,
+    comparisonsOf,
+    type Operand,
+    type YesOrNoName,
+    yesOrNoNames
+} from './comparisons.ts'
 export { compilingFreely, compilingWithin, OverCap, type PatternCap } from './compile-cap.ts'
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
 export {

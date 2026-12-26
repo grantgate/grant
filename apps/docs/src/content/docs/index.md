@@ -369,6 +369,13 @@ and of what `size()`, `int()`, `timestamp()` and a few others answer. `release.v
 true, as the major version is a number, so a rule written so never applies. A JSON field holds what the
 project sends, so nothing is said of it, nor of a comparison with `null`.
 
+A name that a condition takes for true or false, alone or under `&&`, `||`, `!` or `?:`, and that holds
+something else is told of (`CFG-302`): compare it with a value. It is refused where the condition can then
+never answer, such as `release.tag` written on its own, and a warning where another side of it can decide, as
+in `environment.protected || release.tag`. Of a custom field of a release it is a warning, as an older release
+may hold the field’s former type, and a JSON field is not judged. Importing and exporting only warn, and what
+is published already runs as it did.
+
 An action’s `visibleWhen` that fails, or gives something other than true or false, offers no button. A run asked
 for all the same is refused, saying that the condition is broken and that a project builder has to correct it.
 Where it is a value of the release that is over a size limit, so that no condition can be read for that release,
