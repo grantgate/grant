@@ -22,6 +22,8 @@ export const issue = (code: string, message: string, range?: Issue['range']): Is
 export class ExpressionError extends Error {
     readonly code: string
     wasAllowed?: true
+    /** Why the engine refused what was written, in its words: one short line. */
+    reason?: string
 
     constructor(code: string, message: string) {
         super(message)

@@ -17,6 +17,7 @@ export { type Comparison, comparisonsOf, type Operand } from './comparisons.ts'
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
 export {
     globMatches,
+    globToRe2,
     type Re2Match,
     re2Find,
     re2FullMatch,

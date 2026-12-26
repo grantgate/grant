@@ -3,6 +3,7 @@ import { Environment } from '@marcbachmann/cel-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { celDefinitions, compileCel, evaluateCel } from './cel.ts'
 import {
+    checkProgram,
     guard,
     guarded,
     isNamed,
@@ -260,6 +261,27 @@ describe('the types the library keeps', () => {
         expect(out.error ? 'failed' : { value: out.value }).toEqual(
             outcome(() => library.evaluate(source, { release }))
         )
+    })
+})
+
+describe('a check that cannot take back what it made', () => {
+    it('is over all the same', () => {
+        const { registry } = guard(registerInternals(new Environment())) as unknown as {
+            registry: { getType(name: string): object; getListType(item: object): object }
+        }
+        const nested = () => registry.getListType(registry.getListType(registry.getType('int')))
+        const shared = nested()
+        const unreadable = {
+            op: 'value',
+            args: '',
+            get candidates(): never {
+                throw new RangeError('Maximum call stack size exceeded')
+            }
+        }
+
+        expect(() => checkProgram({ ast: unreadable as never, check: () => undefined })).toThrow(RangeError)
+        // While a check runs it is given types of its own, which are not the ones everything shares.
+        expect(nested()).toBe(shared)
     })
 })
 

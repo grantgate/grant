@@ -79,6 +79,10 @@ A route reads the event, the project and the time.
   names all that it holds. A condition written by hand stays far below that: it takes lists or maps nested
   dozens deep, or maps that hold one another as key and as value more than a dozen deep.
 - The major, minor or patch number of a version may be no larger than 9223372036854775807.
+- A regex may be up to 512 characters long, and may count as no more than about 100,000 steps: `{1000}` writes
+  out what it repeats a thousand times, so a regex that repeats a hundred characters or classes, or more, that
+  often is too large. The steps are counted from the text, where alternatives that begin alike count each in
+  full. A larger regex is refused.
 - One evaluation may do about ten million steps of work. Reading a value is about one step, and comparing a
   list or looking through it counts its items each time. Some things cost much more: a search with `matches()`
   counts the size of its pattern at every character, building a text counts its length, and reading a clock in
@@ -87,7 +91,8 @@ A route reads the event, the project and the time.
 - A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled for each different one that
   a text is searched with, and that is charged, as is each search. A text that does not start and end as the
   glob does is not searched, but a glob with `[` in it is compiled even then, as it may be no glob at all.
-  About the last thousand patterns and globs are kept compiled; one that is compiled again is charged again.
+  About the last thousand patterns and globs are kept compiled, or fewer where they take more than about
+  100 MB; one that is compiled again is charged again, for its length and for what its counts write out.
 - Over long texts, such as the full messages of 250 changes, a second or third broad `matches()` may be too
   much: search the first line, as in `c.message.split("\n", 2)[0]`, or write patterns that share a part as
   one, with `|`.

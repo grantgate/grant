@@ -25,6 +25,7 @@ import {
     checkProgram,
     guard,
     guarded,
+    inCondition,
     keepKnownNames,
     markProgram,
     registerInternals
@@ -33,9 +34,7 @@ import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globToRe2,
     joinStrings,
-    MAX_PATTERN,
     MAX_STRING,
-    re2,
     re2FullMatch,
     re2Matches,
     replaceAll,
@@ -46,6 +45,7 @@ import {
     withinLargest
 } from './functions.ts'
 import { ExpressionError, type Issue, issue } from './issues.ts'
+import { checkPattern, MAX_PATTERN } from './re2-library.ts'
 import { CONVERSIONS, LITERALS, ownMethod, registerStrict, STRICT_NAMES } from './strict.ts'
 
 export const LIMITS = {
@@ -480,7 +480,7 @@ const sincePublished = (check: (value: string) => unknown) => (value: string) =>
 function checkGlob(glob: string): void {
     const pattern = globToRe2(glob)
 
-    sincePublished(() => compiledGlob(glob, pattern, () => re2(pattern)))(glob)
+    sincePublished(() => compiledGlob(glob, pattern, () => checkPattern(pattern)))(glob)
 }
 
 /**
@@ -515,7 +515,7 @@ function checkRange(range: string): void {
 const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>(
     [
         ...LITERALS.map(([name, index, check]) => [name, index, sincePublished(check)] as const),
-        ['matches', 1, re2] as const,
+        ['matches', 1, (pattern: string) => inCondition(() => checkPattern(pattern))] as const,
         ['glob', 1, checkGlob] as const,
         ['pathsChanged', 0, checkGlob] as const,
         ['semverSatisfies', 1, checkRange] as const,
