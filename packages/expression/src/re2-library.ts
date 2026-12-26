@@ -37,8 +37,7 @@ const refusals = new Map<string, { message: string; reason?: string; wasAllowed?
 
 /** Keeps a refusal that the text alone makes: RE2's own, or of a size. */
 function remember(pattern: string, { message, reason, wasAllowed }: ExpressionError): void {
-    // One longer than a pattern may be is told at once.
-    if (pattern.length > MAX_PATTERN || (reason === undefined && !wasAllowed)) return
+    if (reason === undefined && !wasAllowed) return
 
     if (refusals.size >= 1000) refusals.delete(refusals.keys().next().value as string)
 
@@ -263,10 +262,6 @@ const tooLarge = () =>
     )
 
 function compile(pattern: string): Omit<Kept, 'bytes'> {
-    if (pattern.length > MAX_PATTERN) {
-        throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
-    }
-
     // Before anything is built: 512 characters can make a program of hundreds of megabytes.
     const bound = programBound(pattern)
     const large = bound > MAX_PROGRAM
@@ -325,6 +320,11 @@ export const keptShare = (pattern: string) =>
 export const isKept = (pattern: string) => kept.has(pattern)
 
 function find(pattern: string, glob = false): Kept {
+    // Never compiled, so it costs nothing and says what is wrong with it under any cap.
+    if (pattern.length > MAX_PATTERN) {
+        throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
+    }
+
     // Before what is kept is looked at, so that a cap answers the same with it or without.
     payFor(pattern, glob)
 

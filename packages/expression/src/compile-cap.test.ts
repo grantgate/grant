@@ -126,6 +126,17 @@ describe('compiling within a cap', () => {
         expect(() => compile(cap, 'unsearched-next')).toThrow(OverCap)
     })
 
+    it('takes nothing for a pattern too long to be compiled, which says so under any cap', () => {
+        const cap = newPatternCap(0)
+
+        for (let n = 0; n < 15; n += 1) {
+            expect(() => compile(cap, `(?i)${'a'.repeat(600)}-${n}`)).toThrow(
+                'Regex is longer than 512 characters'
+            )
+        }
+        expect([cap.left, cap.refused, cap.paid.size]).toEqual([0, 0, 0])
+    })
+
     it('does not count a pattern that is Grant’s own', () => {
         const cap = newPatternCap(0)
 

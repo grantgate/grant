@@ -7,7 +7,7 @@ import { compilingWithin, newPatternCap } from '@grantgate/expression'
 import { describe, expect, it, vi } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import { PATTERNS_TOO_LARGE, patternCap } from './pattern-cap.ts'
-import { readPatterns } from './pattern-check.ts'
+import { matchingPatternsIssue, readPatterns } from './pattern-check.ts'
 import { parseVersion } from './release-version.ts'
 
 const CHAT = '0193f2c4-0000-7000-8000-00000000c4a7'
@@ -302,6 +302,19 @@ describe('how much a config may hold', () => {
         ])
     })
 
+    it('says of each pattern too long to be compiled that it is, and counts none of them', () => {
+        const rules = Array.from({ length: 15 }, (_, n) => ({
+            ...rule(n),
+            when: holds(`(?i)${'a'.repeat(600)}-${n}`)
+        }))
+        const { errors } = checkConfig(
+            withTypes([type('web', { matching: { tagPattern: { value: 'web-*' } } })], rules),
+            context
+        )
+
+        expect(errors.map(({ code }) => code)).toEqual(Array.from({ length: 15 }, () => 'EXP-130'))
+    })
+
     it('does not count the pattern Grant writes of a calver format', () => {
         const spent = newPatternCap(0)
         const version = compilingWithin(spent, () =>
@@ -310,5 +323,94 @@ describe('how much a config may hold', () => {
 
         expect(version?.parts).toEqual([2026, 12, 3])
         expect(spent.refused).toBe(0)
+    })
+})
+
+describe('the patterns that matching a tag compiles', () => {
+    /** A regex of some 16 million units, which compiles fast: there is room for 3 of them. */
+    const costly = (n: number) => `(?P<major>1)${'.{1000}'.repeat(60)}-${n}`
+    const costlyTag = (n: number) => ({ tagPattern: { syntax: 'regex', value: costly(n) } })
+    const times = <Item>(length: number, each: (n: number) => Item) =>
+        Array.from({ length }, (_, n) => each(n))
+    const configOf = (releaseTypes: object[]) => ({
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: 'web', name: 'Web' },
+        environments: [{ id: 'staging', name: 'Staging' }],
+        releaseTypes,
+        actions: [action('deploy')]
+    })
+    async function judged(releaseTypes: object[]) {
+        const { config } = parseConfig(configOf(releaseTypes))
+        const pace = vi.fn(async () => {})
+        const issue = await matchingPatternsIssue(config as NonNullable<typeof config>, pace)
+
+        return { issue, pauses: pace.mock.calls.length }
+    }
+
+    it('counts tag and version patterns, and names the first left out', async () => {
+        const releaseTypes = [
+            ...times(3, (n) => type(`t${n}`, { matching: costlyTag(n) })),
+            type('web', {
+                matching: { tagPattern: { value: 'v*' } },
+                version: { scheme: 'regex', pattern: costly(3) }
+            })
+        ]
+
+        expect((await judged(releaseTypes)).issue).toMatchObject({
+            code: 'CFG-409',
+            path: 'releaseTypes[web].version.pattern'
+        })
+        expect((await judged(releaseTypes.slice(0, 3))).issue).toBeUndefined()
+    })
+
+    it('counts branch patterns', async () => {
+        const releaseTypes = times(20, (t) =>
+            type(t === 0 ? 'web' : `t${t}`, {
+                matching: {
+                    ...(t < 3 ? costlyTag(t) : { tagPattern: { value: `v${t}-*` } }),
+                    branches: times(20, (b) => `branch-${t}-${b}`)
+                }
+            })
+        )
+
+        expect((await judged(releaseTypes)).issue).toMatchObject({
+            code: 'CFG-409',
+            path: expect.stringMatching(/^releaseTypes\[t\d+\]\.matching\.branches/)
+        })
+    })
+
+    it('counts nothing else of a configuration', async () => {
+        const releaseTypes = times(20, (t) =>
+            type(t === 0 ? 'web' : `t${t}`, {
+                matching: { tagPattern: { value: `v${t}-*` }, paths: times(50, (p) => `dir-${t}/${p}`) },
+                enrich: { issues: { pattern: costly(t) } }
+            })
+        )
+
+        expect(checkConfig(configOf(releaseTypes), context).errors).toContainEqual(
+            expect.objectContaining({ code: 'CFG-409' })
+        )
+        expect((await judged(releaseTypes)).issue).toBeUndefined()
+    })
+
+    it('counts a pattern once, and leaves one that cannot be read to matching', async () => {
+        const releaseTypes = times(20, (t) =>
+            type(t === 0 ? 'web' : `t${t}`, {
+                matching: { ...costlyTag(0), branches: times(20, () => 'main') }
+            })
+        )
+        const broken = type('broken', {
+            matching: { tagPattern: { syntax: 'regex', value: '(?=x)' }, branches: ['['] }
+        })
+
+        expect((await judged([...releaseTypes.slice(0, 19), broken])).issue).toBeUndefined()
+    })
+
+    it('lets other work run before each release type', async () => {
+        const releaseTypes = times(4, (t) =>
+            type(t === 0 ? 'web' : `t${t}`, { matching: { tagPattern: { value: 'v*' } } })
+        )
+
+        expect((await judged(releaseTypes)).pauses).toBe(4)
     })
 })

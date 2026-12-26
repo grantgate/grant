@@ -2,10 +2,10 @@
 // Every `pattern` and glob a config holds, compiled as it will be where it is used (CFG-306, .plan/07 §7.1):
 // one that cannot be is to be refused at publish, not at the first announce or run.
 
-import type { ProjectConfig, Segment } from '@grantgate/config-model'
+import { type ConfigIssue, configIssue, type ProjectConfig, type Segment } from '@grantgate/config-model'
 import { checkGlobRegex, ExpressionError, globToRe2, re2GroupNames } from '@grantgate/expression'
 import { isUnbound } from './executor-check.ts'
-import type { PatternCheck } from './pattern-cap.ts'
+import { type PatternCheck, patternCap } from './pattern-cap.ts'
 
 export interface PatternReading {
     refused: Array<{ pointer: Segment[]; message: string }>
@@ -169,4 +169,41 @@ export function readPatterns(
     }
 
     return { refused, unread }
+}
+
+const MATCHING_TOO_LARGE =
+    'The tag, branch and version patterns here are too many or too large together to match a tag by. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first.'
+
+/**
+ * CFG-409 where what matching a tag compiles (the tag, branch and version patterns of every release type) is
+ * more than a configuration may have, and nothing else of it is counted. For matching by a document that no
+ * publish has judged. A pattern that cannot be read is left to matching to report. `pace` lets other work run
+ * before each release type.
+ */
+export async function matchingPatternsIssue(
+    config: ProjectConfig,
+    pace: () => Promise<void>
+): Promise<ConfigIssue | undefined> {
+    const cap = patternCap()
+
+    for (const [t, type] of config.releaseTypes.entries()) {
+        await pace()
+        cap.limit(() => {
+            const compile = (path: Segment[], run: () => unknown) =>
+                cap.field(['releaseTypes', t, ...path], () => attempt(run))
+            const glob = (path: Segment[], pattern: string) =>
+                compile(path, () => checkGlobRegex(globToRe2(pattern)))
+            const regex = (path: Segment[], pattern: string) => compile(path, () => re2GroupNames(pattern))
+            const { tagPattern, branches } = type.matching
+            const tag = tagPattern.syntax === 'regex' ? regex : glob
+
+            tag(['matching', 'tagPattern', 'value'], tagPattern.value)
+            for (const [b, branch] of branches.entries()) glob(['matching', 'branches', b], branch)
+            if (type.version.scheme === 'regex') regex(['version', 'pattern'], type.version.pattern)
+        })
+    }
+
+    const leftOut = cap.unchecked()
+
+    return leftOut && configIssue(config, 'CFG-409', leftOut, MATCHING_TOO_LARGE)
 }

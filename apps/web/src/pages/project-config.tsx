@@ -22,7 +22,8 @@ import {
     type ConfigIssue,
     type Draft,
     type Me,
-    type Project
+    type Project,
+    retryUnlessRefused
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -1083,7 +1084,11 @@ function Pending(props: {
     const check = useQuery({
         queryKey: ['check', props.project, loaded.etag],
         queryFn: () => props.client.checkStoredDraft(props.project, loaded.etag),
-        enabled: !wrote && props.canPublish
+        enabled: !wrote && props.canPublish,
+        // Each try is a check that the server counts, and the minute it says to wait outlasts them all.
+        retry: (failures, error) =>
+            !(error instanceof ApiError && error.code === 'rate_limited') &&
+            retryUnlessRefused(failures, error)
     })
     const summary = draft.changeSummary
     const findings = props.refused ?? check.data

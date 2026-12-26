@@ -133,6 +133,9 @@ const changedTags: RefusalHeader[] = conflicts.map((code) => ({
 /** The ETag to send, when the request named none. */
 const neededTag: RefusalHeader = { status: 428, code: 'config.draft_conflict', name: 'ETag' }
 
+/** Of a check asked for too often. */
+const waitFirst: RefusalHeader = { status: 429, code: 'rate_limited', name: 'Retry-After' }
+
 /** Of a write on the revision the caller names by its ETag. */
 const ifMatched: Errors = {
     400: ['validation.failed'],
@@ -152,6 +155,7 @@ const publishing = merged(ifMatched, {
         'project.slug_taken'
     ],
     422: ['config.invalid', 'config.unacknowledged_warnings'],
+    429: ['rate_limited'],
     503: ['config.base_read_unavailable', 'config.connections_unavailable', 'config.members_unavailable']
 })
 
@@ -270,9 +274,10 @@ export const validate: RouteDoc = {
             'config.base_read_unavailable',
             'config.connections_unavailable',
             'config.members_unavailable'
-        ]
+        ],
+        429: ['rate_limited']
     },
-    refusalHeaders: changedTags
+    refusalHeaders: [...changedTags, waitFirst]
 }
 
 export const publish: RouteDoc = {
@@ -286,7 +291,7 @@ export const publish: RouteDoc = {
         404: ['config.no_draft'],
         409: ['config.pending_approval']
     }),
-    refusalHeaders: [...changedTags, neededTag]
+    refusalHeaders: [...changedTags, neededTag, waitFirst]
 }
 
 export const approve: RouteDoc = {
@@ -297,7 +302,7 @@ export const approve: RouteDoc = {
     headers: [{ ...ifMatch, required: true }],
     bodyOptional: true,
     errors: merged(publishing, { 403: ['approval.self_approval'] }),
-    refusalHeaders: [...changedTags, neededTag]
+    refusalHeaders: [...changedTags, neededTag, waitFirst]
 }
 
 export const reject: RouteDoc = {

@@ -1233,6 +1233,60 @@ describe('projects and their configuration over HTTP', () => {
             expect((await test(person('owner'), { tags: ['v1.0.0'] })).status).toBe(200)
         })
 
+        /** A project that has published a type of `v*`, with a draft of these release types over it. */
+        async function redrafted(who: Who, releaseTypes: object[]) {
+            const published = await drafted(who, type('web', 'v*'))
+            expect((await publish(who, await tagOf(who))).status).toBe(200)
+            const { publishedRevisionId } = (await (await call(who, 'GET', '/web')).json()) as {
+                publishedRevisionId: string
+            }
+            const written = await write(who, { ...published, releaseTypes }, null, 'web', publishedRevisionId)
+            expect(written.status).toBe(201)
+        }
+
+        it('tests no tag against a draft whose matching patterns are over the limit, and says so', async () => {
+            const owner = person('owner')
+            // Each is some 16 million units, and compiles fast: there is room for 3.
+            const releaseTypes = Array.from({ length: 4 }, (_, t) => {
+                const id = t === 0 ? 'web' : `web-${t}`
+                const value = `${'.{1000}'.repeat(60)}-${t}`
+
+                return type(id, '', { matching: { tagPattern: { syntax: 'regex', value } } })
+            })
+            await redrafted(owner, releaseTypes)
+
+            const refused = await test(owner, { tags: ['v1.0.0'] })
+
+            expect(refused.status).toBe(422)
+            expect(await refused.json()).toMatchObject({
+                code: 'config.invalid',
+                detail: expect.stringContaining('no tag was tested'),
+                errors: [{ code: 'CFG-409', path: 'releaseTypes[web-3].matching.tagPattern.value' }]
+            })
+            // What is published is tested as before.
+            expect(await results(await test(owner, { tags: ['v1.0.0'], config: 'published' }))).toMatchObject(
+                [{ type: 'web' }]
+            )
+        })
+
+        it('tests a draft that is over the limit only in what matching never reads', async () => {
+            const owner = person('owner')
+            // Each path takes a share of the limit, and there is room for some 900: these are 1,000.
+            const releaseTypes = Array.from({ length: 20 }, (_, t) => {
+                const id = t === 0 ? 'web' : `web-${t}`
+                const paths = Array.from({ length: 50 }, (_, p) => `many/${t}/${p}`)
+
+                return type(id, '', { matching: { tagPattern: { value: `many-${t}-*` }, paths } })
+            })
+            await redrafted(owner, releaseTypes)
+            const checked = await call(owner, 'POST', '/web/config/validate')
+            expect(await checked.json()).toMatchObject({ errors: [{ code: 'CFG-409' }] })
+
+            expect(await results(await test(owner, { tags: ['many-0-1.0.0'] }))).toMatchObject([
+                { type: 'web' }
+            ])
+        })
+
         it('takes a body as large as its tags may be', async () => {
             const owner = person('owner')
             await drafted(owner, type('web', 'v*'))
@@ -2237,6 +2291,74 @@ describe('projects and their configuration over HTTP', () => {
                     .status
             ).toBe(422)
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
+        })
+
+        it('takes 15 checks a minute from a person, and says when to send more', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const check = (who: Who) => call(who, 'POST', '/web/config/validate', { document: documentOf() })
+            for (let sent = 0; sent < 15; sent++) expect((await check(owner)).status).toBe(200)
+
+            const over = await check(owner)
+
+            expect(over.status).toBe(429)
+            expect(over.headers.get('retry-after')).toBe('60')
+            expect(await over.json()).toMatchObject({
+                code: 'rate_limited',
+                detail: expect.stringContaining('15 times a minute')
+            })
+            // Counted for each person, and for a minute.
+            expect((await check(person('owner'))).status).toBe(200)
+            now = new Date(now.getTime() + 60_000)
+            expect((await check(owner)).status).toBe(200)
+        })
+
+        it('counts validating, importing, publishing and approving together, and reads nothing it refuses', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const validate = () => call(admin, 'POST', '/web/config/validate', { document: documentOf() })
+            /** One call of each route that runs the check, none of which gets anywhere. */
+            const each = [
+                () => call(admin, 'POST', '/import/check', { envelope: {} }),
+                () => call(admin, 'POST', '/import', { envelope: {} }),
+                () => publish(admin, etag),
+                () => decide(admin, revisionId, 'approve', etag),
+                validate
+            ]
+            for (let round = 0; round < 3; round++) {
+                for (const send of each) expect((await send()).status).not.toBe(429)
+            }
+
+            for (const send of each) {
+                const over = await send()
+
+                expect(over.status).toBe(429)
+                expect(over.headers.get('retry-after')).toBe('60')
+                expect(await over.json()).toMatchObject({ code: 'rate_limited' })
+            }
+            // Larger than any of these takes: refused for the limit first, so the size was never asked.
+            const huge = 'x'.repeat(4200 * 1024)
+            for (const path of [
+                '/import/check',
+                '/import',
+                '/web/config/validate',
+                '/web/config/publish',
+                `/web/config/revisions/${revisionId}/approve`
+            ]) {
+                const over = await app.request(`${BASE}/api/v1/projects${path}`, {
+                    method: 'POST',
+                    headers: { ...admin.headers, 'content-type': 'application/json', 'if-match': etag },
+                    body: huge
+                })
+
+                expect([path, over.status]).toEqual([path, 429])
+            }
+            now = new Date(now.getTime() + 60_000)
+            expect(
+                (await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })).status
+            ).toBe(200)
         })
 
         it('refuses more patterns than a configuration may have, when validating and publishing', async () => {

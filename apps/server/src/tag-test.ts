@@ -7,6 +7,7 @@ import { isSentKind, RELEASE_SOURCE_KINDS, type ReleaseType, unsentFields } from
 import {
     type AnnounceError,
     type Clock,
+    matchingPatternsIssue,
     matchTagByType,
     type ReleaseVersion,
     versionCaptures
@@ -16,7 +17,13 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { type ConfigToolPorts, configurableProject, TRIED_CONFIGS, triedConfig } from './config-tools.ts'
+import {
+    type ConfigToolPorts,
+    configInvalid,
+    configurableProject,
+    TRIED_CONFIGS,
+    triedConfig
+} from './config-tools.ts'
 import { problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import * as api from './tag-test.docs.ts'
@@ -38,12 +45,15 @@ class TooSlow extends Error {}
 /** A person's tests in a minute, to each server process. */
 const PER_MINUTE = 30
 
+/** Lets other requests run. */
+const pause = () => new Promise<void>((resolve) => setImmediate(resolve))
+
 /** Before each run of patterns: lets other requests run, and stops the test once it has had its time. */
 function pacer(clock: Clock) {
     const deadline = clock.now().getTime() + TIME_BUDGET_MS
 
     return async () => {
-        await new Promise((resolve) => setImmediate(resolve))
+        await pause()
         if (clock.now().getTime() > deadline) throw new TooSlow()
     }
 }
@@ -205,12 +215,24 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 return later(c, 'Another tag test is running. Send this one again in a few seconds.', 5)
             }
             testing = true
-            const pace = pacer(clock)
             const results: z.infer<typeof api.tagResult>[] = []
-
             const { source, warning } = asSent(body.value.source)
 
             try {
+                // A publish judges these: a draft has had none, and matching would compile them however many
+                // they are. No connection or member changes the answer, so it is not timed.
+                const tooLarge =
+                    config === 'draft' ? await matchingPatternsIssue(read.config, pause) : undefined
+
+                if (tooLarge) {
+                    return configInvalid(
+                        c,
+                        'The patterns that match a tag are over what a configuration may have, so no tag was tested against the draft. Correct this first, or send "config": "published" to test what is published.',
+                        [tooLarge]
+                    )
+                }
+                const pace = pacer(clock)
+
                 for (const tag of tags) {
                     results.push(await resultOf(tag, releaseTypes, { ...body.value, source }, pace))
                 }

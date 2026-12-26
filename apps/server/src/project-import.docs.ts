@@ -76,7 +76,8 @@ export const checkImport: RouteDoc = {
     summary: 'Say what importing an export would make, and what it needs.',
     caller: 'member',
     answers: { 200: importSummary },
-    errors: { 403: ['auth.forbidden'] }
+    errors: { 403: ['auth.forbidden'], 429: ['rate_limited'] },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
 }
 
 export const importProject: RouteDoc = {
@@ -88,6 +89,8 @@ export const importProject: RouteDoc = {
     errors: {
         403: ['auth.forbidden'],
         409: ['project.slug_taken'],
-        422: ['import.invalid', 'import.risks_not_reviewed', 'import.unbound']
-    }
+        422: ['import.invalid', 'import.risks_not_reviewed', 'import.unbound'],
+        429: ['rate_limited']
+    },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
 }
