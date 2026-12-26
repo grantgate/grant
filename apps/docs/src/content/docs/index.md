@@ -86,17 +86,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
-- Create a release without CI, signed in, with `POST /api/v1/projects/{project}/releases` and `{"tag":
-  "v1.2.3"}`, optionally with `type`, `commit`, `ref`, `url` and `fields` (each by its key). It takes the
-  permission to create releases, a release type whose detection has the source `manual`, and an `Origin`
-  matching the Grant instance. It only creates. For a release that is there, only the values sent are
-  compared: where it is ready, or superseded, and they all agree, the tag alone too, the answer is
-  `unchanged`. Anything else answers `409 release.exists`, which names the release's status: one that CI
-  reports as building or failed is CI's to decide. A release made by hand and still building because a
-  required field was missing takes what it lacks from a later send, never replacing a value, until CI
-  announces it. Where a release type takes `api` too and refuses re-announcements, a release made by hand
-  first makes CI's later announce of that tag with another commit or fields fail: tag a new version for CI to
-  announce. There is no page for it yet.
+- Create a release without CI, from the dashboard or the API: see
+  [releases made by hand](#releases-made-by-hand).
 - See [runs in chat](/run-cards/): a run that waits for approval has a card of its own, and a run that is sent
   shows its start and end on its release's card.
 - Run an action on [GitHub Actions](/connectors/github/), as an [HTTP request](/connectors/http/) or as a
@@ -141,6 +132,26 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   one approval required. A calendar that cannot be evaluated returns `409 run.policy_unavailable`. If the
   calendar answer stops holding before the run is saved, Grant checks the request again, and after three
   attempts returns `503 run.outside_window` without creating a run.
+
+## Releases made by hand
+
+Let CI announce your releases wherever it can, with `grant release announce` or the API: it sends the commit,
+authors, changes and build status, and keeps them up to date as the build goes. Create a release by hand when CI
+cannot: for something built outside CI, to try a release type, or for a tag CI never announced.
+
+**Create release** on a project's releases page asks for what the release type asks for. It is offered when you
+may create releases in the project, a published release type's detection has the source `manual`, and the
+project is not archived. If no answer comes back, send the same again: that is safe.
+
+The same can be sent signed in, with `POST /api/v1/projects/{project}/releases` and `{"tag": "v1.2.3"}`,
+optionally with `type`, `commit`, `ref`, `url` and `fields` (each by its key), and an `Origin` matching the Grant
+instance. A release made by hand is only ever created. For one that is there, only the values sent are
+compared: where it is ready, or superseded, and they all agree, the tag alone too, the answer is `unchanged`.
+Anything else answers `409 release.exists`, which names the release's status: one that CI reports as building
+or failed is CI's to decide. A release still building because a required field was missing takes what it lacks
+from a later send, never replacing a value, until CI announces it. Where a release type takes `api` too and
+refuses re-announcements, a release made by hand first makes CI's later announce of that tag with another commit
+or fields fail: tag a new version for CI to announce.
 
 ## A run after it is asked for
 
