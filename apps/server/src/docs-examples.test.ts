@@ -6,7 +6,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { runInNewContext } from 'node:vm'
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { MASK } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import {
     checkConfig,
@@ -17,11 +19,24 @@ import {
 } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { type ContextId, compileCel, evaluateCel, render } from '@grantgate/expression'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MODULES } from './connectors.ts'
+import { dryRun } from './dry-run.docs.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import { CHECK_CONTEXT } from './project-config.ts'
+import {
+    appFor,
+    BASE,
+    clock,
+    grant,
+    person,
+    publish,
+    setUp,
+    store,
+    tearDown
+} from './run-decision.fixtures.ts'
+import { actionFor, connect, HTTP_URL, startProviders } from './run-dispatch-job.fixtures.ts'
 import { buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
 
 // ── The pages ──────────────────────────────────────────────────────────────────────────────────────
@@ -128,6 +143,7 @@ const RUN_HERE = [
     'connectors/http.md#An example:json',
     'connectors/http.md#An example:http',
     'connectors/http.md#An example:json',
+    'index.md#Trying an action:js',
     'older-release-route.md#Turn it on:json',
     'passkeys.md#A lost passkey:sql',
     'passkeys.md#A lost passkey:sql'
@@ -637,4 +653,80 @@ it('runs the statements of a lost passkey against the tables there are', () => {
     } finally {
         rmSync(dir, { recursive: true, force: true })
     }
+})
+
+// ── The call to try an action ──────────────────────────────────────────────────────────────────────
+
+describe('what "Trying an action" says', () => {
+    const page = 'index.md'
+    const section = 'Trying an action'
+    const said = () => prose.get(`${page}#${section}`) ?? ''
+
+    beforeEach(async () => {
+        await setUp()
+        await startProviders()
+    })
+    afterEach(tearDown)
+
+    it('of its call: a builder on a page of the dashboard is answered with the checks and the request', async () => {
+        // The project `web`, the environment `staging` and the action `deploy` that the call names.
+        const action = actionFor('http', await connect('http'))
+        await publish({ action: { ...action, id: 'deploy', guards: {} } })
+        const builder = person('member')
+        await grant(builder, ['builder'])
+        const app = appFor({
+            dryRun: {
+                store,
+                roles: store,
+                clock,
+                baseUrl: BASE,
+                privateAccess: { cidrs: [], hostnames: [] }
+            }
+        })
+        const answers: Response[] = []
+        // What a same-origin `fetch` sends from a page of the dashboard: the browser adds the rest itself.
+        const fetch = async (path: string, init: RequestInit) => {
+            const response = await app.request(`${BASE}${path}`, {
+                ...init,
+                headers: {
+                    ...(init.headers as Record<string, string>),
+                    origin: BASE,
+                    'sec-fetch-site': 'same-origin',
+                    'sec-fetch-mode': 'cors',
+                    'sec-fetch-dest': 'empty',
+                    cookie: `__Host-grant_session=${builder}`
+                }
+            })
+
+            answers.push(response.clone())
+            return response
+        }
+
+        // The block as the page has it, so that its path and body are what is tried.
+        await runInNewContext(`(async () => {\n${block(page, section, 'js')}})()`, { fetch })
+
+        expect(answers).toHaveLength(1)
+        expect(answers[0]?.status).toBe(200)
+        const answer = dryRun.parse(await answers[0]?.json())
+
+        expect(answer.checks.find(({ check }) => check === 'availability')?.outcome).toBe('passes')
+        expect(answer.checks.find(({ check }) => check === 'request')?.outcome).toBe('passes')
+        expect(answer.request).toMatchObject({
+            method: 'POST',
+            url: `${HTTP_URL}/deploy`,
+            headers: { authorization: `Bearer ${MASK}` },
+            body: expect.stringContaining('v1.2.3')
+        })
+        expect(answer.secrets).toEqual([{ name: 'API_TOKEN', set: false }])
+        expect(said()).toContain(`\`${MASK}\``)
+    })
+
+    it('of the outcomes of a check: every one there is, and no other', () => {
+        // The items that begin with a name in code, as "- `warns` and `recommends`: …" does.
+        const listed = [...said().matchAll(/- ((?:`\w+`(?: and )?)+):/g)].flatMap(([, names]) =>
+            (names as string).split(' and ').map((name) => name.slice(1, -1))
+        )
+
+        expect(listed.sort()).toEqual([...dryRun.shape.checks.element.shape.outcome.options].sort())
+    })
 })

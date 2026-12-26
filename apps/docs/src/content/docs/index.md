@@ -32,17 +32,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   `manual` source that has a `source` or a `workflow`, which never matches; its `conclusion` is not read
   either, without a warning. `enrich` does nothing yet, and there is no warning for it: a release has the
   authors and changes that CI sends.
-- Try an action before you run it with `POST /api/v1/projects/{project}/actions/{action}/dry-run`, signed in
-  with the permission to configure the project. Send `{"release": {"id": "…"}}`, or
-  `{"sample": {"tag": "v1.2.3", "fields": {}}}` for a release made up for the request, with the `environment`,
-  `inputs` and `reason` you would start it with. It answers what a start by you would find (availability,
-  rules, calendar, run list, confirmation, approvals, lock and rerun), whether publishing the draft would be
-  refused for this action, whether the send would be refused for its connection, its secrets or where the
-  request goes, and the request the action would send, with `••••` where a secret or a credential goes. It
-  reads the draft where there is one, or what is published with `"config": "published"`. Nothing is written or
-  sent, no secret is opened, no provider is asked and no name is looked up, so what only the provider or the
-  network knows, such as a default branch or where a name leads, is left to the run. You may ask 30 times a
-  minute.
+- Try an action before you run it, over the API: see [trying an action](#trying-an-action).
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,
@@ -152,6 +142,76 @@ or failed is CI's to decide. A release still building because a required field w
 from a later send, never replacing a value, until CI announces it. Where a release type takes `api` too and
 refuses re-announcements, a release made by hand first makes CI's later announce of that tag with another commit
 or fields fail: tag a new version for CI to announce.
+
+## Trying an action
+
+A dry run says what an action would do for a release, without doing it. Use it while you set an action up, after
+you change a template, a rule, an input or a connection, and before you publish a draft. It is over the API only
+for now: the dashboard has no screen for it.
+
+You need:
+
+- permission to configure the project, which the builder role gives;
+- the dashboard open in your browser, signed in: the call is made from there, so your session goes along with
+  it and you never handle it;
+- the action's id, and either the id of a release of the project or a tag to make one up from.
+
+On a page of the dashboard, open the browser's developer console and run this, with your project for `web`,
+your action for `deploy`, your environment for `staging` and a tag your project takes for `v1.2.3`. Leave
+`environment` out for an action that runs without one.
+
+```js
+const answer = await fetch('/api/v1/projects/web/actions/deploy/dry-run', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sample: { tag: 'v1.2.3' }, environment: 'staging' })
+})
+await answer.json()
+```
+
+If you belong to several organizations, the call goes to the one your session is in, which the home page
+marks "working here".
+
+Send `release`, as `{"id": "…"}`, or `sample`: a `tag`, and optionally `type`, `commit` and `fields`, by key.
+Give `fields` for what the release type requires and has no default for: without them the sample is refused, or
+is judged as a building release. A sample is judged by the types' tag patterns, versions and fields, not by
+their branches or detection sources, so it may be taken where CI's announcement is refused. It is kept nowhere,
+and one that is not right is refused with the reason, such as a tag that no type or two types take, or a value
+of the wrong kind. Add the `environment`, `inputs` and `reason` you would start the run with. It reads the open
+draft, or what is published where there is none; `"config": "published"` asks of the published configuration.
+
+Read the answer's `checks` first. They say what would happen to you, so someone with other roles can get others.
+Each has an `outcome` and a `message` that says why:
+
+- `passes`: nothing in the way of what that check looks at.
+- `blocks`: the start, the send or publishing the draft would be refused.
+- `asks`: a start would ask for this first, such as a confirmation, a reason, a passkey or approvals.
+- `warns` and `recommends`: what your rules say of the action.
+- `not_judged`: it could not be judged, such as the rerun rule for a sample.
+
+`request` is what the action would send: method, URL, headers and body (only the start of a long one), with
+`••••` where a secret or a credential goes, or the instructions and items of a checklist. Where it is `null`,
+`requestError` says why. With `includeGrantContext`, the `x-grant-context` header is encoded text with `••••`
+inside it, not a token, and the answer shows it decoded as `grantContext`. `secrets` lists those the action's
+own settings name and whether each is set (none for GitHub); what the connection itself needs, such as GitHub's
+private key, is judged by the `connection` check. `notes` says what else to know, such as which values are
+stand-ins.
+
+Nothing is written or sent: no secret is opened, no provider is asked and no name is looked up. It cannot tell
+you:
+
+- whether the provider takes the request: that the credentials work, that the workflow or endpoint is there,
+  and that it accepts the inputs;
+- whether the whole draft publishes: `configuration` judges the errors about the action, its environment, the
+  release's type, the rules that name it and the GitHub sources a workflow takes its repository or branch from,
+  and names no others;
+- whether you can confirm with a passkey: `step_up` says only that a start needs it, not whether you have a
+  passkey, have just confirmed, or whether this server takes passkeys;
+- what only the provider or the network knows, such as a default branch or where a host name leads;
+- what a run gets once it is started: its id, number and link, and who approves it;
+- what changes before you start: a lock, a freeze or a newly published configuration.
+
+So a dry run with nothing that blocks does not promise that the run succeeds. You may ask 30 times a minute.
 
 ## A run after it is asked for
 
