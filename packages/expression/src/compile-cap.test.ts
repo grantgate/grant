@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { compileCel, evaluateCel } from './cel.ts'
 import { newPatternCap } from './cel-library.ts'
 import { compilingFreely, compilingWithin, OverCap, type PatternCap } from './compile-cap.ts'
-import { checkGlobRegex } from './functions.ts'
-import { checkPattern, isKept, programSize, TOO_LARGE } from './re2-library.ts'
+import { checkGlobRegex, re2FullMatch } from './functions.ts'
+import { checkPattern, isKept, programSize, searchUnits, TOO_LARGE } from './re2-library.ts'
 
 const UNITS = 60_000_000
 
@@ -100,6 +100,30 @@ describe('compiling within a cap', () => {
 
         expect(paid(cap)).toBe(priceOf(pattern))
         expect(priceOf(pattern)).toBeGreaterThan(newPatternCap(UNITS).price(pattern, true))
+    })
+
+    it('takes each search off as often as it is made, at twice what a condition is charged', () => {
+        const pattern = 'searched-[ab]*'
+        const value = `searched-${'ab'.repeat(400)}`
+        const cap = newPatternCap(UNITS)
+
+        compilingWithin(cap, () => {
+            re2FullMatch(value, pattern)
+            re2FullMatch(value, pattern)
+        })
+
+        expect(paid(cap)).toBe(priceOf(pattern) + 4 * searchUnits(programSize(pattern), value.length))
+    })
+
+    it('makes no search that there are no units for', () => {
+        const pattern = 'unsearched-[ab]*'
+        // Enough to compile it, at 1000 a character, and next to nothing over.
+        const cap = newPatternCap(1000 * pattern.length + 100)
+
+        expect(() => compilingWithin(cap, () => re2FullMatch('unsearched-'.repeat(50), pattern))).toThrow(
+            OverCap
+        )
+        expect(() => compile(cap, 'unsearched-next')).toThrow(OverCap)
     })
 
     it('does not count a pattern that is Grant’s own', () => {

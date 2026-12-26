@@ -62,11 +62,12 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Checking an import only warns of these, and the draft it makes has to correct them before it is published.
 - The distinct patterns of a configuration, those in conditions too, may only be so many and so large together
   (`CFG-409`). There is room for some 900 globs or short regexes, and fewer regexes that are long, repeat much,
-  as with `{1000}`, or fold case with `(?i)`: about 80 of 90 characters that do. The answer is told from their
-  text alone, so the same draft gets the same one every time. Validating and publishing refuse a draft over the
-  limit and name the first field found over it; fields after that are not judged, and neither may be some before
-  it in the document, as conditions are read before the patterns of release types and inputs. Checking an
-  import only warns, and what is published already runs as it did.
+  as with `{1000}`, or fold case with `(?i)`: about 80 of 90 characters that do. A long input default that a
+  large pattern has to search counts too. The answer is told from the draft alone, so the same draft gets the
+  same one every time. Validating and publishing refuse a draft over the limit and name the first field found
+  over it; fields after that are not judged, and neither may be some before it in the document, as conditions
+  are read before the patterns of release types and inputs. Checking an import only warns, and what is
+  published already runs as it did.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,

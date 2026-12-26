@@ -275,6 +275,33 @@ describe('how much a config may hold', () => {
         ])
     })
 
+    it('counts the search of a default by its pattern, and leaves out one it has no room for', () => {
+        const withDefault = (value: string, pattern: string) => ({
+            ...withTypes([type('web', { matching: { tagPattern: { value: 'web-*' } } })]),
+            actions: [
+                action('deploy', {}, [
+                    {
+                        key: 'notes',
+                        label: 'Notes',
+                        type: 'textarea',
+                        default: value,
+                        validation: { pattern }
+                    }
+                ])
+            ]
+        })
+        const long = 'ab'.repeat(5000)
+        const at = 'actions[deploy].inputs[notes].default'
+
+        expect(checkConfig(withDefault(long, '[ab]*c'), context).errors).toMatchObject([
+            { code: 'CFG-103', path: at }
+        ])
+        // Some 84,000 instructions: a search of this text takes many seconds.
+        expect(checkConfig(withDefault(long, '[ab]{0,1000}'.repeat(42)), context).errors).toMatchObject([
+            { code: 'CFG-409', path: at, message: PATTERNS_TOO_LARGE }
+        ])
+    })
+
     it('does not count the pattern Grant writes of a calver format', () => {
         const spent = newPatternCap(0)
         const version = compilingWithin(spent, () =>

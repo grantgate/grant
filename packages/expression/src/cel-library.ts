@@ -36,7 +36,15 @@ import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
 import type { PatternCap } from './compile-cap.ts'
 import { MAX_STRING } from './functions.ts'
 import { ExpressionError } from './issues.ts'
-import { isKept, keptShare, MAX_PATTERN, programSize, TOO_LARGE, writtenOut } from './re2-library.ts'
+import {
+    isKept,
+    keptShare,
+    MAX_PATTERN,
+    programSize,
+    searchUnits,
+    TOO_LARGE,
+    writtenOut
+} from './re2-library.ts'
 
 interface Node {
     op: string
@@ -298,7 +306,7 @@ export function chargeSearch(pattern: string, characters: number, compiling?: nu
     patterns ??= new Set()
     patterns.add(pattern)
     // RE2 takes up to about 10 ns for each instruction at each character, whichever way it matches.
-    charge(size * (1 + (characters >>> 3)), SEARCH)
+    charge(searchUnits(size, characters), SEARCH)
 }
 
 /**
