@@ -12,9 +12,6 @@ const WORK_UNITS = 100_000_000
 const TOGETHER =
     'the conditions of this configuration together take too much for this release; use fewer of them, or ones that go through less of it'
 
-/** What a condition says that was refused for the unit of work and not for itself (EXP-203). */
-export const WORK_SPENT = `Cost budget exceeded: ${TOGETHER}`
-
 /** One to a unit of work, made where the work begins. */
 export const newWorkBudget = (units = WORK_UNITS): WorkBudget => ({
     left: units,

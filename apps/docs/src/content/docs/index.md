@@ -62,6 +62,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Patterns are RE2: no lookahead, lookbehind or backreference, and at most 512 characters, which for a glob are
   counted on the regex it makes. A version pattern also needs a group that RE2 reads as `major` or `value`.
   Checking an import only warns of these, and the draft it makes has to correct them before it is published.
+  An input's value is searched by its pattern when a run is started, as part of what that start may take: a
+  large repetition over a long value can be refused then, and a shorter one asked for.
 - The distinct patterns of a configuration, those in conditions too, may only be so many and so large together
   (`CFG-409`). There is room for some 900 globs or short regexes, and fewer regexes that are long, repeat much,
   as with `{1000}`, or fold case with `(?i)`: about 80 of 90 characters that do. A long input default that a

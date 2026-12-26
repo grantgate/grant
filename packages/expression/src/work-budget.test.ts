@@ -21,7 +21,11 @@ const facts = {
     now: new Date(0)
 }
 const holds = (source: string, work?: WorkBudget) => evaluateCondition(source, facts, 'rule.when', work)
-const spent = expect.objectContaining({ code: 'EXP-203', message: 'Cost budget exceeded: too much together' })
+const spent = expect.objectContaining({
+    code: 'EXP-203',
+    message: 'Cost budget exceeded: too much together',
+    together: true
+})
 
 /** What asking `source` takes of a budget. */
 function takes(source: string, work = newWorkBudget()) {
@@ -65,7 +69,7 @@ describe('the budget of a unit of work', () => {
             .join(' || ')
 
         expect(() => holds(over, work)).toThrow(
-            expect.objectContaining({ code: 'EXP-203', message: expect.not.stringContaining('together') })
+            expect.objectContaining({ code: 'EXP-203', together: undefined })
         )
         expect(work.left).toBeGreaterThanOrEqual(UNITS - 10_000_000)
         expect(holds(SEARCHING, work)).toBe(true)

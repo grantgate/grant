@@ -201,9 +201,9 @@ let listed: WeakMap<object, [keys: number, first: unknown]> | undefined
 /** What is looked for by `in`, under the node it is looked for in. */
 let sought: WeakMap<object, unknown> | undefined
 
-/** `why` says what is wrong and what to do about it. */
-function refuse(why: string): never {
-    over ??= new ExpressionError('EXP-203', `Cost budget exceeded: ${why}`)
+/** `why` says what is wrong and what to do about it; `together`, that the unit of work is what is spent. */
+function refuse(why: string, together?: true): never {
+    over ??= Object.assign(new ExpressionError('EXP-203', `Cost budget exceeded: ${why}`), { together })
 
     throw over
 }
@@ -264,7 +264,7 @@ export function charge(units: number, why = WORK, together = units): void {
     workLeft -= together
 
     // Without a unit of work there is no end to what is left of it.
-    if (!(workLeft >= 0)) refuse((work as WorkBudget).why)
+    if (!(workLeft >= 0)) refuse((work as WorkBudget).why, true)
 }
 
 /**
@@ -1005,7 +1005,7 @@ export function guarded<T>(root: ASTNode, evaluate: () => T): T {
 
     try {
         // Spent, so nothing more of this unit of work is judged, whatever it would take.
-        if (workLeft < 0) refuse((work as WorkBudget).why)
+        if (workLeft < 0) refuse((work as WorkBudget).why, true)
 
         const value = evaluate()
         const unseen = seen === before && [(root as Node).args].flat(2).some(isNode)

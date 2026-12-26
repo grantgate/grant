@@ -92,8 +92,9 @@ A route reads the event, the project and the time.
   million steps together, and the search of an input's value by its pattern counts too. Past that, what is left
   cannot be evaluated: a rule blocks, an action is not offered, a route matches nothing, and the message says
   that the conditions of the configuration together take too much for the release. A start that looks for
-  approvers asks them again afterwards: each time has that much, and the times together twice that. One that is
-  judged from the beginning again, because a time window closed before the run was saved, starts over.
+  approvers asks them again afterwards: each time has that much, and the times together twice that. Where a
+  later time finds no room only for that, the start answers `503` and is to be sent again. One that is judged
+  from the beginning again, because a time window closed before the run was saved, starts over.
 - A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled for each different one that
   a text is searched with, and that is charged, as is each search. A text that does not start and end as the
   glob does is not searched, but a glob with `[` in it is compiled even then, as it may be no glob at all.

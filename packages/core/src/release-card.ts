@@ -18,7 +18,7 @@ import type { ReleaseRecord } from './ports.ts'
 import type { KeptChange } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import type { FieldValue } from './release-type.ts'
-import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
+import { newWorkBudget } from './work-budget.ts'
 
 export { releaseCardEvent }
 
@@ -354,7 +354,7 @@ export function routeEvent(
                 ...(refusal
                     ? {
                           code: refusal.code,
-                          ...(refusal.message === WORK_SPENT && { together: true as const }),
+                          ...(refusal.together && { together: true as const }),
                           // The engine can quote the values the condition read.
                           message: cardText(refusal.message)
                       }

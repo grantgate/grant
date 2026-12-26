@@ -781,7 +781,9 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     if (found) {
         const said = issue(found.code, short(found.message), found.node ? range(found.node) : undefined)
 
-        return found.wasAllowed ? { ...said, wasAllowed: true } : said
+        const { wasAllowed, together } = found
+
+        return { ...said, ...(wasAllowed && { wasAllowed }), ...(together && { together }) }
     }
 
     const {
@@ -1089,7 +1091,7 @@ export function conditionsOn(
         const { value, error } = run(program, given, work)
 
         if (error) {
-            throw new ExpressionError(error.code, error.message)
+            throw Object.assign(new ExpressionError(error.code, error.message), { together: error.together })
         }
 
         return value as boolean

@@ -10,7 +10,7 @@ import {
     type WorkBudget
 } from '@grantgate/expression'
 import type { releaseNamespace } from './release-card.ts'
-import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
+import { newWorkBudget } from './work-budget.ts'
 
 /** The caller supplies the current release and policy facts, and a single time for the whole evaluation. */
 export interface ActionRuleContext {
@@ -73,15 +73,19 @@ export interface Asking {
     work?: WorkBudget
     /** What was answered already, for places that differ in their environment only. */
     shared?: SharedAnswers
+    /** What was answered already of this one place: what reads its environment is kept here. */
+    here?: SharedAnswers
 }
 
 /** What `ask` answers of `source`; `key` says what else than the environment it is asked about. */
-function answered(shared: SharedAnswers | undefined, key: string, source: string, ask: () => boolean) {
+function answered({ shared, here }: Asking, key: string, source: string, ask: () => boolean) {
     // Nothing but the environment differs, and a condition reaches it by that name alone: one with the name
-    // anywhere in its text is asked every time, whether or not it is the environment that it means.
-    if (!shared || source.includes('environment')) return ask()
+    // anywhere in its text is asked at every place, whether or not it is the environment that it means.
+    const kept = source.includes('environment') ? here : shared
 
-    let answer = shared.get(`${key}\u0000${source}`)
+    if (!kept) return ask()
+
+    let answer = kept.get(`${key}\u0000${source}`)
 
     if (!answer) {
         try {
@@ -91,7 +95,7 @@ function answered(shared: SharedAnswers | undefined, key: string, source: string
 
             answer = { error }
         }
-        shared.set(`${key}\u0000${source}`, answer)
+        kept.set(`${key}\u0000${source}`, answer)
     }
 
     if ('error' in answer) throw answer.error
@@ -156,8 +160,9 @@ export function matchesActionTarget(
 export function actionAvailability(
     action: Action,
     context: ActionRuleContext,
-    { work = newWorkBudget(), shared }: Asking = {}
+    asking: Asking = {}
 ): ActionAvailability {
+    const { work = newWorkBudget() } = asking
     const { release, environment } = context
     const availability = action.availability
     if (!matchesActionTarget(action, release.type, release.status, environment?.id ?? null)) {
@@ -178,7 +183,7 @@ export function actionAvailability(
         }
 
         try {
-            const holds = answered(shared, `action ${action.id}`, visibleWhen, () =>
+            const holds = answered(asking, `action ${action.id}`, visibleWhen, () =>
                 evaluateCondition(
                     visibleWhen,
                     actionConditionActivation(activation, context.unavailableReleaseFacts),
@@ -197,7 +202,7 @@ export function actionAvailability(
                 visible: false,
                 reason: 'VISIBLE_WHEN',
                 expressionError: error.code,
-                ...(error.message === WORK_SPENT && { detail: TOO_MUCH_TOGETHER })
+                ...(error.together && { detail: TOO_MUCH_TOGETHER })
             }
         }
     }
@@ -227,8 +232,9 @@ const MAX_REASON_LENGTH = 300
 export function evaluateActionRules(
     rules: readonly Rule[],
     context: ActionRuleContext,
-    { work = newWorkBudget(), shared }: Asking = {}
+    asking: Asking = {}
 ): ActionRules {
+    const { work = newWorkBudget() } = asking
     const activation = activationOf(context)
     const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
     // A reason is a template.
@@ -236,6 +242,8 @@ export function evaluateActionRules(
     // Every rule is asked of the same facts.
     const holds = conditionsOn(condition, 'rule.when', work)
     let recommendedActionId: string | null = null
+    // Set where a rule that would recommend found no room: a later one is not to speak in its place.
+    let unsaid = false
     const applied: AppliedActionRule[] = []
 
     for (const rule of rules) {
@@ -250,19 +258,19 @@ export function evaluateActionRules(
         }
 
         try {
-            if (!answered(shared, 'rule', rule.when, () => holds(rule.when))) continue
+            if (!answered(asking, 'rule', rule.when, () => holds(rule.when))) continue
         } catch (error) {
             if (!(error instanceof ExpressionError)) throw error
 
+            unsaid ||= Boolean(error.together && rule.then.recommend)
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
             applied.push({
                 ruleId: rule.id,
-                reason:
-                    error.message === WORK_SPENT
-                        ? `Rule could not be evaluated: ${rule.name}. ${TOO_MUCH_TOGETHER}`
-                        : `Rule could not be evaluated: ${rule.name}`,
+                reason: error.together
+                    ? `Rule could not be evaluated: ${rule.name}. ${TOO_MUCH_TOGETHER}`
+                    : `Rule could not be evaluated: ${rule.name}`,
                 expressionError: error.code,
-                ...(error.message === WORK_SPENT && { together: true as const }),
+                ...(error.together && { together: true as const }),
                 outcomes: {
                     disable: [...rule.then.disable, ...rule.then.hide],
                     hide: [],
@@ -273,7 +281,7 @@ export function evaluateActionRules(
             continue
         }
 
-        recommendedActionId ??= rule.then.recommend ?? null
+        if (!unsaid) recommendedActionId ??= rule.then.recommend ?? null
         const rendered = render(rule.reason, written, {
             context: 'rule.reason',
             target: 'text',

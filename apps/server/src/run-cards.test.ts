@@ -811,6 +811,29 @@ describe('a finished run’s card', () => {
         )
     })
 
+    it('asks the conditions once for all the channels of a run’s card', async () => {
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: ['releases', 'oncall', 'audit'].map((id) => ({
+                id,
+                kind: 'google_chat',
+                connection,
+                target: `spaces/${id}`
+            })),
+            routing: [{ id: 'all', when: 'true', channels: ['releases', 'oncall', 'audit'] }]
+        })
+        const runId = await approved()
+        started(runId)
+        succeeded(runId)
+        budget.made = 0
+
+        await show(runId, { runActions: true })
+
+        expect(sent.filter((each) => each.card.includes('"actionId":"ship"'))).toHaveLength(3)
+        // One to the routing of each of its two placements, and one that the three cards have the answers of.
+        expect(budget.made).toBe(3)
+    })
+
     it.each([
         ['runs are not turned on', 'app', undefined],
         ['its channel is a webhook', 'webhook', true]

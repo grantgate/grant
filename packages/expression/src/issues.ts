@@ -9,6 +9,8 @@ export interface Issue {
     range?: { start: number; end: number }
     /** Refused, though a published document can hold it: an export or import only warns of it. */
     wasAllowed?: true
+    /** Refused for what all the conditions of one unit of work take together, not for anything in itself. */
+    together?: true
 }
 
 export const issue = (code: string, message: string, range?: Issue['range']): Issue => ({
@@ -22,6 +24,8 @@ export const issue = (code: string, message: string, range?: Issue['range']): Is
 export class ExpressionError extends Error {
     readonly code: string
     wasAllowed?: true
+    /** Of an Issue's `together`. Whoever acts on it goes by this, never by the words of the message. */
+    declare together?: true
     /** Why the engine refused what was written, in its words: one short line. */
     reason?: string
 

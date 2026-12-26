@@ -601,6 +601,19 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         : 'Refresh the release, or choose an action available for its current status and environment.',
                     reason
                 })
+            const judgedTooOften = () =>
+                refuseUnlessReplayed(() =>
+                    problem(
+                        c,
+                        {
+                            status: 503,
+                            code: 'run.snapshot_unavailable',
+                            title: 'Could not finish judging this run',
+                            detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                        },
+                        { 'retry-after': '1' }
+                    )
+                )
             if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
                 return unavailableAction('AVAILABILITY')
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
@@ -646,15 +659,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 })
                 // What the action's condition, the rules and the inputs' conditions may take together.
                 const work = newWorkBudget()
-                spare ??= 2 * work.left
-                const had = Math.min(work.left, spare)
+                const whole = work.left
+                spare ??= 2 * whole
+                const had = Math.min(whole, spare)
                 work.left = had
+                // A pass that found no room only because those before it took it says nothing of the action.
+                const starved = () => work.left < 0 && had < whole
                 const available = actionAvailability(action, context, { work })
+                if (starved()) return judgedTooOften()
                 if (!available.visible) return unavailableAction(available.reason, available.detail)
                 const effects = ruleEffectsFor(
                     evaluateActionRules(config.rules, context, { work }),
                     action.id
                 )
+                if (starved()) return judgedTooOften()
                 if (blockedByRules(effects))
                     return refuse({
                         status: 409,
@@ -761,6 +779,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     }
                 }
                 const inputs = validateRunInputs(action.inputs, request.inputs, given, work)
+                if (starved()) return judgedTooOften()
                 if (!inputs.ok)
                     return refuse({
                         status: 422,
