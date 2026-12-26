@@ -38,6 +38,7 @@ import { conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import { memberIssues } from './member-check.ts'
+import { PATTERNS_TOO_LARGE, type PatternCheck, patternCap } from './pattern-cap.ts'
 import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { defaultRefusal } from './run-inputs.ts'
@@ -246,6 +247,12 @@ function* mappingTemplates(
  * the settings must hold is checked by the connector of each action's kind, when one is given.
  */
 export function checkConfig(document: unknown, context: ConfigCheckContext): ConfigCheck {
+    const cap = patternCap()
+
+    return cap.limit(() => checkDocument(document, context, cap))
+}
+
+function checkDocument(document: unknown, context: ConfigCheckContext, cap: PatternCheck): ConfigCheck {
     const parsed = parseConfig(document)
     const split = (issues: ConfigIssue[]): ConfigCheck => ({
         errors: issues.filter((issue) => issue.severity === 'error'),
@@ -306,6 +313,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             for (const check of place ? [conditionNulls, conditionTypes, conditionLists] : []) {
                 for (const found of check(place as ConditionPlace, source)) add(expression.pointer, found)
             }
+            cap.checked(expression.pointer)
 
             continue
         }
@@ -345,7 +353,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         }
     }
 
-    const patterns = readPatterns(config, requireBound)
+    const patterns = readPatterns(config, requireBound, cap)
 
     for (const { pointer, message } of patterns.refused) {
         // Published before anything compiled them, so the new draft is to repair them.
@@ -369,11 +377,16 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             // A pattern that was not read is not the default's fault, and is not to be compiled here either.
             const { pattern, ...rest } = input.validation
             const judged = patterns.unread.has(`${a}.${i}`) ? { ...input, validation: rest } : input
-            const refusal = defaultRefusal(judged)
+            const refusal = cap.field(['actions', a, 'inputs', i, 'default'], () => defaultRefusal(judged))
 
             if (refusal) wrong('CFG-103', `A run that keeps this default would be refused. ${refusal}`)
         }
     }
+
+    const leftOut = cap.unchecked()
+
+    // Published before patterns had a cap, so a transfer only warns of it.
+    if (leftOut) report(configIssue(config, 'CFG-409', leftOut, PATTERNS_TOO_LARGE), true)
 
     const references = {
         actions: config.actions.map((action) => action.id),

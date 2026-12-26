@@ -3,8 +3,9 @@
 // one that cannot be is to be refused at publish, not at the first announce or run.
 
 import type { ProjectConfig, Segment } from '@grantgate/config-model'
-import { ExpressionError, globToRe2, re2GroupNames } from '@grantgate/expression'
+import { checkGlobRegex, ExpressionError, globToRe2, re2GroupNames } from '@grantgate/expression'
 import { isUnbound } from './executor-check.ts'
+import type { PatternCheck } from './pattern-cap.ts'
 
 export interface PatternReading {
     refused: Array<{ pointer: Segment[]; message: string }>
@@ -37,8 +38,14 @@ function regexDetail(pattern: string, { message, reason }: ExpressionError): str
     if (/^\(\?<?[=!]/.test(part)) {
         return 'RE2 has no lookahead or lookbehind, such as `(?=…)`; write the pattern without it'
     }
-    if (said === 'invalid escape sequence' && /^\\[1-9k]/.test(part)) {
-        return 'RE2 has no backreferences, such as `\\1`; write out again what is to be matched again'
+    const [, escaped] = said === 'invalid escape sequence' ? (/^\\([1-9k])/.exec(part) ?? []) : []
+
+    if (escaped === 'k') {
+        return 'RE2 has no backreferences, such as `\\k<name>`; write out again what is to be matched again'
+    }
+    // In a set it is no backreference but the start of an octal escape, which RE2 takes with more digits only.
+    if (escaped) {
+        return `RE2 has no backreferences, so write out again what is to be matched again instead of \`\\${escaped}\`; for the character of that number, as in a set, write \`\\x0${escaped}\``
     }
 
     const [count, least, most] = /^\{(\d+)(?:,(\d*))?\}/.exec(part) ?? []
@@ -66,20 +73,33 @@ function globDetail({ code, message, reason }: ExpressionError): string {
 }
 
 /** `requireBound` is false where placeholders may still be bound: a pattern that is one is left unread. */
-export function readPatterns(config: ProjectConfig, requireBound: boolean): PatternReading {
+export function readPatterns(
+    config: ProjectConfig,
+    requireBound: boolean,
+    cap: PatternCheck
+): PatternReading {
     const refused: PatternReading['refused'] = []
     const unread = new Set<string>()
-    /** What each regex came to, so that none that is refused is compiled twice. */
+    /**
+     * What each regex came to, so that a field is not asked about twice. By how it is read too: a glob is
+     * priced as one, and the same text read as a regex has the rest to pay.
+     */
     const compiled = new Map<string, Attempt<string[]>>()
+    const globbed = new Map<string, Attempt<string[]>>()
 
     const cannot = (pointer: Segment[], detail: string) =>
         refused.push({ pointer, message: `This pattern can't be read: ${detail}.` })
 
-    /** The named groups of `regex` or its refusal. */
-    const compile = (regex: string) => {
-        const read = compiled.get(regex) ?? attempt(() => re2GroupNames(regex))
+    /** What `ask` answers of `regex`, or its refusal; nothing where the cap left it out. */
+    const compile = (
+        pointer: Segment[],
+        regex: string,
+        known = compiled,
+        ask: (regex: string) => string[] = re2GroupNames
+    ) => {
+        const read = known.get(regex) ?? cap.field(pointer, () => attempt(() => ask(regex)))
 
-        compiled.set(regex, read)
+        if (read) known.set(regex, read)
 
         return read
     }
@@ -87,7 +107,7 @@ export function readPatterns(config: ProjectConfig, requireBound: boolean): Patt
     const unbound = (pattern: string) => !requireBound && isUnbound(pattern)
 
     const regex = (pointer: Segment[], pattern: string) => {
-        const read = unbound(pattern) ? undefined : compile(pattern)
+        const read = unbound(pattern) ? undefined : compile(pointer, pattern)
 
         if (read && 'error' in read) cannot(pointer, regexDetail(pattern, read.error))
 
@@ -97,7 +117,14 @@ export function readPatterns(config: ProjectConfig, requireBound: boolean): Patt
         if (unbound(pattern)) return
 
         const translated = attempt(() => globToRe2(pattern))
-        const read = 'error' in translated ? translated : compile(translated.value)
+        const read =
+            'error' in translated
+                ? translated
+                : compile(pointer, translated.value, globbed, (regex) => {
+                      checkGlobRegex(regex)
+
+                      return []
+                  })
 
         if (read && 'error' in read) cannot(pointer, globDetail(read.error))
     }

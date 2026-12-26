@@ -23,6 +23,7 @@ import {
     chargeSearch,
     chargeSearching,
     checkProgram,
+    compilingGlob,
     guard,
     guarded,
     inCondition,
@@ -30,6 +31,7 @@ import {
     markProgram,
     registerInternals
 } from './cel-library.ts'
+import { type Asked, affords, noting, OverCap, unjudgedInRun } from './compile-cap.ts'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globToRe2,
@@ -141,9 +143,8 @@ function globSearch(glob: string): (value: string) => boolean {
     charge(glob.length)
 
     const pattern = globToRe2(glob)
-    // A glob has no counted repetition and folds no case: its pattern compiles in about 1 µs a character.
     const search = (characters: number) =>
-        compiledGlob(glob, pattern, () => chargeSearch(pattern, characters, 100 + 10 * pattern.length))
+        compiledGlob(glob, pattern, () => chargeSearch(pattern, characters, compilingGlob(pattern)))
 
     // Only what stands between brackets can make a pattern that RE2 refuses, and one that does fails whatever
     // it is asked about. Any other is compiled for the first text that it may match.
@@ -480,7 +481,7 @@ const sincePublished = (check: (value: string) => unknown) => (value: string) =>
 function checkGlob(glob: string): void {
     const pattern = globToRe2(glob)
 
-    sincePublished(() => compiledGlob(glob, pattern, () => checkPattern(pattern)))(glob)
+    sincePublished(() => compiledGlob(glob, pattern, () => checkPattern(pattern, true)))(glob)
 }
 
 /**
@@ -547,6 +548,13 @@ function checkLiteralArguments(name: string, args: Node[]): void {
         try {
             validate(value)
         } catch (error) {
+            // Left out for the cap: the rest is read all the same.
+            if (error instanceof OverCap) {
+                unjudged = true
+
+                return
+            }
+
             throw Object.assign(error as Error, { node: args[index as number] })
         }
     }
@@ -794,34 +802,51 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
 /** Workers and browsers have performance.now(); fall back to Date where they do not. */
 const clock: { now(): number } = (globalThis as { performance?: { now(): number } }).performance ?? Date
 
-const cache = new Map<string, { program?: CompiledProgram; issues: Issue[] }>()
+interface Compiled {
+    program?: CompiledProgram
+    issues: Issue[]
+}
 
-export function compileCel(
-    source: string,
-    context: ContextId
-): { program?: CompiledProgram; issues: Issue[] } {
+/** With the regexes that reading each asked for, which a cap is to be paid for again. */
+const cache = new Map<string, { read: Compiled; patterns: readonly Asked[] }>()
+/** Whether what is being compiled has had a literal left out. */
+let unjudged = false
+
+export function compileCel(source: string, context: ContextId): Compiled {
     // What is too long to be read is not worth keeping either, and its key would be as long.
     if (source.length > LIMITS.sourceChars) return compileUncached(source, context)
 
     const key = `${context}\u0000${source}`
+    // One with a literal left out is kept for its own run only, so that another judges it.
+    const left = unjudgedInRun<Compiled>()?.get(key)
+
+    if (left) return left
+
     const hit = cache.get(key)
 
-    if (hit) {
-        return hit
-    }
+    // Under a cap, what is kept is paid for as if it were read now: read again where it cannot be.
+    if (hit && affords(hit.patterns)) return hit.read
 
-    const result = compileUncached(source, context)
+    unjudged = false
+
+    const [result, patterns] = noting(() => compileUncached(source, context))
+
+    if (unjudged) {
+        unjudgedInRun<Compiled>()?.set(key, result)
+
+        return result
+    }
 
     if (cache.size >= 1000) {
         cache.delete(cache.keys().next().value as string)
     }
 
-    cache.set(key, result)
+    cache.set(key, { read: result, patterns })
 
     return result
 }
 
-function compileUncached(source: string, context: ContextId): { program?: CompiledProgram; issues: Issue[] } {
+function compileUncached(source: string, context: ContextId): Compiled {
     if (source.length > LIMITS.sourceChars) {
         return { issues: [issue('EXP-140', `Expression is longer than ${LIMITS.sourceChars} characters`)] }
     }

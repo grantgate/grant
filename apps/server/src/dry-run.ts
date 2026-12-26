@@ -13,11 +13,12 @@ import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { type ConfigToolPorts, configurableProject, triedConfig } from './config-tools.ts'
+import { type ConfigToolPorts, configInvalid, configurableProject, triedConfig } from './config-tools.ts'
 import * as api from './dry-run.docs.ts'
 import {
     type Check,
     type CheckPorts,
+    draftErrors,
     judge,
     judgeConfiguration,
     judgeSend,
@@ -115,6 +116,17 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
 
             const scope = { orgId: project.orgId }
             const now = clock.now()
+            const errors = which === 'draft' ? await draftErrors(revision, project, now, ports) : []
+            const tooLarge = errors.find(({ code }) => code === 'CFG-409')
+
+            // It can't be published, and to try it would compile the patterns that were left out.
+            if (tooLarge) {
+                return configInvalid(
+                    c,
+                    'The patterns of the draft are over what a configuration may have, so nothing was tried against it. Correct this first.',
+                    [tooLarge]
+                )
+            }
             const [member] = await store.listApprovalCandidates(scope, project.id, now, userId)
             const orgRole = member?.orgRole ?? ''
             const held = member ? liveRoles(member, now) : []
@@ -184,7 +196,7 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
             if (project.archived) {
                 say('project', 'blocks', 'This project is archived, so nothing can be run in it.')
             }
-            await judgeConfiguration(which, revision, tried, ports, say)
+            judgeConfiguration(which, revision, tried, errors, say)
 
             if (calendar.kind === 'unavailable') {
                 // visibleWhen, rules and templates would have no facts to read.

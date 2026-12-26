@@ -82,8 +82,8 @@ const unreadable = (path: string, detail: string) => `CFG-306 ${path}: This patt
 const says = (why: string) => `RE2 reports ${why}; correct the pattern`
 const UNCLOSED = says('missing closing )')
 const NO_LOOKAROUND = 'RE2 has no lookahead or lookbehind, such as `(?=…)`; write the pattern without it'
-const NO_BACKREFERENCE =
-    'RE2 has no backreferences, such as `\\1`; write out again what is to be matched again'
+const noBackreference = (digit: string) =>
+    `RE2 has no backreferences, so write out again what is to be matched again instead of \`\\${digit}\`; for the character of that number, as in a set, write \`\\x0${digit}\``
 const tooMany = (count: string) =>
     `\`${count}\` asks for too many repeats: RE2 takes at most 1000, repeats inside repeats multiplied`
 const BARE = says('missing closing )')
@@ -113,15 +113,21 @@ describe('CFG-306: a pattern that cannot be read', () => {
         ['a lookahead after a backslash', tag('a\\\\(?!x)', 'regex'), TAG, NO_LOOKAROUND],
         ['a lookbehind', version('(?<!x)(?P<major>\\d+)'), VERSION, NO_LOOKAROUND],
         ['a lookbehind that is all there is', tag('(?<=a)b', 'regex'), TAG, NO_LOOKAROUND],
-        ['a backreference that is all there is', tag('\\1', 'regex'), TAG, NO_BACKREFERENCE],
+        ['a backreference that is all there is', tag('\\1', 'regex'), TAG, noBackreference('1')],
+        ['an octal escape of one digit in a set', tag('x[\\1-\\5]y', 'regex'), TAG, noBackreference('1')],
         [
             'counted repeats that are too large to write out',
             tag('(?:abcdefghij){1000}'.repeat(11), 'regex'),
             TAG,
             'Regex is too large: with its counted repetitions, such as {1000}, it counts as more than 100,000 steps, alternatives that begin alike each in full; use smaller counts'
         ],
-        ['a backreference', version('(?P<major>\\d+)-\\1'), VERSION, NO_BACKREFERENCE],
-        ['a backreference by name', tag('(?<a>x)\\k<a>', 'regex'), TAG, NO_BACKREFERENCE],
+        ['a backreference', version('(?P<major>\\d+)-\\1'), VERSION, noBackreference('1')],
+        [
+            'a backreference by name',
+            tag('(?<a>x)\\k<a>', 'regex'),
+            TAG,
+            'RE2 has no backreferences, such as `\\k<name>`; write out again what is to be matched again'
+        ],
         ['more repeats than RE2 takes', tag('a{1001}', 'regex'), TAG, tooMany('{1001}')],
         ['repeats that multiply past it', tag('(a{100}){100}', 'regex'), TAG, tooMany('{100}')],
         ['what reads as a lookahead inside a set', tag('[(?=]+(', 'regex'), TAG, says('missing closing )')],
