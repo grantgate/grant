@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Added to compose.yaml, it runs an image built from this checkout instead of the published one:
+#   docker compose -f compose.yaml -f compose.build.yaml --profile sqlite up
+# A file of its own, because Compose builds in place of a pull that failed
+# wherever a service says how to build.
+
+services:
+    grant-sqlite:
+        image: grant:local
+        # Built on every `up`, so that it is never behind the source.
+        # What has not changed comes from the cache.
+        pull_policy: build
+        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+
+    grant-postgres:
+        image: grant:local
+        pull_policy: build
+        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }

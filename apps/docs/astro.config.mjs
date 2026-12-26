@@ -34,7 +34,7 @@ export default defineConfig({
                 th: { label: 'ไทย', lang: 'th' }
             },
             sidebar: [
-                { label: 'Start here', items: ['index', 'passkeys'] },
+                { label: 'Start here', items: ['index', 'container-image', 'passkeys'] },
                 { label: 'Conditions and templates', items: ['expressions', 'templates'] },
                 {
                     label: 'Connectors',

@@ -121,6 +121,22 @@ more after it began sending the run, and until then answers 409 with the time to
 releases the run's lock, though the run may still be working: stop it in your provider if it must not go ahead.
 A report its workflow sends afterwards is noted on the run, which stays cancelled.
 
+## Run it
+
+`ghcr.io/grantgate/grant:edge` is the image of `main`, for amd64 and arm64: it moves to a commit once that
+commit has passed CI, unless a newer one was merged meanwhile. It is not a release: Grant is pre-alpha, and
+there are no version tags and no `latest` yet. With `GRANT_BASE_URL`, `GRANT_MASTER_KEY` and a login provider
+in `deploy/docker/.env`:
+
+```bash
+cd deploy/docker
+docker compose --profile sqlite up -d
+docker compose --profile sqlite logs   # holds the one-time setup link
+```
+
+[Run the container image](apps/docs/src/content/docs/container-image.md) says how to check where an image came
+from (`gh attestation verify`), how to pin a digest, and how to build one from a checkout.
+
 ## Development
 
 Requires Node 24 or newer and pnpm 12 (`npm install -g pnpm@12.26.0`, or `corepack enable` on Node 24).

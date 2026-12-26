@@ -2,13 +2,18 @@
 # docker compose --profile sqlite up        (single container, data in a volume)
 # docker compose --profile postgres up      (Grant + Postgres)
 # Both need GRANT_BASE_URL, GRANT_MASTER_KEY and one GRANT_AUTH_* login provider in .env next to this file.
-# The first start logs a one-time setup link (docker compose logs): open it to become the instance admin.
-# No image is published: Compose builds one from this checkout. Add --build after you update the source.
+# The first start logs a one-time setup link (docker compose --profile sqlite logs): open it to become the
+# instance admin. Every command takes the profile: without one it selects no service, and says nothing.
+# It runs ghcr.io/grantgate/grant:edge, the image of main: it moves to a commit once that commit has passed
+# CI, unless a newer one was merged meanwhile. It is not a release. `docker compose --profile sqlite pull`
+# takes a newer one. GRANT_IMAGE in .env names another, such as one pinned by digest. To build from this
+# checkout instead, add compose.build.yaml:
+#   docker compose -f compose.yaml -f compose.build.yaml --profile sqlite up
 
 services:
     grant-sqlite:
         profiles: [sqlite]
-        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+        image: ${GRANT_IMAGE:-ghcr.io/grantgate/grant:edge}
         ports: ["8080:8080"]
         # Grant writes only to /data. Told to stop, it gives requests and jobs under way 20 s and ends within
         # 30, so Docker waits a little longer than that.
@@ -34,7 +39,7 @@ services:
 
     grant-postgres:
         profiles: [postgres]
-        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+        image: ${GRANT_IMAGE:-ghcr.io/grantgate/grant:edge}
         ports: ["8080:8080"]
         # Grant writes only to /data. Told to stop, it gives requests and jobs under way 20 s and ends within
         # 30, so Docker waits a little longer than that.
