@@ -38,6 +38,7 @@ import { conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import { memberIssues } from './member-check.ts'
+import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { defaultRefusal } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
@@ -344,6 +345,13 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         }
     }
 
+    const patterns = readPatterns(config, requireBound)
+
+    for (const { pointer, message } of patterns.refused) {
+        // Published before anything compiled them, so the new draft is to repair them.
+        report(configIssue(config, 'CFG-306', pointer, message), true)
+    }
+
     for (const [a, action] of config.actions.entries()) {
         for (const [i, input] of action.inputs.entries()) {
             // Both are for a draft to repair: a document published before these checks may hold one.
@@ -358,7 +366,10 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
                 continue
             }
 
-            const refusal = defaultRefusal(input)
+            // A pattern that was not read is not the default's fault, and is not to be compiled here either.
+            const { pattern, ...rest } = input.validation
+            const judged = patterns.unread.has(`${a}.${i}`) ? { ...input, validation: rest } : input
+            const refusal = defaultRefusal(judged)
 
             if (refusal) wrong('CFG-103', `A run that keeps this default would be refused. ${refusal}`)
         }

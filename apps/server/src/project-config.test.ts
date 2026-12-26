@@ -2239,6 +2239,31 @@ describe('projects and their configuration over HTTP', () => {
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
+        it('refuses a pattern that cannot be read, when validating and when publishing', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf(
+                'web',
+                (document) => (document.releaseTypes[0].matching.tagPattern.value = 'web-[')
+            )
+            const issue = {
+                code: 'CFG-306',
+                path: 'releaseTypes[web].matching.tagPattern.value',
+                pointer: ['releaseTypes', 0, 'matching', 'tagPattern', 'value'],
+                message: expect.stringMatching(/^This pattern can't be read: a `\[` has no `\]` after it/)
+            }
+
+            const checked = await call(owner, 'POST', '/web/config/validate', { document })
+            expect(await checked.json()).toMatchObject({ valid: false, errors: [issue] })
+
+            // A draft takes it, to be repaired there.
+            expect((await write(owner, document)).status).toBe(201)
+            const refused = await publish(owner, await tagOf(owner))
+            expect(refused.status).toBe(422)
+            expect(await refused.json()).toMatchObject({ code: 'config.invalid', errors: [issue] })
+            expect((await call(owner, 'GET', '/web/config')).status).toBe(404)
+        })
+
         it('renames the project with the document, unless another project has that slug', async () => {
             const owner = person('owner')
             await create(owner)
