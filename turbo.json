@@ -19,6 +19,12 @@
             "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/expressions.md"],
             "env": ["FUZZ_RUNS", "FUZZ_SEED"]
         },
+        "@grantgate/server#test": {
+            "dependsOn": ["^build"],
+            "outputs": ["coverage/**"],
+            "env": ["GRANT_TEST_PG_URL", "GRANT_REQUIRE_PG"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/**"]
+        },
         "dev": {
             "dependsOn": ["^build"],
             "cache": false,

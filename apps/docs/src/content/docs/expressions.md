@@ -20,9 +20,54 @@ recommends nothing; an action is hidden; an input is shown; and a route sends no
   `timeOfDay(now, "Asia/Bangkok")`.
 - On text: `trim`, `split`, `replace`, `substring`, `indexOf`, `lastIndexOf`, `lowerAscii` and `upperAscii`;
   on a list of text, `join`.
+- On bytes: `json()`, `hex()`, `base64()`, `string()` and `at()`.
 
 `matches()` runs on [RE2](https://github.com/google/re2/wiki/Syntax), so it has no backreferences and cannot
 take exponential time.
+
+## What is not recorded yet
+
+Grant does not record these facts of a release yet: `release.changedPaths`, `release.pullRequests`,
+`release.deployments`, `release.succeededEnvironments` and `release.commit.message`. Publishing says so of a
+condition that reads one, `pathsChanged()` among them.
+
+## Recipes
+
+### In a rule, or for when a button is shown
+
+These read the release, the project, the environment and the time.
+
+| To ask whether                | Write                                                                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------- |
+| this is a new major or minor  | `release.version.patch == 0`                                                            |
+| it is a prerelease            | `release.version.prerelease != null`                                                    |
+| the version is of major 2     | `release.version.major == 2`                                                            |
+| it is 2.4 or later, below 3   | `semverSatisfies(release.version.raw, ">=2.4.0 <3.0.0")`                                |
+| the tag is a mobile one       | `release.tag.glob("mobile-v*")`                                                         |
+| it is Friday afternoon        | `now.getDayOfWeek("Asia/Bangkok") == 5 && timeOfDay(now, "Asia/Bangkok") >= "16:00"`    |
+| a migration is a breaking one | `has(release.fields.migration) && release.fields.migration == "breaking"`               |
+| the release is a big one      | `release.changes != null && (size(release.changes) > 50 \|\| release.changesTruncated)` |
+| a bot wrote some of it        | `release.authors != null && release.authors.exists(a, a.login == "acme-bot")`           |
+| it is more than a week old    | `now - release.createdAt > duration("168h")`                                            |
+
+A list that a release was told nothing of is null, so ask for `!= null` before looking into it.
+
+### For when an input is shown
+
+These may also read the person, as `actor`, and the other inputs.
+
+| To ask whether     | Write                         |
+| ------------------ | ----------------------------- |
+| a canary is chosen | `inputs.strategy == "canary"` |
+
+### In a route
+
+A route reads the event, the project and the time.
+
+| To send                        | Write                                                         |
+| ------------------------------ | ------------------------------------------------------------- |
+| runs that did not succeed      | `event.type == "run.finished" && event.status != "succeeded"` |
+| news of protected environments | `event.environment != null && event.environment.protected`    |
 
 ## Limits
 

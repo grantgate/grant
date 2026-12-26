@@ -80,6 +80,27 @@ inputs: at most 25 counting `grant_context`, 60 KB in all, and never holding a s
 digits, `-` and `_`, starting with a letter or `_`. No two names may make the same environment variable, as
 `app-name`, `app_name` and `APP_NAME` do.
 
+## An example
+
+For release `v1.4.2` and Alice pressing the button, the settings above with this mapping:
+
+```json
+{
+    "release_tag": "{{ release.tag }}",
+    "requested_by": "{{ actor.email }}",
+    "build_number": "{{ release.version.patch }}"
+}
+```
+
+start the workflow with these, and Grant adds `grant_context` to the inputs:
+
+```json
+{
+    "ref": "main",
+    "inputs": { "release_tag": "v1.4.2", "requested_by": "alice@acme.test", "build_number": "2" }
+}
+```
+
 ## The workflow
 
 - Its file must be on the repository's default branch, which GitHub requires, and on `ref`.
@@ -103,6 +124,8 @@ on:
     workflow_dispatch:
         inputs:
             release_tag: { type: string, required: true }
+            requested_by: { type: string, required: true }
+            build_number: { type: string, required: true }
             grant_context: { type: string, required: true }
 
 run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"
@@ -115,6 +138,8 @@ jobs:
             - name: Deploy
               env:
                   GRANT_INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+                  GRANT_INPUT_REQUESTED_BY: ${{ inputs.requested_by }}
+                  GRANT_INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
               run: ./scripts/deploy.sh
 ```
 

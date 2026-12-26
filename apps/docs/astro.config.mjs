@@ -14,7 +14,7 @@ export default defineConfig({
             },
             sidebar: [
                 { label: 'Start here', items: ['index', 'passkeys'] },
-                { label: 'Conditions', items: ['expressions'] },
+                { label: 'Conditions and templates', items: ['expressions', 'templates'] },
                 {
                     label: 'Connectors',
                     items: ['connectors/github', 'connectors/google-chat', 'connectors/http']
