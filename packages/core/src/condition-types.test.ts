@@ -3,6 +3,7 @@
 // values, and that the engine answers as is said, is checked in apps/server.
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { evaluateCondition } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 
@@ -14,7 +15,7 @@ const releaseType = (id: string, fields: [string, string][]) => ({
     fields: fields.map(([key, type]) => ({ key, label: key, type }))
 })
 
-type Place = 'rule' | 'input' | 'route'
+type Place = 'rule' | 'input' | 'route' | 'action'
 
 function documentOf(place: Place, condition: string) {
     const inputs = ['text', 'secret'].map((type) => ({ key: `a_${type}`, label: type, type }))
@@ -37,7 +38,11 @@ function documentOf(place: Place, condition: string) {
             {
                 id: 'ship',
                 label: 'Ship',
-                availability: { releaseTypes: ['web'], environments: ['staging'] },
+                availability: {
+                    releaseTypes: ['web'],
+                    environments: ['staging'],
+                    ...(place === 'action' && { visibleWhen: condition })
+                },
                 inputs: [
                     ...inputs,
                     ...(place === 'input'
@@ -179,5 +184,146 @@ describe('whatever a condition compares', () => {
         for (const op of ['==', '>', 'in']) {
             expect(() => checked(`release.version.major ${op} ${left}`)).not.toThrow()
         }
+    })
+})
+
+describe('a name taken for true or false (CFG-302)', () => {
+    const found = (condition: string, place: Place = 'rule', transfer = false) => {
+        const { errors, warnings } = checkConfig(documentOf(place, condition), {
+            connections: new Map(),
+            guardrails: DEFAULT_GUARDRAILS,
+            transfer
+        })
+        const of = (issues: typeof errors) =>
+            issues.filter(({ code }) => code === 'CFG-302').map(({ message }) => message)
+
+        return { errors: of(errors), warnings: of(warnings) }
+    }
+    const taken = (name: string, what: string, instead = 'Compare it with a value of its type.') =>
+        `\`${name}\` is ${what}, and is used here where only true or false will do. ${instead}`
+    const beside = (name: string, what: string) =>
+        taken(name, what).replace(
+            'will do.',
+            'will do, so the condition fails wherever the rest of it does not decide.'
+        )
+    /** Whether the engine ever answers, over every value of the two names that are true or false. */
+    const answers = (condition: string) =>
+        [true, false].some((guarded) =>
+            [true, false].some((frozen) => {
+                try {
+                    evaluateCondition(condition, {
+                        environment: { protected: guarded, frozen },
+                        release: { tag: 'v1', id: 'r', fields: {} }
+                    })
+                    return true
+                } catch {
+                    return false
+                }
+            })
+        )
+
+    it.each<[Place, string, string]>([
+        ['rule', 'release.tag', taken('release.tag', 'text')],
+        ['rule', 'release.version.major', taken('release.version.major', 'a number')],
+        ['rule', 'release.createdAt', taken('release.createdAt', 'a time')],
+        ['rule', 'release.changes[0].message', taken('release.changes[0].message', 'text')],
+        [
+            'rule',
+            'release.changes',
+            taken(
+                'release.changes',
+                'a list',
+                'Say what is to hold of it, such as how many it has with `size()`.'
+            )
+        ],
+        [
+            'rule',
+            'release.deployments.staging',
+            taken('release.deployments.staging', 'a map', 'Compare a value under it.')
+        ],
+        ['rule', 'project.vars.REGION', taken('project.vars.REGION', 'text')],
+        ['action', 'environment.name', taken('environment.name', 'text')],
+        ['input', 'inputs.a_text', taken('inputs.a_text', 'text')],
+        ['route', 'event.release.tag', taken('event.release.tag', 'text')]
+    ])('refuses it alone as a condition of a %s: %s', (place, condition, message) => {
+        expect(found(condition, place)).toEqual({ errors: [message], warnings: [] })
+    })
+
+    it.each([
+        '!release.tag',
+        '!!release.tag',
+        'release.tag ? true : false',
+        'release.tag || release.tag',
+        'release.tag && release.tag',
+        '!(release.tag || !release.tag)',
+        'environment.protected ? release.tag : release.tag',
+        // The test fails it, whatever the branch that is the same name would do.
+        'release.tag ? release.tag : false'
+    ])('refuses it once where nothing else can decide: %s', (condition) => {
+        expect(found(condition)).toEqual({ errors: [taken('release.tag', 'text')], warnings: [] })
+        expect(answers(condition)).toBe(false)
+    })
+
+    it('refuses each of two names where both sides are such', () => {
+        expect(found('release.tag || release.id')).toEqual({
+            errors: [taken('release.tag', 'text'), taken('release.id', 'text')],
+            warnings: []
+        })
+    })
+
+    it.each([
+        'environment.protected || release.tag',
+        'release.tag || environment.frozen',
+        'environment.protected && release.tag',
+        'environment.protected ? release.tag : false',
+        'environment.protected ? true : release.tag',
+        '!(environment.protected && !release.tag)'
+    ])('only warns where another side can decide: %s', (condition) => {
+        expect(found(condition)).toEqual({ errors: [], warnings: [beside('release.tag', 'text')] })
+        expect(answers(condition)).toBe(true)
+    })
+
+    it('only warns beside a side whose type is not certain', () => {
+        const json = found('release.tag || release.fields.meta')
+        const field = found('release.tag || release.fields.count')
+
+        expect(json).toEqual({ errors: [], warnings: [beside('release.tag', 'text')] })
+        expect(field).toEqual({
+            errors: [],
+            warnings: [
+                beside('release.tag', 'text'),
+                taken('release.fields.count', 'a number on releases announced from now on')
+            ]
+        })
+    })
+
+    it.each<[Place, string]>([
+        ['rule', 'environment.protected && !release.changesTruncated'],
+        ['rule', 'release.tag == "v1" || size(release.changes) > 0'],
+        ['rule', 'has(release.tag) && release.changes.exists(c, c.message == "a")'],
+        ['rule', 'dyn(release.tag)'],
+        // What a JSON field holds is the project's own, and two release types give `both` two types.
+        ['rule', 'release.fields.meta || release.fields.meta.on'],
+        ['route', 'event.release.fields.both'],
+        ['rule', 'release.nothing'],
+        ['input', 'inputs.a_secret']
+    ])('says nothing where the type is true or false, or is not known: %s %s', (place, condition) => {
+        expect(found(condition, place)).toEqual({ errors: [], warnings: [] })
+    })
+
+    it.each<[Place, string, string]>([
+        ['rule', 'release.fields.count', 'a number'],
+        ['route', 'event.release.fields.since', 'text']
+    ])('only warns of a field of a release, in a %s', (place, name, what) => {
+        const message = taken(name, `${what} on releases announced from now on`)
+
+        expect(found(name, place)).toEqual({ errors: [], warnings: [message] })
+    })
+
+    it('only warns when a configuration is exported or imported, for the new draft to repair', () => {
+        expect(found('release.tag', 'rule', true)).toEqual({
+            errors: [],
+            warnings: [taken('release.tag', 'text')]
+        })
     })
 })

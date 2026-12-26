@@ -6,7 +6,7 @@
 // certain nothing is said, and neither of null.
 
 import type { ProjectConfig } from '@grantgate/config-model'
-import { type Comparison, comparisonsOf, type Issue, type Operand } from '@grantgate/expression'
+import { type Comparison, comparisonsOf, type Issue, type Operand, yesOrNoNames } from '@grantgate/expression'
 import { type ConditionPlace, code, whereOf } from './condition-names.ts'
 import { hasHiddenChars } from './release-type.ts'
 import { FIELD_VALUE_TYPES, NAMESPACE_TYPES, RUN_INPUT_TYPES, type ValueType } from './run-names.ts'
@@ -265,5 +265,51 @@ export function conditionTypeCheck(config: ProjectConfig) {
 
         // A comparison written twice is said once.
         return [...new Set(found)].map((message) => ({ code: 'EXP-120', severity: 'warning', message }))
+    }
+}
+
+/** What to write instead of a name that was to say true or false. */
+const INSTEAD: Partial<Record<Kind, string>> = {
+    list: 'Say what is to hold of it, such as how many it has with `size()`.',
+    map: 'Compare a value under it.'
+}
+
+/**
+ * The names that a condition takes for true or false and that hold something else (CFG-302): an error where
+ * the condition can then never answer, a warning where another side of it can decide. The type of a name of
+ * Grant's own, of an input or of a variable is certain. A field of a release holds the type of its definition
+ * only on releases announced since, so it is only warned of.
+ */
+export function conditionResultCheck(config: ProjectConfig) {
+    return (place: ConditionPlace, source: string): Issue[] => {
+        let types: Types | undefined
+        /** What is known of a name that holds something else than true or false. */
+        const other = (path: (string | number)[]) => {
+            types ??= typesAt(config, place)
+            const side = sideOfName(path, types)
+
+            return side.kind && side.kind !== 'bool' ? { ...side, kind: side.kind } : undefined
+        }
+        const names = yesOrNoNames(source, place.context, (path) => other(path)?.stored === false)
+        const found = new Map<string | undefined, Issue>()
+
+        for (const { name, fails } of names) {
+            const side = other(name)
+
+            if (!side) continue
+
+            const { kind, code: named, stored } = side
+            const since = stored ? ' on releases announced from now on' : ''
+            const so =
+                fails || stored ? '' : ', so the condition fails wherever the rest of it does not decide'
+            const message = `\`${named}\` is ${WORDS[kind][0]}${since}, and is used here where only true or false will do${so}. ${INSTEAD[kind] ?? 'Compare it with a value of its type.'}`
+
+            // A name used twice is said once, as an error if a use of it is one.
+            if (fails || !found.has(named)) {
+                found.set(named, { code: 'CFG-302', severity: fails ? 'error' : 'warning', message })
+            }
+        }
+
+        return [...found.values()]
     }
 }

@@ -35,7 +35,7 @@ import {
 import { conditionListCheck } from './condition-lists.ts'
 import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
-import { conditionTypeCheck } from './condition-types.ts'
+import { conditionResultCheck, conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import { memberIssues } from './member-check.ts'
@@ -293,6 +293,7 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     const conditionNames = conditionNameCheck(config)
     const conditionNulls = conditionNullCheck(config)
     const conditionTypes = conditionTypeCheck(config)
+    const conditionResults = conditionResultCheck(config)
     const conditionLists = conditionListCheck(config)
 
     for (const expression of expressionsOf(config)) {
@@ -311,6 +312,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
             // A name a published document may hold from before, so the new draft is to repair it.
             for (const found of place ? conditionNames(place, source) : []) {
+                add(expression.pointer, found, true)
+            }
+            // Taken before Grant said so, so a transfer only warns of it.
+            for (const found of place ? conditionResults(place, source) : []) {
                 add(expression.pointer, found, true)
             }
             // Advice only, which stops nothing.

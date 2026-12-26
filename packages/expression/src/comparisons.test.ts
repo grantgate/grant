@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { comparisonsOf, type Operand } from './comparisons.ts'
+import { comparisonsOf, type Operand, yesOrNoNames } from './comparisons.ts'
 
 const sides = (source: string) =>
     comparisonsOf(source, 'rule.when').map(({ op, left, right }) => [left, op, right])
@@ -51,5 +51,51 @@ describe('comparisonsOf', () => {
 
     it('says nothing of a condition that does not compile', () => {
         expect(comparisonsOf('actor.id == 1', 'rule.when')).toEqual([])
+    })
+})
+
+describe('yesOrNoNames', () => {
+    /** The names of `release` that begin with `no` are never true or false. */
+    const names = (source: string) =>
+        yesOrNoNames(source, 'rule.when', (path) => String(path.at(-1)).startsWith('no')).map(
+            ({ name, fails }) => `${name.join('.')}${fails ? ' fails' : ''}`
+        )
+
+    it('takes the names that stand where only true or false will do', () => {
+        expect(names('release.tag')).toEqual(['release.tag'])
+        expect(names('!(release.a && release["b"]) || (release.c ? release.d : release.e)')).toEqual([
+            'release.a',
+            'release.b',
+            'release.c',
+            'release.d',
+            'release.e'
+        ])
+    })
+
+    it.each<[string, string[]]>([
+        ['release.no', ['release.no fails']],
+        ['!release.no', ['release.no fails']],
+        ['release.no || release.not', ['release.no fails', 'release.not fails']],
+        ['release.no && release.a', ['release.no', 'release.a']],
+        ['release.a || !release.no', ['release.a', 'release.no']],
+        ['release.no || release.has == 1', ['release.no']],
+        ['release.no ? release.a : release.not', ['release.no fails', 'release.a', 'release.not']],
+        ['release.a ? release.no : release.not', ['release.a', 'release.no fails', 'release.not fails']],
+        ['release.a ? release.no : release.b', ['release.a', 'release.no', 'release.b']],
+        ['!(release.a || (release.no && release.not))', ['release.a', 'release.no', 'release.not']]
+    ])('says which of them fail %s whatever else holds', (source, said) => {
+        expect(names(source)).toEqual(said)
+    })
+
+    it.each([
+        'release.tag == "a"',
+        'has(release.tag)',
+        'size(release.changes) > 0',
+        'release.changes.exists(c, c.message)',
+        'release.revision + 1 == 2',
+        'true',
+        'release.tag &&'
+    ])('takes none from %s', (source) => {
+        expect(names(source)).toEqual([])
     })
 })
