@@ -141,7 +141,13 @@ export {
 } from './reconcile-run.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
 export { redactSecrets, storedText } from './redact.ts'
-export { asksApproval, releaseButtons, releasePlaces, runRuleContext } from './release-actions.ts'
+export {
+    asksApproval,
+    type ReleasePlaces,
+    releaseButtons,
+    releasePlaces,
+    runRuleContext
+} from './release-actions.ts'
 export {
     MAX_AUTHOR_COMMITS,
     MAX_AUTHOR_LOGIN,

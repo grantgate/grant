@@ -15,7 +15,8 @@ import {
     type ActionRuleEffects,
     actionRuleVersion,
     evaluateActionRules,
-    offeredEffects
+    offeredEffects,
+    type SharedAnswers
 } from './action-rules.ts'
 import { type CalendarState, calendarAt } from './calendar.ts'
 import type { ReleaseRecord } from './ports.ts'
@@ -99,7 +100,8 @@ const inOrder = <Item extends { order?: number | undefined }>(items: readonly It
 
 /**
  * The places the project's actions run for a release, its environments in their order and then none, each
- * with its calendar and rules read at `now`.
+ * with its calendar and rules read at `now`. They share what was answered of conditions that read no
+ * environment, to be handed on to whoever asks more of a place.
  */
 export function releasePlaces({
     release,
@@ -118,6 +120,9 @@ export function releasePlaces({
         ? [...environments, null]
         : environments
 
+    // One release at one moment: only the environment differs from place to place.
+    const shared: SharedAnswers = new Map()
+
     return places.flatMap((environment) => {
         const calendar = calendarAt(environment, now, config.project.timezone)
 
@@ -132,11 +137,13 @@ export function releasePlaces({
             calendar: calendar.state,
             now
         })
-        const rules = evaluateActionRules(config.rules, context)
+        const rules = evaluateActionRules(config.rules, context, shared)
 
-        return [{ environment, calendar: calendar.state, context, rules }]
+        return [{ environment, calendar: calendar.state, context, rules, shared }]
     })
 }
+
+export type ReleasePlaces = ReturnType<typeof releasePlaces>
 
 const SEPARATOR = ' · '
 /** The least of an action's label kept beside a long environment name. */
@@ -197,7 +204,8 @@ export function releaseButtons({
     config,
     project,
     now,
-    revision
+    revision,
+    places = releasePlaces({ release, config, project, now })
 }: {
     release: ReleaseRecord
     config: ProjectConfig
@@ -205,20 +213,21 @@ export function releaseButtons({
     now: Date
     /** The published revision's number, carried in the buttons (08 §9.1). */
     revision: number
+    /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
+    places?: ReleasePlaces
 }) {
     const actions = inOrder(config.actions)
-    const offered = releasePlaces({ release, config, project, now }).flatMap(
-        ({ environment, calendar, context, rules }) =>
-            actions.flatMap((action) => {
-                const effects = offeredEffects(action, context, rules)
+    const offered = places.flatMap(({ environment, calendar, context, rules, shared }) =>
+        actions.flatMap((action) => {
+            const effects = offeredEffects(action, context, rules, shared)
 
-                if (!effects) return []
+            if (!effects) return []
 
-                const asked = asksApproval(effects, calendar)
-                const { required } = runApprovalRequirement(action, environment, asked)
+            const asked = asksApproval(effects, calendar)
+            const { required } = runApprovalRequirement(action, environment, asked)
 
-                return [{ action, environment, recommended: effects.recommended, approval: required > 0 }]
-            })
+            return [{ action, environment, recommended: effects.recommended, approval: required > 0 }]
+        })
     )
 
     offered.sort((left, right) => Number(right.recommended) - Number(left.recommended))

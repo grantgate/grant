@@ -4,23 +4,32 @@
 // the action's availability.
 
 import type { ProjectConfig } from '@grantgate/config-model'
-import { type CardRecommendation, offeredEffects, type ReleaseRecord, releasePlaces } from '@grantgate/core'
+import {
+    type CardRecommendation,
+    offeredEffects,
+    type ReleasePlaces,
+    type ReleaseRecord,
+    releasePlaces
+} from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
 
 export function releaseRecommendations({
     release,
     config,
     project,
-    now
+    now,
+    places = releasePlaces({ release, config, project, now })
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: ProjectRow
     now: Date
+    /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
+    places?: ReleasePlaces
 }): CardRecommendation[] {
-    return releasePlaces({ release, config, project, now }).flatMap(({ environment, context, rules }) => {
+    return places.flatMap(({ environment, context, rules, shared }) => {
         const action = config.actions.find(({ id }) => id === rules.recommendedActionId)
-        const effects = action && offeredEffects(action, context, rules)
+        const effects = action && offeredEffects(action, context, rules, shared)
 
         if (!action || !effects) return []
 
