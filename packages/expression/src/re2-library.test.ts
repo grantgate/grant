@@ -188,6 +188,13 @@ describe('patterns', () => {
         expect(() => checkPattern(source)).not.toThrow()
     })
 
+    it.each(['(?:ab){1000,}', '(?:a|bc|d){0,1000}', '(?:a*){1000}', '(?:){1000}', '\\p{Greek}{1000}'])(
+        'counts no fewer for %s',
+        (source) => {
+            expect(programBound(source)).toBeGreaterThanOrEqual(RE2JS.compile(source).programSize())
+        }
+    )
+
     it.each(['[a-z]{400}a|[a-z]{400}b|^\\pL+$', '(?:x|y)^\\p{Greek}|z', '^\\pL{900}|[^\\s\\S]'])(
         'keeps what %s shares between its alternatives',
         (source) => {
@@ -210,6 +217,9 @@ describe('patterns', () => {
         ['\\A\\p{Greek}+$', 'α'],
         // Where the first alternative matches nothing, and RE2 drops it.
         ['[^\\s\\S]x|^\\pL$', 'é'],
+        ['(?i)^(\\PL|b)c$', '1C'],
+        ['^v\\d+$', 'v1'],
+        ['\\A[a-z]+$', 'a'],
         [globToRe2('apps/web/**'), 'apps/web/a']
     ])('has no second form of %s, which would hold its classes over again', (source, value) => {
         expect(re2Matches(value, source)).toBe(true)

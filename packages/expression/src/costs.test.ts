@@ -530,11 +530,45 @@ describe('what compiled patterns hold', () => {
         for (let index = 0; index < count; index += 1) checkPattern(pattern(index))
     }
 
+    // re2js would build a second form of a pattern that starts with `^`, which copies a class into every
+    // instruction: 8 MB for these, against 80 KB without it.
+    it.each([
+        ['a Unicode class repeated', (i: number) => `^\\pL{900}${i}`],
+        ['a negated one, folding case', (i: number) => `(?i)^\\PL{900}${i}`],
+        ['one between brackets, after \\A', (i: number) => `\\A[^\\pL\\pN]{900}${i}`],
+        ['one after an alternative that matches nothing', (i: number) => `[^\\s\\S]x|^\\pL{900}${i}`]
+    ])('is no copy of a class for each instruction: %s', (_, pattern) => {
+        expect(retained(each(40, pattern))).toBeLessThan(20)
+    })
+
+    // Letters apart from one another and from their other case: folded, two ranges or more each.
+    const taken = new Set<number>()
+    const near = (code: number) => [code - 1, code, code + 1].some((each) => taken.has(each))
+    const apart = Array.from({ length: 0x3000 }, (_, code) => code)
+        .filter((code) => {
+            const lower = String.fromCodePoint(code)
+            const upper = lower.toUpperCase()
+            const other = upper.codePointAt(0) as number
+
+            if (upper === lower || upper.length !== 1 || lower !== lower.toLowerCase()) return false
+            // Neither the letter nor its other case beside one that is there already, or each other.
+            if (near(code) || near(other) || Math.abs(other - code) < 2) return false
+
+            taken.add(code).add(other)
+
+            return true
+        })
+        .map((code) => String.fromCodePoint(code))
+        .join('')
+    // Every other code point, so that each is a range of its own.
+    const many = Array.from({ length: 480 }, (_, i) => String.fromCodePoint(0x100 + 2 * i)).join('')
     // As many ranges as few characters can write: each of these folds to tens of them.
     const scattered = 'ɐ-ʯⱠ-Ɀƀ-ɏ꜠-ꟿᲀ-Ჿ'
     // Each fills the store with one shape and searches with all of it, as a search makes a pattern hold more.
     it.each([
         ['folded ranges written out', (i: number) => `(?i)^[${scattered}]{980}${i}`, 'a'],
+        ['folded letters, apart from one another', (i: number) => `(?i)^[${apart}]{980}${i}`, 'a'],
+        ['many ranges', (i: number) => `^[${many}]{990}${i}`, 'a'],
         ['words that a search looks for', (i: number) => `(?:ab|cd|ef|gh){32}${i}`, 'abcdefgh'],
         ['many words', (i: number) => `(?:ab|c|de|f){100}${i}`, 'abcde'],
         ['words in many places', (i: number) => `${'(?:ab|c|de|f|gh|i|jk|l){2}'.repeat(16)}${i}`, 'abcde'],
@@ -596,6 +630,17 @@ describe('what compiled patterns hold', () => {
         })
 
         expect(held).toBeLessThan(10)
+    })
+
+    it('is small after a condition that adds what it reads to a pattern', () => {
+        const changes = Array.from({ length: 60 }, (_, index) => ({ message: `message ${index}` }))
+        const held = retained(() =>
+            evaluate('release.changes.all(c, c.message.matches("^\\\\pL{900}" + c.message) || true)', {
+                changes
+            })
+        )
+
+        expect(held).toBeLessThan(50)
     })
 })
 
