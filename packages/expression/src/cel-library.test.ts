@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Environment } from '@marcbachmann/cel-js'
 import { describe, expect, it } from 'vitest'
-import { guard, guarded, markKeys, registerInternals } from './cel-library.ts'
+import { guard, guarded, markProgram, registerInternals } from './cel-library.ts'
 
 describe('the guard on the library’s evaluator', () => {
     const setUp = () => {
@@ -11,7 +11,7 @@ describe('the guard on the library’s evaluator', () => {
         const evaluator = guard(env)
         const compiled = env.parse('v[v.key] + 1.0')
         compiled.check()
-        markKeys(compiled.ast)
+        markProgram(compiled.ast)
 
         return { evaluator, evaluate: () => guarded(compiled.ast, () => compiled({ v: { key: 'a', a: 1 } })) }
     }

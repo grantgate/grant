@@ -9,12 +9,23 @@
 //   matches() and pathsChanged() are renamed to RE2-backed functions before compiling, and so are the calls
 //   the library answers more loosely than CEL does (strict.ts);
 // - no reading of what a value inherits: has() and the computed keys of `[]` (cel-library.ts);
-// - a static cost bound. The library cannot count cost or stop mid-evaluation, so a program is only
-//   accepted if its worst case, over the largest lists Grant ever passes in, fits the budget.
+// - two bounds on what an evaluation costs. A program is accepted only if its worst case fits a static bound,
+//   over the largest lists Grant ever passes in (LIMITS.cost below). That counts what is written, not how long
+//   a text is or what is built on the way, so every evaluation also has a budget that is counted as it runs
+//   (cel-library.ts). The guard there sees each node and what it makes, not what happens inside a function:
+//   a function registered without charge() for more than its arguments weigh is an uncharged path.
 
 import { type ASTNode, Environment } from '@marcbachmann/cel-js'
 import { REFUSED, refusedCall } from './calls.ts'
-import { guard, guarded, markKeys, registerInternals } from './cel-library.ts'
+import {
+    charge,
+    chargeSearch,
+    chargeSearching,
+    guard,
+    guarded,
+    markProgram,
+    registerInternals
+} from './cel-library.ts'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globMatches,
@@ -99,24 +110,61 @@ const COMPILED_NAMES = new RegExp(`\\b(?:${[...WRITTEN.keys()].join('|')})\\b`, 
 /** The methods that take nothing but text, by what they are compiled as. */
 const TEXT_METHODS = new Map([...METHODS].map(([name, own]) => [own, name]))
 
+/** A glob is anchored and simple: it is charged half of what any regex may take for a character. */
+const chargeGlob = (glob: string, characters: number) => chargeSearch(globToRe2(glob), characters >>> 1)
+
 const base = registerStrict(registerInternals(new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })))
-    .registerFunction('string.grant_re2_matches(string): bool', re2Matches)
+    .registerFunction('string.grant_re2_matches(string): bool', (value: string, pattern: string) => {
+        chargeSearch(pattern, value.length)
+
+        return re2Matches(value, pattern)
+    })
     // Given the list alone: of a map, the library works out the type from what it holds first.
     .registerFunction('grant_paths_changed(dyn, string): bool', (paths: unknown, glob: string) => {
         if (!Array.isArray(paths)) {
             throw new ExpressionError('EXP-121', NO_PATHS)
         }
 
-        return paths.some((path) => typeof path === 'string' && globMatches(path, glob))
+        const texts = paths.filter((path) => typeof path === 'string')
+
+        // With no path there is nothing to search, and the glob is not read.
+        if (texts.length === 0) return false
+
+        // Each path is a search of its own: what starting one takes is counted as characters.
+        chargeGlob(
+            glob,
+            texts.reduce((sum, path) => sum + path.length + 64, 0)
+        )
+
+        return texts.some((path) => globMatches(path, glob))
     })
-    .registerFunction('string.replace(string, string): string', replaceAll)
+    .registerFunction('string.replace(string, string): string', (value: string, from: string, to: string) => {
+        chargeSearching(value, from)
+        // The text is taken apart and put together again.
+        charge(value.length)
+
+        return replaceAll(value, from, to)
+    })
     .registerFunction('list.grant_join(): string', (list: unknown[]) => joinStrings(list))
     .registerFunction('list.grant_join(string): string', joinStrings)
-    .registerFunction('string.glob(string): bool', (value: string, glob: string) => globMatches(value, glob))
+    .registerFunction('string.glob(string): bool', (value: string, glob: string) => {
+        chargeGlob(glob, value.length)
+
+        return globMatches(value, glob)
+    })
     .registerFunction('semver(string): map', (value: string) => new Map(Object.entries(semver(value))))
     .registerFunction('semverCompare(string, string): int', semverCompare)
-    .registerFunction('semverSatisfies(string, string): bool', semverSatisfies)
-    .registerFunction('timeOfDay(google.protobuf.Timestamp, string): string', timeOfDay)
+    .registerFunction('semverSatisfies(string, string): bool', (value: string, range: string) => {
+        charge(range.length * 16)
+
+        return semverSatisfies(value, range)
+    })
+    .registerFunction('timeOfDay(google.protobuf.Timestamp, string): string', (at: Date, zone: string) => {
+        // A formatter is made for each call.
+        charge(4000)
+
+        return timeOfDay(at, zone)
+    })
 
 const environments = new Map<ContextId, Environment>()
 
@@ -624,6 +672,10 @@ const LIBRARY_CODES: Record<string, string> = {
     unterminated_string: 'EXP-102'
 }
 
+/** A message may repeat a number or a text of any length: each is cut short. */
+const short = (said: string) =>
+    said.replace(/\d{40,}/g, (digits) => `${digits.slice(0, 20)}…`).replace(/^(.{200}).+/su, '$1…')
+
 /**
  * Library errors become EXP issues. Ranges are kept only for errors in the source as written: after
  * functions are renamed, library positions point into the renamed source instead.
@@ -634,7 +686,7 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     ) as (ExpressionError & { node?: Node }) | undefined
 
     if (found) {
-        const said = issue(found.code, found.message, found.node ? range(found.node) : undefined)
+        const said = issue(found.code, short(found.message), found.node ? range(found.node) : undefined)
 
         return found.wasAllowed ? { ...said, wasAllowed: true } : said
     }
@@ -653,7 +705,7 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
         ? ONE_GLOB
         : said.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
 
-    return issue(mapped, text, original && where ? { start: where.start, end: where.end } : undefined)
+    return issue(mapped, short(text), original && where ? { start: where.start, end: where.end } : undefined)
 }
 
 /** Workers and browsers have performance.now(); fall back to Date where they do not. */
@@ -725,7 +777,7 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
             return { issues: [issue('EXP-122', `Expression must return bool, not ${checked.type}`)] }
         }
 
-        markKeys(compiled.ast)
+        markProgram(compiled.ast)
 
         const given = allows(context, 'release')
             ? (activation: Record<string, unknown>) => ({ ...activation, [CHANGES_OF]: activation.release })
@@ -858,7 +910,7 @@ function bounded(context: ContextId, activation: Record<string, unknown>) {
         ? {
               error: issue(
                   'EXP-203',
-                  `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}`
+                  `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}; give it fewer`
               )
           }
         : { scoped }

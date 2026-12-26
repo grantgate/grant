@@ -134,7 +134,7 @@ const capped = (length: number) => {
     if (length > MAX_STRING) {
         throw new ExpressionError(
             'EXP-203',
-            `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters`
+            `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters; build a shorter one`
         )
     }
 }
@@ -174,29 +174,32 @@ export interface SemVer {
 const SEMVER =
     /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
 
+/** The largest int. A part past it is no version: as a BigInt it would be a number without a bound. */
+const MAX_PART = 2n ** 63n - 1n
+
+/** A part of a version, or undefined for one that is too large; its digits are counted before it is read. */
+const part = (digits: string) =>
+    digits.length <= 19 && BigInt(digits) <= MAX_PART ? BigInt(digits) : undefined
+
 export function semver(value: string): SemVer {
     // Trusted constant pattern, bounded input: JS RegExp is fine here.
     const match = SEMVER.exec(value.trim())
+    const [major, minor, patch] = [1, 2, 3].map((at) => match && part(match[at] as string))
 
-    if (!match) {
+    if (!match || typeof major !== 'bigint' || typeof minor !== 'bigint' || typeof patch !== 'bigint') {
         throw new ExpressionError('EXP-401', `\`${value}\` is not a valid semantic version`)
     }
 
-    return {
-        major: BigInt(match[1] as string),
-        minor: BigInt(match[2] as string),
-        patch: BigInt(match[3] as string),
-        prerelease: match[4] ?? '',
-        build: match[5] ?? ''
-    }
+    return { major, minor, patch, prerelease: match[4] ?? '', build: match[5] ?? '' }
 }
 
 function compareIdentifiers(a: string, b: string): number {
     const numericA = /^\d+$/.test(a)
     const numericB = /^\d+$/.test(b)
 
+    // Neither starts with a zero, so the longer number is the larger: no BigInt of any length is made.
     if (numericA && numericB) {
-        return Math.sign(Number(BigInt(a) - BigInt(b)))
+        return Math.sign(a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0)
     }
 
     if (numericA !== numericB) {
@@ -271,12 +274,14 @@ export function semverSatisfies(value: string, range: string): boolean {
         const text = rest.replace(/^v/, '')
         const parts = text.split(/[-+]/)[0]?.split('.') ?? []
 
-        if (parts.length > 3 || parts.some((part) => !/^(0|[1-9]\d*|x|X|\*)$/.test(part))) {
+        const whole = (digits: string) => !/^\d+$/.test(digits) || part(digits) !== undefined
+
+        if (parts.length > 3 || parts.some((each) => !/^(0|[1-9]\d*|x|X|\*)$/.test(each) || !whole(each))) {
             throw invalid()
         }
 
-        const [major = null, minor = null, patch = null] = parts.map((part) =>
-            /^\d+$/.test(part) ? BigInt(part) : null
+        const [major = null, minor = null, patch = null] = parts.map((each) =>
+            /^\d+$/.test(each) ? BigInt(each) : null
         )
         const full = major !== null && minor !== null && patch !== null
 

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Where the library is looser than CEL, so that a guard could pass where it should refuse, Grant runs its
 // own function (D-07.19): conversions that read what is not there, positions that split a character and clock
-// fields that depend on the host's time zone. What is refused here is an error of the expression, which every
-// guard treats as a refusal. No message repeats a value.
+// fields that depend on the host's time zone. So are the text calls that may take longer than the budget counts
+// for a call. What is refused here is an error of the expression, which every guard treats as a refusal. No
+// message repeats a value.
 
 import type { Environment } from '@marcbachmann/cel-js'
+import { charge, chargeSearching, MAX_ITEMS } from './cel-library.ts'
 import { ExpressionError } from './issues.ts'
 
 // ── Conversions ────────────────────────────────────────────────────────────────────────────────────
@@ -134,6 +136,9 @@ function timestampText(value: string): string {
 }
 
 function durationText(value: string): string {
+    // The library reads it part by part.
+    charge(value.length * 16)
+
     if (!GO_DURATION.test(value)) {
         throw unreadable('duration() needs units, such as "1h30m"; write days as hours')
     }
@@ -168,7 +173,7 @@ export function checkDurationLiteral(value: string): void {
  */
 export const CONVERSIONS = new Set(['int', 'uint', 'double', 'timestamp', 'duration'])
 
-// ── Positions in code points ───────────────────────────────────────────────────────────────────────
+// ── Positions in code points, and what reading a text takes ─────────────────────────────────────────
 
 const SURROGATE = /[\ud800-\udfff]/
 
@@ -215,17 +220,43 @@ function from(text: string, point: bigint, what: string): number {
     return units
 }
 
-const indexOf = (text: string, search: string) => BigInt(pointAt(text, text.indexOf(search)))
+function indexOf(text: string, search: string): bigint {
+    chargeSearching(text, search)
 
-const indexFrom = (text: string, search: string, start: bigint) =>
-    search === '' ? start : BigInt(pointAt(text, text.indexOf(search, from(text, start, 'indexOf()'))))
+    return BigInt(pointAt(text, text.indexOf(search)))
+}
 
-const lastIndexOf = (text: string, search: string) => BigInt(pointAt(text, text.lastIndexOf(search)))
+function indexFrom(text: string, search: string, start: bigint): bigint {
+    if (search === '') return start
 
-const lastIndexFrom = (text: string, search: string, start: bigint) =>
-    search === ''
-        ? start
-        : BigInt(pointAt(text, text.lastIndexOf(search, from(text, start, 'lastIndexOf()'))))
+    chargeSearching(text, search)
+
+    return BigInt(pointAt(text, text.indexOf(search, from(text, start, 'indexOf()'))))
+}
+
+/** The library's own, but for what a long needle takes. */
+function contains(text: string, part: string): boolean {
+    chargeSearching(text, part)
+
+    return text.includes(part)
+}
+
+/** A search backwards takes up to the length of what is looked for at each character. */
+const chargeBackwards = (text: string, search: string) => charge((text.length * (search.length + 1)) / 64)
+
+const lastIndexOf = (text: string, search: string) => {
+    chargeBackwards(text, search)
+
+    return BigInt(pointAt(text, text.lastIndexOf(search)))
+}
+
+function lastIndexFrom(text: string, search: string, start: bigint): bigint {
+    if (search === '') return start
+
+    chargeBackwards(text, search)
+
+    return BigInt(pointAt(text, text.lastIndexOf(search, from(text, start, 'lastIndexOf()'))))
+}
 
 const substring = (text: string, start: bigint) => text.slice(unitAt(text, Number(start), 'substring()'))
 
@@ -237,16 +268,63 @@ function substringTo(text: string, start: bigint, end: bigint): string {
     return text.slice(unitAt(text, Number(start), 'substring()'), unitAt(text, Number(end), 'substring()'))
 }
 
+/** A part is a text of its own, which takes memory whatever its length. */
+function chargedParts(parts: string[], text: string): string[] {
+    charge(8 * parts.length + (text.length >>> 1))
+
+    return parts
+}
+
 /** An empty separator splits between code points; `limit` keeps the rest in the last part. */
 function split(text: string, separator: string, limit = -1n): string[] {
-    const count = Number(limit)
-    const parts = separator === '' ? Array.from(text) : text.split(separator)
+    if (limit === 0n) return []
 
-    if (count < 0 || parts.length <= count) {
-        return parts
+    // One part past what a list may hold is enough to refuse it, so no more than that are made.
+    const most = limit < 0n || limit > MAX_ITEMS ? MAX_ITEMS + 1 : Number(limit)
+    const parts: string[] = []
+    let at = 0
+
+    if (separator === '') {
+        while (at < text.length) {
+            const one = (text.codePointAt(at) as number) > 0xffff ? 2 : 1
+            const next = parts.length < most - 1 ? at + one : text.length
+
+            parts.push(text.slice(at, next))
+            at = next
+        }
+
+        return chargedParts(parts, text)
     }
 
-    return count === 0 ? [] : [...parts.slice(0, count - 1), parts.slice(count - 1).join(separator)]
+    chargeSearching(text, separator)
+
+    while (parts.length < most - 1) {
+        const found = text.indexOf(separator, at)
+
+        if (found === -1) break
+
+        parts.push(text.slice(at, found))
+        at = found + separator.length
+    }
+
+    parts.push(text.slice(at))
+
+    return chargedParts(parts, text)
+}
+
+const PAST_ASCII = /[\u0080-\uffff]/
+
+/** Only ASCII letters change: `ı` does not become `I`. */
+function changeAscii(text: string, letters: RegExp, change: (found: string) => string): string {
+    // Text of ASCII alone changes in one go.
+    if (!PAST_ASCII.test(text)) return change(text)
+
+    // Of other text every run of letters is put back by itself, and is paid for as it is reached.
+    return text.replace(letters, (found) => {
+        charge(8)
+
+        return change(found)
+    })
 }
 
 // ── Clock fields ───────────────────────────────────────────────────────────────────────────────────
@@ -284,6 +362,9 @@ function formatFor(zone: string): Intl.DateTimeFormat {
 
 /** What a clock in `zone` shows at `at`, as the UTC fields of the date returned: the host's zone plays no part. */
 export function wallClock(at: Date, zone: string): Date {
+    // The host's zone database is read for each.
+    charge(1000)
+
     const shown = Object.fromEntries(
         formatFor(zone)
             .formatToParts(at)
@@ -319,7 +400,7 @@ const FIELDS: Record<string, (wall: Date) => number> = {
 
 // ── Which methods are compiled as which ────────────────────────────────────────────────────────────
 
-const POSITIONS = ['indexOf', 'lastIndexOf', 'substring', 'split', 'lowerAscii', 'upperAscii']
+const TEXT_CALLS = ['contains', 'indexOf', 'lastIndexOf', 'substring', 'split', 'lowerAscii', 'upperAscii']
 
 /**
  * What a method call is compiled as, or undefined for the library's own. A time field is Grant's where it
@@ -328,11 +409,11 @@ const POSITIONS = ['indexOf', 'lastIndexOf', 'substring', 'split', 'lowerAscii',
 export function ownMethod(name: string, args: number): string | undefined {
     const zoned = Object.hasOwn(FIELDS, name) && (args === 1 || name === 'getDayOfYear')
 
-    return zoned || POSITIONS.includes(name) ? `grant_${name}` : undefined
+    return zoned || TEXT_CALLS.includes(name) ? `grant_${name}` : undefined
 }
 
 /** Every call named here is compiled as `grant_` and its name. */
-export const STRICT_NAMES = [...new Set([...CONVERSIONS, ...POSITIONS, ...Object.keys(FIELDS)])]
+export const STRICT_NAMES = [...new Set([...CONVERSIONS, ...TEXT_CALLS, ...Object.keys(FIELDS)])]
 
 /** The arguments checked when a literal is saved: which one, and what it must pass. */
 export const LITERALS: [name: string, index: number, check: (value: string) => unknown][] = [
@@ -362,6 +443,7 @@ export function registerStrict(environment: Environment): Environment {
         .registerFunction('grant_double(string): dyn', doubleText)
         .registerFunction('grant_timestamp(string): dyn', timestampText)
         .registerFunction('grant_duration(string): dyn', durationText)
+        .registerFunction('string.grant_contains(string): bool', contains)
         .registerFunction('string.grant_indexOf(string): int', indexOf)
         .registerFunction('string.grant_indexOf(string, int): int', indexFrom)
         .registerFunction('string.grant_lastIndexOf(string): int', lastIndexOf)
@@ -372,12 +454,11 @@ export function registerStrict(environment: Environment): Environment {
             split(text, by)
         )
         .registerFunction('string.grant_split(string, int): list<string>', split)
-        // Only ASCII letters change: `ı` does not become `I`.
         .registerFunction('string.grant_lowerAscii(): string', (text: string) =>
-            text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+            changeAscii(text, /[A-Z]+/g, (letters) => letters.toLowerCase())
         )
         .registerFunction('string.grant_upperAscii(): string', (text: string) =>
-            text.replace(/[a-z]+/g, (letters) => letters.toUpperCase())
+            changeAscii(text, /[a-z]+/g, (letters) => letters.toUpperCase())
         )
         .registerFunction(`${stamp}.grant_getDayOfYear(): int`, (at: Date) => BigInt(dayOfYear(at)))
 
