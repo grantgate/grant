@@ -4,7 +4,7 @@
 
 import { MASK } from '@grantgate/connector-sdk'
 import { parseVersion, versionSortKey } from '@grantgate/core'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     appFor,
     BASE,
@@ -36,6 +36,7 @@ import {
     SECRET,
     startProviders
 } from './run-dispatch-job.fixtures.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
 
 const NO_ID = '00000000-0000-0000-0000-000000000000'
 
@@ -412,6 +413,10 @@ describe('who may try an action, on what', () => {
     })
 })
 
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
+
 const rule = (id: string, reason: string, outcomes: object, when = 'true') => ({
     id,
     name: id,
@@ -425,6 +430,26 @@ const messagesOf = (answer: Answer, check: string) =>
     answer.checks.filter((each) => each.check === check).map(({ outcome, message }) => [outcome, message])
 
 describe('what a start would find', () => {
+    it('says that the conditions together take too much, where a start would', async () => {
+        await publishFor('http')
+        await draftDocument((document) => {
+            document.rules = [rule('gate', 'Look', { disable: ['ship'] }, `!(${COSTLY})`)]
+            const action = document.actions?.[0] as { availability: { visibleWhen?: string } }
+            action.availability.visibleWhen = COSTLY
+        })
+        const judged = async () => {
+            const shown = await tried(onStaging())
+
+            return [outcomes(shown).availability, outcomes(shown).rules, messageOf(shown, 'rules')]
+        }
+        const together = expect.stringContaining('together take too much')
+        expect(await judged()).toEqual(['passes', 'passes', expect.any(String)])
+        budget.units = 1500
+        expect(await judged()).toEqual(['passes', 'blocks', together])
+        budget.units = 100
+        expect(await judged()).toEqual(['blocks', 'blocks', together])
+    })
+
     it('tells a condition that cannot be evaluated from one that does not hold', async () => {
         await publishFor('http')
         await draft((action) => {

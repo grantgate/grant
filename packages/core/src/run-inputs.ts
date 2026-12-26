@@ -2,7 +2,19 @@
 // Server-side validation of form values before admission. Only supported, visible input fields may be stored.
 
 import { type Action, parseDuration, rfc3339 } from '@grantgate/config-model'
-import { ExpressionError, evaluateCondition, parseTimestamp, re2FullMatch } from '@grantgate/expression'
+import {
+    compilingWithin,
+    ExpressionError,
+    evaluateCondition,
+    keptShare,
+    newPatternCap,
+    OverCap,
+    parseTimestamp,
+    re2FullMatch,
+    type WorkBudget
+} from '@grantgate/expression'
+import { TOO_MUCH_TOGETHER } from './action-rules.ts'
+import { newWorkBudget, WORK_SPENT } from './work-budget.ts'
 
 type Input = Action['inputs'][number]
 export type RunInputValue = string | number | boolean | string[] | null
@@ -40,8 +52,43 @@ function onStep(value: number, base: number, step: number): boolean {
     return (scaled(v, ve) - scaled(b, be)) % scaled(s, se) === 0n
 }
 
-/** `now` is when the run is asked for; without it, what counts from that moment is not judged. */
-function checkValue(input: Input, value: unknown, now?: Date): string | undefined {
+const UNSEARCHED =
+    'The conditions and input patterns of this configuration together take too much for this release, so this value was not checked. Enter a shorter one, or ask a project builder to simplify them.'
+const UNJUDGED = `${TOO_MUCH_TOGETHER} So whether this input is shown cannot be told. Ask a project builder to simplify them.`
+
+/** What compiling a pattern takes, without the share of its units that a check of a config asks at least. */
+const compilingPattern = newPatternCap(0).price
+
+/**
+ * Whether `pattern` takes the whole of `value`, paid for out of `work`: the compile, once for the unit of work
+ * as a condition's is, and twice the search. Nothing where there is no room for it, which spends the budget.
+ */
+function searched(value: string, pattern: string, work: WorkBudget): boolean | undefined {
+    // Past what can all stay compiled, a pattern may have to be compiled again.
+    const paid = work.compiled.has(pattern) && work.share <= 1
+    const cap = { ...newPatternCap(work.left), price: paid ? () => 0 : compilingPattern }
+
+    try {
+        return compilingWithin(cap, () => re2FullMatch(value, pattern))
+    } catch (error) {
+        if (!(error instanceof OverCap)) throw error
+
+        return undefined
+    } finally {
+        work.left = cap.refused > 0 ? -1 : cap.left
+
+        if (cap.paid.has(pattern) && !work.compiled.has(pattern)) {
+            work.compiled.add(pattern)
+            work.share += keptShare(pattern)
+        }
+    }
+}
+
+/**
+ * `now` is when the run is asked for; without it, what counts from that moment is not judged. The search of a
+ * value by its pattern comes out of `work`, where there is one.
+ */
+function checkValue(input: Input, value: unknown, now?: Date, work?: WorkBudget): string | undefined {
     const v = input.validation
     switch (input.type) {
         case 'text':
@@ -54,8 +101,9 @@ function checkValue(input: Input, value: unknown, now?: Date): string | undefine
             }
             if (v.pattern) {
                 try {
-                    if (!re2FullMatch(value, v.pattern))
-                        return 'Enter a value that matches the configured pattern.'
+                    const matches = work ? searched(value, v.pattern, work) : re2FullMatch(value, v.pattern)
+                    if (matches === undefined) return UNSEARCHED
+                    if (!matches) return 'Enter a value that matches the configured pattern.'
                 } catch (error) {
                     if (!(error instanceof ExpressionError)) throw error
                     return 'The configured pattern is invalid. Ask a project builder to fix it.'
@@ -163,7 +211,8 @@ export function inputsActivation(fields: readonly Input[], values: Readonly<Reco
 export function validateRunInputs(
     fields: readonly Input[],
     submitted: Record<string, unknown>,
-    context: Record<string, unknown> & { now: Date }
+    context: Record<string, unknown> & { now: Date },
+    work: WorkBudget = newWorkBudget()
 ): InputResult {
     const issues: RunInputIssue[] = []
     const add = (key: string, message: string) =>
@@ -177,7 +226,7 @@ export function validateRunInputs(
         const field = known.get(key)
         if (!field) add(key, 'Remove this input; the action does not declare it.')
         else if (value !== null) {
-            const problem = checkValue(field, value, context.now)
+            const problem = checkValue(field, value, context.now, work)
             if (problem) add(key, problem)
         }
     }
@@ -195,9 +244,15 @@ export function validateRunInputs(
         let visible = true
         if (input.visibleWhen !== null) {
             try {
-                visible = evaluateCondition(input.visibleWhen, activation, 'input.visibleWhen')
+                visible = evaluateCondition(input.visibleWhen, activation, 'input.visibleWhen', work)
             } catch (error) {
                 if (!(error instanceof ExpressionError)) throw error
+                // With the budget of the whole run spent, a value that the condition would have hidden is not
+                // to be taken for it being shown.
+                if (error.message === WORK_SPENT) {
+                    add(input.key, UNJUDGED)
+                    continue
+                }
                 // A failed expression must not hide a required field (07 §8.1).
             }
         }

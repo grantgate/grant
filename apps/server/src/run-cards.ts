@@ -34,6 +34,7 @@ import {
     channelCardJobKey,
     type IdGenerator,
     newCardJobKey,
+    newWorkBudget,
     RUN_CARD_JOB,
     RUN_CARD_PRIORITY,
     type RunCardPlacement,
@@ -56,6 +57,7 @@ import type {
     ReleaseStore,
     RunStore
 } from '@grantgate/db'
+import type { WorkBudget } from '@grantgate/expression'
 import {
     CARD_BUSY_RETRY_MS,
     CARD_LEASE_MS,
@@ -103,6 +105,8 @@ interface Target {
     posts: boolean
     /** Nothing has happened to the run: only the card that shows its end may change. */
     redraw?: boolean
+    /** What finding the channel left of the budget of a card's conditions. */
+    left?: number
 }
 
 /** A card under its lease, and how it goes to its channel. */
@@ -174,6 +178,17 @@ function saying(template: CardTemplate, text: string): CardTemplate {
     return { ...template, blocks }
 }
 
+const TOO_MUCH =
+    'the conditions of the configuration together take too much for this release; use fewer of them, or ones that go through less of it'
+/** A card says nothing of what there was no room to judge, so the log does. */
+export const CARD_SPENT = `a card may lack buttons or recommendations: ${TOO_MUCH}`
+
+/** What is logged of a route that a card left out. */
+export const routeLeftOut = (card: 'release' | 'run', failed: { together?: true }) =>
+    failed.together
+        ? `a route of a ${card} card was left out: ${TOO_MUCH}`
+        : `a route of a ${card} card could not be evaluated and was left out; check its condition`
+
 /** A run's card drawn for a channel, and what is written down when it is sent. */
 export function drawRunCard(
     { facts, published, archived }: RunCardRead,
@@ -186,7 +201,8 @@ export function drawRunCard(
         baseUrl,
         runActions,
         now,
-        log
+        log,
+        left
     }: {
         channel: Channel
         card: CardNotifier
@@ -196,6 +212,8 @@ export function drawRunCard(
         runActions: boolean | undefined
         now: Date
         log: CardDeliveryOptions['log']
+        /** What routing left of the budget of this card's conditions, where the card was routed. */
+        left?: number | undefined
     }
 ) {
     const { run, release, project, config } = facts
@@ -226,9 +244,11 @@ export function drawRunCard(
         !archived &&
         !replaced &&
         mode !== 'webhook'
-    const buttons = offers
-        ? releaseButtons({ release, config, project, now, revision: published.number })
+    const work = offers ? newWorkBudget(left) : undefined
+    const buttons = work
+        ? releaseButtons({ release, config, project, now, revision: published.number, work })
         : undefined
+    if (work && work.left < 0) log.warn({ project: project.slug, channel: channel.id }, CARD_SPENT)
     const { input, warnings } = runCardInput({
         ...facts,
         placement,
@@ -318,8 +338,8 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
     }
 
     /** The channels the run's event of `placement` is routed to. */
-    function routedTo(facts: RunCardRead['facts'], placement: RunCardPlacement) {
-        const judged = routeRunEvent({ ...facts, placement, now: clock.now(), baseUrl })
+    function routedTo(facts: RunCardRead['facts'], placement: RunCardPlacement, work: WorkBudget) {
+        const judged = routeRunEvent({ ...facts, placement, now: clock.now(), baseUrl }, work)
 
         for (const failed of judged.failed) {
             log.warn(
@@ -330,7 +350,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
                     code: failed.code,
                     errorName: failed.errorName
                 },
-                'a route of a run card could not be evaluated and was left out; check its condition'
+                routeLeftOut('run', failed)
             )
         }
 
@@ -344,7 +364,8 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         placement: RunCardPlacement
     ): Promise<Target[]> {
         const { config, project, run } = facts
-        const routed = placement.posts ? routedTo(facts, placement) : []
+        const work = newWorkBudget()
+        const routed = placement.posts ? routedTo(facts, placement, work) : []
 
         // A card that shows the run is brought up to date wherever it is, routed there still or not: a
         // channel told that a run started is told how it ended.
@@ -359,12 +380,12 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         // the newer build has since taken that card, the start's routes say where it went.
         const replaced = onRelease && builtAgain(facts.release, run.releaseRevision)
         const start = { card: 'release', event: 'run.started', status: 'running', posts: true } as const
-        const told = replaced && run.startedAt ? [...routed, ...routedTo(facts, start)] : routed
+        const told = replaced && run.startedAt ? [...routed, ...routedTo(facts, start, work)] : routed
         const posts = new Set([...told.map(({ id }) => id), ...(replaced ? there : [])])
 
         return config.channels
             .filter(({ id }) => there.has(id) || posts.has(id))
-            .map((channel) => ({ placement, channel, posts: posts.has(channel.id) }))
+            .map((channel) => ({ placement, channel, posts: posts.has(channel.id), left: work.left }))
     }
 
     /** Whether the release's card shows news that came after this run's, which then stays. */
@@ -454,7 +475,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
     async function send(
         orgId: string,
         runId: string,
-        { placement, channel, posts, redraw }: Target,
+        { placement, channel, posts, redraw, left }: Target,
         { card, connection, updateMode, leased, holder }: Leased
     ): Promise<Sent | 'busy' | 'moved' | undefined> {
         const found = await read(orgId, runId, true)
@@ -512,7 +533,8 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             baseUrl,
             runActions: options.runActions,
             now: clock.now(),
-            log
+            log,
+            left
         })
         const { post, edit } = cardSender({
             scope: { orgId },

@@ -11,6 +11,7 @@ import {
     VALUE_LIMITS
 } from '@grantgate/card-model'
 import type { Environment, ProjectConfig } from '@grantgate/config-model'
+import type { WorkBudget } from '@grantgate/expression'
 import {
     type ActionRuleEffects,
     actionRuleVersion,
@@ -23,6 +24,7 @@ import type { ReleaseRecord } from './ports.ts'
 import { type CardProject, projectNamespace, releaseNamespace } from './release-card.ts'
 import { runApprovalRequirement } from './run-approval-policy.ts'
 import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
+import { newWorkBudget } from './work-budget.ts'
 
 /** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */
 export function runRuleContext({
@@ -100,19 +102,21 @@ const inOrder = <Item extends { order?: number | undefined }>(items: readonly It
 
 /**
  * The places the project's actions run for a release, its environments in their order and then none, each
- * with its calendar and rules read at `now`. They share what was answered of conditions that read no
- * environment, to be handed on to whoever asks more of a place.
+ * with its calendar and rules read at `now`. They are one unit of work: they share its budget and what was
+ * answered of conditions that read no environment, to be handed on to whoever asks more of a place.
  */
 export function releasePlaces({
     release,
     config,
     project,
-    now
+    now,
+    work = newWorkBudget()
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: CardProject
     now: Date
+    work?: WorkBudget
 }) {
     const environments = inOrder(config.environments)
     // An action with no environments runs in none.
@@ -121,7 +125,7 @@ export function releasePlaces({
         : environments
 
     // One release at one moment: only the environment differs from place to place.
-    const shared: SharedAnswers = new Map()
+    const asking = { work, shared: new Map() as SharedAnswers }
 
     return places.flatMap((environment) => {
         const calendar = calendarAt(environment, now, config.project.timezone)
@@ -137,9 +141,9 @@ export function releasePlaces({
             calendar: calendar.state,
             now
         })
-        const rules = evaluateActionRules(config.rules, context, shared)
+        const rules = evaluateActionRules(config.rules, context, asking)
 
-        return [{ environment, calendar: calendar.state, context, rules, shared }]
+        return [{ environment, calendar: calendar.state, context, rules, asking }]
     })
 }
 
@@ -205,7 +209,8 @@ export function releaseButtons({
     project,
     now,
     revision,
-    places = releasePlaces({ release, config, project, now })
+    work,
+    places = releasePlaces({ release, config, project, now, work })
 }: {
     release: ReleaseRecord
     config: ProjectConfig
@@ -213,13 +218,15 @@ export function releaseButtons({
     now: Date
     /** The published revision's number, carried in the buttons (08 §9.1). */
     revision: number
+    /** What the conditions may take together, where `places` are not given. */
+    work?: WorkBudget
     /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
     places?: ReleasePlaces
 }) {
     const actions = inOrder(config.actions)
-    const offered = places.flatMap(({ environment, calendar, context, rules, shared }) =>
+    const offered = places.flatMap(({ environment, calendar, context, rules, asking }) =>
         actions.flatMap((action) => {
-            const effects = offeredEffects(action, context, rules, shared)
+            const effects = offeredEffects(action, context, rules, asking)
 
             if (!effects) return []
 

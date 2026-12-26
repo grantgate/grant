@@ -219,11 +219,68 @@ const LIST = `a list would be longer than ${MAX_ITEMS} items; build a shorter on
 const TEXT = `a string would be longer than ${MAX_STRING} characters; build a shorter one`
 const BYTES = `a bytes value would be longer than ${4 * MAX_STRING} bytes; build a shorter one`
 
-/** Takes `units` from what the running evaluation may do, and refuses it once they are not there. */
-export function charge(units: number, why = WORK): void {
+/**
+ * What all the conditions of one unit of work may take together, in the units that each has a budget of its own
+ * in. Whoever begins the work makes it, and hands it to what is asked in it.
+ */
+export interface WorkBudget {
+    /** Units left. Below zero once something has been refused, as everything from then on is. */
+    left: number
+    /** The patterns whose compile it has been charged. */
+    readonly compiled: Set<string>
+    /** The shares of what is kept compiled that those come to (keptShare): past one, they do not all stay. */
+    share: number
+    /** Why what there is nothing left for is refused. */
+    readonly why: string
+}
+
+/** What the unit of work of the running evaluation may still take, where it has a budget. */
+let work: WorkBudget | undefined
+/** What of that is left to the running evaluation. */
+let workLeft = Number.POSITIVE_INFINITY
+
+/** Runs `run`, which has to be synchronous, with what its evaluations take counted against `budget`. */
+export function spending<Result>(budget: WorkBudget | undefined, run: () => Result): Result {
+    const before = work
+    work = budget
+
+    try {
+        return run()
+    } finally {
+        work = before
+    }
+}
+
+/**
+ * Takes `units` from what the running evaluation may do, and `together` from what its unit of work may, and
+ * refuses it once they are not there. What the evaluation has no budget for is not done, so its unit of work
+ * is not charged for it.
+ */
+export function charge(units: number, why = WORK, together = units): void {
     left -= units
 
     if (!(left >= 0)) refuse(why)
+
+    workLeft -= together
+
+    // Without a unit of work there is no end to what is left of it.
+    if (!(workLeft >= 0)) refuse((work as WorkBudget).why)
+}
+
+/**
+ * Compiling a pattern, which an evaluation is charged for as it comes to it, and its unit of work once, as it
+ * stays compiled from then on: whether or not it was compiled already, so that the count is the same either way.
+ * Past what can all stay, the work is charged each time too.
+ */
+function chargeCompile(pattern: string, units: number): void {
+    const paid = work?.compiled.has(pattern) && work.share <= 1
+
+    charge(units, SEARCH, paid ? 0 : units)
+
+    if (work && !work.compiled.has(pattern)) {
+        work.compiled.add(pattern)
+        work.share += keptShare(pattern)
+    }
 }
 
 /**
@@ -297,7 +354,7 @@ export function inCondition<Result>(compile: () => Result): Result {
 export function chargeSearch(pattern: string, characters: number, compiling?: number): void {
     // Once to an evaluation, and again each time that it has been dropped and has to be compiled.
     if (!patterns?.has(pattern) || !isKept(pattern)) {
-        charge((compiling ?? compilingRegex(pattern)) + expanding(pattern), SEARCH)
+        chargeCompile(pattern, (compiling ?? compilingRegex(pattern)) + expanding(pattern))
     }
 
     const size = inCondition(() => programSize(pattern))
@@ -944,8 +1001,12 @@ function markUnder(node: unknown, found: Loop[]): void {
 export function guarded<T>(root: ASTNode, evaluate: () => T): T {
     const before = seen
     left = BUDGET
+    workLeft = work?.left ?? Number.POSITIVE_INFINITY
 
     try {
+        // Spent, so nothing more of this unit of work is judged, whatever it would take.
+        if (workLeft < 0) refuse((work as WorkBudget).why)
+
         const value = evaluate()
         const unseen = seen === before && [(root as Node).args].flat(2).some(isNode)
 
@@ -974,6 +1035,10 @@ export function guarded<T>(root: ASTNode, evaluate: () => T): T {
     } finally {
         spent = BUDGET - left
         left = Number.POSITIVE_INFINITY
+
+        if (work) work.left = workLeft
+
+        workLeft = Number.POSITIVE_INFINITY
         over = undefined
         weights = undefined
         patterns = undefined

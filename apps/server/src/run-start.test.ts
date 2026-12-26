@@ -16,6 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
 
 type Store = ReturnType<typeof openSqlite>
 
@@ -1939,6 +1944,70 @@ describe('POST /api/v1/runs', () => {
         })
         expect(await store.listRunEvents(run.id)).toMatchObject([{ toStatus: 'awaiting_approval' }])
         expect(await store.listJobs()).toEqual([])
+    })
+
+    it('refuses a start whose conditions together take more than one may, and says so', async () => {
+        const owner = person('owner')
+        const together = expect.stringContaining('together take too much')
+        const availability = { ...action.availability, visibleWhen: COSTLY }
+        const refused = async () => json(await start(owner))
+
+        budget.units = 100
+        await publish({ action: { availability } })
+        expect(await refused()).toMatchObject({ code: 'run.unavailable', detail: together })
+        budget.units = 1500
+        await publish({ action: { availability }, rules: [operation({ disable: ['ship'] }, `!(${COSTLY})`)] })
+        expect(await refused()).toMatchObject({ code: 'run.rule_blocked', reasons: [{ reason: together }] })
+        const inputs = [{ key: 'why', label: 'Why', type: 'text', visibleWhen: COSTLY }]
+        await publish({ action: { availability, inputs } })
+        expect(await refused()).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ pointer: '/inputs/why', message: together }]
+        })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it.each([
+        ['for all four', 2100, 201],
+        ['for two and no more', 1500, 409]
+    ])('has two budgets for the passes of a start: room %s', async (_room, units, status) => {
+        const availability = { ...action.availability, visibleWhen: COSTLY }
+        await publish({ action: { availability, guards: { approvals: { required: 1 } } } })
+        const owner = person('owner')
+        const reviewer = person('member')
+        const until = new Date(now.getTime() + 1000)
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId: reviewer,
+            roles: ['approver'],
+            expiresAt: until,
+            ids: [ids.next()],
+            by: owner,
+            now
+        })
+        let lookups = 0
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                const candidates = await store.listApprovalCandidates(...args)
+                // The reviewer’s grant ends as they are looked up, so they are looked up once more.
+                if (args[3] === undefined && ++lookups === 1) {
+                    person('admin')
+                    requestTime = until
+                }
+                return candidates
+            }
+        })
+        budget.units = units
+
+        const response = await start(owner)
+
+        expect(response.status).toBe(status)
+        if (status === 409) {
+            expect(await json(response)).toMatchObject({
+                code: 'run.unavailable',
+                detail: expect.stringContaining('together take too much')
+            })
+        }
     })
 
     it('refuses unavailable actions and fails closed on restrictive rules with missing release facts', async () => {

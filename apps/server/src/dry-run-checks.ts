@@ -17,6 +17,7 @@ import {
     checkConfig,
     evaluateActionRules,
     matchesActionTarget,
+    newWorkBudget,
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
@@ -188,7 +189,9 @@ export async function judge(
     const { project, config, action, environment, release, sample, person, asked, now } = tried
     const context = runRuleContext({ release, config, project, environment, calendar, now })
     const where = environment ? `in ${environment.name}` : 'without an environment'
-    const available = actionAvailability(action, context)
+    // The same budget as a start has, taken in the same order.
+    const work = newWorkBudget()
+    const available = actionAvailability(action, context, { work })
 
     if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null)) {
         say(
@@ -196,6 +199,8 @@ export async function judge(
             'blocks',
             `This action is not offered for a ${release.releaseTypeId} release that is ${release.status}, ${where}.`
         )
+    } else if (!available.visible && available.detail) {
+        say('availability', 'blocks', `${available.detail} So a start would be refused. Simplify them.`)
     } else if (!available.visible && available.expressionError) {
         say(
             'availability',
@@ -208,7 +213,7 @@ export async function judge(
         say('availability', 'passes', 'The action is offered for this release here.')
     }
 
-    const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
+    const effects = ruleEffectsFor(evaluateActionRules(config.rules, context, { work }), action.id)
 
     for (const { ruleId, reason, outcomes, expressionError } of effects.reasons) {
         const said = `${ruleId}: ${reason}${expressionError ? ` (${expressionError})` : ''}`
@@ -294,7 +299,7 @@ export async function judge(
         say('step_up', 'passes', 'No passkey confirmation is asked.')
     }
 
-    const inputs = validateRunInputs(action.inputs, asked.inputs, {
+    const given = {
         ...context,
         action: {
             id: action.id,
@@ -302,8 +307,9 @@ export async function judge(
             style: action.style,
             executorKind: action.executor.kind
         },
-        actor: { ...person, groups: [], source: 'web' }
-    })
+        actor: { ...person, groups: [], source: 'web' as const }
+    }
+    const inputs = validateRunInputs(action.inputs, asked.inputs, given, work)
 
     if (inputs.ok) {
         say('inputs', 'passes', 'The inputs are accepted.')

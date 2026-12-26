@@ -13,7 +13,7 @@ export {
     LIMITS,
     MAX_FACT_CHANGES
 } from './cel.ts'
-export { newPatternCap } from './cel-library.ts'
+export { newPatternCap, type WorkBudget } from './cel-library.ts'
 export { type Comparison, comparisonsOf, type Operand } from './comparisons.ts'
 export { compilingFreely, compilingWithin, OverCap, type PatternCap } from './compile-cap.ts'
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
@@ -35,6 +35,7 @@ export { type Mention, mentionedNames } from './mentioned.ts'
 export { judgeNames, type NameJudgement, type NameRead, type Presence, type PresenceOf } from './names.ts'
 export { nearestName } from './nearest.ts'
 export { nullRulesOutTrue } from './over-null.ts'
+export { keptShare } from './re2-library.ts'
 export {
     type ConfigNode,
     checkTemplate,

@@ -34,6 +34,7 @@ import {
     tearDown,
     waiting
 } from './run-decision.fixtures.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
 
 interface Sent {
     op: 'post' | 'update'
@@ -90,6 +91,10 @@ const notifier: Notifier = {
     },
     reply: () => ({ status: 200, headers: {}, body: {} })
 }
+
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
 
 const configured = (mode: 'app' | 'webhook' = 'app') =>
     publish({
@@ -782,6 +787,31 @@ describe('a finished run’s card', () => {
     })
 
     it.each([
+        ['its routing asks nothing', 'true', true],
+        ['its routing leaves no room for it', COSTLY, false]
+    ] as const)('offers a next step with a costly condition where %s', async (_case, when, offered) => {
+        const availability = { releaseTypes: ['web'], environments: ['staging'], visibleWhen: COSTLY }
+        await publish({
+            action: { availability },
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+            routing: [{ id: 'all', when, channels: ['releases'] }]
+        })
+        const runId = await approved()
+        started(runId)
+        succeeded(runId)
+        budget.units = 1500
+
+        await show(runId, { runActions: true })
+
+        expect(sent.at(-1)?.card.includes('"actionId":"ship"')).toBe(offered)
+        // Said in the log, as the card says nothing of what it lacks.
+        expect(warnings.filter((line) => line.startsWith('a card may lack buttons'))).toHaveLength(
+            offered ? 0 : 1
+        )
+    })
+
+    it.each([
         ['runs are not turned on', 'app', undefined],
         ['its channel is a webhook', 'webhook', true]
     ] as const)('has no button where %s', async (_why, mode, runActions) => {
@@ -957,6 +987,21 @@ describe('the release’s card job, on a card that shows a run', () => {
 
         expect(sent).toEqual([])
         expect(await card(releaseCardKey(releaseId))).toMatchObject([{ runId, lastEvent: 'run.started' }])
+    })
+
+    it('judges its conditions once for a card that keeps the run’s news', async () => {
+        const runId = await shown()
+        succeeded(runId)
+        await show(runId, { runActions: true })
+        sent = []
+        budget.made = 0
+
+        await releaseJob({ runActions: true }, { releaseId, channels: ['releases'], redraw: true })
+
+        expect(sent).toMatchObject([{ op: 'update', title: 'Ship succeeded: v1.2.0' }])
+        expect(sent[0]?.card).toContain('"op":')
+        // The routing’s own, and one for what the card is drawn with: none for a card that is not sent.
+        expect(budget.made).toBe(2)
     })
 
     it('draws the run’s card again as things are now', async () => {

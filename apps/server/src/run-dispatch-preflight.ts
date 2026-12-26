@@ -16,12 +16,14 @@ import {
     type DispatchInput,
     evaluateActionRules,
     matchesActionTarget,
+    newWorkBudget,
     type OrgScope,
     RETRY_CLOCK_SKEW_MS,
     type ReleaseRecord,
     ruleEffectsFor,
     runApprovalRequirement,
-    runRuleContext
+    runRuleContext,
+    TOO_MUCH_TOGETHER
 } from '@grantgate/core'
 import {
     type ConfigStore,
@@ -330,15 +332,19 @@ async function judge(
         calendar: calendar.state,
         now
     })
-    const available = actionAvailability(action, context)
+    // What the action's condition and the rules may take together.
+    const work = newWorkBudget()
+    const available = actionAvailability(action, context, { work })
     if (!available.visible)
         return refuseUnlessMoved(
             'dispatch_action_hidden',
-            available.expressionError
-                ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
-                : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
+            available.detail
+                ? `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                : available.expressionError
+                  ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
+                  : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
         )
-    const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context), action.id)
+    const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context, { work }), action.id)
     if (blockedByRules(effects)) {
         const blocking = effects.reasons.filter(({ outcomes }) =>
             [...outcomes.hide, ...outcomes.disable].includes(action.id)
@@ -346,14 +352,18 @@ async function judge(
         // A rule that cannot be evaluated blocks too (D-07.4), but nothing says that it matched.
         const matched = blocking.filter(({ expressionError }) => !expressionError)
         const named = matched.map(({ ruleId }) => `\`${ruleId}\``).join(', ')
+        // Those that are broken in themselves: one that there was only no room for is not to be fixed.
         const failed = blocking
+            .filter(({ expressionError, together }) => expressionError && !together)
             .map(({ ruleId, expressionError }) => `rule \`${ruleId}\`, ${expressionError}`)
             .join('; ')
         return refuseUnlessMoved(
             'dispatch_rule_blocked',
             matched.length
                 ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
-                : `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
+                : failed
+                  ? `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
+                  : `${TOO_MUCH_TOGETHER} So a rule for the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
         )
     }
     const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar.state))

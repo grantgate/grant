@@ -7,6 +7,7 @@ export {
     type ActionRuleEffects,
     type ActionRules,
     type AppliedActionRule,
+    type Asking,
     actionAvailability,
     actionRuleVersion,
     blockedByRules,
@@ -14,6 +15,7 @@ export {
     matchesActionTarget,
     offeredEffects,
     ruleEffectsFor,
+    TOO_MUCH_TOGETHER,
     writtenRelease
 } from './action-rules.ts'
 export {
@@ -285,3 +287,4 @@ export {
     type StartSetupResult,
     startSetup
 } from './setup.ts'
+export { newWorkBudget } from './work-budget.ts'

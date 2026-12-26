@@ -34,6 +34,7 @@ import {
     channelCardJobKey,
     type IdGenerator,
     newCardJobKey,
+    newWorkBudget,
     projectNamespace,
     RELEASE_CARD_JOB,
     releaseButtons,
@@ -76,7 +77,7 @@ import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import { releaseRecommendations } from './release-recommendations.ts'
 import { type RunCardStore, readRunCard, runNewsAt } from './run-card-facts.ts'
-import { drawRunCard } from './run-cards.ts'
+import { CARD_SPENT, drawRunCard, routeLeftOut } from './run-cards.ts'
 
 export { type CardNotifier, feasibleMode, mayHaveArrived } from './card-delivery.ts'
 
@@ -117,6 +118,8 @@ interface Routed {
     revision: number
     revisionId: string
     signal: AbortSignal
+    /** What the routing left of the budget of a card's conditions. */
+    left: number
     /** One channel's job for a new card; undefined for a job that asks for none. */
     anew: JobRow | undefined
     /** The cards that are there are edited, though nothing of the release changed, and none is posted. */
@@ -222,11 +225,18 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        const routed = routeEvent(config, {
-            event: releaseEventNamespace(release, config, event),
-            project: projectNamespace(project, config),
-            now: clock.now()
-        })
+        // Each channel's card has what the routing leaves of this: the two are one card's conditions.
+        const work = newWorkBudget()
+        const routed = routeEvent(
+            config,
+            {
+                event: releaseEventNamespace(release, config, event),
+                project: projectNamespace(project, config),
+                now: clock.now()
+            },
+            undefined,
+            work
+        )
 
         for (const failed of routed.failed) {
             log.warn(
@@ -237,7 +247,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                     code: failed.code,
                     errorName: failed.errorName
                 },
-                'a route of a release card could not be evaluated and was left out; check its condition'
+                routeLeftOut('release', failed)
             )
         }
 
@@ -248,6 +258,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const context: Routed = {
             releaseId,
             event,
+            left: work.left,
             project,
             config,
             revision: published.number,
@@ -342,7 +353,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             updateMode,
             leased,
             holder,
-            redraw
+            redraw,
+            left
         }: {
             channel: Channel
             card: CardNotifier
@@ -351,6 +363,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             leased: CardMessageRow
             holder: string
             redraw: boolean
+            /** What the routing left of the budget of a card's conditions. */
+            left: number
         }
     ): Promise<Sent | 'busy' | undefined> {
         const found = await readRunCard(
@@ -372,7 +386,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             baseUrl: options.baseUrl,
             runActions: options.runActions,
             now: clock.now(),
-            log
+            log,
+            left
         })
         const { edit } = cardSender({
             scope,
@@ -464,24 +479,71 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const mode = (channel.mode ?? 'app') as ChannelMode
         const template = selectCardTemplate(context.config, event, channel, release.releaseTypeId)
         const updateMode = feasibleMode(template.updateMode, mode, card)
+        // Where the card is now, posted the same way: anything else (another connection, space, mode or update
+        // mode) is a new card, not an edit of the old one.
+        const sameHome =
+            leased.connectionId === connection.id &&
+            leased.target === channel.target &&
+            leased.channelMode === mode &&
+            leased.updateMode === updateMode
+        // A new card may be out and unrecorded: the one in the row is then not the newest, and a post that
+        // takes its place says so too, until a card is recorded.
+        const newer = leased.lapsedSend?.startsWith(NEW) === true
         const now = clock.now()
+
+        // Ahead of the card drawn below: one that keeps a run's news asks the conditions for itself.
+        if (!anew && updateMode === 'in_place' && sameHome && !newer && leased.runId !== null) {
+            const at = await store.getReleaseNewsAt(scope, release.id)
+            const run = await store.viewRun(scope, { id: leased.runId })
+            const current = run && !builtAgain(release, run.releaseRevision ?? release.revision)
+
+            // The card shows news of a run of this build that came after the release's: that stays.
+            if (current && (at === undefined || runNewsAt(run, null) > at)) {
+                // Drawn from this release and configuration already: a retry or a deferral of this job.
+                const drawn =
+                    !context.redraw &&
+                    leased.releaseVersion === release.rowVersion &&
+                    leased.configRevisionId === context.revisionId
+
+                return drawn
+                    ? undefined
+                    : keepRunNews(scope, run.id, {
+                          channel,
+                          card,
+                          connection,
+                          updateMode,
+                          leased,
+                          holder,
+                          redraw: context.redraw,
+                          left: context.left
+                      })
+            }
+        }
+
         const judged = { release, config: context.config, project: context.project, now }
         // What the rules say of each environment, asked once for the buttons and the recommendations. An
         // archived project's rules recommend nothing: nothing of it can be run.
-        const places = event === 'release.ready' && !context.project.archived ? releasePlaces(judged) : []
+        const work = newWorkBudget(context.left)
+        const places =
+            event === 'release.ready' && !context.project.archived ? releasePlaces({ ...judged, work }) : []
+        // Asked before the buttons, which not every channel takes, so that every channel is recommended the same.
+        const recommendations = releaseRecommendations({ ...judged, places })
         // A release that failed has nothing to run, nor has an archived project. A webhook cannot send a press
         // back (08 §10.1).
         const buttons =
             options.runActions && !context.project.archived && event === 'release.ready' && mode !== 'webhook'
                 ? releaseButtons({ ...judged, revision: context.revision, places })
                 : undefined
+        if (places.length > 0 && work.left < 0) {
+            log.warn({ project: context.project.slug, channel: channel.id }, CARD_SPENT)
+        }
         const input = releaseCardInput({
             ...judged,
             event,
             channel,
             revision: context.revision,
             baseUrl: options.baseUrl,
-            recommendations: releaseRecommendations({ ...judged, places }),
+            recommendations,
             ...(buttons && { buttons })
         })
         if (release.url && !input.urls.releaseNotes) {
@@ -518,9 +580,6 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         // What a post carries, and where. The build is its revision, as for "already there" below, and not
         // the row version, which a change that is not a new build moves too.
         const carried = [event, release.revision, connection.id, mode, channel.target].join(' ')
-        // A new card may be out and unrecorded: the one in the row is then not the newest, and a post that
-        // takes its place says so too, until a card is recorded.
-        const newer = leased.lapsedSend?.startsWith(NEW) === true
         const posting = anew || newer ? `${NEW}${carried}` : carried
 
         // What was cut or left out, so a card that looks short says why (08 §12). Field by field: a warning's
@@ -534,13 +593,6 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         const target = { mode, address: channel.target }
-        // Where the card is now, posted the same way: anything else (another connection, space, mode or update
-        // mode) is a new card, not an edit of the old one.
-        const sameHome =
-            leased.connectionId === connection.id &&
-            leased.target === channel.target &&
-            leased.channelMode === mode &&
-            leased.updateMode === updateMode
         // Its own thread per channel: two channels on one space do not reply in each other's thread.
         const threadKey = `grant-${channel.id}-${context.releaseId}`
         const record = (ref: MessageRef | null) => ({
@@ -559,33 +611,6 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 configRevisionId: context.revisionId
             }
         })
-
-        if (!anew && updateMode === 'in_place' && sameHome && !newer && leased.runId !== null) {
-            const at = await store.getReleaseNewsAt(scope, release.id)
-            const run = await store.viewRun(scope, { id: leased.runId })
-            const current = run && !builtAgain(release, run.releaseRevision ?? release.revision)
-
-            // The card shows news of a run of this build that came after the release's: that stays.
-            if (current && (at === undefined || runNewsAt(run, null) > at)) {
-                // Drawn from this release and configuration already: a retry or a deferral of this job.
-                const drawn =
-                    !context.redraw &&
-                    leased.releaseVersion === release.rowVersion &&
-                    leased.configRevisionId === context.revisionId
-
-                return drawn
-                    ? undefined
-                    : keepRunNews(scope, run.id, {
-                          channel,
-                          card,
-                          connection,
-                          updateMode,
-                          leased,
-                          holder,
-                          redraw: context.redraw
-                      })
-            }
-        }
 
         const { post, edit } = cardSender({
             scope,

@@ -88,6 +88,12 @@ A route reads the event, the project and the time.
   counts the size of its pattern at every character, building a text counts its length, and reading a clock in
   a time zone is a thousand steps. A map that is compared, searched with `key in map`, or given to a function
   counts each of its keys every time.
+- All the conditions that one start, check before a run is sent, dry run or card asks may do about a hundred
+  million steps together, and the search of an input's value by its pattern counts too. Past that, what is left
+  cannot be evaluated: a rule blocks, an action is not offered, a route matches nothing, and the message says
+  that the conditions of the configuration together take too much for the release. A start that looks for
+  approvers asks them again afterwards: each time has that much, and the times together twice that. One that is
+  judged from the beginning again, because a time window closed before the run was saved, starts over.
 - A glob built from data, as in `release.tag.glob(c.branch + "*")`, is compiled for each different one that
   a text is searched with, and that is charged, as is each search. A text that does not start and end as the
   glob does is not searched, but a glob with `[` in it is compiled even then, as it may be no glob at all.
