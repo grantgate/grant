@@ -55,6 +55,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - See what publishing the draft would change with `GET /api/v1/projects/{project}/config/diff`. `from` and `to`
   take `published`, `draft` or the revisionId of a published or superseded revision. Each change names its
   field by path, such as `actions[ship].label`. It needs the permission to configure the project.
+- Validating and publishing refuse a regex or a glob that cannot be read (`CFG-306`), and name its field: a tag
+  pattern, `branches`, `paths`, a regex version pattern, the pattern of issue keys or the pattern of an input.
+  Patterns are RE2: no lookahead, lookbehind or backreference, and at most 512 characters, which for a glob are
+  counted on the regex it makes. A version pattern also needs a group that RE2 reads as `major` or `value`.
+  Checking an import only warns of these, and the draft it makes has to correct them before it is published.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,
