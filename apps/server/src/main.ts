@@ -35,6 +35,7 @@ import {
     testConnection
 } from './connector-runtime.ts'
 import { logExecutorChecksTo, MODULES } from './connectors.ts'
+import { refusedDatabase } from './database-access.ts'
 import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
 import { jobHandlers } from './job-handlers.ts'
@@ -102,7 +103,8 @@ try {
 } catch (error) {
     log.fatal(
         logFields(error),
-        'cannot open the database or apply its migrations: check GRANT_DATABASE_URL, with its password and TLS settings, and that the database is running'
+        refusedDatabase(config.GRANT_DATABASE_URL, error) ??
+            'cannot open the database or apply its migrations: check GRANT_DATABASE_URL, with its password and TLS settings, and that the database is running'
     )
     process.exit(1)
 }
