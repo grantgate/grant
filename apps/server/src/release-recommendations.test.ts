@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
-import { parseVersion, type ReleaseRecord } from '@grantgate/core'
+import { parseVersion, type ReleaseRecord, releaseButtons, releasePlaces } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
 import { describe, expect, it } from 'vitest'
 import { releaseRecommendations } from './release-recommendations.ts'
@@ -161,6 +161,22 @@ describe('what a release card says is recommended', () => {
                 document.rules = [rule('usual', { recommend: 'tell' })]
             })
         ).toEqual(['Tell'])
+    })
+
+    it('says the same of places handed in, which the buttons have asked already', () => {
+        const config = configOf((document) => {
+            document.actions[0].availability.visibleWhen = 'release.tag.startsWith("v1")'
+            document.rules.push(
+                rule('held', { disable: ['hold'] }, { when: 'environment.id == "production"' })
+            )
+        })
+        const places = releasePlaces({ release, config, project, now: NOW })
+        releaseButtons({ release, config, project, now: NOW, revision: 1, places })
+
+        const handed = releaseRecommendations({ release, config, project, now: NOW, places })
+
+        expect(handed).toEqual(releaseRecommendations({ release, config, project, now: NOW }))
+        expect(handed).toHaveLength(2)
     })
 
     it('says nothing where no rule recommends', () => {

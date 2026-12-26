@@ -44,6 +44,36 @@ export const writtenRelease = <Release extends Record<string, unknown>>(release:
     changesTruncated: release.changesTruncated ?? false
 })
 
+/**
+ * What conditions answered for one release at one moment, in contexts that differ in their environment only.
+ * One that reads no environment answers the same in each, so it is asked once.
+ */
+export type SharedAnswers = Map<string, { holds: boolean } | { error: ExpressionError }>
+
+/** What `ask` answers of `source`; `key` says what else than the environment it is asked about. */
+function answered(shared: SharedAnswers | undefined, key: string, source: string, ask: () => boolean) {
+    // Nothing but the environment differs, and a condition reaches it by that name alone: one with the name
+    // anywhere in its text is asked every time, whether or not it is the environment that it means.
+    if (!shared || source.includes('environment')) return ask()
+
+    let answer = shared.get(`${key}\u0000${source}`)
+
+    if (!answer) {
+        try {
+            answer = { holds: ask() }
+        } catch (error) {
+            if (!(error instanceof ExpressionError)) throw error
+
+            answer = { error }
+        }
+        shared.set(`${key}\u0000${source}`, answer)
+    }
+
+    if ('error' in answer) throw answer.error
+
+    return answer.holds
+}
+
 const activationOf = ({ project, release, environment, now }: ActionRuleContext) => ({
     project,
     release,
@@ -98,14 +128,20 @@ export function matchesActionTarget(
     )
 }
 
-export function actionAvailability(action: Action, context: ActionRuleContext): ActionAvailability {
+export function actionAvailability(
+    action: Action,
+    context: ActionRuleContext,
+    shared?: SharedAnswers
+): ActionAvailability {
     const { release, environment } = context
     const availability = action.availability
     if (!matchesActionTarget(action, release.type, release.status, environment?.id ?? null)) {
         return { visible: false, reason: 'AVAILABILITY' }
     }
 
-    if (availability.visibleWhen !== null) {
+    const { visibleWhen } = availability
+
+    if (visibleWhen !== null) {
         const activation = {
             ...activationOf(context),
             action: {
@@ -117,13 +153,15 @@ export function actionAvailability(action: Action, context: ActionRuleContext): 
         }
 
         try {
-            if (
-                !evaluateCondition(
-                    availability.visibleWhen,
+            const holds = answered(shared, `action ${action.id}`, visibleWhen, () =>
+                evaluateCondition(
+                    visibleWhen,
                     actionConditionActivation(activation, context.unavailableReleaseFacts),
                     'action.visibleWhen'
                 )
-            ) {
+            )
+
+            if (!holds) {
                 return { visible: false, reason: 'VISIBLE_WHEN' }
             }
         } catch (error) {
@@ -153,7 +191,11 @@ export interface ActionRules {
 const MAX_REASON_LENGTH = 300
 
 /** Rules are shared by all viewers: neither the actor nor their submitted inputs are in this context. */
-export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleContext): ActionRules {
+export function evaluateActionRules(
+    rules: readonly Rule[],
+    context: ActionRuleContext,
+    shared?: SharedAnswers
+): ActionRules {
     const activation = activationOf(context)
     const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
     // A reason is a template.
@@ -175,7 +217,7 @@ export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleC
         }
 
         try {
-            if (!holds(rule.when)) continue
+            if (!answered(shared, 'rule', rule.when, () => holds(rule.when))) continue
         } catch (error) {
             if (!(error instanceof ExpressionError)) throw error
 
@@ -253,9 +295,10 @@ export const blockedByRules = ({ visibility }: ActionRuleEffects) =>
 export function offeredEffects(
     action: Action,
     context: ActionRuleContext,
-    rules: ActionRules
+    rules: ActionRules,
+    shared?: SharedAnswers
 ): ActionRuleEffects | undefined {
-    if (!actionAvailability(action, context).visible) return undefined
+    if (!actionAvailability(action, context, shared).visible) return undefined
     const effects = ruleEffectsFor(rules, action.id)
     return blockedByRules(effects) ? undefined : effects
 }
