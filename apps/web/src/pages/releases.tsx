@@ -5,7 +5,7 @@
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
 import type {
     PublishedConfig,
@@ -17,6 +17,8 @@ import type {
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
+import { CreatedNote } from './release-created.tsx'
+import { typesTakingManual } from './release-form.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
 export interface ReleaseSearch {
@@ -563,6 +565,7 @@ function ReleaseDetail({
     organization: PinnedOrganization
 }) {
     const { id: org, client, stopped } = organization
+    const created = useRouterState({ select: (state) => state.location.state.created })
     const detail = useQuery({
         queryKey: ['release', org, releaseId],
         queryFn: () => client.release(releaseId),
@@ -627,6 +630,18 @@ function ReleaseDetail({
                 {release.revision > 1 && ` · build ${release.revision}`}
             </p>
             <ErrorNote error={config.error} />
+            {/* Once the configuration is read, so that the fields it waits for are named. */}
+            {created?.releaseId === release.id && !config.isPending && (
+                <CreatedNote
+                    created={created}
+                    release={release}
+                    type={
+                        config.data
+                            ? typesTakingManual(config.data).find(({ id }) => id === release.type)
+                            : undefined
+                    }
+                />
+            )}
             {release.supersededBy && (
                 <p>
                     Superseded by{' '}

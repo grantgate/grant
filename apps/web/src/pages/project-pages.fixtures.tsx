@@ -16,6 +16,8 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type {
     ConnectionView,
     ConnectorKindView,
+    CreatedRelease,
+    NewRelease,
     ReleaseChangeView,
     ReleaseEventView,
     ReleaseView
@@ -28,6 +30,7 @@ import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
+import { CreateRelease } from './release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
@@ -167,6 +170,12 @@ export const server = {
     archiveProblem: null as Problem | null,
     /** Holds the answer to archiving or restoring until released. */
     holdArchive: null as Promise<void> | null,
+    /** What creating a release answers instead, once. */
+    releaseProblem: null as Problem | null,
+    /** What creating a release makes of what was sent: an outcome, the release as it is, and warnings. */
+    releaseMade: null as null | Partial<CreatedRelease>,
+    /** Holds the answer to creating a release until released. */
+    holdRelease: null as Promise<void> | null,
     /** How `/me` answers: as usual, down, or with the session ended. */
     me: 'ok' as 'ok' | 'down' | 'ended',
     /** The organization the session works in, shared by every tab, or none. */
@@ -548,6 +557,29 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.holdArchive ? server.holdArchive.then(answer) : answer()
     }
 
+    if (url === '/api/v1/projects/web/releases' && method === 'POST') {
+        const refused = server.releaseProblem
+
+        server.releaseProblem = null
+        const answer = () => {
+            if (refused) return json(refused.status, refused.body)
+            const { tag, type, fields } = body as NewRelease
+            const outcome = server.releaseMade?.outcome ?? 'created'
+            const release =
+                server.releaseMade?.release ??
+                releaseAt(tag, { type, fields: fields ?? {}, source: 'manual', announcedBy: 'user:u-owner' })
+
+            server.releases = [release, ...server.releases.filter(({ id }) => id !== release.id)]
+            return json(outcome === 'created' ? 201 : 200, {
+                outcome,
+                release,
+                warnings: server.releaseMade?.warnings ?? []
+            })
+        }
+
+        return server.holdRelease ? server.holdRelease.then(answer) : answer()
+    }
+
     if (url === '/api/v1/projects' && method === 'POST') {
         const created = { id: `p-${server.projects.length + 1}`, ...(body as { slug: string; name: string }) }
 
@@ -867,6 +899,11 @@ export async function render(path: string) {
             }),
             createRoute({
                 getParentRoute: () => rootRoute,
+                path: '/projects/$project/releases/new',
+                component: CreateRelease
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
                 path: '/projects/$project/releases/$releaseId',
                 component: Release
             }),
@@ -991,6 +1028,9 @@ export function scriptedPages() {
             projectsStatus: 200,
             archiveProblem: null,
             holdArchive: null,
+            releaseProblem: null,
+            releaseMade: null,
+            holdRelease: null,
             gone: false,
             renamedTo: null,
             holdCheck: null,

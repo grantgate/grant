@@ -244,17 +244,19 @@ describe('what another read or another person changes meanwhile', () => {
         expect(button('Archive project')).toBeUndefined()
     })
 
-    it.each(['/projects/web/releases', '/projects/web/export', '/projects/web'])(
-        'says once, on %s, that whether it is archived could not be read',
-        async (path) => {
-            server.projectsStatus = 503
-            await open(path, true)
+    it.each([
+        '/projects/web/releases',
+        '/projects/web/releases/new',
+        '/projects/web/export',
+        '/projects/web'
+    ])('says once, on %s, that whether it is archived could not be read', async (path) => {
+        server.projectsStatus = 503
+        await open(path, true)
 
-            expect(alerts().filter((said) => said.includes('The project list could not be read.'))).toEqual([
-                'The project list could not be read.So this page cannot say whether the project is archived.'
-            ])
-        }
-    )
+        expect(alerts().filter((said) => said.includes('The project list could not be read.'))).toEqual([
+            'The project list could not be read.So this page cannot say whether the project is archived.'
+        ])
+    })
 
     it('says why there is no button where the role cannot be read', async () => {
         server.accessProblem = {
@@ -269,19 +271,21 @@ describe('what another read or another person changes meanwhile', () => {
         expect(button('Retry checking your roles')).toBeDefined()
     })
 
-    it.each(['/projects/web/releases', '/projects/web/export', '/projects/web'])(
-        'says once, on %s of an archived project, that the roles cannot be read',
-        async (path) => {
-            server.accessProblem = {
-                status: 503,
-                body: { code: 'unavailable', detail: 'Your roles could not be read.' },
-                times: 99
-            }
-            await open(path, true)
-
-            expect(alerts().filter((said) => said.includes('Your roles could not be read.'))).toHaveLength(1)
+    it.each([
+        '/projects/web/releases',
+        '/projects/web/releases/new',
+        '/projects/web/export',
+        '/projects/web'
+    ])('says once, on %s of an archived project, that the roles cannot be read', async (path) => {
+        server.accessProblem = {
+            status: 503,
+            body: { code: 'unavailable', detail: 'Your roles could not be read.' },
+            times: 99
         }
-    )
+        await open(path, true)
+
+        expect(alerts().filter((said) => said.includes('Your roles could not be read.'))).toHaveLength(1)
+    })
 
     it('asks again from the note on the releases page, and not once the page stopped', async () => {
         server.accessProblem = {
