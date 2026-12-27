@@ -303,3 +303,10 @@ export function changeOf(action: Item, published: unknown): 'new' | 'changed' | 
 
     return canonicalJson(was) === canonicalJson(action) ? null : 'changed'
 }
+
+/** What an emptied field is written as: nothing at all, unless `published` has it there and empty. */
+export function emptied(published: unknown, field: string) {
+    const was = member(published, field)
+
+    return was === '' || was === null ? was : undefined
+}

@@ -103,7 +103,7 @@ export function ProjectActions() {
             <p className="lede">The buttons on a release, in the order people see them.</p>
             {canEdit && (
                 <p className="soft">
-                    Opening an action edits its basics and where it shows. The rest is changed{' '}
+                    Opening an action edits its basics, where it shows and its inputs. The rest is changed{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         in the JSON of the configuration
                     </Link>
