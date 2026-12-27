@@ -471,6 +471,33 @@ describe('a press on a run', () => {
     })
 })
 
+describe('a refused cancellation', () => {
+    const alert = () => container.querySelector('.decide [role="alert"]')?.textContent
+    const refusedOf = (status: string): Answer => [
+        409,
+        { code: 'run.invalid_transition', detail: 'In the server’s words.', run: { status } }
+    ]
+    const cancel = async (patch: Partial<RunDetail>) => {
+        await openOwn({ status: 'queued', approval: null, ...patch })
+        await press('Cancel run…')
+        if (patch.dispatchUncertain) {
+            await act(async () => container.querySelector<HTMLInputElement>('.check input')?.click())
+        }
+        await press('Cancel run')
+    }
+
+    it.each([
+        ['one not sent with a yes', 'queued', false, 'Grant may have sent this run to GitHub meanwhile'],
+        ['one sent with a yes', 'queued', true, 'Cancel it again in a moment.'],
+        ['one of a run that is under way', 'running', false, 'In the server’s words.']
+    ])('is told by its code and the run it names: %s', async (_name, status, unsure, words) => {
+        api.answers = [refusedOf(status)]
+        await cancel({ dispatchUncertain: unsure, unstarted: unsure ? 'not_known' : 'not_yet' })
+
+        expect(alert()).toContain(words)
+    })
+})
+
 describe('running it again', () => {
     const again = () =>
         [...container.querySelectorAll('.runhead__do a')].find((a) => a.textContent === 'Run again')

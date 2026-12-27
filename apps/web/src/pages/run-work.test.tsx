@@ -6,7 +6,16 @@
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunAnswer, RunDetail } from '../api.ts'
-import { button, container, press, render, scriptedPages, settle, type } from './project-pages.fixtures.tsx'
+import {
+    button,
+    container,
+    press,
+    queries,
+    render,
+    scriptedPages,
+    settle,
+    type
+} from './project-pages.fixtures.tsx'
 
 scriptedPages()
 
@@ -82,12 +91,20 @@ const api = {
     sent: [] as Array<[what: string, body: unknown]>,
     /** What an answer to a press waits for. */
     wait: undefined as Promise<void> | undefined,
+    holdEach: undefined as (() => Promise<void>) | undefined,
     /** Once something was sent, the run is not answered for. */
     holds: false
 }
 
 beforeEach(() => {
-    Object.assign(api, { run: run(), answers: [], sent: [], wait: undefined, holds: false })
+    Object.assign(api, {
+        run: run(),
+        answers: [],
+        sent: [],
+        wait: undefined,
+        holdEach: undefined,
+        holds: false
+    })
 
     const rest = globalThis.fetch
     vi.stubGlobal(
@@ -96,7 +113,7 @@ beforeEach(() => {
             const answer = (status: number, body: object) => new Response(JSON.stringify(body), { status })
             if (url.startsWith('/api/v1/runs/run-7/') && init?.method === 'POST') {
                 api.sent.push([url.slice('/api/v1/runs/run-7/'.length), JSON.parse(String(init.body))])
-                await api.wait
+                await (api.holdEach?.() ?? api.wait)
 
                 return answer(...(api.answers.shift() ?? [200, { run: { id: 'run-7' } }]))
             }
@@ -143,7 +160,7 @@ describe('a run done by hand', () => {
         boxes()[0]?.focus()
         await tick(0)
 
-        expect(said()?.textContent).toBe('The step is ticked.')
+        expect(said()?.textContent).toBe('“Back up the database” is ticked.')
         expect(document.activeElement).toBe(boxes()[0])
         await tick(1)
         expect(api.sent).toEqual([
@@ -170,6 +187,58 @@ describe('a run done by hand', () => {
             ['checklist', { itemId: 'backup', checked: true }],
             ['checklist', { itemId: 'tell', checked: false }]
         ])
+    })
+
+    it('says nothing of a tick while a newer one waits', async () => {
+        const answers: Array<() => void> = []
+        api.holdEach = () => new Promise<void>((resolve) => answers.push(resolve))
+        await open()
+        await tick(0)
+        await tick(1)
+        await act(async () => answers[0]?.())
+        await settle()
+        expect(said()).toBeUndefined()
+
+        await act(async () => answers[1]?.())
+        await settle()
+        expect(said()?.textContent).toBe('“Tell the team” is unticked.')
+    })
+
+    it('says no more of a tick once the run is finished', async () => {
+        await open()
+        await tick(0)
+        api.run = run({ status: 'succeeded', checklist: checklist({ mine: null }) })
+        await act(async () => queries.invalidateQueries({ queryKey: ['run'] }))
+        await settle()
+
+        expect(said()).toBeUndefined()
+    })
+
+    it('shuts the steps with the buttons once a finish is recorded', async () => {
+        api.holds = true
+        await open()
+        await press('Mark as succeeded')
+
+        expect(boxes().every((box) => box.disabled)).toBe(true)
+    })
+
+    it('calls no step required where success waits for none', async () => {
+        await open({ checklist: checklist({ requireAllRequired: false }) })
+
+        expect(work()?.textContent).not.toContain('(required)')
+    })
+
+    it.each([
+        [
+            'there is one',
+            { checklist: checklist({ mine: may({ ...nothing, blocked: notYours }) }) },
+            'why-not'
+        ],
+        ['there is none', { status: 'succeeded' as const, checklist: checklist({ mine: null }) }, null]
+    ])('points a shut box at the reason only where %s', async (_name, patch, id) => {
+        await open(patch)
+
+        expect(boxes()[0]?.getAttribute('aria-describedby')).toBe(id)
     })
 
     it('shows a box as asked until the run has been read since the answer', async () => {

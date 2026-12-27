@@ -43,7 +43,10 @@ export function RunRecord({ answer, readAt, organization, following, now }: Reco
         !isWaiting(state)
     // When each place was first read from, by this browser's clock: only the time since is asked of it.
     const readFrom = useRef(new Map<number, number>())
-    const longOver = !!run.finishedAt && readAt - Date.parse(run.finishedAt) > EVENTS_GRACE_MS
+    const longOver =
+        !!run.finishedAt &&
+        readAt - Date.parse(run.finishedAt) > EVENTS_GRACE_MS &&
+        !takesReports(run, readAt)
     const older = useInfiniteQuery({
         queryKey: ['run-events', org, run.id],
         // Two reports can be written out of the order of their numbers, so the end of a page may be short of

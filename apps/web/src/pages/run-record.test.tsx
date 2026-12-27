@@ -497,6 +497,16 @@ describe('the record of a run', () => {
         expect(button('Show older events')).toBeDefined()
     })
 
+    it('does not take a run long over for settled while it still takes reports', async () => {
+        const result = { error: { code: 'cancelled_unconfirmed' } }
+        Object.assign(api, { status: 'cancelled', result, detail: { unstarted: null }, full: false })
+        Object.assign(api, { olderEvents: true, latest: range(5, 6), older: () => range(1, 6) })
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+
+        expect(button('Show older events')).toBeDefined()
+    })
+
     it('looks for what was new in a full page too', async () => {
         Object.assign(api, { status: 'running', detail: { finishedAt: null } })
         api.olderEvents = true
