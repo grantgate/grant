@@ -21,8 +21,10 @@ export interface DeclaredInput {
      * none.
      */
     default: string | null | undefined
-    /** Each as `default` is; one more than `MAX_OPTIONS` where there are more. */
-    options: (string | null)[]
+    /** Each as `default` is, one more than `MAX_OPTIONS` where there are more; undefined where it lists none. */
+    options: (string | null)[] | undefined
+    /** It says something here that is not understood: a setting, a type or a `required` of another shape. */
+    unread: boolean
 }
 
 export type WorkflowFile =
@@ -81,6 +83,19 @@ function under(map: unknown, key: string, resolve: Resolve): unknown {
 const stringOf = (node: unknown) =>
     isScalar(node) && typeof node.value === 'string' ? node.value : undefined
 
+/** Whether a key is not there, or holds nothing. */
+const absent = (node: unknown) =>
+    node === undefined || node === null || (isScalar(node) && node.value === null)
+
+/**
+ * Whether a number's text is how it would be printed again: of no more digits than are certain to survive,
+ * and not in a range where an exponent is written for it.
+ */
+const printsAsWritten = (value: number, source: string) =>
+    String(value) === source &&
+    source.replace(/^-?[0.]*/, '').replace('.', '').length <= 15 &&
+    (value === 0 || (Math.abs(value) >= 1e-4 && Math.abs(value) < 1e15))
+
 /**
  * A value as text, or null where what GitHub makes of it cannot be told: its documentation says nothing of a
  * number or a boolean left unquoted, and `1.10`, `007` or `True` may reach a run as `1.1`, `7` or `true`.
@@ -91,25 +106,31 @@ function written(node: unknown): string | null {
     const { value, source } = node
 
     if (typeof value === 'string') return value
+    if (typeof value === 'boolean') return String(value) === source ? source : null
 
-    return source !== undefined && value !== null && String(value) === source ? source : null
+    return typeof value === 'number' && source !== undefined && printsAsWritten(value, source) ? source : null
 }
 
 function inputOf(name: string, spec: unknown, resolve: Resolve): DeclaredInput {
     const preset = under(spec, 'default', resolve)
+    const type = under(spec, 'type', resolve)
     const options = under(spec, 'options', resolve)
     const required = under(spec, 'required', resolve)
-    const none = preset === undefined || preset === null || (isScalar(preset) && preset.value === null)
+    const flag = isScalar(required) ? required.value : undefined
 
     return {
         name,
-        type: stringOf(under(spec, 'type', resolve)),
-        required: isScalar(required) && required.value === true,
+        type: stringOf(type),
+        required: flag === true,
         description: stringOf(under(spec, 'description', resolve)),
-        default: none ? undefined : written(preset),
+        default: absent(preset) ? undefined : written(preset),
         options: isSeq(options)
             ? options.items.slice(0, MAX_OPTIONS + 1).map((each) => written(resolve(each)))
-            : []
+            : undefined,
+        unread:
+            !(absent(spec) || isMap(spec)) ||
+            !(absent(type) || stringOf(type) !== undefined) ||
+            !(absent(required) || typeof flag === 'boolean')
     }
 }
 
@@ -154,7 +175,8 @@ export function readWorkflow(text: string): WorkflowFile {
 
     const declared = under(dispatch, 'inputs', resolve)
     const specs = new Map<string, unknown>()
-    let cut = false
+    // What stands where a mapping belongs, and is none, may hold what is then not told.
+    let cut = !(absent(dispatch) || isMap(dispatch)) || !(absent(declared) || isMap(declared))
 
     for (const pair of isMap(declared) ? declared.items : []) {
         const key = resolve(pair.key)

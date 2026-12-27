@@ -441,16 +441,16 @@ const INPUT_TYPES = new Map<string, LookupInput['type']>([
     ['environment', 'text']
 ])
 
-/** A value written in the file, where a form can hold it as it is. */
-const held = (value: string | null) => (value === null ? undefined : item(value)?.value)
+/** A value written in the file, where a form can hold it as it is. An empty text is one that can be sent. */
+const held = (value: string | null) => (value === '' ? '' : value === null ? undefined : item(value)?.value)
 
 function inputOf(declared: DeclaredInput): { input: LookupInput; whole: boolean } {
-    const type = INPUT_TYPES.get(declared.type ?? '') ?? 'text'
-    // Sending nothing is not sending an empty text: an empty default is one.
-    const preset =
-        declared.default === '' ? '' : declared.default === undefined ? undefined : held(declared.default)
+    // With none it is a text.
+    const known = INPUT_TYPES.get(declared.type ?? 'string')
+    const type = known ?? 'text'
+    const preset = declared.default === undefined ? undefined : held(declared.default)
     const listed = type === 'choice' ? declared.options : []
-    const options = listed.slice(0, MAX_OPTIONS).map(held)
+    const options = listed?.slice(0, MAX_OPTIONS).map(held) ?? []
 
     return {
         input: {
@@ -460,6 +460,9 @@ function inputOf(declared: DeclaredInput): { input: LookupInput; whole: boolean 
             ...(type === 'choice' && { options: options.filter((each) => each !== undefined) })
         },
         whole:
+            known !== undefined &&
+            !declared.unread &&
+            listed !== undefined &&
             listed.length <= MAX_OPTIONS &&
             !options.includes(undefined) &&
             (declared.default === undefined || preset !== undefined)
@@ -504,10 +507,20 @@ async function workflowInputs(
         `The GitHub App may not read the files of ${repo}.`
     )
     const query = ref === undefined ? '' : `?ref=${encodeURIComponent(ref)}`
-    const response = await client.request(
-        `/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file)}${query}`,
-        { operation, token }
-    )
+    const cannot = (unusable: string): LookupResult => ({ items: [], incomplete: false, unusable })
+    const tooLarge = `${file} is over ${MAX_WORKFLOW_BYTES / 1024} KB, so Grant does not read it. Type the inputs it declares.`
+    let response: Response
+
+    try {
+        response = await client.request(
+            `/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file)}${query}`,
+            { operation, token }
+        )
+    } catch (error) {
+        // A file of some 750 KB makes an answer over what is read of one: the same is to be said of it.
+        if (error instanceof ConnectorError && error.code === 'response_too_large') return cannot(tooLarge)
+        throw error
+    }
 
     if (!response.ok) {
         const now = ctx.clock.now()
@@ -538,13 +551,12 @@ async function workflowInputs(
         throw unusableAnswer(operation, 'an answer that is not JSON', response.status, { cause: error })
     }
 
-    const cannot = (unusable: string): LookupResult => ({ items: [], incomplete: false, unusable })
     const read = fileText(answer)
 
     if ('fault' in read) {
         return cannot(
             {
-                size: `${file} is over ${MAX_WORKFLOW_BYTES / 1024} KB, so Grant does not read it. Type the inputs it declares.`,
+                size: tooLarge,
                 kind: `.github/workflows/${file} in ${repo} is not a file Grant can read. Check the name of the workflow.`,
                 text: `${file} is not UTF-8 text. Save it as UTF-8 and push it again, or type the inputs it declares.`
             }[read.fault]

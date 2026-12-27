@@ -55,7 +55,8 @@ The API lists what a connection reaches, for a form to offer instead of free tex
 `repos` shows the names of **every repository of every installation of the App, private ones too**. A GitHub
 App that is **public** can be installed by anyone, and the repositories of those strangers' accounts are in the
 list as well. Someone who configures one project only is not shown it: they type `owner/name`, and can then
-list that repository's workflows, branches and tags.
+list that repository's workflows, branches and tags, and the inputs its workflows declare. That holds for every
+repository the connection reaches, whether or not their project uses it.
 
 A list may say it is `incomplete`. `?q=` searches only what Grant has read, so a value it does not find may
 still be there: type it. A workflow is listed whether or not it declares `workflow_dispatch`. Grant keeps a
@@ -67,10 +68,12 @@ default branch. Each item is an input, with its `type` (`text`, `number`, `boole
 from, the list is empty and `unusable` says why: the file has no `workflow_dispatch` trigger, is not UTF-8 or
 YAML, or is over 64 KB.
 
-A `default` or option is given as the file writes it, an empty `default` too. It is left out, and the list is
+A `default` or option is given as the file writes it, an empty one too. It is left out, and the list is
 `incomplete`, where Grant cannot give it so: it is over 255 characters or holds `{{` or a hidden character, or it
-is a number or a boolean left unquoted that could be read two ways, such as `1.10`, `007` or `True`. GitHub does
-not say which it takes, so quote such a value in the workflow. An input with such a name is left out as well.
+is a number or a boolean left unquoted that could be read two ways, such as `1.10`, `007`, `0.00001` or `True`.
+GitHub does not say which it takes, so quote such a value in the workflow. An input with such a name is left out
+as well. The list is `incomplete` too where the file says what Grant does not understand, such as another type
+or a `required` that is not `true` or `false`.
 
 ## Action settings
 

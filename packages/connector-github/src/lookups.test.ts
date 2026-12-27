@@ -785,17 +785,89 @@ describe('the inputs a workflow declares', () => {
     })
 
     // GitHub documents none of these: its own parser reads `1.10` as `1.1`, and `007` as `7`.
-    it.each(['1.10', '007', '1.0', '0x1F', '1e3', '12345678901234567890', '-0', '.inf', 'True'])(
-        'do not offer %s unquoted, which GitHub may read as other text',
-        async (scalar) => {
-            const found = await read(
-                taking(`v: { type: choice, default: ${scalar}, options: [${scalar}, a] }`)
-            )
+    it.each([
+        '1.10',
+        '007',
+        '1.0',
+        '0x1F',
+        '1e3',
+        '12345678901234567890',
+        '-0',
+        '.inf',
+        'True',
+        // Printed with an exponent by some, or of more digits than are certain to survive.
+        '0.00001',
+        '1000000000000000',
+        '1234567890.123456'
+    ])('do not offer %s unquoted, which GitHub may read as other text', async (scalar) => {
+        const found = await read(taking(`v: { type: choice, default: ${scalar}, options: [${scalar}, a] }`))
 
-            expect(found.incomplete).toBe(true)
-            expect(found.items[0]?.input).toEqual({ type: 'choice', required: false, options: ['a'] })
+        expect(found.incomplete).toBe(true)
+        expect(found.items[0]?.input).toEqual({ type: 'choice', required: false, options: ['a'] })
+    })
+
+    it.each(['0', '-5', '0.0001', '999999999999999', '123456.789'])(
+        'offer %s unquoted, which prints as it is written',
+        async (number) => {
+            const found = await read(taking(`v: { type: number, default: ${number} }`))
+
+            expect(found.incomplete).toBe(false)
+            expect(found.items[0]?.input?.default).toBe(number)
         }
     )
+
+    it('offer the empty option of a choice that may be left unset', async () => {
+        const found = await read(taking("v: { type: choice, default: '', options: ['', eu] }"))
+
+        expect(found.incomplete).toBe(false)
+        expect(found.items[0]?.input).toEqual({
+            type: 'choice',
+            required: false,
+            default: '',
+            options: ['', 'eu']
+        })
+    })
+
+    it.each([
+        ['a `required` that is a text', taking("v: { required: 'true' }")],
+        ['options that are no list', taking('v: { type: choice, options: eu }')],
+        ['a choice with no options', taking('v: { type: choice }')],
+        ['a type there is none of', taking('v: { type: strin }')],
+        ['a type that is no text', taking('v: { type: [choice] }')],
+        ['an input that is no mapping', taking('v: text')],
+        ['inputs that are no mapping', 'on:\n  workflow_dispatch:\n    inputs: [v]'],
+        ['a trigger that is no mapping', 'on:\n  workflow_dispatch: inputs']
+    ])('do not read as complete with %s', async (_case, content) => {
+        expect((await read(content)).incomplete).toBe(true)
+    })
+
+    it.each([
+        ['settings left empty', taking('v: { type: , required: , default: , description: }')],
+        ['inputs left empty', 'on:\n  workflow_dispatch:\n    inputs:']
+    ])('read as complete with %s', async (_case, content) => {
+        expect((await read(content)).incomplete).toBe(false)
+    })
+
+    it('are not read from a file whose answer is over what is read of one', async () => {
+        const { ctx, lookup } = await connected({ repos: app(taking('tag:')) })
+        const http = ctx.http
+        ctx.http = Object.assign(
+            async (...[input, init]: Parameters<typeof http>) => {
+                if (!String(input).includes('/contents/')) return http(input, init)
+                throw new ConnectorError('response_too_large', 'api.github.com sent more than 1024 KB.', {
+                    retryable: false,
+                    sentToProvider: 'yes'
+                })
+            },
+            { recorder: http.recorder }
+        )
+
+        expect(await lookup('workflow_inputs', asked)).toEqual({
+            items: [],
+            incomplete: false,
+            unusable: 'deploy.yml is over 64 KB, so Grant does not read it. Type the inputs it declares.'
+        })
+    })
 
     it('give as written what reads the same either way, and what is quoted', async () => {
         const options = '[5, 3.5, true, \'1.10\', "007", !!str 1.0]'
