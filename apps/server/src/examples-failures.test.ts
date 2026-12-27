@@ -28,7 +28,7 @@ async function released(options: { runners?: string[]; reports?: string } = {}) 
     return { announce }
 }
 
-/** The ready card's button pressed in Chat: the words of the answer. */
+/** The ready card's button pressed in Chat: the words of the answer and its link. */
 function press() {
     const [button] = pressable(server.messages[0])
     if (!button) throw new Error('the card has no button')
@@ -36,10 +36,10 @@ function press() {
     return server.pressInChat(button)
 }
 
-const linkIn = (answer: string) => /<(https:[^|>]+)\|/.exec(answer)?.[1] as string
+const pressedLink = async () => (await press()).link?.url as string
 
 /** A run asked for from a press, confirmed on the page its link opens. */
-const ask = async () => server.confirm(linkIn(await press()))
+const ask = async () => server.confirm(await pressedLink())
 
 /** A run asked for, sent, and told to Chat. */
 async function sent() {
@@ -185,7 +185,7 @@ describe('a run that goes wrong, as the space is told (PV-28)', () => {
 describe('a press that starts nothing, as the person is told (PV-28)', () => {
     it('answers a second request with the run that holds the lock', async () => {
         await released()
-        const [first, second] = [linkIn(await press()), linkIn(await press())]
+        const [first, second] = [await pressedLink(), await pressedLink()]
         const started = await server.confirm(first)
 
         // The confirm page words this; what it names is here (link.test.tsx).
@@ -200,7 +200,7 @@ describe('a press that starts nothing, as the person is told (PV-28)', () => {
 
     it('refuses another run of a build that has succeeded', async () => {
         await released()
-        const link = linkIn(await press())
+        const link = await pressedLink()
         const id = await sent()
         server.github.updateRun(server.github.runs[0]?.id as number, {
             status: 'completed',
@@ -238,17 +238,24 @@ describe('a press that starts nothing, as the person is told (PV-28)', () => {
 
         const answer = await server.pressInChat(button as NonNullable<typeof button>)
 
-        expect(answer).toContain('This card is out of date: the release has changed since it was posted.')
+        expect(answer.text).toContain(
+            'This card is out of date: the release has changed since it was posted.'
+        )
         // The card was updated in place, so the one pressed is the one that shows the new build.
-        expect(answer).not.toContain('Another card in this space')
-        expect(answer).toMatch(/<https:[^|>]+\|Open the release>/)
+        expect(answer.text).not.toContain('Another card in this space')
+        expect(answer.link).toEqual({
+            label: 'Open the release',
+            url: expect.stringContaining('/releases/')
+        })
     })
 
     it('asks to press again when Grant could not check the press', async () => {
         await released()
         vi.spyOn(server.store, 'getReleaseSummary').mockRejectedValueOnce(new Error('database is locked'))
 
-        expect(await press()).toBe('Grant could not check this just now. Press the button again in a moment.')
-        expect(await press()).toContain('confirm it in Grant')
+        expect((await press()).text).toBe(
+            'Grant could not check this just now. Press the button again in a moment.'
+        )
+        expect((await press()).text).toContain('confirm it in Grant')
     })
 })

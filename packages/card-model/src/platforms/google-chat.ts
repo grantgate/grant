@@ -90,6 +90,40 @@ export const chatPlainText = (text: string) =>
         .replace(/[<*_~`]/g, '$&\u200B')
         .replace(LINKING, '$&\u200B')
 
+/**
+ * `*`, `~`, backticks, and `_` unless it is between two letters or digits; not the `*` of a keycap. A
+ * zero-width space does not stop Markdown from pairing these (it is neither a space nor punctuation there), so
+ * each is written as a character that looks like it and means nothing.
+ */
+const MARKS = /\*(?!\uFE0F?\u20E3)|[~`]|(?<![\p{L}\p{M}\p{N}])_|_(?![\p{L}\p{M}\p{N}])/gu
+const LOOKALIKES: Record<string, string> = { '*': '\u2217', '~': '\u223C', '`': '\u02CB', _: '\u02CD' }
+/** What a mention, a tag, a link, an entity or an escape needs right after it, and an inner `_` in Chat. */
+const OPENING = /[<\]\\&_]/g
+/** What Markdown links by itself besides an address: `www.`, and an email address. */
+const BARE_LINK = /w(?=ww\.)|@(?=[\w-]+\.[\w-])/gi
+/** A line that would be a heading, a quote, a list, a rule, a table or code. */
+const BLOCK = /^(?:[ \t]*(?:[#>+\-=|:]|(?:\*|\d{1,9}[.)])(?:\s|$))| {4}| {0,3}\t)/
+
+/**
+ * For the `text` of an answer to a hook, which cannot say which markup syntax it is in: an app reads it as
+ * Chat markup or as Markdown, as it is set, and neither may find a mention, formatting, a link or a block in
+ * it. A `*`, `~`, backtick or `_` formats only in a pair, so one that is alone in the text stays as it is, to
+ * be copied and searched. Each line but the last ends in two spaces, or Markdown would join it to the next.
+ */
+export function chatAnswerText(text: string): string {
+    const shown = sanitizeValue(text)
+    const paired = (mark: string) => shown.indexOf(mark) !== shown.lastIndexOf(mark)
+
+    return shown
+        .replace(MARKS, (mark) => (paired(mark) ? (LOOKALIKES[mark] as string) : mark))
+        .replace(OPENING, (opening) => (opening === '_' && !paired('_') ? opening : `${opening}\u200B`))
+        .replace(BARE_LINK, '$&\u200B')
+        .replace(LINKING, '$&\u200B')
+        .split(/\r\n?|\n/)
+        .map((line) => line.trimEnd().replace(BLOCK, '\u200B$&'))
+        .join('  \n')
+}
+
 /** A stable short id for a card key (cardId and threadKey). FNV-1a over UTF-16 code units, 32 bits. */
 export function cardHash(key: string): string {
     let hash = 0x811c9dc5

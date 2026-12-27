@@ -11,7 +11,8 @@ import {
     createTestClock,
     createTestContext,
     type FakeGoogleChat,
-    fakeGoogleChat
+    fakeGoogleChat,
+    linkIn
 } from '@grantgate/connector-sdk/testing'
 import { releaseCardKey, uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
@@ -169,7 +170,6 @@ const addonMessage = async (response: Response) =>
             hostAppDataAction: { chatDataAction: { createMessageAction: { message: Message } } }
         }
     ).hostAppDataAction.chatDataAction.createMessageAction.message
-const linkIn = (text: string) => /<(https:[^|>]+)\|/.exec(text)?.[1]
 
 beforeEach(async () => {
     clock.set(new Date('2026-12-10T10:00:00Z'))
@@ -201,7 +201,7 @@ describe('a button press', () => {
         expect(response.headers.get('cache-control')).toBe('no-store')
 
         const message = await addonMessage(response)
-        const url = linkIn(message.text) as string
+        const url = linkIn(message)?.url as string
 
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         expect(message.text).toContain('“Ship” for v1.2.0 on Production')
@@ -227,7 +227,7 @@ describe('a button press', () => {
         const message = await addonMessage(await send())
 
         expect(message.text).toContain('This project is archived, so nothing can be run in it.')
-        expect(linkIn(message.text) ?? '').not.toContain('/l/')
+        expect(linkIn(message)?.url ?? '').not.toContain('/l/')
     })
 
     it('is answered privately by a plain Chat app too', async () => {
@@ -239,9 +239,9 @@ describe('a button press', () => {
         })
         const message = (await response.json()) as Message
 
-        expect(Object.keys(message).sort()).toEqual(['privateMessageViewer', 'text'])
+        expect(Object.keys(message).sort()).toEqual(['cardsV2', 'privateMessageViewer', 'text'])
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
-        expect(linkIn(message.text)?.startsWith(`${BASE}/l/`)).toBe(true)
+        expect(linkIn(message)?.url.startsWith(`${BASE}/l/`)).toBe(true)
     })
 
     it.each<[string, () => Promise<unknown>, Record<string, string>, string]>([
@@ -270,12 +270,12 @@ describe('a button press', () => {
 
         if (parameters.releaseRevision === '') delete parameters.releaseRevision
 
-        const { text, privateMessageViewer } = await addonMessage(await send({ body: pressed(parameters) }))
+        const message = await addonMessage(await send({ body: pressed(parameters) }))
 
-        expect(privateMessageViewer).toEqual({ name: 'users/1001' })
-        expect(text).toContain('out of date')
-        expect(text).toContain(why)
-        expect(linkIn(text)).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(message.text).toContain('out of date')
+        expect(message.text).toContain(why)
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}`)
     })
 
     /** A card of the release as posted to `target`, last sent from the release's `revision`. */
@@ -339,11 +339,11 @@ describe('a button press', () => {
             }
         })
 
-        const { text } = await addonMessage(await send())
+        const message = await addonMessage(await send())
 
-        expect(text).toContain('has changed')
-        expect(linkIn(text)).toBe(`${BASE}/projects/web/releases/${releaseId}`)
-        expect(text).not.toContain(ELSEWHERE)
+        expect(message.text).toContain('has changed')
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+        expect(message.text).not.toContain(ELSEWHERE)
         expect(lines).toContainEqual(expect.objectContaining({ level: 'warn' }))
     })
 
@@ -357,7 +357,7 @@ describe('a button press', () => {
         const message = await addonMessage(await send({ hook: other, token }))
 
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
-        expect(linkIn(message.text)).toBeUndefined()
+        expect(linkIn(message)).toBeUndefined()
         expect(message.text).not.toContain('v1.2.0')
         expect(lines).toContainEqual({
             level: 'warn',
@@ -375,7 +375,7 @@ describe('a button press', () => {
 
             expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
             expect(message.text).toContain('cannot')
-            expect(linkIn(message.text)).toBeUndefined()
+            expect(linkIn(message)).toBeUndefined()
         }
     })
 
@@ -390,7 +390,7 @@ describe('a button press', () => {
 
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         expect(message.text).toContain('Runs are not turned on here')
-        expect(linkIn(message.text)).toBeUndefined()
+        expect(linkIn(message)).toBeUndefined()
         expect(read).not.toHaveBeenCalled()
     })
 
@@ -463,7 +463,7 @@ describe('a message to the app', () => {
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         // No channel of the published configuration is this space.
         expect(message.text).toContain('No project posts cards to this space through this connection')
-        expect(linkIn(message.text)).toBe(`${BASE}/projects`)
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects`)
     })
 
     it('answers in a direct message plainly, and keeps a tag’s markup as text', async () => {

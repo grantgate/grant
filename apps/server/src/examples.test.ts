@@ -315,15 +315,13 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
         if (!build) throw new Error('the card has no button')
 
         const answer = await server.pressInChat(build)
-        const link = /<(https:[^|>]+)\|/.exec(answer)?.[1] as string
+        expect(answer.text).toContain('“Build and submit to the stores” for v1.3.0 on Production')
 
-        expect(answer).toContain('“Build and submit to the stores” for v1.3.0 on Production')
-
-        const started = await server.confirm(link)
+        const started = await server.confirm(answer.link?.url as string)
 
         expect(started).toMatchObject({ http: 201, run: { status: 'queued' } })
 
-        const again = /<(https:[^|>]+)\|/.exec(await server.pressInChat(build))?.[1] as string
+        const again = (await server.pressInChat(build)).link?.url as string
 
         expect(await server.confirm(again)).toMatchObject({
             http: 409,
@@ -342,9 +340,9 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
 
         if (!button) throw new Error(`the card has no button ${at}`)
 
-        const answer = await server.pressInChat(button)
+        const { link } = await server.pressInChat(button)
 
-        return server.confirm(/<(https:[^|>]+)\|/.exec(answer)?.[1] as string)
+        return server.confirm(link?.url as string)
     }
 
     const statusOf = async (id: string) => (await server.store.getRun(id))?.status

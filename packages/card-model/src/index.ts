@@ -7,6 +7,7 @@ export { fitToBudget } from './fit.ts'
 export { STATUS_ICONS, strings } from './i18n.ts'
 export {
     cardHash,
+    chatAnswerText,
     chatHtml,
     chatPlainText,
     escapeChatHtml,

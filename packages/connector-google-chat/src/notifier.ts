@@ -2,7 +2,13 @@
 // Google Chat as a notifier (.plan/11 §20.5–§20.10): renders with card-model, posts and updates through
 // the Chat API or an incoming webhook, and answers interactions in the envelope each registration needs.
 
-import { type ButtonPayload, type CardDocument, chatPlainText, renderGoogleChat } from '@grantgate/card-model'
+import {
+    type ButtonPayload,
+    type CardDocument,
+    chatAnswerText,
+    renderGoogleChat,
+    sanitizeValue
+} from '@grantgate/card-model'
 import {
     type ChannelTarget,
     type ConnectorContext,
@@ -47,6 +53,9 @@ const respond = (body: unknown): PlatformResponse => ({
     body
 })
 
+const NO_LINK =
+    'The link is missing because GRANT_BASE_URL is not an https address. A Grant administrator can correct it.'
+
 /**
  * `config` is read only where the inbound settings matter: buttons in app mode and replies. A connection
  * that only posts through incoming webhooks needs no signer (D-11.25).
@@ -59,20 +68,28 @@ export function googleChatNotifier(
     const client = new ChatClient(ctx, clientEmail)
 
     /**
-     * Reply text with its formatting and mentions neutralised, and the link after it as Chat's
-     * `<url|label>`, byte for byte: a signed link's token must arrive as it was made (D-11.27).
+     * An answer to a hook: its words as `text`, and its link as a button of a card, which has no markup to read
+     * either way and keeps a long signed URL out of sight. The URL is byte for byte: a signed link's token
+     * must arrive as it was made (D-11.27).
      */
-    const replyText = (text: string, link: ReplyLink | undefined) => {
+    const answer = (text: string, link: ReplyLink | undefined) => {
+        const words = { text: chatAnswerText(text) }
+
         if (!link) {
-            return chatPlainText(text)
+            return words
         }
 
         if (!/^https:\/\/[^\s<>|]+$/.test(link.url)) {
             ctx.log.warn('Left out a reply link that is not a plain https URL', { op: 'reply' })
-            return chatPlainText(text)
+            // The words may say to press it. Added after them as it is, so the setting's name can be copied.
+            return { text: `${words.text}  \n${NO_LINK}` }
         }
 
-        return `${chatPlainText(text)}\n<${link.url}|${chatPlainText(link.label.replace(/[<>|]/g, ''))}>`
+        const label = sanitizeValue(link.label).trim() || 'Open Grant'
+        const button = { text: label, onClick: { openLink: { url: link.url } } }
+        const card = { sections: [{ widgets: [{ buttonList: { buttons: [button] } }] }] }
+
+        return { ...words, cardsV2: [{ cardId: 'grant-link', card }] }
     }
 
     const render = (card: CardDocument, options: NotifierRenderOptions): RenderedMessage => {
@@ -113,6 +130,8 @@ export function googleChatNotifier(
         return { name }
     }
 
+    // A card message is sent with no `text`. One that had it would have to say `markupSyntax` too, or the
+    // app's setting would decide how it reads.
     async function post(
         target: ChannelTarget,
         message: RenderedMessage,
@@ -258,12 +277,12 @@ export function googleChatNotifier(
 
                     return respond(
                         message({
-                            text: replyText(reply.text, reply.link),
+                            ...answer(reply.text, reply.link),
                             privateMessageViewer: { name: context.actor.externalId }
                         })
                     )
                 case 'message':
-                    return respond(message({ text: replyText(reply.text, reply.link) }))
+                    return respond(message(answer(reply.text, reply.link)))
                 case 'ack':
                     return respond({})
             }
