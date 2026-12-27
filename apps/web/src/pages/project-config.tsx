@@ -661,6 +661,11 @@ function ConfigEditor({
     const keptBeside = dirty ? ' Your edits are kept beside it to copy.' : ''
     // Behind the server: loading is what there is to press, and what acts on the old state loses the ink.
     const behind = stale || newer
+    // Not over edits not saved: the step sends what was saved.
+    const offersConfirmation = !dirty && lastStep.current?.holds === holds
+    // While a passkey is asked for, that button has the ink: publishing again would only be refused.
+    const asksPasskey =
+        offersConfirmation && code === 'auth.step_up_required' && meta.data?.auth?.passkey === true
 
     return (
         <>
@@ -791,6 +796,7 @@ function ConfigEditor({
                     dirty={dirty}
                     busy={held}
                     behind={behind}
+                    asksPasskey={asksPasskey}
                     check={shown}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
@@ -856,6 +862,7 @@ function ConfigEditor({
                     canPublish={canPublish}
                     busy={held}
                     behind={behind}
+                    asksPasskey={asksPasskey}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
                     reason={reason}
@@ -907,9 +914,8 @@ function ConfigEditor({
             )}
             <ErrorNote
                 error={error}
-                // Not over edits not saved: the step sends what was saved.
                 confirm={
-                    dirty || lastStep.current?.holds !== holds
+                    !offersConfirmation
                         ? undefined
                         : {
                               userId: me.user.id,
@@ -992,6 +998,8 @@ function DraftForm(props: {
     busy: boolean
     /** The server holds something newer than what is shown. */
     behind: boolean
+    /** A publish waits for a passkey. */
+    asksPasskey: boolean
     check: ConfigCheck | null
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
@@ -1034,7 +1042,7 @@ function DraftForm(props: {
                     Check
                 </UiButton>
                 <UiButton
-                    variant={dirty || behind || failing ? 'default' : 'main'}
+                    variant={dirty || behind || failing || props.asksPasskey ? 'default' : 'main'}
                     onClick={props.onPublish}
                     disabled={busy || dirty}
                 >
@@ -1083,6 +1091,7 @@ function Pending(props: {
     canPublish: boolean
     busy: boolean
     behind: boolean
+    asksPasskey: boolean
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
     reason: string
@@ -1168,7 +1177,11 @@ function Pending(props: {
                                 </label>
                             )}
                             <UiButton
-                                variant={behind || check.isError || errors.length > 0 ? 'default' : 'main'}
+                                variant={
+                                    behind || check.isError || errors.length > 0 || props.asksPasskey
+                                        ? 'default'
+                                        : 'main'
+                                }
                                 onClick={props.onApprove}
                                 disabled={
                                     busy ||

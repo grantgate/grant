@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The Tailwind names of the tokens; import after tailwindcss and tokens.css. `inline`, so that a utility
-   reads the token where it is used and a theme or a place can change it at run time. Tailwind's own palette,
-   sizes and radii stay for as long as pages use them. */
+   reads the token where it is used and a theme or a place can change it at run time. Tailwind's own palette
+   is dropped: a colour is a token's or nothing (`transparent`, `current` and `inherit` are not of the
+   palette, and stay). Its sizes and radii stay for as long as pages use them. */
 
 @theme inline {
+    --color-*: initial;
     --color-ground: var(--ground);
     --color-ground-sunken: var(--ground-sunken);
     --color-ground-pressed: var(--ground-pressed);
