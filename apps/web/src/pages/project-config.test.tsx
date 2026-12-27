@@ -773,6 +773,8 @@ describe('a project configuration', () => {
             // A provider sign-in would confirm nothing.
             expect(container.querySelector('a[href="/login"]')).toBeNull()
             expect(ticked().checked).toBe(true)
+            // Pressing the same again would only be refused again: the ink is on confirming.
+            expect(inked()).toEqual(['Confirm with your passkey'])
 
             await press('Confirm with your passkey')
 
@@ -860,6 +862,7 @@ describe('a project configuration', () => {
 
         await tick()
         expect(button('Confirm with your passkey')).toBeUndefined()
+        expect(inked()).toEqual(['Publish'])
 
         await tick()
         expect(button('Confirm with your passkey')).toBeDefined()
