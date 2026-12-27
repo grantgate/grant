@@ -54,6 +54,10 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not
   overwritten. The project keeps its current slug, and the answer says so in `slugKept` when the old document
   had another.
+- Read what the organization holds every configuration to with
+  `GET /api/v1/projects/{project}/config/guardrails`: the fewest approvals on a protected environment, whether
+  people may approve their own runs there, and whether a change to what protects one waits for another person.
+  These are Grant's own until organizations can set them.
 - See what publishing the draft would change with `GET /api/v1/projects/{project}/config/diff`. `from` and `to`
   take `published`, `draft` or the revisionId of a published or superseded revision. Each change names its
   field by path, such as `actions[ship].label`. It needs the permission to configure the project.

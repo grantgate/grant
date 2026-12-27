@@ -390,6 +390,22 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    it('tells any member what the organization holds every configuration to', async () => {
+        const owner = person('owner')
+        await create(owner)
+
+        const response = await call(person('member'), 'GET', '/web/config/guardrails')
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({
+            minApprovalsOnProtected: 1,
+            preventSelfApprovalOnProtected: true,
+            requireApprovalForProtectedScope: true
+        })
+        expect((await call(owner, 'GET', '/other/config/guardrails')).status).toBe(404)
+        expect((await call({ headers: {} }, 'GET', '/web/config/guardrails')).status).toBe(401)
+    })
+
     describe('the draft', () => {
         // The dashboard offers its editor and its export by the same roles: these say what the server allows.
         it.each([

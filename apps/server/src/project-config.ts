@@ -687,6 +687,24 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
         })
 
+    // For a builder to say beside a field what it may not be weakened to.
+    app.get('/:project/config/guardrails', describe(api.guardrails))
+    app.get('/:project/config/guardrails', async (c) => {
+        const found = await projectFor(c)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const { guardrails, requireApprovalForProtectedScope } = CHECK_CONTEXT
+
+        return c.json({
+            minApprovalsOnProtected: guardrails.minApprovalsOnProtected ?? 0,
+            preventSelfApprovalOnProtected: guardrails.preventSelfApprovalOnProtected ?? false,
+            requireApprovalForProtectedScope
+        } satisfies z.infer<typeof api.guardrailValues>)
+    })
+
     app.get('/:project/config', describe(api.published))
     app.get('/:project/config', async (c) => {
         const found = await projectFor(c)
