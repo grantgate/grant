@@ -215,15 +215,12 @@ export const LockIcon = () => (
     </Icon>
 )
 
-/** Grant's own mark: a gate drawn as a G. */
+/** The outline of Grant's mark, a squared G with a line running out of it, as mark.svg here draws it. */
+export const MARK_PATH = 'M0 2H20V6H4V18H16V14H8V10H24V14H20V22H0z'
+
 export const MarkIcon = () => (
     <svg className="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path
-            d="M18 5.5V3.25H3.25v17.5H18V18.5M10 12h12.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
-        />
+        <path d={MARK_PATH} fill="currentColor" />
     </svg>
 )
 

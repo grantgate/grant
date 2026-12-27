@@ -4,7 +4,15 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
+        <!-- The browser's own bars take the ground (--ground of tokens.css); icons.test.ts holds them to it. -->
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" data-ground="light" />
+        <meta name="theme-color" content="#0e0f0e" media="(prefers-color-scheme: dark)" data-ground="dark" />
         <title>Grant</title>
+        <link rel="icon" href="/favicon.ico" sizes="32x32" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        <!-- With the cookies, or a proxy that asks for one in front of Grant refuses the manifest. -->
+        <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
         <script src="/theme.js"></script>
     </head>
     <body>

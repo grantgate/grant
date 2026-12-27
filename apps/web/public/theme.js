@@ -5,7 +5,13 @@
     try {
         const theme = localStorage.getItem('grant-theme')
 
-        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+        if (theme !== 'light' && theme !== 'dark') return
+
+        document.documentElement.dataset.theme = theme
+
+        // The colour of the browser's own bars, which by itself follows the device.
+        for (const meta of document.querySelectorAll('meta[data-ground]'))
+            meta.setAttribute('media', meta.dataset.ground === theme ? 'all' : 'not all')
     } catch {
         // Storage may be blocked. The device then decides.
     }

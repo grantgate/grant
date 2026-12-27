@@ -15,6 +15,14 @@ function apply(theme: Theme) {
     if (theme === 'system') delete document.documentElement.dataset.theme
     else document.documentElement.dataset.theme = theme
 
+    // The colour of the browser's own bars, as public/theme.js sets it before the first paint.
+    for (const meta of document.querySelectorAll<HTMLElement>('meta[data-ground]')) {
+        const ground = meta.dataset.ground
+        const used = theme === ground ? 'all' : 'not all'
+
+        meta.setAttribute('media', theme === 'system' ? `(prefers-color-scheme: ${ground})` : used)
+    }
+
     for (const listener of listeners) listener()
 }
 
