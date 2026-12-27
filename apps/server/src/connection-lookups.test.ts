@@ -547,7 +547,13 @@ describe('a connection’s lists over HTTP', () => {
             list(owner, id, `workflow_inputs?repo=acme/shop&workflow=${workflow}${more}`)
 
         expect(await (await of('deploy.yml')).json()).toEqual({
-            items: [{ value: 'on_main', label: 'on_main', input: { type: 'text', required: true } }],
+            items: [
+                {
+                    value: 'on_main',
+                    label: 'on_main',
+                    input: { type: 'text', required: true, mustSend: true }
+                }
+            ],
             incomplete: false
         })
         expect(await values(await of('deploy.yml', '&ref=next'))).toEqual(['on_next'])

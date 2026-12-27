@@ -8,6 +8,14 @@ const input = z
         type: z.enum(['text', 'number', 'boolean', 'choice']),
         required: z.boolean(),
         default: z.string().optional(),
+        mustSend: z
+            .literal(true)
+            .optional()
+            .describe('A request without this input is refused: it is required and has no default.'),
+        mustSendUnknown: z
+            .literal(true)
+            .optional()
+            .describe('Whether a request without this input is refused cannot be told from the file.'),
         options: z.array(z.string()).optional()
     })
     .describe('Of `workflow_inputs`: what the workflow asks of the input that `value` names.')

@@ -21,6 +21,7 @@ import * as api from './app.docs.ts'
 import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
 import { checkLimit } from './check-limit.ts'
 import type { ClientIp } from './client-ip.ts'
+import { connectionLists } from './connection-lookups.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
 import { type DryRunOptions, dryRunRoutes } from './dry-run.ts'
@@ -115,7 +116,7 @@ export interface AppOptions {
         /** What each rule of a draft says of the latest releases. */
         ruleTest?: Omit<RuleTestOptions, 'auth'>
         /** What a project still needs before its buttons work. */
-        setupChecklist?: Omit<SetupChecklistOptions, 'auth' | 'checks'>
+        setupChecklist?: Omit<SetupChecklistOptions, 'auth' | 'checks' | 'lists'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** What a person can run with a release. */
@@ -238,6 +239,13 @@ export function createApp(options: AppOptions): Hono {
     })
 
     if (identity) {
+        // One memory and one limit for each connection, whichever route asks its provider what it offers.
+        const { lookup, clock: listClock, log: listLog } = identity.connections ?? {}
+        const lists =
+            lookup &&
+            listClock &&
+            connectionLists(lookup, { clock: listClock, ...(listLog && { log: listLog }) })
+
         const clientIp = identity.clientIp ?? (() => null)
         // A person's checks of a configuration, counted across all the routes that run one.
         const checks = checkLimit(
@@ -378,7 +386,12 @@ export function createApp(options: AppOptions): Hono {
         if (identity.connections) {
             app.route(
                 '/api/v1/connections',
-                connectionRoutes({ auth: identity.auth, baseUrl, ...identity.connections })
+                connectionRoutes({
+                    auth: identity.auth,
+                    baseUrl,
+                    ...identity.connections,
+                    ...(lists && { lists })
+                })
             )
         }
 
@@ -399,7 +412,8 @@ export function createApp(options: AppOptions): Hono {
         }
 
         if (identity.setupChecklist) {
-            const options = { auth: identity.auth, ...identity.setupChecklist, checks }
+            const ports = { ...identity.setupChecklist, checks, ...(lists && { lists }) }
+            const options = { auth: identity.auth, ...ports }
             app.route('/api/v1/projects', setupChecklistRoutes(options))
         }
 

@@ -2,8 +2,10 @@
 // GET /api/v1/projects/{project}/setup-checklist on SQLite: what a project still needs, from what is stored.
 
 import { type ConnectionStatus, type ProjectConfig, SCHEMA_VERSION } from '@grantgate/config-model'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ConnectorError, type LookupItem, type LookupResult } from '@grantgate/connector-sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
+import type { ReadLookup } from './connection-lookups.ts'
 import {
     appFor,
     BASE,
@@ -30,10 +32,31 @@ type Checklist = z.infer<typeof setupChecklistAnswer>
 beforeEach(setUp)
 afterEach(tearDown)
 
-const build = (now = clock.now) => appFor({ setupChecklist: { store, roles: store, clock: { now } } })
+const inputs = (names: (string | LookupItem)[], more: Partial<LookupResult> = {}): LookupResult => ({
+    items: names.map((name) => (typeof name === 'string' ? { value: name, label: name } : name)),
+    incomplete: false,
+    ...more
+})
+const provider = vi.fn<ReadLookup>()
 
-async function checklist({ project = 'web', by = requester as string | null, app = build() } = {}) {
-    const response = await app.request(`${BASE}/api/v1/projects/${project}/setup-checklist`, {
+const build = (now = clock.now, { waitMs = 1000, log = { warn: vi.fn() } } = {}) =>
+    appFor({
+        connections: { store, vault: {} as never, clock: { now }, ids, lookup: provider },
+        setupChecklist: { store, roles: store, clock: { now }, waitMs, log }
+    })
+/** A clock that the test moves. */
+function moving() {
+    const passed = { ms: 0 }
+    return { passed, now: () => new Date(clock.now().getTime() + passed.ms) }
+}
+
+async function checklist({
+    project = 'web',
+    query = '',
+    by = requester as string | null,
+    app = build()
+} = {}) {
+    const response = await app.request(`${BASE}/api/v1/projects/${project}/setup-checklist${query}`, {
         headers: { ...(by && { cookie: `__Host-grant_session=${by}` }) }
     })
     const body = (await response.json()) as Checklist & { code?: string }
@@ -85,6 +108,12 @@ async function draftedAction(change: object, more: object = {}) {
     await drafted({ actions: [{ ...document.actions[0], ...change }], ...more })
 }
 
+const second = (at: number) => ({
+    id: `ship-${at}`,
+    label: `Ship ${at}`,
+    availability: { releaseTypes: ['web'], environments: ['staging'] }
+})
+
 const github = (connectionId: string, config: object = {}) => ({
     executor: {
         kind: 'github.workflow_dispatch',
@@ -105,6 +134,7 @@ describe('the setup checklist of a project', () => {
             ['environments', 'done'],
             ['release_types', 'done'],
             ['first_action', 'done'],
+            ['workflow', 'done'],
             ['channels', 'not_done'],
             ['access', 'done'],
             ['publish', 'done'],
@@ -160,6 +190,7 @@ describe('the setup checklist of a project', () => {
         expect(states(fresh.body)).toMatchObject({
             environments: 'done',
             first_action: 'not_done',
+            workflow: 'not_done',
             access: 'not_done',
             publish: 'not_done',
             first_release: 'not_done'
@@ -335,6 +366,7 @@ describe('the setup checklist of a project', () => {
         expect((await checklist({ by: null })).http).toBe(401)
         expect((await checklist({ by: person('owner', { org: ids.next() }) })).http).toBe(404)
         expect((await checklist({ project: 'absent' })).http).toBe(404)
+        expect((await checklist({ query: '?check=all' })).http).toBe(422)
         await grant(member, ['builder'])
         expect((await checklist({ by: member })).http).toBe(200)
     })
@@ -366,8 +398,8 @@ describe('the setup checklist of a project', () => {
     })
 
     it('takes 30 reads a minute from a person', async () => {
-        let passed = 0
-        const app = build(() => new Date(clock.now().getTime() + passed))
+        const { passed, now } = moving()
+        const app = build(now)
         const mine = () => checklist({ app })
         for (let sent = 0; sent < 30; sent++) expect((await mine()).http).toBe(200)
 
@@ -375,7 +407,274 @@ describe('the setup checklist of a project', () => {
 
         expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
         expect(over.headers.get('retry-after')).toBe('60')
-        passed = 60_000
+        passed.ms = 60_000
         expect((await mine()).http).toBe(200)
+    })
+})
+
+describe('whether the workflows are set up', () => {
+    let code: string
+
+    beforeEach(async () => {
+        provider.mockReset()
+        code = await connection('github', 'Code', 'ok')
+    })
+
+    const workflowOf = async (app = build()) =>
+        (await checklist({ query: '?check=workflow', app })).item('workflow')
+    const asked = async (action: object, app = build()) => {
+        await publish({ action })
+        return workflowOf(app)
+    }
+    const said = (state: string, ...problems: object[]) => ({ state, facts: { count: 1, problems } })
+    const ship = (reason: string, more: object = {}) => ({ action: 'ship', reason, ...more })
+    const needed = (name: string): LookupItem => ({
+        value: name,
+        label: name,
+        input: { type: 'text', required: true, mustSend: true }
+    })
+
+    it('asks no provider until it is asked to', async () => {
+        await publish({ action: github(code) })
+
+        const { item } = await checklist()
+
+        expect(item('workflow')).toMatchObject(said('not_known', ship('not_checked')))
+        expect(provider).not.toHaveBeenCalled()
+    })
+
+    it('reads each file once, for the lookup route too', async () => {
+        provider.mockResolvedValue(inputs(['tag', 'grant_context']))
+        const app = build()
+        await publish({ action: github(code), actions: [{ ...second(1), ...github(code) }] })
+
+        const first = await workflowOf(app)
+        const again = await workflowOf(app)
+        const looked = await app.request(
+            `${BASE}/api/v1/connections/${code}/lookup/workflow_inputs?repo=acme/web&workflow=deploy.yml&ref=main`,
+            { headers: { cookie: `__Host-grant_session=${requester}` } }
+        )
+
+        expect([first?.state, again?.state, looked.status]).toEqual(['done', 'done', 200])
+        expect(provider).toHaveBeenCalledTimes(1)
+        expect(provider.mock.calls[0]?.slice(1, 3)).toEqual([
+            'workflow_inputs',
+            { repo: 'acme/web', workflow: 'deploy.yml', ref: 'main' }
+        ])
+    })
+
+    it('names what the workflow lacks, grant_context among it unless it is turned off', async () => {
+        provider.mockResolvedValue(inputs(['environment']))
+        const lacks = (missing: string[]) => said('not_done', ship('missing_inputs', { missing }))
+
+        expect(await asked(github(code))).toMatchObject(lacks(['tag', 'grant_context']))
+        expect(await asked(github(code, { includeGrantContext: false }))).toMatchObject(lacks(['tag']))
+    })
+
+    it('names what the workflow requires and the action does not send', async () => {
+        provider.mockResolvedValue(inputs(['tag', 'grant_context', needed('region')]))
+
+        expect(await asked(github(code))).toMatchObject(
+            said('not_done', ship('unsent_inputs', { unsent: ['region'] }))
+        )
+    })
+
+    it.each([
+        [inputs([], { unusable: 'No trigger', notStartable: true }), 'not_done', 'not_startable'],
+        [inputs([], { unusable: 'Too large to read' }), 'not_known', 'unreadable'],
+        [inputs(['tag'], { incomplete: true }), 'not_known', 'unreadable'],
+        [inputs(['tag', 'grant_context'], { incomplete: true }), 'not_known', 'unreadable'],
+        // Short only of what it says of an input, the list names every one.
+        [inputs(['tag'], { incomplete: true, itemsWhole: true }), 'not_done', 'missing_inputs']
+    ])('judges what was read: %j', async (read, state, reason) => {
+        provider.mockResolvedValue(read)
+
+        expect(await asked(github(code))).toMatchObject(said(state, ship(reason)))
+    })
+
+    const failure = (code: ConnectorError['code'], providerStatus?: number) =>
+        new ConnectorError(code, 'No', {
+            retryable: false,
+            sentToProvider: 'no',
+            ...(providerStatus && { providerStatus })
+        })
+
+    it.each([
+        [failure('not_found'), 'not_done', 'not_found'],
+        [failure('rate_limited'), 'not_known', 'rate_limited'],
+        [failure('invalid_request'), 'not_known', 'unreadable'],
+        [failure('unavailable'), 'not_known', 'not_answered'],
+        [failure('auth_failed'), 'not_known', 'unreadable'],
+        [failure('unknown'), 'not_known', 'not_answered'],
+        [failure('unknown', 200), 'not_known', 'unreadable'],
+        [new Error('socket secret'), 'not_known', 'not_answered']
+    ])('does not fail the rest where a read fails: %s', async (error, state, reason) => {
+        provider.mockRejectedValue(error)
+        const log = { warn: vi.fn() }
+
+        expect(await asked(github(code), build(clock.now, { log }))).toMatchObject(said(state, ship(reason)))
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('secret')
+    })
+
+    it('waits only so long for a provider', async () => {
+        provider.mockReturnValue(new Promise(() => {}))
+
+        expect(await asked(github(code), build(clock.now, { waitMs: 20 }))).toMatchObject(
+            said('not_known', ship('not_answered'))
+        )
+    })
+
+    it('does not know of an input it did not understand that is not sent', async () => {
+        const unsure = (name: string): LookupItem => ({
+            value: name,
+            label: name,
+            input: { type: 'text', required: false, mustSendUnknown: true }
+        })
+        const short = { incomplete: true, itemsWhole: true as const }
+        provider.mockResolvedValue(inputs(['tag', 'grant_context', unsure('region')], short))
+
+        expect(await asked(github(code))).toMatchObject(said('not_known', ship('unreadable')))
+        provider.mockResolvedValue(inputs([unsure('tag'), 'grant_context'], short))
+        expect(await asked(github(code, { ref: 'next' }))).toMatchObject(said('done'))
+    })
+
+    it.each([
+        ['is slow', () => new Promise<never>(() => {})],
+        ['fails', () => Promise.reject(failure('unavailable'))],
+        ['is refused for now', () => Promise.reject(failure('rate_limited'))]
+    ])('keeps what was found wrong where the next read %s', async (_how, next) => {
+        const { passed, now } = moving()
+        const app = build(now, { waitMs: 20 })
+        provider.mockResolvedValue(inputs(['tag']))
+        const wrong = said('not_done', ship('missing_inputs', { missing: ['grant_context'] }))
+        expect(await asked(github(code), app)).toMatchObject(wrong)
+        provider.mockImplementation(next)
+        passed.ms = 60_000
+
+        expect(await workflowOf(app)).toMatchObject(wrong)
+        expect(provider).toHaveBeenCalledTimes(2)
+    })
+
+    it('forgets what was read of a file once it is found to be gone', async () => {
+        const { passed, now } = moving()
+        const app = build(now)
+        provider.mockResolvedValue(inputs(['tag', 'grant_context']))
+        expect((await asked(github(code), app))?.state).toBe('done')
+        provider.mockRejectedValue(failure('not_found'))
+        passed.ms = 60_000
+
+        const looked = await app.request(
+            `${BASE}/api/v1/connections/${code}/lookup/workflow_inputs?repo=acme/web&workflow=deploy.yml&ref=main`,
+            { headers: { cookie: `__Host-grant_session=${requester}` } }
+        )
+
+        expect(looked.status).toBe(422)
+        expect(await workflowOf(app)).toMatchObject(said('not_done', ship('not_found')))
+    })
+
+    it('gives every file its turn where reads fail every time', async () => {
+        provider.mockRejectedValue(failure('unavailable'))
+        const { passed, now } = moving()
+        const app = build(now)
+        const file = (at: number) => github(code, { workflow: `w${at}.yml` })
+        const others = Array.from({ length: 9 }, (_, at) => ({ ...second(at + 1), ...file(at + 1) }))
+        await publish({ action: file(0), actions: others })
+        const read = () => provider.mock.calls.map((call) => call[2].workflow)
+        const files = (...at: number[]) => at.map((each) => `w${each}.yml`)
+
+        await workflowOf(app)
+        expect(read()).toEqual(files(0, 1, 2, 3, 4, 5))
+        passed.ms = 60_000
+        await workflowOf(app)
+        expect(read().slice(6)).toEqual(files(6, 7, 8, 9, 0, 1))
+        passed.ms = 120_000
+        await workflowOf(app)
+        // Then those not tried since the first minute; among the rest, in the order of their actions.
+        expect(read().slice(12)).toEqual(files(2, 3, 4, 5, 0, 1))
+    })
+
+    it.each([
+        [{ ref: '{{ release.commit.branch }}' }, 'not_known', 'templated'],
+        [{ repo: '{{ project.vars.REPO }}' }, 'not_known', 'templated'],
+        [{ repo: undefined }, 'not_done', 'not_configured'],
+        [{ ref: ' ' }, 'not_done', 'not_configured'],
+        [{ repo: `\${REPO}` }, 'not_done', 'not_configured'],
+        [{ workflow: 'dir/deploy.yml' }, 'not_done', 'not_configured']
+    ])('reads no file for %j', async (config, state, reason) => {
+        expect(await asked(github(code, config))).toMatchObject(said(state, ship(reason)))
+        expect(provider).not.toHaveBeenCalled()
+    })
+
+    it('reads none with a connection that is not a GitHub one, or is turned off', async () => {
+        for (const id of [
+            ids.next(),
+            await connection('http', 'Hook', 'ok'),
+            await connection('github', 'Old', 'disabled')
+        ]) {
+            await draftedAction(github(id))
+            expect(await workflowOf()).toMatchObject(said('not_known', ship('no_connection')))
+            await store.discardDraft(...(await openDraft()))
+        }
+        expect(provider).not.toHaveBeenCalled()
+    })
+
+    it('takes the repository and branch a source gives, and refuses a templated branch of it', async () => {
+        provider.mockResolvedValue(inputs(['tag', 'grant_context']))
+        await publish({ action: github(code, { repo: undefined, ref: undefined }) })
+        const sourced = async (defaultBranch: string) => {
+            const source = { id: 'main', kind: 'github', connection: code, repo: 'acme/app', defaultBranch }
+            const published = (await store.getPublished(projectId))?.document as object
+            const document = JSON.stringify({ ...published, sources: [source] })
+            exec('UPDATE config_revision SET document = ? WHERE id = ?', document, rev)
+            return workflowOf()
+        }
+
+        expect(await sourced('{{ project.vars.BRANCH }}')).toMatchObject(
+            said('not_done', ship('not_configured'))
+        )
+        expect(await sourced('trunk')).toMatchObject(said('done'))
+        expect(provider.mock.calls.map((call) => call[2])).toEqual([
+            { repo: 'acme/app', workflow: 'deploy.yml', ref: 'trunk' }
+        ])
+    })
+
+    it('gets further each minute with many files, and leaves reads to the lists', async () => {
+        provider.mockResolvedValue(inputs(['tag', 'grant_context']))
+        const { passed, now } = moving()
+        const app = build(now)
+        const file = (at: number) => github(code, { workflow: `w${at}.yml` })
+        const others = Array.from({ length: 9 }, (_, at) => ({ ...second(at + 1), ...file(at + 1) }))
+        await publish({ action: file(0), actions: others })
+        const look = () =>
+            app.request(
+                `${BASE}/api/v1/connections/${code}/lookup/workflow_inputs?repo=acme/web&workflow=other.yml`,
+                { headers: { cookie: `__Host-grant_session=${requester}` } }
+            )
+
+        const first = await workflowOf(app)
+        const refused = ['ship-6', 'ship-7', 'ship-8', 'ship-9']
+        expect(first?.facts).toEqual({
+            count: 10,
+            problems: refused.map((action) => ({ action, reason: 'rate_limited' }))
+        })
+        expect((await look()).status).toBe(200)
+        passed.ms = 60_000
+        expect(await workflowOf(app)).toMatchObject({ state: 'done', facts: { problems: [] } })
+        expect(provider).toHaveBeenCalledTimes(11)
+    })
+
+    it('reads again after a minute what it found wrong', async () => {
+        const { passed, now } = moving()
+        const app = build(now)
+        provider.mockResolvedValue(inputs(['environment']))
+        expect((await asked(github(code), app))?.state).toBe('not_done')
+        provider.mockResolvedValue(inputs(['tag', 'grant_context']))
+
+        expect((await workflowOf(app))?.state).toBe('not_done')
+        passed.ms = 60_000
+        expect((await workflowOf(app))?.state).toBe('done')
+        passed.ms = 5 * 60_000
+        expect((await workflowOf(app))?.state).toBe('done')
+        expect(provider).toHaveBeenCalledTimes(2)
     })
 })

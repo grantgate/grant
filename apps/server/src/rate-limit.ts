@@ -21,6 +21,8 @@ export interface RateLimit {
 export interface ReturningRateLimit extends RateLimit {
     /** Gives `client` back one call it took. */
     giveBack(client: string): void
+    /** How many calls `client` has left in its window. Counts nothing. */
+    left(client: string): number
 }
 
 /** Default room for distinct clients in one window. */
@@ -73,6 +75,12 @@ export function rateLimit({
             const current = windows.get(clientKey(client))
 
             return current !== undefined && current.resetAt > clock.now().getTime() && current.count >= max
+        },
+        left(client) {
+            const current = windows.get(clientKey(client))
+            const used = current && current.resetAt > clock.now().getTime() ? current.count : 0
+
+            return Math.max(0, max - used)
         },
         giveBack(client) {
             const current = windows.get(clientKey(client))

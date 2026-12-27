@@ -4,6 +4,21 @@ import { CONNECTION_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 
+/** Why the workflow of an action is not known to be set up. The first five say that it is not. */
+export const WORKFLOW_PROBLEMS = [
+    'not_configured',
+    'not_found',
+    'not_startable',
+    'missing_inputs',
+    'unsent_inputs',
+    'not_checked',
+    'templated',
+    'no_connection',
+    'unreadable',
+    'rate_limited',
+    'not_answered'
+] as const
+
 const count = z.number().int()
 const names = z.array(z.string())
 const held = z
@@ -52,6 +67,21 @@ const items = z.discriminatedUnion('key', [
         refused
     }),
     item('first_action', { count, unhealthy: held, refused }),
+    item('workflow', {
+        count: count.describe('The actions that start a GitHub workflow.'),
+        problems: z.array(
+            z.strictObject({
+                action: z.string(),
+                reason: z.enum(WORKFLOW_PROBLEMS),
+                missing: names
+                    .optional()
+                    .describe('Of `missing_inputs`: what the workflow does not declare.'),
+                unsent: names
+                    .optional()
+                    .describe('Of `unsent_inputs`: what the workflow requires and the action does not send.')
+            })
+        )
+    }),
     item('channels', { count, unhealthy: held, refused }),
     item('access', {
         count: count.describe('The actions there are.'),
@@ -101,10 +131,22 @@ export const setupChecklistAnswer = z.strictObject({
 export const setupChecklist: RouteDoc = {
     id: 'getSetupChecklist',
     summary:
-        'What a project still needs before its buttons work, computed from what is stored now. No provider is asked. A step is not done where publishing would refuse what it is about; checking that after a change takes one of your checks, which validating and publishing share.',
+        'What a project still needs before its buttons work, computed from what is stored now. A step is not done where publishing would refuse what it is about; checking that after a change takes one of your checks, which validating and publishing share. No provider is asked unless `check` is `workflow`; then the workflow files of its GitHub actions are read, waiting a few seconds for them.',
     caller: 'member',
+    query: [
+        {
+            name: 'check',
+            description: '`workflow`: read the workflow files too.',
+            schema: { type: 'string', enum: ['workflow'] }
+        }
+    ],
     answers: { 200: setupChecklistAnswer },
     answerHeaders: ['cache-control'],
-    errors: { 403: ['auth.forbidden'], 404: ['not_found'], 429: ['rate_limited'] },
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['not_found'],
+        422: ['validation.failed'],
+        429: ['rate_limited']
+    },
     refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
 }

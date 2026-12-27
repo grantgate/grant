@@ -20,7 +20,7 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
-import { lookupRoutes, type ReadLookup } from './connection-lookups.ts'
+import { type ConnectionLists, connectionLists, lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
 import { hookUrlOf, takesHooks } from './connector-runtime.ts'
@@ -68,6 +68,8 @@ export interface ConnectionRouteOptions {
     tester?: ConnectionTester
     /** Reads one of a connection's lists with its connector (11 D-11.11). */
     lookup?: ReadLookup
+    /** `lookup` behind its memory and limit, where another route shares them. */
+    lists?: ConnectionLists
     /** Told of a list that could not be read, never of what it was of. */
     log?: Pick<Logger, 'warn'>
     onEvent?: (event: ConnectionEvent) => void
@@ -745,13 +747,9 @@ export function connectionRoutes(
         return c.body(null, 204)
     })
 
-    lookupRoutes(app, member, {
-        store,
-        clock,
-        registry,
-        ...(options.lookup && { read: options.lookup }),
-        ...(options.log && { log: options.log })
-    })
+    const { lookup, log } = options
+    const lists = options.lists ?? (lookup && connectionLists(lookup, { clock, ...(log && { log }) }))
+    lookupRoutes(app, member, { store, clock, registry, ...(lists && { lists }), ...(log && { log }) })
 
     return app
 }

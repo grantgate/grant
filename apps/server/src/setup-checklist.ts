@@ -3,8 +3,17 @@
 // else what is published, the connections, the members and the releases. Nothing is ticked by hand and
 // nothing is written. No step is done that publishing would refuse as it is written.
 
-import { type ConfigIssue, type ProjectConfig, parseConfig, takesSent } from '@grantgate/config-model'
-import { type Clock, checkConfig, memberShortfalls } from '@grantgate/core'
+import {
+    type Action,
+    type ConfigIssue,
+    EXECUTOR_CAPABILITIES,
+    GRANT_CONTEXT,
+    type ProjectConfig,
+    parseConfig,
+    takesSent
+} from '@grantgate/config-model'
+import { ConnectorError, type Logger, type LookupResult } from '@grantgate/connector-sdk'
+import { type Clock, checkConfig, isUnbound, memberShortfalls, sourcedSettings } from '@grantgate/core'
 import type {
     ConnectionRow,
     ConnectionStore,
@@ -17,7 +26,9 @@ import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { configMembers } from './config-members.ts'
 import { type ConfigToolPorts, configurableProject } from './config-tools.ts'
-import { CONNECTORS, orgConnectionOf } from './connectors.ts'
+import { type ConnectionLists, KEPT_MS } from './connection-lookups.ts'
+import { CONNECTORS, EXECUTOR_CHECKS, orgConnectionOf } from './connectors.ts'
+import { errorFields } from './error-text.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT } from './project-config.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
@@ -30,6 +41,19 @@ const CHECK_KEPT_MS = 5 * 60_000
 const CHECKS_KEPT = 200
 /** Never tested, or degraded, says only that a connection may not work: runs start through a degraded one. */
 const UNSURE = new Set(['pending', 'degraded'])
+/** How long the workflow files are waited for together. What comes later is kept for the next time. */
+const WORKFLOW_WAIT_MS = 5_000
+/** Of a connection's reads a minute, what is left to the lists a person chooses from. */
+export const READS_LEFT_FOR_LOOKUPS = 4
+const WORKFLOW = 'github.workflow_dispatch'
+/** What says that a workflow is not set up; anything else says only that Grant cannot tell. */
+const NOT_SET_UP = new Set([
+    'not_configured',
+    'not_found',
+    'not_startable',
+    'missing_inputs',
+    'unsent_inputs'
+])
 
 export interface SetupChecklistOptions extends ConfigToolPorts {
     store: ConfigToolPorts['store'] &
@@ -38,6 +62,10 @@ export interface SetupChecklistOptions extends ConfigToolPorts {
     roles: ConfigToolPorts['roles'] & Pick<ProjectRoleStore, 'listApprovalCandidates'>
     /** A person's checks of a configuration, shared with validating and publishing one. */
     checks: RateLimit
+    /** What connections offer, shared with the lookup route; without it no workflow file is read. */
+    lists?: ConnectionLists
+    waitMs?: number
+    log?: Pick<Logger, 'warn'>
 }
 
 type Configured = Pick<
@@ -47,6 +75,8 @@ type Configured = Pick<
 type Connections = ReadonlyMap<string, ConnectionRow>
 type Read = 'draft' | 'published'
 type Section = 'sources' | 'environments' | 'releaseTypes' | 'actions' | 'channels'
+type Workflow = Extract<api.SetupItem, { key: 'workflow' }>
+type Problem = Omit<NonNullable<Workflow['facts']>['problems'][number], 'action'>
 
 const NOTHING: Configured = {
     sources: [],
@@ -230,11 +260,147 @@ function access(config: Configured, members: ReturnType<typeof configMembers>): 
     return { key: 'access', state, skippable: false, facts: { count, nobodyRuns, tooFewApprovers } }
 }
 
+/** Whether publishing would refuse these settings of a workflow action: no run could start by them. */
+function refusedSettings(action: Action, settings: Record<string, unknown>) {
+    const mode = action.result.mode ?? EXECUTOR_CAPABILITIES[WORKFLOW].modes[0]
+    try {
+        const check = EXECUTOR_CHECKS.get(WORKFLOW)
+        const mappingKeys = Object.keys(action.mapping)
+        const found = check?.({ config: settings, mappingKeys, ...(mode && { resultMode: mode }) })
+        return found?.some(({ severity }) => severity === 'error') === true
+    } catch {
+        // As publishing answers settings it could not check.
+        return true
+    }
+}
+
+/** The file an action asks to be read, or what is wrong with it before anything is. */
+type Asked =
+    | { problem: Problem; connection?: undefined; params?: undefined }
+    | { problem?: undefined; connection: ConnectionRow; params: Record<string, string> }
+
+function workflowOf(action: Action, config: Configured, connections: Connections): Asked {
+    // As publish reads them: what the action leaves out, the project's source gives.
+    const { settings, templated } = sourcedSettings(config, WORKFLOW, action.executor.config)
+    const { repo, workflow, ref } = settings
+    const asked = [repo, workflow, ref]
+    const found = (reason: Problem['reason']): Asked => ({ problem: { reason } })
+
+    // A source's default branch written as a template is one no run can use (CFG-502).
+    if (templated || asked.some(isUnbound) || refusedSettings(action, settings))
+        return found('not_configured')
+    if (asked.some((value) => typeof value === 'string' && value.includes('{{'))) return found('templated')
+
+    const connection = connections.get(action.executor.connection ?? '')
+    if (connection?.kind !== 'github' || connection.status === 'disabled') return found('no_connection')
+    const params = {
+        repo: repo as string,
+        workflow: workflow as string,
+        ...(ref !== undefined && { ref: ref as string })
+    }
+
+    return { connection, params }
+}
+
+/** What keeps the file read from taking what the action sends, if anything. */
+function judged(action: Action, found: LookupResult): Problem | undefined {
+    if (found.unusable !== undefined) return { reason: found.notStartable ? 'not_startable' : 'unreadable' }
+
+    const declared = new Set(found.items.map(({ value }) => value))
+    const sent = Object.keys(action.mapping)
+    if (action.executor.config.includeGrantContext !== false) sent.push(GRANT_CONTEXT)
+    const namesShort = found.incomplete && !found.itemsWhole
+    const missing = sent.filter((name) => !declared.has(name))
+    const left = found.items.filter(({ value }) => !sent.includes(value))
+    const unsent = left.flatMap(({ value, input }) => (input?.mustSend ? [value] : []))
+
+    if (missing.length && !namesShort) return { reason: 'missing_inputs', missing }
+    if (unsent.length) return { reason: 'unsent_inputs', unsent }
+
+    // What must be sent may be a name left out of the list, or one not understood.
+    const unsure = namesShort || left.some(({ input }) => input?.mustSendUnknown)
+
+    return unsure ? { reason: 'unreadable' } : undefined
+}
+
+/** What a failed read says. A connector's refusals are logged where the list is read. */
+function failed(error: unknown): Problem {
+    const code = error instanceof ConnectorError ? error.code : 'unknown'
+    if (code === 'not_found' || code === 'rate_limited') return { reason: code }
+    const answered = error instanceof ConnectorError && error.options.providerStatus !== undefined
+    // With no answer another try may get one. Anything else was answered, or never asked.
+    const silent = ['unavailable', 'timeout', 'cancelled'].includes(code) || (code === 'unknown' && !answered)
+
+    return { reason: silent ? 'not_answered' : 'unreadable' }
+}
+
+async function workflows(
+    config: Configured,
+    connections: Connections,
+    lists: ConnectionLists | undefined,
+    { waitMs = WORKFLOW_WAIT_MS, log }: Pick<SetupChecklistOptions, 'waitMs' | 'log'>
+): Promise<api.SetupItem> {
+    const github = config.actions.filter(({ executor }) => executor.kind === WORKFLOW)
+    const plans = github.map((action) => {
+        const asked = workflowOf(action, config, connections)
+        if (asked.problem) return { action, settled: asked.problem }
+        if (!lists) return { action, settled: { reason: 'not_checked' } as const }
+        const known = lists.known(asked.connection, 'workflow_inputs', asked.params)
+        const wrong = known && judged(action, known.result)
+        // What was read stands, but what it found wrong is looked at again: it may have been put right.
+        if (known && (!wrong || known.age < KEPT_MS)) return { action, settled: wrong }
+        const tried = lists.lastTried(asked.connection, 'workflow_inputs', asked.params)
+
+        return { action, asked, tried, wrong }
+    })
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<Problem>((resolve) => {
+        timer = setTimeout(resolve, waitMs, { reason: 'not_answered' })
+    })
+    // Those tried longest ago are asked for first, whatever came of it: with more than may be read in a
+    // minute, or some that fail every time, each still gets its turn.
+    const reads = new Map<Action, Promise<Problem | undefined>>()
+    for (const plan of plans.toSorted((a, b) => (a.tried ?? 0) - (b.tried ?? 0))) {
+        const { action, asked, wrong } = plan
+        if (!asked || !lists) continue
+        /** What was found wrong before stands where nothing newer was answered. */
+        const stale = (problem: Problem) =>
+            problem.reason === 'rate_limited' || problem.reason === 'not_answered'
+                ? (wrong ?? problem)
+                : problem
+        const read = lists(asked.connection, 'workflow_inputs', asked.params, READS_LEFT_FOR_LOOKUPS)
+            .then((found) => {
+                if (found === 'limited') return stale({ reason: 'rate_limited' })
+                return found === 'unsupported' ? { reason: 'unreadable' as const } : judged(action, found)
+            })
+            .catch((error: unknown) => {
+                if (!(error instanceof ConnectorError)) {
+                    log?.warn('A workflow file could not be checked', errorFields(error))
+                }
+                return stale(failed(error))
+            })
+        reads.set(action, Promise.race([read, late.then(stale)]))
+    }
+    const problems = await Promise.all(
+        plans.map(async ({ action, settled }) => {
+            const found = reads.has(action) ? await reads.get(action) : settled
+
+            return found ? [{ action: action.id, ...found }] : []
+        })
+    ).then((each) => each.flat())
+    clearTimeout(timer)
+    // With no action there is nothing to set up yet; with none that is GitHub's, nothing to do.
+    const wrong = !config.actions.length || problems.some(({ reason }) => NOT_SET_UP.has(reason))
+    const state = wrong ? 'not_done' : problems.length ? 'not_known' : 'done'
+
+    return { key: 'workflow', state, skippable: false, facts: { count: github.length, problems } }
+}
+
 export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
     const app = new Hono()
     const { store, roles, clock } = ports
     const rate = rateLimit({ max: CHECKLIST_PER_MINUTE, windowMs: 60_000, clock })
-    const check = keptChecks(clock)
+    const publishCheck = keptChecks(clock)
 
     app.get('/:project/setup-checklist', describe(api.setupChecklist))
     app.get('/:project/setup-checklist', async (c) => {
@@ -248,6 +414,16 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
                 { status: 429, code: 'rate_limited', title: 'Asked too often', detail },
                 { 'retry-after': '60' }
             )
+        }
+
+        const check = c.req.query('check')
+        if (check !== undefined && check !== 'workflow') {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid request',
+                detail: '?check= is `workflow`, or left out.'
+            })
         }
 
         const { project } = allowed
@@ -265,17 +441,21 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
             ['published', published]
         ])
         // As publishing judges it: connections that exist and can be used, kinds this server runs, settings.
-        const errors = revision ? check(revision, rows, () => ports.checks.take(allowed.userId)) : []
+        const take = () => ports.checks.take(allowed.userId)
+        const errors = revision ? publishCheck(revision, rows, take) : []
         const unread = (key: api.SetupItem['key'], skippable = false) =>
             ({ key, state: 'not_known', skippable }) as api.SetupItem
         const steps = config && configured(config, connections, errors)
+        const lists = check === 'workflow' ? ports.lists : undefined
+        const workflow = config && (await workflows(config, connections, lists, ports))
         const items: api.SetupItem[] = [
-            ...(config && steps
+            ...(config && steps && workflow
                 ? [
                       steps.sources(),
                       steps.environments(),
                       steps.releaseTypes(),
                       steps.actions(),
+                      workflow,
                       steps.channels(),
                       access(config, configMembers(candidates))
                   ]
@@ -284,6 +464,7 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
                       unread('environments'),
                       unread('release_types'),
                       unread('first_action'),
+                      unread('workflow'),
                       unread('channels', true),
                       unread('access')
                   ]),

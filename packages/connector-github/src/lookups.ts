@@ -456,6 +456,9 @@ function inputOf(declared: DeclaredInput): { input: LookupInput; whole: boolean 
         input: {
             type,
             required: declared.required,
+            ...(declared.required && declared.default === undefined && { mustSend: true as const }),
+            // A `required` or a whole entry of another shape may still refuse a run without it.
+            ...(declared.unread && declared.default === undefined && { mustSendUnknown: true as const }),
             ...(preset !== undefined && { default: preset }),
             ...(type === 'choice' && { options: options.filter((each) => each !== undefined) })
         },
@@ -507,7 +510,12 @@ async function workflowInputs(
         `The GitHub App may not read the files of ${repo}.`
     )
     const query = ref === undefined ? '' : `?ref=${encodeURIComponent(ref)}`
-    const cannot = (unusable: string): LookupResult => ({ items: [], incomplete: false, unusable })
+    const cannot = (unusable: string, more: Pick<LookupResult, 'notStartable'> = {}): LookupResult => ({
+        items: [],
+        incomplete: false,
+        unusable,
+        ...more
+    })
     const tooLarge = `${file} is over ${MAX_WORKFLOW_BYTES / 1024} KB, so Grant does not read it. Type the inputs it declares.`
     let response: Response
 
@@ -566,11 +574,14 @@ async function workflowInputs(
     const workflow = readWorkflow(read.text)
 
     if ('fault' in workflow) {
-        return cannot(
-            workflow.fault === 'trigger'
-                ? `${file} on ${on} has no workflow_dispatch trigger, so Grant cannot start it. Add \`on: workflow_dispatch\` to the workflow.`
-                : `${file} on ${on} is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.`
-        )
+        return workflow.fault === 'trigger'
+            ? cannot(
+                  `${file} on ${on} has no workflow_dispatch trigger, so Grant cannot start it. Add \`on: workflow_dispatch\` to the workflow.`,
+                  { notStartable: true }
+              )
+            : cannot(
+                  `${file} on ${on} is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.`
+              )
     }
 
     let whole = !workflow.cut
@@ -583,7 +594,10 @@ async function workflowInputs(
         return offered && { ...offered, input }
     })
 
-    return result(items, !whole)
+    // Short only of what is said of an input, the list still names every one.
+    const named = !workflow.cut && items.every((each) => each !== undefined)
+
+    return { ...result(items, !whole), ...(!whole && named && { itemsWhole: true as const }) }
 }
 
 export async function githubLookup(
