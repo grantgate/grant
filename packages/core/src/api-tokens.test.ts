@@ -98,18 +98,32 @@ describe('issueCiToken', () => {
         expect(JSON.stringify(s.rows)).not.toContain(`"grant_ci_${'1'.padStart(49, '0')}"`)
     })
 
-    it('takes action.run and a lifetime of up to 365 days', async () => {
+    it('takes a lifetime of up to 365 days, and a scope named twice once', async () => {
         const s = setup()
 
         expect(
-            await s.issue({ scopes: ['release.create', 'action.run', 'action.run'], expiresInDays: 365 })
+            await s.issue({ scopes: ['release.create', 'release.create'], expiresInDays: 365 })
         ).toMatchObject({
             ok: true,
             record: {
-                scopes: ['release.create', 'action.run'],
+                scopes: ['release.create'],
                 expiresAt: new Date(s.ports.clock.now().getTime() + 365 * DAY)
             }
         })
+    })
+
+    it('gives no token action.run, which no route takes from one, and says what works', async () => {
+        const s = setup()
+
+        expect(await s.issue({ scopes: ['release.create', 'action.run'] })).toMatchObject({
+            ok: false,
+            error: {
+                message: expect.stringMatching(
+                    /starting a run takes a signed-in person\. Announce the release with the token .* press the button\./
+                )
+            }
+        })
+        expect(s.rows).toEqual([])
     })
 
     it.each([
@@ -121,6 +135,7 @@ describe('issueCiToken', () => {
         [{ name: 'ci\u200D' }, ['name']],
         [{ scopes: ['token.manage'] }, ['scopes']],
         [{ scopes: [] }, ['scopes']],
+        [{ scopes: ['action.run'] }, ['scopes']],
         [{ expiresInDays: 0 }, ['expiresInDays']],
         [{ expiresInDays: 366 }, ['expiresInDays']],
         [{ expiresInDays: 1.5 }, ['expiresInDays']],

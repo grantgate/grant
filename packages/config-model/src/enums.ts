@@ -221,6 +221,9 @@ export const PERMISSIONS = [
 ] as const
 export type Permission = (typeof PERMISSIONS)[number]
 
-/** What a project CI token (`grant_ci_`) may be given (12 §7.3); `release.create` alone by default. */
+/**
+ * The scopes of a project CI token (`grant_ci_`, 12 §7.3); `release.create` alone by default. No route takes
+ * `action.run` from a token yet, so a new token is not given it (issueCiToken in @grantgate/core).
+ */
 export const CI_TOKEN_SCOPES = ['release.create', 'action.run'] as const satisfies readonly Permission[]
 export type CiTokenScope = (typeof CI_TOKEN_SCOPES)[number]

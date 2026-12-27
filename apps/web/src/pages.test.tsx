@@ -368,16 +368,13 @@ describe('API tokens', () => {
     it('creates a token, shows it once, and lists it without it', async () => {
         await render('/tokens')
         await settle()
-        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        // Nothing to choose but its name and lifetime: no token is offered more than announcing releases.
+        expect(container.querySelector('input[type="checkbox"]')).toBeNull()
+        expect(container.textContent).toContain('Starting a run takes a signed-in person.')
         await createToken('release pipeline')
 
         expect(server.created).toEqual([
-            {
-                project: 'p-1',
-                name: 'release pipeline',
-                scopes: ['release.create', 'action.run'],
-                expiresInDays: 90
-            }
+            { project: 'p-1', name: 'release pipeline', scopes: ['release.create'], expiresInDays: 90 }
         ])
         expect(container.querySelector('[role="status"]')?.textContent).toContain(
             `grant_ci_${'Q'.repeat(49)}`
@@ -386,6 +383,28 @@ describe('API tokens', () => {
 
         await act(async () => button('Done').click())
         expect(container.textContent).not.toContain(`grant_ci_${'Q'.repeat(49)}`)
+    })
+
+    it('says beside action.run, which a token made earlier may have, that it has no use', async () => {
+        server.tokens = [
+            {
+                id: 't-old',
+                kind: 'ci',
+                projectId: 'p-1',
+                name: 'old pipeline',
+                display: 'grant_ci_AbCd…wXyZ',
+                scopes: ['release.create', 'action.run'],
+                expiresAt: '2027-03-09T10:00:00.000Z',
+                lastUsedAt: null,
+                revokedAt: null
+            }
+        ]
+        await render('/tokens')
+        await settle()
+
+        expect(container.querySelector('li')?.textContent).toContain(
+            'release.create, action.run (no use yet)'
+        )
     })
 
     it('says why the server refused', async () => {

@@ -91,7 +91,7 @@ describe('API tokens over HTTP', () => {
         const response = await create(owner, {
             project: 'web',
             name: 'release pipeline',
-            scopes: ['action.run', 'release.create']
+            scopes: ['release.create']
         })
 
         expect(response.status).toBe(201)
@@ -107,7 +107,7 @@ describe('API tokens over HTTP', () => {
             projectId: project,
             name: 'release pipeline',
             display: `${token.slice(0, 13)}…${token.slice(-4)}`,
-            scopes: ['action.run', 'release.create'],
+            scopes: ['release.create'],
             expiresAt: '2027-03-09T10:00:00.000Z',
             revokedAt: null
         })
@@ -129,6 +129,23 @@ describe('API tokens over HTTP', () => {
         })
         expect(body).not.toContain(token)
         expect(body).not.toContain('hash')
+    })
+
+    it('gives no token action.run, and says what works', async () => {
+        const response = await create(person({ [org]: 'owner' }), {
+            project: 'web',
+            name: 'deploy',
+            scopes: ['release.create', 'action.run']
+        })
+
+        expect(response.status).toBe(422)
+        expect(await response.json()).toMatchObject({
+            code: 'validation.failed',
+            detail: expect.stringContaining('takes a signed-in person. Announce the release with the token'),
+            errors: [{ pointer: '/scopes' }]
+        })
+        expect(await store.listApiTokens({ orgId: org }, { since: now, limit: 10 })).toEqual([])
+        expect(events).toEqual([])
     })
 
     it('lets admins in, and keeps members and other organizations out', async () => {
@@ -310,6 +327,29 @@ describe('API tokens over HTTP', () => {
             expect(await store.listApiTokens({ orgId: org }, { since: now, limit: 10 })).toMatchObject([
                 { lastUsedAt: now, lastUsedIp: '198.51.100.7' }
             ])
+        })
+
+        it('lets a token that was given action.run earlier go on announcing', async () => {
+            const old = await tokens.issue('ci')
+
+            await store.createApiToken({
+                id: ids.next(),
+                orgId: org,
+                kind: 'ci',
+                projectId: project,
+                userId: null,
+                name: 'old',
+                prefix: old.prefix,
+                last4: old.last4,
+                scopes: ['release.create', 'action.run'],
+                source: 'manual',
+                expiresAt: new Date(now.getTime() + 86_400_000),
+                createdBy: null,
+                createdAt: now,
+                hash: old.hash
+            })
+
+            expect((await call('release.create', old.token)).status).toBe(200)
         })
 
         it('refuses a missing, wrong, revoked or expired token, and one without the permission', async () => {

@@ -126,7 +126,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   is `require_approval`; approvals short of the quorum and rejections are still recorded. One rejection closes the
   run and releases its lock. Protected environments and step-up guards require a [passkey confirmation](/passkeys/) to approve or to reject.
 - Submit an action request using `POST /api/v1/runs` with a signed-in session, an `Origin` matching the Grant
-  instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
+  instance, and a UUID `Idempotency-Key`. A CI token cannot start a run yet: announce the release with it, and
+  have a person press the button. Grant checks the current release and configuration, permissions,
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
   support roles and verified email addresses, not team membership.
   For new runs, Grant verifies the published revision document against its stored hash before admission.
