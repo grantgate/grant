@@ -46,7 +46,10 @@ const either = (names: readonly string[]) =>
     names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names.join('')
 
 function who(principals: unknown): [article: string, name: string] {
-    const roles = strings(member(principals, 'roles')).map((role) => ROLES[role as ProjectRole] ?? role)
+    const roles = strings(member(principals, 'roles')).map(
+        // Of the table's own: a draft may hold any word.
+        (role) => (member(ROLES, role) as string | undefined) ?? role
+    )
     const users = strings(member(principals, 'users')).length
     const groups = strings(member(principals, 'groups')).length
     const others = [

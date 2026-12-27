@@ -72,6 +72,12 @@ describe('an action as a sentence', () => {
         expect(run({ roles: [], users: [] })).toBe('When someone')
     })
 
+    it('says a role as it is written where it is none, whatever every object has under it', () => {
+        expect(said(sentence({ guards: { run: { roles: ['constructor'] } } }))).toContain(
+            'When a constructor presses'
+        )
+    })
+
     it('takes the kinds of release by name, each with its article', () => {
         const types = { availability: { releaseTypes: ['ota', 'release'], environments: [] } }
 
