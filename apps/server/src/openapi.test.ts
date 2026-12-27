@@ -46,6 +46,7 @@ const identity: Everything = {
         baseUrl: 'https://grant.example',
         privateAccess: { cidrs: [], hostnames: [] }
     },
+    releaseActions: stores,
     runReads: stores,
     runDecisions: stores,
     runWork: stores,

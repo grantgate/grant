@@ -258,6 +258,7 @@ async function webApp() {
                 log
             },
             runReads: { store, clock, ids, log },
+            releaseActions: { store, clock, log },
             links: { store, tokens: linkTokens },
             legacyRelease: {
                 organization: config.GRANT_LEGACY_SHIM_ORG,
