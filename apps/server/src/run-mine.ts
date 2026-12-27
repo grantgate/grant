@@ -208,7 +208,10 @@ function workReads(store: RunWorkReads): RunWorkReads {
 /** Why the run would not take what was judged, null when it would. */
 function workRefusal(judged: Exclude<RunWorkEvaluation, { kind: 'moved' }>) {
     if (judged.kind === 'ready') return null
-    if (judged.kind === 'refused') return { code: judged.problem.code, title: judged.problem.title }
+    if (judged.kind === 'refused') {
+        const { code, title, reason } = judged.problem
+        return { code, title, ...(typeof reason === 'string' && { reason }) }
+    }
     // It has ended since it was read, as this asks.
     return { code: 'run.invalid_transition', title: 'Run is not being worked on' }
 }

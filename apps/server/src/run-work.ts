@@ -103,9 +103,12 @@ const byRole = 'Ask a project admin for a role that can run this action.'
 function notYours(completedBy: Checklist['completedBy'], awaitsPublish: boolean, manual: boolean): Problem {
     let title = 'You cannot work on this run'
     let detail: string
+    // Both are `auth.forbidden`: this tells a page which it is without reading the title.
+    let reason: string | undefined
     if (Array.isArray(completedBy))
         detail = `Only someone with the role ${completedBy.join(' or ')} in this project can work on this run. Ask a project admin for one.`
     else if (awaitsPublish) {
+        reason = 'ACTION_UNPUBLISHED'
         title = 'Its action is no longer published'
         detail =
             'The action of this run is no longer in the published configuration, so nobody may run it now. Ask a project builder to publish it again, or wait for the run to end at its time limit.'
@@ -114,7 +117,7 @@ function notYours(completedBy: Checklist['completedBy'], awaitsPublish: boolean,
     else detail = `Only someone who may run the action of this run can work on it. ${byRole}`
     if (manual) detail += ' A project admin can always finish it as failed.'
 
-    return refusal(403, 'auth.forbidden', title, detail)
+    return { ...refusal(403, 'auth.forbidden', title, detail), ...(reason && { reason }) }
 }
 
 const over = 'It has ended, so nothing more can be recorded on it.'

@@ -165,7 +165,14 @@ export const checklist = z.strictObject({
             canFinish: z.boolean().describe('Whether you may finish the run as failed.'),
             canSucceed: z.boolean(),
             blocked: z
-                .strictObject({ code: z.string(), title: z.string() })
+                .strictObject({
+                    code: z.string(),
+                    title: z.string(),
+                    reason: z
+                        .enum(['ACTION_UNPUBLISHED'])
+                        .optional()
+                        .describe('With `auth.forbidden`: all that keeps you out is that the action is gone.')
+                })
                 .nullable()
                 .describe(
                     'Why marking the run succeeded would be refused, which is also why whatever else is false here is; null when it would not. A run whose required items are not all ticked says so here though it can be ticked and failed. Where the checklist has no items, `canTick` is false with no reason.'
