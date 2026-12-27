@@ -364,12 +364,20 @@ export class DraftSaver {
         this.#tell()
     }
 
+    /** What the server holds may not be what was last read: it is read now, and ours is put on it. */
+    reread = () => {
+        this.#behind = true
+        return this.retry()
+    }
+
     /**
-     * Throws away what the server does not have, once what it has is here. Where that cannot be read it
-     * rejects, with everything kept.
+     * Throws away what the server does not have, once what it has is here. `first` runs before that is read,
+     * once nothing of ours is on its way, and is given what the server is known to hold; nothing is saved
+     * meanwhile. Where it or the read fails, this rejects, with everything kept.
      */
-    drop = () =>
+    drop = (first?: (stored: Stored) => Promise<void>) =>
         this.#alone('drop', async () => {
+            await first?.(this.#stored)
             const next = await this.#latest()
             if (this.#disposed) return
 

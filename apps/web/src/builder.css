@@ -12,7 +12,6 @@
         align-items: center;
         gap: var(--s-2) var(--s-4);
         min-height: 3.25rem;
-        margin: calc(-1 * var(--s-8)) calc(-1 * var(--s-8)) var(--s-6);
         padding: var(--s-2) var(--s-8);
         border-bottom: 1px dashed var(--ink);
         background: var(--ground);
@@ -27,7 +26,6 @@
 
     @media (max-width: 71.99rem) {
         .draftbar {
-            margin-inline: calc(-1 * var(--s-6));
             padding-inline: var(--s-6);
         }
     }
@@ -41,8 +39,36 @@
 
     @media (max-width: 47.99rem) {
         .draftbar {
-            margin: calc(-1 * var(--s-6)) calc(-1 * var(--s-4)) var(--s-4);
             padding-inline: var(--s-4);
+        }
+    }
+}
+
+/* Where the bar sits. Among the utilities, as the `space-y` around the page would win over a component. */
+@layer utilities {
+    .draftbar {
+        margin: 0 calc(-1 * var(--s-8)) var(--s-6);
+    }
+
+    /* Up to the header, but never over what the page says above it. */
+    .draftbar:first-child {
+        margin-top: calc(-1 * var(--s-8));
+    }
+
+    @media (max-width: 71.99rem) {
+        .draftbar {
+            margin-inline: calc(-1 * var(--s-6));
+        }
+    }
+
+    @media (max-width: 47.99rem) {
+        .draftbar {
+            margin-inline: calc(-1 * var(--s-4));
+            margin-bottom: var(--s-4);
+        }
+
+        .draftbar:first-child {
+            margin-top: calc(-1 * var(--s-6));
         }
     }
 }
