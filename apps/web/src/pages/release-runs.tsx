@@ -53,7 +53,7 @@ const sentence = (status: RunStatus) => {
 }
 
 /** The time now, drawn again now and then so that "just now" does not stand still. */
-function useNow() {
+export function useNow() {
     const [now, setNow] = useState(() => Date.now())
 
     useEffect(() => {
@@ -68,14 +68,16 @@ function useNow() {
 export function ReleaseRuns({
     releaseId,
     projectId,
-    organization
+    organization,
+    now
 }: {
     releaseId: string
     projectId: string
     organization: PinnedOrganization
+    /** The page's clock. */
+    now: number
 }) {
     const { id: org, client, stopped } = organization
-    const now = useNow()
     /** After "too many requests" nothing reads before the wait is over, the focus and the network included. */
     const onReturn = (query: {
         state: { data?: { items: ListedRun[] }; error: Error | null; errorUpdatedAt: number }

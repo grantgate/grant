@@ -21,7 +21,7 @@ import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } f
 import { ErrorNote } from '../ui.tsx'
 import { isDanger, Notes, Place, Why } from './release-place.tsx'
 import { isWaiting, READ_EVERY, READ_WAITING, tryAgain, waitAsAsked } from './release-runs.tsx'
-import { gateOf, isPlaced, latestRuns, layoutOf, nextPlace } from './release-shape.ts'
+import { gateOf, isPlaced, latestRuns, layoutOf, nextPlace, otherBuild } from './release-shape.ts'
 import { AskedFor, RunForm } from './run-form.tsx'
 import { ageText } from './shown.ts'
 
@@ -79,6 +79,8 @@ interface Shown {
     project: { id: string; slug: string; name: string }
     user: Me['user']
     organization: PinnedOrganization
+    /** The page's clock, by which every age on it is written. */
+    now: number
 }
 
 /** What was pressed, as it was offered then. */
@@ -93,6 +95,29 @@ interface Open {
     started?: true
 }
 
+/** As wide as a phone, where the place beside an upright line stands above it. */
+const PHONE = '(max-width: 47.99rem)'
+
+/**
+ * The runs the actions name as this release’s, or as standing in the way, each with how it stands. The runs stop
+ * being read once none is unfinished while the actions go on, so one started elsewhere is first heard of here.
+ */
+function namedRuns(data: ReleaseActions | undefined, releaseId: string) {
+    return (data?.places ?? []).flatMap(({ lastSucceeded, actions }) => [
+        ...(lastSucceeded?.release.id === releaseId ? [`${lastSucceeded.run.id} succeeded`] : []),
+        ...actions.flatMap(({ blocked }) => {
+            const run =
+                blocked?.code === 'run.lock_conflict'
+                    ? blocked.holder
+                    : blocked?.code === 'run.rerun_not_allowed'
+                      ? blocked.blockedBy
+                      : undefined
+
+            return run ? [`${run.id} ${run.status}`] : []
+        })
+    ])
+}
+
 /** An action in its place, as the panel tells one from another. */
 const actionAt = (environment: ActionPlace['environment'], actionId: string) =>
     `${environment?.id ?? ''}/${actionId}`
@@ -100,11 +125,18 @@ const actionAt = (environment: ActionPlace['environment'], actionId: string) =>
 const sameEnvironment = (a: ActionPlace['environment'], b: ActionPlace['environment']) =>
     (a?.id ?? null) === (b?.id ?? null)
 
-export function ActionPanel({ release, pageId, project, user, organization }: Shown) {
+export function ActionPanel({ release, pageId, project, user, organization, now }: Shown) {
     const { id: org, stopped } = organization
     // What may be pressed depends on who is looking.
     const actionsKey = ['release-actions', org, organization.viewer, release.id]
-    const { data, error, isFetching, dataUpdatedAt } = useQuery({
+    const {
+        data,
+        error,
+        isFetching,
+        dataUpdatedAt,
+        isStale,
+        isFetchedAfterMount: actionsFetched
+    } = useQuery({
         queryKey: actionsKey,
         queryFn: () => apiFor(org, organization.viewer).releaseActions(release.id),
         enabled: !stopped,
@@ -150,12 +182,19 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     // observer is on before that: one switched on then would read at once, inside a wait too.
     const looking = lost.length > 0
     const runsKey = ['release-runs', org, release.id]
-    const { data: runs, error: runsError } = useQuery({
+    const {
+        data: runs,
+        error: runsError,
+        isFetching: runsFetching,
+        isFetchedAfterMount: runsFetched
+    } = useQuery({
         queryKey: runsKey,
         queryFn: () => organization.client.releaseRuns(project.id, release.id),
         enabled: !stopped,
         staleTime: Number.POSITIVE_INFINITY,
         retry: tryAgain,
+        // What was kept from an earlier visit is read again: what comes first is settled by it.
+        refetchOnMount: (query) => !isWaiting(query.state) && 'always',
         refetchOnWindowFocus: (query) => looking && !isWaiting(query.state),
         refetchOnReconnect: (query) => looking && !isWaiting(query.state),
         refetchInterval: (query) =>
@@ -185,6 +224,14 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     const panel = useRef<HTMLElement>(null)
     // Which place is open beside an upright line: the one chosen, else the next one as it first was.
     const [chosen, setChosen] = useState<string>()
+    // A station that was just chosen, anew each time: on a phone its place is above, maybe out of view.
+    const [brought, setBrought] = useState<{ id: string }>()
+    useEffect(() => {
+        if (!brought || !window.matchMedia(PHONE).matches) return
+        const place = panel.current?.querySelector<HTMLElement>('.upright > .place:not([hidden])')
+        place?.scrollIntoView({ block: 'start' })
+        place?.querySelector<HTMLElement>('.place__name')?.focus({ preventScroll: true })
+    }, [brought])
     const [anchor, setAnchor] = useState<string>()
 
     // What is pressed must be what the page shows: until the two reads are of one build, nothing is sent.
@@ -203,12 +250,36 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
             : ['release-actions', org, organization.viewer, release.id]
         void queryClient.invalidateQueries({ queryKey })
     }, [lagging, queryClient, org, organization.viewer, release.id, pageId])
+    // Each such run is asked after once: one of another release never comes into the list.
+    const askedAfter = useRef(new Set<string>())
+    const known = new Set(runs?.items.map((run) => `${run.id} ${run.status}`))
+    const unheard =
+        runs === undefined
+            ? ''
+            : namedRuns(data, release.id)
+                  .filter((run) => !known.has(run))
+                  .join()
+    useEffect(() => {
+        const fresh = unheard.split(',').filter((run) => run !== '' && !askedAfter.current.has(run))
+        const queryKey = ['release-runs', org, release.id]
+        const state = queryClient.getQueryState(queryKey)
+        if (fresh.length === 0 || (state && (isWaiting(state) || isRefused(state.error)))) return
+        for (const run of fresh) askedAfter.current.add(run)
+        void queryClient.invalidateQueries({ queryKey })
+    }, [unheard, queryClient, org, release.id])
     const places = [...(data?.places ?? [])]
 
-    // The form stays where it was opened, also when that environment is no longer listed.
-    if (open && !places.some((place) => sameEnvironment(place.environment, open.environment))) {
-        places.push({ environment: open.environment, lastSucceeded: null, blocked: null, actions: [] })
+    // What was last read of the place a form is open in, and where in the line it stood.
+    const [seen, setSeen] = useState<{ place: ActionPlace; at: number }>()
+    const listedAt = open
+        ? places.findIndex((place) => sameEnvironment(place.environment, open.environment))
+        : -1
+    if (listedAt >= 0 && seen?.place !== places[listedAt]) {
+        setSeen({ place: places[listedAt] as ActionPlace, at: listedAt })
     }
+    // The form stays where it was opened, also when that environment is no longer listed: with what was last
+    // read of it, and nothing to press.
+    if (open && listedAt < 0 && seen) places.splice(seen.at, 0, { ...seen.place, blocked: null, actions: [] })
 
     // An environment always has its place; what has none is shown only where there is something in it.
     const listed = places.filter(
@@ -222,20 +293,36 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     const placed = listed.filter(isPlaced)
     const loose = listed.find((place) => !place.environment)
     const layout = layoutOf(placed)
+    const formAt = layout.shape === 'upright' ? open?.environment?.id : undefined
     // Nothing stands before the first step of the line, so its places have no gate.
     const firstStep = placed[0]?.environment.order
-    const latest = latestRuns(runs?.items ?? [], release.revision)
+    // The newest build either read knows of: a run of another says nothing of what this one did.
+    const build = Math.max(release.revision, data?.releaseRevision ?? 0)
+    const latest = latestRuns(runs?.items ?? [], build)
     // That nothing ran in a place is known only where every run of the release has been read.
     const complete = runs !== undefined && !runs.nextCursor
-    const next = nextPlace(placed, latest, release.revision)
-    const known = data !== undefined && (runs !== undefined || runsError !== null)
+    const next = nextPlace(placed, latest, build)
+    // Read since the page was opened, or refused: what was kept from an earlier visit may be out of date.
+    const runsRead = runsFetched || (runsError !== null && !runsFetching)
+    const actionsRead = data !== undefined && (actionsFetched || (!isStale && !isFetching))
+    // "Next" is said of a place only where something can be pressed, and once it is known what ran there.
+    const upNext =
+        runsRead &&
+        runs !== undefined &&
+        next !== undefined &&
+        (complete || latest.has(next)) &&
+        placed.some((place) => place.environment.id === next && place.actions.some((each) => !each.blocked))
+            ? next
+            : undefined
     // A run that ends afterwards must not move what is open, or what comes first on a phone.
     useEffect(() => {
-        if (anchor === undefined && known) setAnchor(next)
-    }, [anchor, known, next])
+        if (anchor === undefined && runsRead && actionsRead) setAnchor(next)
+    }, [anchor, runsRead, actionsRead, next])
     const here = (id: string | undefined) => placed.some((place) => place.environment.id === id)
     const first = here(anchor) ? anchor : next
     const selected = here(chosen) ? chosen : first
+    // Nor does it move once the person has chosen a place or opened a form.
+    const hold = () => setAnchor((held) => held ?? first)
     // Said once for all buttons: it is the same for each.
     const forbidden = places
         .flatMap((place) => place.actions)
@@ -373,12 +460,13 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
         if (!lastSucceeded) return <span>Nothing has succeeded here yet</span>
         const { run, release: last } = lastSucceeded
         const label = last.tag ?? last.version
+        const past = otherBuild(run, build)
 
         return (
             <>
                 <span>Last succeeded here</span>
                 {last.id === release.id ? (
-                    <span className="name">This release</span>
+                    <span className="name">This release{past !== undefined && `, build ${past}`}</span>
                 ) : label === null ? (
                     // Grant does not have it, so there is no page of it to go to.
                     <span className="name">A release Grant does not have</span>
@@ -391,7 +479,7 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                         {label}
                     </Link>
                 )}
-                <time dateTime={run.finishedAt}>{ageText(run.finishedAt)}</time>
+                <time dateTime={run.finishedAt}>{ageText(run.finishedAt, now)}</time>
             </>
         )
     }
@@ -403,6 +491,8 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
 
         const id = place.environment?.id
         const forked = id !== undefined && layout.forked.has(id)
+        // Beside an upright line the form may be out of sight: the buttons wait, as they do where it is seen.
+        const waits = formAt !== undefined && id !== undefined && id !== formAt
 
         return (
             <Place
@@ -419,6 +509,9 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                     lost.some((mark) => mark.action === actionAt(place.environment, actionId))
                 }
                 latest={id === undefined ? undefined : (latest.get(id) ?? (complete ? null : undefined))}
+                build={build}
+                now={now}
+                waitsFor={waits ? open?.environment?.name : undefined}
                 here={stood(place)}
                 layout={
                     id === undefined
@@ -438,7 +531,10 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                 }
                 onPress={(offer) => {
                     if (!data) return
-                    setChosen(id)
+                    hold()
+                    // What has no environment is beside the line, and leaves the station as it was chosen.
+                    if (id !== undefined) setChosen(id)
+                    setSeen({ place, at: data.places.indexOf(place) })
                     // The form this one takes the place of may have been the unsure one.
                     if (open && isLost(open.key)) lookForRun()
                     // A focus still owed to a button is not to be taken from this form.
@@ -515,10 +611,15 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                         layout.shape === 'upright' && (
                             <Stations
                                 label="Places"
-                                onChoose={setChosen}
+                                onChoose={(id) => {
+                                    hold()
+                                    setChosen(id)
+                                    setBrought({ id })
+                                }}
                                 stations={placed.map((place) => {
                                     const { id, name, color } = place.environment
                                     const run = latest.get(id)
+                                    const past = otherBuild(run, build)
 
                                     return {
                                         id,
@@ -527,13 +628,26 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                                         gate:
                                             place.environment.order === firstStep ? undefined : gateOf(place),
                                         selected: id === selected,
-                                        status: run ? (
-                                            <StatusStamp run={run.status} />
-                                        ) : id === next ? (
-                                            'Next'
-                                        ) : complete ? (
-                                            'Not run yet'
-                                        ) : null
+                                        status: (
+                                            <>
+                                                {id === formAt && id !== selected && 'Form open · '}
+                                                {run?.releaseRevision === build ? (
+                                                    <StatusStamp run={run.status} />
+                                                ) : (
+                                                    <>
+                                                        {id === upNext && (run ? 'Next · ' : 'Next')}
+                                                        {run ? (
+                                                            <>
+                                                                <StatusStamp run={run.status} />
+                                                                {past !== undefined && ` of build ${past}`}
+                                                            </>
+                                                        ) : (
+                                                            id !== upNext && complete && 'Not run yet'
+                                                        )}
+                                                    </>
+                                                )}
+                                            </>
+                                        )
                                     }
                                 })}
                             />

@@ -47,7 +47,8 @@ export function PlaceField({ name, color, protected: guarded, shut, children }: 
             className={shut ? 'place__head field field--shut' : 'place__head field'}
             data-place={color ?? undefined}
         >
-            <h3 className="place__name" title={name}>
+            {/* It can be sent the focus, by what brings its place into view. */}
+            <h3 className="place__name" title={name} tabIndex={-1}>
                 <PlaceName name={name} />
                 {guarded && <ShieldIcon />}
                 {guarded && <span className="sr"> (protected)</span>}

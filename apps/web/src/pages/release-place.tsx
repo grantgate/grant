@@ -21,7 +21,7 @@ import {
 } from '@grantgate/ui'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ActionOffer, ActionPlace, Blocked, ListedRun } from '../api.ts'
-import { gateOf } from './release-shape.ts'
+import { gateOf, otherBuild } from './release-shape.ts'
 import { ageText, timeText } from './shown.ts'
 
 export const isDanger = (offer: ActionOffer) => offer.dangerous || offer.style === 'danger'
@@ -45,6 +45,9 @@ interface Pressing {
 export function Place({
     children,
     latest,
+    build,
+    now,
+    waitsFor,
     here,
     layout,
     ...pressing
@@ -53,6 +56,12 @@ export function Place({
     children?: ReactNode
     /** This release's newest run here: not known where undefined, none where null. */
     latest?: ListedRun | null
+    /** The release's build: a run of another is said to be of it. */
+    build?: number
+    /** The page's clock. */
+    now?: number
+    /** A form is open out of sight in the place of this name, and nothing is pressed here until it closes. */
+    waitsFor?: string
     /** What succeeded here last. */
     here?: ReactNode
     layout?: Pick<
@@ -69,7 +78,7 @@ export function Place({
     const gate = box.beside || leading ? undefined : gateOf(pressing.place)
     const body = (
         <>
-            {latest && <Latest run={latest} />}
+            {latest && <Latest run={latest} build={build} now={now} />}
             {latest === null && (
                 <p className="place__state text-s text-ink-soft">This release has not run here.</p>
             )}
@@ -78,7 +87,19 @@ export function Place({
                     <strong>{blocked.title}.</strong> {blocked.detail}
                 </p>
             )}
-            {children ?? <Offers {...pressing} />}
+            {children ?? (
+                <>
+                    {waitsFor !== undefined && (
+                        <p className="text-s text-ink-soft">
+                            Close the form in {waitsFor} to run something here.
+                        </p>
+                    )}
+                    {/* Kept, so that what was opened or searched for in it is there again. */}
+                    <div hidden={waitsFor !== undefined}>
+                        <Offers {...pressing} />
+                    </div>
+                </>
+            )}
         </>
     )
 
@@ -107,13 +128,15 @@ export function Place({
     )
 }
 
-function Latest({ run }: { run: ListedRun }) {
+function Latest({ run, build, now }: { run: ListedRun; build?: number; now?: number }) {
+    const past = build === undefined ? undefined : otherBuild(run, build)
+
     return (
         <p className="place__state">
             <StatusStamp run={run.status} />
             <span className="text-s text-ink-soft">
-                Run #{run.number} {run.action.label} ·{' '}
-                <time dateTime={run.createdAt}>{ageText(run.createdAt)}</time>,{' '}
+                Run #{run.number} {run.action.label} ·{past !== undefined && ` of build ${past} ·`}{' '}
+                <time dateTime={run.createdAt}>{ageText(run.createdAt, now)}</time>,{' '}
                 {run.requester.name ?? run.requester.id}
             </span>
         </p>

@@ -727,6 +727,8 @@
 
         .upright > .place {
             order: -1;
+            /* Brought into view, it stops below the bar that stays at the top. */
+            scroll-margin-top: var(--top, 0);
             border-inline-start: 0;
             border-bottom: 1px solid var(--ink);
         }
@@ -743,7 +745,8 @@
         }
 
         .place__head {
-            grid-template-columns: minmax(0, 1fr) auto;
+            /* What succeeded there wraps before the name is broken up. */
+            grid-template-columns: minmax(0, 1fr) fit-content(50%);
             align-items: end;
             min-height: 0;
             padding: var(--s-4);

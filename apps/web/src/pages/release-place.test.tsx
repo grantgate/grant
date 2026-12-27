@@ -238,6 +238,11 @@ describe('an environment of the action panel', () => {
             'FailedRun #7 Ship · 2 minutes ago, Alice'
         )
 
+        await show(production(), { latest: run, build: 3, now: Date.now() + 60_000 })
+        expect(container.querySelector('.place__state')?.textContent).toBe(
+            'FailedRun #7 Ship · of build 2 · 3 minutes ago, Alice'
+        )
+
         await show(production(), { latest: null })
         expect(container.querySelector('.place__state')?.textContent).toBe('This release has not run here.')
 

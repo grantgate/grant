@@ -88,7 +88,7 @@ const created: Answer = { status: 201, body: { run: { id: 'run-7', number: 7, st
 
 const api = {
     actions: offered([]) as Answer | Promise<Answer>,
-    runs: runsAre(),
+    runs: runsAre() as Answer | Promise<Answer>,
     /** What each `POST /runs` answers, in turn; the last one stays. */
     posts: [created] as Array<Answer | Promise<Answer>>,
     /** What the release read answers in place of the release, where set. */
@@ -137,7 +137,7 @@ beforeEach(() => {
             })
 
             if (url.endsWith('/actions')) return respond(await api.actions)
-            if (method === 'GET') return respond(api.runs)
+            if (method === 'GET') return respond(await api.runs)
 
             const next = api.posts.length > 1 ? api.posts.shift() : api.posts[0]
 
@@ -1368,5 +1368,314 @@ describe('a press whose answer was lost, on the release page', () => {
         expect(posts()[1]?.body).toEqual(posts()[0]?.body)
         expect(posts()[1]?.headers).toEqual(posts()[0]?.headers)
         expect(text('Production')).toContain('Your press started run #7.')
+    })
+})
+
+describe('what the places say of the runs', () => {
+    afterEach(() => vi.useRealTimers())
+
+    const address = { to: '/projects/$project/releases/$releaseId' as const }
+    const here = { project: 'web', releaseId: 'rel-v1.2.0' }
+    const places = (count: number, patch: Partial<ActionOffer> = {}) =>
+        Array.from({ length: count }, (_, at) =>
+            place(
+                { ...staging, id: `e${at + 1}`, name: `Place ${at + 1}`, order: at },
+                offer('ship', 'Ship', patch)
+            )
+        )
+    const ranIn = (number: number, id: string, releaseRevision = 3) =>
+        listed(number, 'succeeded', { environment: { id, name: id }, releaseRevision })
+    /** What each station says of how its place stands. */
+    const stations = () => [...container.querySelectorAll('.station .small')].map((each) => each.textContent)
+    const selected = () => container.querySelector('.station.is-on .name')?.textContent
+    const firstOnPhone = () => container.querySelector('.place--first-on-phone')?.getAttribute('aria-label')
+    const stood = (run: { releaseRevision: number; finishedAt?: string }, release: object) => ({
+        run: { id: 'run-1', number: 1, finishedAt: '2026-12-10T09:00:00.000Z', ...run },
+        release: { id: 'rel-v1.2.0', tag: 'v1.2.0', version: '1.2.0', ...release }
+    })
+    const waiting = () => {
+        let answer: (value: Answer) => void = () => {}
+        const promise = new Promise<Answer>((resolve) => (answer = resolve))
+
+        const deliver = async (value: Answer) => {
+            await act(async () => answer(value))
+            await settle()
+        }
+
+        return { promise, answer: deliver }
+    }
+    /** Away to the list and, long enough after that what was read is old, back to the release. */
+    const comeBack = async (router: Awaited<ReturnType<typeof open>>, meanwhile: () => void) => {
+        await act(() => router.navigate({ to: '/projects/$project/releases', params: here }))
+        await settle()
+        await pass(60)
+        meanwhile()
+        await act(() => router.navigate({ ...address, params: here }))
+        await settle()
+    }
+
+    it('counts only what this build did, and says of an earlier one which build it was', async () => {
+        const two = [
+            { ...place(staging, offer('ship', 'Ship')), lastSucceeded: stood({ releaseRevision: 2 }, {}) },
+            place(production, offer('ship', 'Ship'))
+        ]
+        api.actions = offered(two)
+        api.runs = runsAre(ranIn(1, 'staging', 2))
+        await open()
+
+        expect(text('Staging')).toContain('Run #1 Ship · of build 2 ·')
+        expect(text('Staging')).toContain('This release, build 2')
+        expect(firstOnPhone()).toBe('Staging')
+    })
+
+    it('says which is next only once the runs are read, and only where something can be pressed', async () => {
+        const runs = waiting()
+        api.actions = offered(places(5))
+        api.runs = runs.promise
+        await open()
+        expect(stations().join()).not.toContain('Next')
+
+        await runs.answer(runsAre(ranIn(2, 'e2', 2), ranIn(1, 'e1')))
+        expect(stations()[1]).toBe('Next · Succeeded of build 2')
+
+        api.actions = offered(
+            places(5, {
+                blocked: { code: 'auth.forbidden', permission: 'action.run', title: 'No', detail: 'Ask.' }
+            })
+        )
+        await press('Read again')
+        expect(stations().join()).not.toContain('Next')
+        expect(stations()[1]).toBe('Succeeded of build 2')
+    })
+
+    it('settles what comes first on what is read now, not on what was kept from before', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = offered(places(5))
+        const router = await open()
+        const runs = waiting()
+        await comeBack(router, () => (api.runs = runs.promise))
+        expect(selected()).toBe('Place 1')
+
+        await runs.answer(runsAre(ranIn(1, 'e1')))
+        expect(selected()).toBe('Place 2')
+
+        // A run that ends afterwards does not move it.
+        api.runs = runsAre(ranIn(2, 'e2'), ranIn(1, 'e1'))
+        await press('Read again')
+        expect(selected()).toBe('Place 2')
+    })
+
+    it('settles it also where what was kept is new enough to need no read of its own', async () => {
+        api.actions = offered(places(5))
+        const router = await open()
+        await act(() => router.navigate({ to: '/projects/$project/releases', params: here }))
+        await settle()
+        await act(() => router.navigate({ ...address, params: here }))
+        await settle()
+        expect(selected()).toBe('Place 1')
+
+        api.runs = runsAre(ranIn(1, 'e1'))
+        await press('Read again')
+
+        expect(selected()).toBe('Place 1')
+    })
+
+    it('does not move what comes first once a form has been opened', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = offered([place(staging, offer('ship', 'Ship')), place(production, offer('go', 'Go'))])
+        const router = await open()
+        const runs = waiting()
+        await comeBack(router, () => (api.runs = runs.promise))
+        await press('Go')
+
+        await runs.answer(runsAre(ranIn(1, 'staging')))
+        await press('Close')
+
+        expect(firstOnPhone()).toBe('Staging')
+    })
+
+    it('ages every time on the page by one clock', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        const at = new Date(Date.now() - 120_000).toISOString()
+        api.actions = offered([
+            { ...place(production), lastSucceeded: stood({ releaseRevision: 3, finishedAt: at }, {}) }
+        ])
+        api.runs = runsAre(listed(1, 'succeeded', { createdAt: at, releaseRevision: 3 }))
+        await open()
+        const ages = () =>
+            [...container.querySelectorAll(`time[datetime="${at}"]`)].map((each) => each.textContent)
+        expect(ages()).toEqual(['2 minutes ago', '2 minutes ago', '2 minutes ago'])
+
+        await pass(60)
+
+        expect(ages()).toEqual(['3 minutes ago', '3 minutes ago', '3 minutes ago'])
+    })
+
+    const frozen = offer('go', 'Go', {
+        blocked: {
+            code: 'run.freeze_active',
+            title: 'Frozen',
+            detail: 'Wait.',
+            freezeReason: null,
+            freezeEndsAt: null
+        }
+    })
+    const elsewhere = { id: 'run-9', number: 9, releaseRevision: 3 }
+    const shownPlaces = () =>
+        [...container.querySelectorAll<HTMLElement>('section.place')].filter((each) => !each.hidden)
+    const stationButtons = () => [...container.querySelectorAll<HTMLButtonElement>('.stations button')]
+    const click = (element: Element | undefined) => act(async () => (element as HTMLButtonElement).click())
+
+    it('reads the runs again when the actions, still read by themselves, know of one the list lacks', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = offered([place(production, frozen)])
+        await open()
+        expect(runReads()).toHaveLength(1)
+
+        // Started and ended elsewhere.
+        api.actions = offered([{ ...place(production, frozen), lastSucceeded: stood(elsewhere, {}) }])
+        api.runs = runsAre(listed(9, 'succeeded'))
+        await pass(15)
+
+        expect(runReads()).toHaveLength(2)
+        expect(text('Production')).toContain('Run #9 Ship')
+        expect(text('Runs for this release')).toContain('#9')
+    })
+
+    it('does so once for a run that stays out of the list, as another release’s does', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        const holder = { id: 'run-9', number: 9, status: 'running' as const }
+        const held = offer('go', 'Go', {
+            blocked: { code: 'run.lock_conflict', title: 'Locked', detail: 'Wait.', holder }
+        })
+        api.actions = offered([place(production, held)])
+        await open()
+        expect(runReads()).toHaveLength(2)
+
+        const read = actionReads().length
+        await pass(60)
+
+        expect(actionReads().length).toBeGreaterThan(read)
+        expect(runReads()).toHaveLength(2)
+    })
+
+    it('reads the runs again when the list holds a run in another state than the actions', async () => {
+        api.actions = offered([
+            { ...place(production, offer('ship', 'Ship')), lastSucceeded: stood(elsewhere, {}) }
+        ])
+        api.runs = runsAre(listed(9, 'running'))
+        await open()
+
+        expect(runReads()).toHaveLength(2)
+    })
+
+    it('keeps a place that is listed no more where it stood, with what was last read of it', async () => {
+        const last = stood(elsewhere, { id: 'rel-old', tag: 'v1.1.0', version: '1.1.0' })
+        const asks = offer('go', 'Go', { reasonRequired: true })
+        const ship = place(production, offer('ship', 'Ship'))
+        api.actions = offered([{ ...place(staging, asks), lastSucceeded: last }, ship])
+        await open()
+        await press('Go')
+        const box = reasonBox()
+        await act(async () => box.focus())
+        await type(box, 'Half a sen')
+
+        // Left out this time by a list that says it may not be whole: what was typed stays in view.
+        api.actions = offered([ship], { incomplete: 'Some places could not be listed.' })
+        await readAgain('release-actions')
+
+        expect(
+            [...container.querySelectorAll('section.place')].map((each) => each.getAttribute('aria-label'))
+        ).toEqual(['Staging', 'Production'])
+        expect(text('Staging')).toContain('Last succeeded herev1.1.0')
+        expect(text('Staging')).not.toContain('Nothing has succeeded here yet')
+        expect(reasonBox()).toBe(box)
+        expect(box.value).toBe('Half a sen')
+        expect(document.activeElement).toBe(box)
+    })
+
+    it('leaves the chosen station be when something without an environment is pressed', async () => {
+        api.actions = offered([...places(5), place(null, offer('notes', 'Post notes'))])
+        await open()
+        await click(stationButtons()[3])
+
+        await press('Post notes')
+        expect(selected()).toBe('Place 4')
+        await press('Close')
+        expect(selected()).toBe('Place 4')
+    })
+
+    const viewport = (width: number) =>
+        (
+            window as unknown as { happyDOM: { setViewport(size: { width: number }): void } }
+        ).happyDOM.setViewport({ width })
+    const scrolls = () => {
+        const scrolled: Array<string | null> = []
+        vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+            scrolled.push(this.getAttribute('aria-label'))
+        })
+
+        return scrolled
+    }
+
+    it('brings a chosen place into view on a phone, with the focus on its name', async () => {
+        viewport(390)
+        try {
+            const scrolled = scrolls()
+            api.actions = offered(places(5))
+            await open()
+            expect(scrolled).toEqual([])
+
+            await click(stationButtons()[3])
+
+            expect(scrolled).toEqual(['Place 4'])
+            expect(document.activeElement?.matches('h3')).toBe(true)
+            expect(document.activeElement?.textContent).toContain('Place 4')
+
+            // Also the one that is open already, which may be out of view.
+            await click(stationButtons()[3])
+            expect(scrolled).toEqual(['Place 4', 'Place 4'])
+        } finally {
+            viewport(1024)
+            vi.restoreAllMocks()
+        }
+    })
+
+    it('leaves the focus on the line where the place stands beside it', async () => {
+        const scrolled = scrolls()
+        api.actions = offered(places(5))
+        await open()
+        const station = stationButtons()[3] as HTMLButtonElement
+        await act(async () => station.focus())
+
+        await click(station)
+
+        expect(scrolled).toEqual([])
+        expect(document.activeElement).toBe(station)
+        vi.restoreAllMocks()
+    })
+
+    it('marks the station of a form that is out of sight, and holds the buttons elsewhere', async () => {
+        api.actions = offered(places(5, { reasonRequired: true }))
+        await open()
+        await press('Ship')
+        await type(reasonBox(), 'Typed')
+        expect(stations()[0]).not.toContain('Form open')
+
+        await click(stationButtons()[2])
+
+        expect(stations()[0]).toBe('Form open · Next')
+        const shown = shownPlaces()[0] as HTMLElement
+        expect(shown.querySelector('button')?.closest('[hidden]')).not.toBeNull()
+        expect(shown.textContent).toContain('Close the form in Place 1 to run something here.')
+
+        await click(stationButtons()[0])
+        expect(reasonBox().value).toBe('Typed')
+        await press('Close')
+        await click(stationButtons()[2])
+
+        expect(stations()[0]).not.toContain('Form open')
+        expect(shownPlaces()[0]?.querySelector('button')?.closest('[hidden]')).toBeNull()
+        expect(shownPlaces()[0]?.textContent).not.toContain('Close the form')
     })
 })
