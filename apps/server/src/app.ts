@@ -55,6 +55,7 @@ import { type RunStartOptions, runStartRoutes } from './run-start.ts'
 import { type RunWorkRouteOptions, runWorkRoutes } from './run-work-routes.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
+import { type SetupChecklistOptions, setupChecklistRoutes } from './setup-checklist.ts'
 import { tagTestRoutes } from './tag-test.ts'
 import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
 
@@ -113,6 +114,8 @@ export interface AppOptions {
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** What each rule of a draft says of the latest releases. */
         ruleTest?: Omit<RuleTestOptions, 'auth'>
+        /** What a project still needs before its buttons work. */
+        setupChecklist?: Omit<SetupChecklistOptions, 'auth' | 'checks'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** What a person can run with a release. */
@@ -238,7 +241,8 @@ export function createApp(options: AppOptions): Hono {
         const clientIp = identity.clientIp ?? (() => null)
         // A person's checks of a configuration, counted across all the routes that run one.
         const checks = checkLimit(
-            (identity.projects ?? identity.dryRun ?? identity.releaseActions)?.clock ??
+            (identity.projects ?? identity.dryRun ?? identity.releaseActions ?? identity.setupChecklist)
+                ?.clock ??
                 options.clock ?? { now: () => new Date() }
         )
 
@@ -392,6 +396,11 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.ruleTest) {
             app.route('/api/v1/projects', ruleTestRoutes({ auth: identity.auth, ...identity.ruleTest }))
+        }
+
+        if (identity.setupChecklist) {
+            const options = { auth: identity.auth, ...identity.setupChecklist, checks }
+            app.route('/api/v1/projects', setupChecklistRoutes(options))
         }
 
         if (identity.releaseActions) {
