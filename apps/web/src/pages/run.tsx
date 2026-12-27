@@ -16,6 +16,7 @@ import { ProjectNotes, Waiting } from './releases.tsx'
 import { isOver } from './run-outcome.ts'
 import { RunRecord } from './run-record.tsx'
 import { providerOf, reportedAfter, type Station, stationsOf, unanswered } from './run-story.ts'
+import { Named } from './run-who.tsx'
 import { durationText, isWebUrl, momentText, timeText } from './shown.ts'
 
 /** As the address allows it: a word there is another route of the API, which answers with something else. */
@@ -106,7 +107,7 @@ function RunPage({ project, number, organization }: PageProps) {
                     answer={read.data}
                     readAt={read.dataUpdatedAt}
                     organization={organization}
-                    following={!stopped && !isRefused(read.error)}
+                    following={!stopped && !read.error && read.fetchStatus !== 'paused'}
                     color={
                         placesOf(config.data).find(({ id }) => id === read.data.run.environment?.id)?.color
                     }
@@ -226,7 +227,7 @@ function stepsOf(stations: Station[], now: number) {
     // A moment says its day when it is not that of the one before it, the first when it is not today's.
     let before: string | number = now
 
-    return stations.map(({ key, name, state, at, said, more }) => {
+    return stations.map(({ key, name, state, at, said, who, more }) => {
         const when = at && momentText(at, before, now)
         before = at ?? before
 
@@ -234,7 +235,7 @@ function stepsOf(stations: Station[], now: number) {
             key,
             name,
             state,
-            detail: (at || said || more) && (
+            detail: (at || said || who || more) && (
                 <>
                     {(at || said) && (
                         <span>
@@ -242,7 +243,13 @@ function stepsOf(stations: Station[], now: number) {
                             {at && when && <Moment at={at} text={said ? within(when) : when} />}
                         </span>
                     )}
-                    {more && <span>{more}</span>}
+                    {(who || more) && (
+                        <span>
+                            {who && <Named who={who} />}
+                            {who && more && ', '}
+                            {more}
+                        </span>
+                    )}
                 </>
             )
         }

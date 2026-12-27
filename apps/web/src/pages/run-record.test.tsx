@@ -2,6 +2,7 @@
 // @vitest-environment happy-dom
 // The record of a run: what each event says, and how older ones are read.
 
+import { onlineManager } from '@tanstack/react-query'
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunDetail, RunEvent } from '../api.ts'
@@ -10,6 +11,7 @@ import {
     button,
     container,
     press,
+    queries,
     render,
     scriptedPages,
     server,
@@ -154,7 +156,7 @@ describe('what an event of a run says', () => {
                     hint: 'Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.'
                 }
             },
-            'The send was answered with an error',
+            'Grant cannot tell whether it started',
             'api.acme.test answered HTTP 409. Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.'
         ],
         [result({ retry: true, code: 'rate_limited' }), 'Not sent, to be tried again'],
@@ -179,6 +181,11 @@ describe('what an event of a run says', () => {
             'A freeze is on.'
         ],
         [failedToSend({ code: 'dispatch_attempt_limit' }), 'Grant did not send it'],
+        [
+            { type: 'error', payload: { during: 'dispatch', message: 'Refused.', providerStatus: 409 } },
+            'Grant cannot tell whether it started',
+            'Refused. GitHub answered 409.'
+        ],
         [failedToSend({ code: 'correlation_timeout' }), 'Grant gave up looking for it'],
         [
             changed('running', 'timed_out', { error: { code: 'run_timed_out', message: 'No result' } }),
@@ -238,8 +245,8 @@ describe('what an event of a run says', () => {
                     provider: 'succeeded'
                 }
             },
-            'The run reported that it failed',
-            'GitHub had said that it succeeded'
+            'The run and GitHub disagree',
+            'The run reported that it failed; GitHub says that it succeeded, which stands'
         ],
         [{ type: 'from_a_newer_server', payload: {} }, 'Grant recorded something this page cannot describe']
     ] as Array<[Partial<RunEvent>, string, string?]>)('%#: %j', (patch, what, more) => {
@@ -251,7 +258,7 @@ describe('what an event of a run says', () => {
     it('says Grant found a run whose send went unanswered', () => {
         const found = event(2, changed('queued', 'running'))
 
-        expect(eventText(found, run, true)).toEqual(['Grant found it at GitHub'])
+        expect(eventText(found, run, { lost: true })).toEqual(['Grant found it at GitHub'])
     })
 
     it.each([
@@ -277,14 +284,25 @@ describe('what an event of a run says', () => {
         expect(eventText(event(2, patch), unread)[0]).toBe(what)
     })
 
+    it.each([
+        [true, 'Grant gave up sending it'],
+        [null, 'It did not start']
+    ])('words Grant’s own refusal by whether a send was tried (%s)', (tried, what) => {
+        const refusal = event(2, failedToSend({ code: 'dispatch_frozen' }))
+
+        expect(eventText(refusal, run, { tried })[0]).toBe(what)
+    })
+
     it('says only that it started where what was read does not say how', () => {
-        expect(eventText(event(2, changed('queued', 'running')), run, null)).toEqual(['Started at GitHub'])
+        expect(eventText(event(2, changed('queued', 'running')), run, { lost: null })).toEqual([
+            'Started at GitHub'
+        ])
     })
 
     it('says of a run that is not followed, too, that Grant found it', () => {
         const unfollowed = { ...run, resultMode: 'fire_and_forget' } as RunDetail
 
-        expect(eventText(event(2, changed('queued', 'succeeded')), unfollowed, true)).toEqual([
+        expect(eventText(event(2, changed('queued', 'succeeded')), unfollowed, { lost: true })).toEqual([
             'Grant found it at GitHub',
             'Grant does not follow it'
         ])
@@ -293,7 +311,7 @@ describe('what an event of a run says', () => {
     it('says no more that it may be running once the run has said how it ended', () => {
         const cancel = changed('running', 'cancelled', { confirmedMayStillBeRunning: true, comment: 'Stuck' })
 
-        expect(eventText(event(2, { ...byKim, ...cancel }), run, false, true)).toEqual([
+        expect(eventText(event(2, { ...byKim, ...cancel }), run, { ended: true })).toEqual([
             'Kim cancelled it',
             '“Stuck”'
         ])
@@ -302,6 +320,11 @@ describe('what an event of a run says', () => {
 
 const api = {
     status: 'succeeded',
+    result: null as object | null,
+    /** Whether a page of older events has more after it. */
+    full: true,
+    detail: {} as object,
+    down: false,
     refused: 500,
     identity: 0,
     olderEvents: false,
@@ -313,6 +336,10 @@ const api = {
 beforeEach(() => {
     Object.assign(api, {
         status: 'succeeded',
+        result: null,
+        full: true,
+        detail: {},
+        down: false,
         refused: 500,
         identity: 0,
         olderEvents: false,
@@ -335,11 +362,12 @@ beforeEach(() => {
                 const events = api.older(after)
 
                 return events
-                    ? json(200, { events, newerEvents: true })
+                    ? json(200, { events, newerEvents: api.full })
                     : json(api.refused, { code: 'unexpected', detail: 'The record cannot be read now.' })
             }
             if (address.pathname === '/api/v1/me') api.identity += 1
             if (address.pathname !== '/api/v1/projects/web/runs/7') return rest(url, init)
+            if (api.down) return json(500, { code: 'internal', detail: 'Not now.' })
 
             const shown = {
                 ...run,
@@ -357,8 +385,9 @@ beforeEach(() => {
                 finishedAt: '2026-12-08T09:01:00.000Z',
                 inputs: [],
                 reason: null,
-                result: null,
-                external: null
+                result: api.result,
+                external: null,
+                ...api.detail
             }
 
             return json(200, { run: shown, events: api.latest, olderEvents: api.olderEvents })
@@ -396,6 +425,144 @@ describe('the record of a run', () => {
             (li) => li.querySelector('.trail__mark .sr')?.textContent ?? 'dot'
         )
         expect(marks).toEqual(['dot', 'Approved', 'Approved', 'Rejected'])
+    })
+
+    const early = (id: number) => ({ ...event(id), createdAt: '2026-12-08T08:00:00.000Z' })
+    const told = (...ids: number[]) => ids.map((id) => `GitHub said step ${id}`)
+    const head = () => container.querySelector('.record__head')?.textContent
+
+    it('reads again from before what was new, so that an event written late is not lost', async () => {
+        api.olderEvents = true
+        api.full = false
+        api.latest = range(61, 62)
+        api.older = (after) =>
+            after === 0 ? [early(57), early(58), event(60)] : [early(59), early(60), early(61)]
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+
+        expect(rows()).toEqual(told(57, 58, 60, 61, 62))
+        expect(head()).toBe('The record')
+        await press('Show older events')
+        expect(api.asked).toEqual([0, 58])
+        expect(rows()).toEqual(told(57, 58, 59, 60, 61, 62))
+        expect(button('Show older events')).toBeUndefined()
+        expect(head()).toBe('The recordComplete')
+    })
+
+    it('goes back to a place once, though what is there stays as new as the newest', async () => {
+        api.olderEvents = true
+        api.full = false
+        api.latest = range(5, 6)
+        api.older = () => range(1, 6)
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+        await press('Show older events')
+
+        expect(api.asked).toEqual([0, 0])
+        expect(rows()).toEqual(told(1, 2, 3, 4, 5, 6))
+        expect(button('Show older events')).toBeUndefined()
+    })
+
+    it('keeps what was read as the latest events move on past it', async () => {
+        api.status = 'running'
+        api.olderEvents = true
+        api.latest = range(3, 4)
+        api.older = (after) => (after === 0 ? range(1, 4) : range(5, 8))
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+
+        api.latest = range(7, 8)
+        await act(async () => queries.invalidateQueries({ queryKey: ['run'] }))
+        await settle()
+        expect(rows()).toEqual(told(1, 2, 3, 4, 7, 8))
+        await press('Show older events')
+        expect(rows()).toEqual(told(1, 2, 3, 4, 5, 6, 7, 8))
+    })
+
+    it('tells a doubtful send and what was said of it in one row', async () => {
+        api.latest = [
+            event(1, { type: 'dispatch_result', payload: { uncertain: true, reason: 'timeout' } }),
+            event(2, {
+                type: 'error',
+                payload: { during: 'dispatch', message: 'Too slow.', hint: 'Look first.' }
+            })
+        ]
+        await render('/projects/web/runs/7')
+
+        expect(rows()).toEqual(['No answer came back'])
+        expect(container.querySelector('.trail--timed .trail__detail')?.textContent).toBe(
+            'Too slow. Look first.'
+        )
+    })
+
+    it.each([
+        ['is past its token', { timeoutAt: '2020-01-01T00:00:00.000Z' }],
+        ['is done by hand', { resultMode: 'manual' }]
+    ])('calls the record of a timed out run that %s complete', async (_name, detail) => {
+        Object.assign(api, { status: 'timed_out', detail })
+        await render('/projects/web/runs/7')
+
+        expect(head()).toBe('The recordComplete')
+    })
+
+    it('says Grant found a run that got under way long after its send', async () => {
+        api.latest = [
+            event(1, { type: 'dispatch_attempt', payload: { attempt: 1 } }),
+            event(2, { ...changed('queued', 'running'), createdAt: '2026-12-08T09:01:30.000Z' })
+        ]
+        await render('/projects/web/runs/7')
+
+        expect(rows()).toEqual(['Sending', 'Grant found it at GitHub'])
+    })
+
+    it('shows the links a report gave, those that lead to the web', async () => {
+        const links = [
+            { label: 'Build log', url: 'https://ci.acme.test/log' },
+            { label: 'Trap', url: 'javascript:alert(1)' },
+            { url: 'http://acme.test/plain' }
+        ]
+        api.latest = [event(1, { type: 'late_update', actor: 'run_token', payload: { links } })]
+        await render('/projects/web/runs/7')
+
+        const shown = [...container.querySelectorAll('.trail--timed a')]
+        expect(shown.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+            ['Build log', 'https://ci.acme.test/log'],
+            ['http://acme.test/plain', 'http://acme.test/plain']
+        ])
+    })
+
+    it.each([
+        ['timed_out', null],
+        ['dispatch_failed', { error: { code: 'correlation_timeout' } }],
+        ['cancelled', { error: { code: 'cancelled_unconfirmed' } }]
+    ])('does not call the record of a %s run complete while reports are taken', async (status, result) => {
+        Object.assign(api, { status, result })
+        await render('/projects/web/runs/7')
+
+        expect(container.querySelector('.record__head')?.textContent).toBe('The record')
+    })
+
+    it('does not say it follows a run it cannot read', async () => {
+        api.status = 'running'
+        await render('/projects/web/runs/7')
+        expect(container.querySelector('.record__head')?.textContent).toBe('The recordFollowing live')
+
+        api.down = true
+        await act(async () => queries.invalidateQueries({ queryKey: ['run'] }))
+        await settle()
+        expect(container.querySelector('.record__head')?.textContent).toBe('The record')
+    })
+
+    it('says that older events wait for the browser to be online', async () => {
+        api.olderEvents = true
+        api.latest = range(5, 6)
+        await render('/projects/web/runs/7')
+        await act(async () => onlineManager.setOnline(false))
+        await press('Show older events')
+
+        expect(container.textContent).toContain('Older events are read once it is back online.')
+        expect(button('Show older events')).toBeUndefined()
+        await act(async () => onlineManager.setOnline(true))
     })
 
     it('tells two people without a name apart', async () => {

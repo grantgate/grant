@@ -234,6 +234,30 @@ describe('the page of a run', () => {
         expect(stations()[1]?.[1]).toMatch(more)
     })
 
+    it('tells whoever asked from whoever approved where neither has a name', async () => {
+        await open({
+            requester: { id: 'u-9aaa', name: null },
+            approvals: { required: 1, recorded: 1 },
+            approval: {
+                required: 1,
+                counting: null,
+                expiresAt: null,
+                decisions: [
+                    {
+                        by: { id: 'u-7bbb', name: null },
+                        decision: 'approved',
+                        comment: null,
+                        at: at('09:00:05')
+                    }
+                ],
+                approvers: null
+            }
+        })
+
+        expect(stations()[0]?.[1]).toMatch(/Someone ·9aaa, id ending 9aaa$/)
+        expect(stations()[1]?.[1]).toMatch(/Someone ·7bbb, id ending 7bbb, 1 of 1$/)
+    })
+
     it.each([
         ['refused', 'never', 'Not sent', 'failed'],
         ['not known to have started', 'not_known', 'Not known', 'not known']

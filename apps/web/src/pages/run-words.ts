@@ -38,15 +38,20 @@ export const isVote = ({ type, toStatus, payload }: RunEvent) =>
 /** Who did it; a person's id is bare, as `by` has it. */
 export const actorOf = ({ actor, by }: RunEvent) => by ?? { id: actor.replace(/^user:/, ''), name: null }
 
-/**
- * `lost`: a send before this event ended without a run to show for it, null where what was read does not say.
- * `ended`: the run has since said how it ended there.
- */
+/** What the record around an event says of it; null where what was read does not say. */
+export interface Seen {
+    /** A send before it ended without a run to show for it. */
+    lost?: boolean | null
+    /** A send was claimed before it. */
+    tried?: boolean | null
+    /** The run has since said how it ended there. */
+    ended?: boolean
+}
+
 export function eventText(
     event: RunEvent,
     run: RunDetail,
-    lost: boolean | null = false,
-    ended = false
+    { lost = false, tried = false, ended = false }: Seen = {}
 ): Words {
     const { type, payload, toStatus, fromStatus, by } = event
     const tail = tailOf(actorOf(event))
@@ -108,15 +113,26 @@ export function eventText(
     if (type === 'error') {
         const message = text(payload.message)
         if (payload.during === 'dispatch') {
-            const more = [message, text(payload.hint)].filter(Boolean).join(' ')
+            const status = payload.providerStatus
+            // Said where the message does not have it already.
+            const answered =
+                status !== undefined && !message?.includes(String(status))
+                    ? `${Provider} answered ${String(status)}.`
+                    : undefined
+            const more = [message, answered, text(payload.hint)].filter(Boolean).join(' ')
 
-            return ['The send was answered with an error', more || undefined]
+            // Written of a time-out as of an answer: it claims neither.
+            return ['Grant cannot tell whether it started', more || undefined]
         }
         if (payload.during === 'callback') {
             const said = OUTCOMES[String(payload.reported)] ?? 'something else'
             const had = OUTCOMES[String(payload.provider)] ?? 'something else'
 
-            return [`The run reported that ${said}`, `${Provider} had said that ${had}`]
+            // Written whichever of the two came first: the provider's word is the one that counts.
+            return [
+                `The run and ${provider} disagree`,
+                `The run reported that ${said}; ${provider} says that ${had}, which stands`
+            ]
         }
         if (payload.during === 'correlation') return ['Grant could not look for the run', message]
         if (payload.during === 'status') return [`Grant could not ask ${provider} how it goes`, message]
@@ -169,7 +185,12 @@ export function eventText(
                 : run.unstarted !== 'never'
                   ? 'Grant cannot tell whether it started'
                   : code.startsWith('dispatch_')
-                    ? `Grant did not ${byHand || !run.executor ? 'start' : 'send'} it`
+                    ? // Grant's own refusal, which can come after a try that a provider answered.
+                      tried === null
+                        ? 'It did not start'
+                        : tried
+                          ? 'Grant gave up sending it'
+                          : `Grant did not ${byHand || !run.executor ? 'start' : 'send'} it`
                     : answered !== undefined
                       ? `${Provider} answered ${String(answered)}, and it did not start`
                       : run.executor

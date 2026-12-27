@@ -4,16 +4,22 @@
 
 import { Stamp, StatusStamp, type Step, Trail } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
-import { tryAgain } from './release-runs.tsx'
+import { isWaiting, tryAgain } from './release-runs.tsx'
 import { isOver } from './run-outcome.ts'
-import { reportedAfter } from './run-story.ts'
+import { overdue, reportedAfter } from './run-story.ts'
 import { Tail, tailOf } from './run-who.tsx'
-import { actorOf, eventText, isVote, known } from './run-words.ts'
-import { momentText, timeText } from './shown.ts'
+import { actorOf, eventText, isVote, known, type Seen } from './run-words.ts'
+import { isWebUrl, momentText, timeText } from './shown.ts'
+
+/** An event this much older than the newest has every one numbered before it written too. */
+const SETTLED_AFTER = 60_000
+
+/** Core's TOKEN_GRACE_MS: how long past its time limit a run's token still lives. */
+const TOKEN_GRACE_MS = 60 * 60_000
 
 type RecordProps = {
     answer: RunAnswer
@@ -28,26 +34,49 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
     const { id: org, client, stopped } = organization
     const [wanted, setWanted] = useState(false)
     const first = events[0]?.id ?? 0
+    const onReturn = ({ state }: { state: { error: Error | null; errorUpdatedAt: number } }) =>
+        !isWaiting(state)
+    const readFrom = useRef(new Set<number>())
     const older = useInfiniteQuery({
         queryKey: ['run-events', org, run.id],
-        queryFn: ({ pageParam }) => client.runEvents(run.id, pageParam),
-        initialPageParam: 0,
-        // Read on until what is read reaches the latest events.
-        getNextPageParam: (_page, pages) => {
-            const last = pages.flatMap((page) => page.events).at(-1)?.id
+        // Two reports can be written out of the order of their numbers, so the end of a page may be short of
+        // one. It is kept whole, and the next read starts before whatever was that new.
+        queryFn: async ({ pageParam }) => {
+            const read = await client.runEvents(run.id, pageParam)
+            // By the newest time the server has told of: the browser's clock has no say.
+            const newest = Math.max(...[...read.events, ...events].map((each) => Date.parse(each.createdAt)))
+            // A full page is gone on from its end, and a place is not gone back to a second time.
+            const settled = read.newerEvents || readFrom.current.has(pageParam)
+            readFrom.current.add(pageParam)
+            const young = settled
+                ? -1
+                : read.events.findIndex(({ createdAt }) => newest - Date.parse(createdAt) < SETTLED_AFTER)
+            const last = young < 0 ? read.events.at(-1) : read.events[young - 1]
 
-            return last !== undefined && last < first ? last : undefined
+            return { events: read.events, from: last?.id ?? pageParam, unsettled: read.events[young]?.id }
+        },
+        initialPageParam: 0,
+        // On until the latest events are reached, and again once they have left behind what was too new.
+        getNextPageParam: ({ events: read, from, unsettled }) => {
+            const reached = (read.at(-1)?.id ?? from) >= first
+
+            return reached && !(unsettled !== undefined && unsettled < first) ? undefined : from
         },
         enabled: wanted && !stopped,
         // What has happened does not change.
         staleTime: Number.POSITIVE_INFINITY,
-        retry: tryAgain
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn
     })
     useAskAgainOnError(older.error)
-    const before = useMemo(
-        () => (older.data?.pages.flatMap((page) => page.events) ?? []).filter(({ id }) => id < first),
-        [older.data, first]
-    )
+    // Of what was read, what the latest do not show: each event once, by its number.
+    const before = useMemo(() => {
+        const all = older.data?.pages.flatMap((page) => page.events) ?? []
+        const once = new Map(all.map((event) => [event.id, event]))
+
+        return [...once.values()].filter(({ id }) => id < first).sort((a, b) => a.id - b.id)
+    }, [older.data, first])
     const more = (olderEvents && !older.data) || older.hasNextPage
     // Only the day matters here: a ticking clock does not write the whole record again.
     const today = new Date(now).setHours(12, 0, 0, 0)
@@ -57,8 +86,10 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
     // that is not among them may have gone unanswered.
     const blind = olderEvents && !events.some(({ type }) => type === 'dispatch_attempt')
     const ended = !!reportedAfter(run, events)
-    // "Complete" only when nothing of it is left unread.
-    const stands = isOver(run.status) ? !more && 'Complete' : following && 'Following live'
+    // "Complete" only when nothing of it is left unread, and no report is still taken for it.
+    const stands = isOver(run.status)
+        ? !more && !takesReports(run, now) && 'Complete'
+        : following && 'Following live'
 
     const read = () => {
         // What was read before is still kept, so a press after coming back goes on from it.
@@ -88,7 +119,12 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
             <ErrorNote error={older.error}>
                 <p>So not all of the record is shown.</p>
             </ErrorNote>
-            {more && (
+            {older.isPaused && (
+                <p className="text-sm" role="status">
+                    This browser is offline. Older events are read once it is back online.
+                </p>
+            )}
+            {more && !stopped && !older.isPaused && (
                 <p>
                     <button type="button" className="btn btn--s" disabled={older.isFetching} onClick={read}>
                         {older.isFetching ? 'Reading…' : 'Show older events'}
@@ -108,6 +144,28 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
     )
 }
 
+/** Whether a run that is over still takes word of how it ended (core's run-callback.ts). */
+function takesReports({ status, result, resultMode, timeoutAt }: RunDetail, now: number) {
+    // Nothing reports for a run done by hand, and no report is taken once the run's token has died.
+    if (resultMode === 'manual' || (timeoutAt && now > Date.parse(timeoutAt) + TOKEN_GRACE_MS)) return false
+    const code = result?.error?.code
+
+    return (
+        status === 'timed_out' ||
+        (status === 'dispatch_failed' && code === 'correlation_timeout') ||
+        (status === 'cancelled' && code === 'cancelled_unconfirmed')
+    )
+}
+
+/** Whether the run got under way so long after its send that the send itself went unheard. */
+function foundLate(events: RunEvent[], event: RunEvent) {
+    const sent = events.findLast(
+        ({ id, type }) => id < event.id && (type === 'dispatch_attempt' || type === 'dispatch_result')
+    )
+
+    return sent?.type === 'dispatch_attempt' && overdue(sent, Date.parse(event.createdAt))
+}
+
 type RowsProps = {
     label: string
     events: RunEvent[]
@@ -120,10 +178,16 @@ type RowsProps = {
 }
 
 const Rows = memo(function Rows({ label, events, run, today, lost, blind, ended }: RowsProps) {
-    const steps = events.map((event) => {
-        const after = lost !== undefined && event.id > lost
+    const steps = events.flatMap((event, at) => {
+        // What was said of a doubtful send stands right after it: one row tells both.
+        if (saidOfSend(event) && doubtful(events[at - 1])) return []
+        const next = events[at + 1]
+        const said = doubtful(event) && next && saidOfSend(next) ? next : undefined
+        const unread = blind ? null : false
+        const after = (lost !== undefined && event.id > lost) || foundLate(events, event)
+        const tried = events.some(({ id, type }) => id < event.id && type === 'dispatch_attempt')
 
-        return stepOf(event, run, today, after || (blind ? null : false), ended)
+        return stepOf(event, run, today, { lost: after || unread, tried: tried || unread, ended }, said)
     })
 
     return <Trail timed label={label} steps={steps} />
@@ -143,8 +207,41 @@ function tailed(what: string, tail: string | undefined) {
     )
 }
 
-function stepOf(event: RunEvent, run: RunDetail, today: number, lost: boolean | null, ended: boolean): Step {
-    const [what, more] = eventText(event, run, lost, ended)
+const doubtful = (event: RunEvent | undefined) =>
+    event?.type === 'dispatch_result' && event.payload.uncertain === true
+const saidOfSend = ({ type, payload }: RunEvent) => type === 'error' && payload.during === 'dispatch'
+
+/** The sentence's second line, and the links a report gave with it. */
+function detailOf({ payload }: RunEvent, more: string | undefined) {
+    const links = (Array.isArray(payload.links) ? payload.links : []) as Array<{
+        label?: unknown
+        url?: unknown
+    }>
+    const web = links.flatMap(({ label, url }) =>
+        typeof url === 'string' && isWebUrl(url)
+            ? [{ url, label: typeof label === 'string' && label ? label : url }]
+            : []
+    )
+    if (web.length === 0) return more
+
+    return (
+        <>
+            {more && <span>{more}</span>}
+            {web.map(({ url, label }, at) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: what a past report gave does not change
+                <span key={at}>
+                    <a href={url} target="_blank" rel="noopener noreferrer" className="underline">
+                        {label}
+                    </a>
+                </span>
+            ))}
+        </>
+    )
+}
+
+function stepOf(event: RunEvent, run: RunDetail, today: number, seen: Seen, said?: RunEvent): Step {
+    const [what, own] = eventText(event, run, seen)
+    const more = said ? eventText(said, run)[1] : own
     // The request itself has the plain dot; a vote has its own mark, whatever state it leads to.
     const status = event.fromStatus === null ? undefined : known(event.toStatus)
     const stamp = status && <StatusStamp run={status} bare />
@@ -152,7 +249,7 @@ function stepOf(event: RunEvent, run: RunDetail, today: number, lost: boolean | 
     return {
         key: String(event.id),
         name: tailed(what, tailOf(actorOf(event))),
-        detail: more,
+        detail: detailOf(event, more),
         time: (
             <time dateTime={event.createdAt} title={timeText(event.createdAt)}>
                 {momentText(event.createdAt, today, today)}

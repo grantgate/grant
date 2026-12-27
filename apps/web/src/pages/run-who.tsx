@@ -28,6 +28,18 @@ export const nameOf = (who: Actor) => who.name ?? MACHINES[kindOf(who) ?? ''] ??
 export const tailOf = (who: Actor) =>
     who.name === null && (!kindOf(who) || who.id.includes(':')) ? who.id.slice(-4) : undefined
 
+/** A name, with the end of the id where the name alone does not tell two apart. */
+export function Named({ who }: { who: Actor }) {
+    const tail = tailOf(who)
+
+    return (
+        <>
+            {nameOf(who)}
+            {tail && <Tail tail={tail} />}
+        </>
+    )
+}
+
 /** The end of an id as it stands after a name. */
 export function Tail({ tail }: { tail: string }) {
     return (
