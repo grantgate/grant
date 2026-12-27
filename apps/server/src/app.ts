@@ -44,6 +44,7 @@ import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
+import { type ReleaseActionOptions, releaseActionRoutes } from './release-action-routes.ts'
 import { releaseByHand } from './release-by-hand.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
@@ -111,6 +112,8 @@ export interface AppOptions {
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
+        /** What a person can run with a release. */
+        releaseActions?: Omit<ReleaseActionOptions, 'auth'>
         /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
         legacyRelease?: Pick<LegacyReleaseOptions, 'organization' | 'log'> & {
             vault: LegacyReleaseOptions['vault'] & LegacyReleaseSettingsOptions['vault']
@@ -380,6 +383,10 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.dryRun) {
             app.route('/api/v1/projects', dryRunRoutes({ auth: identity.auth, ...identity.dryRun, checks }))
+        }
+
+        if (identity.releaseActions) {
+            app.route('/api/v1', releaseActionRoutes({ auth: identity.auth, ...identity.releaseActions }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.

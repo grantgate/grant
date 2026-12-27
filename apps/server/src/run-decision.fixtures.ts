@@ -139,12 +139,18 @@ export async function publish(
         channels?: object[]
         routing?: object[]
         cards?: object[]
+        /** More of them beside the one there always is. */
+        environments?: object[]
+        actions?: object[]
     } = {}
 ) {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
         project: { slug: 'web', name: 'Web', ...patch.project },
-        environments: [{ id: 'staging', name: 'Staging', ...patch.environment }],
+        environments: [
+            { id: 'staging', name: 'Staging', ...patch.environment },
+            ...(patch.environments ?? [])
+        ],
         releaseTypes: [
             {
                 id: 'web',
@@ -153,7 +159,7 @@ export async function publish(
                 matching: { tagPattern: { value: 'v*' } }
             }
         ],
-        actions: [{ ...action, guards: oneApproval, ...patch.action }],
+        actions: [{ ...action, guards: oneApproval, ...patch.action }, ...(patch.actions ?? [])],
         rules: patch.rules ?? [],
         channels: patch.channels ?? [],
         routing: patch.routing ?? [],

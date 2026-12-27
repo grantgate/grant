@@ -2,6 +2,7 @@
 
 import { ACTION_STYLES, RUN_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
+import type { RouteDoc } from './api-docs.ts'
 import { input } from './link-routes.docs.ts'
 
 const said = { title: z.string(), detail: z.string() }
@@ -69,6 +70,24 @@ export const releaseActionsAnswer = z.strictObject({
             actions: z.array(offer)
         })
     ),
-    /** Set where the conditions ran out of their budget, so that actions are not shown. */
+    /**
+     * Set where actions are not shown: the conditions ran out of their budget, or, for who cannot configure
+     * the project, the condition of an action could not be evaluated.
+     */
     incomplete: z.string().nullable()
 })
+
+export const releaseActions: RouteDoc = {
+    id: 'getReleaseActions',
+    summary:
+        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says.',
+    caller: 'member',
+    answers: { 200: releaseActionsAnswer },
+    errors: {
+        404: ['not_found'],
+        409: ['project.archived', 'project.not_published', 'run.invalid_config'],
+        429: ['rate_limited'],
+        503: ['run.snapshot_unavailable']
+    },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
+}
