@@ -143,12 +143,11 @@ const isFailure = (error: unknown): error is DispatchFailure =>
     typeof (error as DispatchFailure).options?.sentToProvider === 'string'
 
 /**
- * Whether a failed send may have started a run. A `yes` under a status that is no plain refusal does not rule
- * that out, whoever made the failure.
+ * Whether a failed send may have started a run. A `yes` rules that out only with a status that is a plain
+ * refusal to show for it, whoever made the failure.
  */
 const mayHaveStarted = ({ options: { sentToProvider, providerStatus } }: DispatchFailure) =>
-    sentToProvider === 'unknown' ||
-    (sentToProvider === 'yes' && providerStatus !== undefined && !isPlainRefusal(providerStatus))
+    sentToProvider === 'unknown' || (sentToProvider === 'yes' && !isPlainRefusal(providerStatus))
 
 /** A claim whose write was not answered: nothing was sent from it, so it is given back like any such failure. */
 const UNCONFIRMED_CLAIM: DispatchFailure = {
@@ -173,8 +172,9 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
 })
 
 const actor = 'system'
-const LOOK_BEFORE_ANOTHER =
-    'Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.'
+/** What frees a run that is held for a send whose outcome is not known. */
+const CANCEL_IF_NOT = 'If nothing started, cancel this run.'
+const LOOK_BEFORE_ANOTHER = `Check at the provider whether anything started before you run the action again. ${CANCEL_IF_NOT}`
 const isRedirectStatus = (status: unknown): status is number =>
     typeof status === 'number' && [301, 302, 303, 307, 308].includes(status)
 /** A status that neither accepts a dispatch nor only says no: a 3xx, or a 4xx that is no plain refusal. */
@@ -440,10 +440,9 @@ async function handleFailure(
             at,
             { dispatchedAt, ...(unexpectedStatus !== undefined && { unexpectedStatus }) },
             isFailure(error) ? error.code : 'error',
-            // Nothing ends a run a 4xx answered, so what was said of it is kept where its history is read.
-            unexpectedStatus !== undefined && unexpectedStatus >= 400
-                ? { ...saidOfDoubt(error), providerStatus: unexpectedStatus }
-                : undefined
+            // The run is held until a search, a report, its time limit or a cancel ends it: what was said of
+            // the send is kept where its history is read meanwhile.
+            { ...saidOfDoubt(error), ...(status !== undefined && { providerStatus: status }) }
         )
     }
 
@@ -602,12 +601,15 @@ async function attachExternalRef(
     })
 }
 
-/** What was said of a send answered by a 4xx that rules nothing out. */
+/** What was said of a send that leaves the run held, with what frees it. */
 function saidOfDoubt(error: unknown): LookupError {
     const said = lookupError(error)
-
+    // What is no connector's failure is worded as a lookup's, which a send is not.
+    const message = isFailure(error) ? said.message : 'Sending the run met an unexpected error.'
     // A hint that does not look first may be about a refusal, which this is not known to be.
-    return said.hintLooksFirst ? said : { ...said, hint: LOOK_BEFORE_ANOTHER, hintLooksFirst: true }
+    const hint = said.hintLooksFirst && said.hint ? `${said.hint} ${CANCEL_IF_NOT}` : LOOK_BEFORE_ANOTHER
+
+    return { ...said, message, hint, hintLooksFirst: true }
 }
 
 async function markUncertain(

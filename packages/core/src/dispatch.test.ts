@@ -203,7 +203,11 @@ describe('dispatchRun', () => {
         ['leaves to the reconciler what may have left while Grant stopped', 'unknown', true, 'uncertain']
     ] as const)('%s', async (_case, sentToProvider, stops, kind) => {
         const failing = target(async () => {
-            throw failure('cancelled', sentToProvider)
+            throw failure(
+                'cancelled',
+                sentToProvider,
+                sentToProvider === 'yes' ? { providerStatus: 422 } : {}
+            )
         })
         // A first attempt for the provider's refusal, which no limit would end by itself.
         const attempt = sentToProvider === 'yes' ? 1 : 4
@@ -702,7 +706,7 @@ describe('dispatchRun', () => {
                 code: 'conflict',
                 message: 'conflict happened',
                 // The connector's hint may be about a refusal, so it gives way.
-                hint: 'Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.',
+                hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
                 hintLooksFirst: true,
                 providerStatus: status
             })
@@ -722,8 +726,8 @@ describe('dispatchRun', () => {
         }
     )
 
-    it.each([302, 408, 409, 425, 500])(
-        'takes no connector’s word that a %i refused the send',
+    it.each([302, 408, 409, 425, 500, undefined])(
+        'takes no connector’s word that a send was refused, with status %s',
         async (providerStatus) => {
             const sure = target(async () => {
                 throw failure('invalid_request', 'yes', { providerStatus })
@@ -750,7 +754,7 @@ describe('dispatchRun', () => {
         await dispatchRun(ports, { runId: 'r1', target: answered, attempt: 1 })
 
         expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
-            hint: 'Look under Actions first.'
+            hint: 'Look under Actions first. If nothing started, cancel this run.'
         })
     })
 
@@ -758,15 +762,58 @@ describe('dispatchRun', () => {
         ['a plain refusal', 422],
         ['a server’s error', 502],
         ['nothing at all', undefined]
-    ])('adds no word of its own for %s whose outcome is unknown', async (_case, providerStatus) => {
-        const lost = target(async () => {
-            throw failure('unknown', 'unknown', providerStatus === undefined ? {} : { providerStatus })
+    ])(
+        'keeps what was said of a send answered by %s whose outcome is unknown',
+        async (_case, providerStatus) => {
+            const status = providerStatus === undefined ? {} : { providerStatus }
+            const lost = target(async () => {
+                throw failure('unavailable', 'unknown', { ...status, hint: 'Try it again.' })
+            })
+
+            await dispatchRun(ports, { runId: 'r1', target: lost, attempt: 1 })
+
+            expect(runs.events.filter(({ type }) => type === 'error').map(({ payload }) => payload)).toEqual([
+                {
+                    during: 'dispatch',
+                    code: 'unavailable',
+                    message: 'unavailable happened',
+                    hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
+                    hintLooksFirst: true,
+                    ...status
+                }
+            ])
+            expect(run()?.executorState).not.toHaveProperty('unexpectedStatus')
+        }
+    )
+
+    it('says to look first after a failure no connector classified, with none of its text', async () => {
+        const thrown = target(async () => {
+            throw new TypeError('token=abc123')
         })
 
-        await dispatchRun(ports, { runId: 'r1', target: lost, attempt: 1 })
+        await dispatchRun(ports, { runId: 'r1', target: thrown, attempt: 1 })
+
+        expect(runs.events.filter(({ type }) => type === 'error').map(({ payload }) => payload)).toEqual([
+            {
+                during: 'dispatch',
+                code: 'error',
+                message: 'Sending the run met an unexpected error.',
+                errorName: 'TypeError',
+                hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
+                hintLooksFirst: true
+            }
+        ])
+        expect(JSON.stringify(runs.events)).not.toContain('abc123')
+    })
+
+    it('says nothing of a send the provider accepted without naming the run', async () => {
+        const accepted = target(async () => ({}))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: accepted, attempt: 1 })).toEqual({
+            kind: 'uncertain'
+        })
 
         expect(runs.events.filter(({ type }) => type === 'error')).toEqual([])
-        expect(run()?.executorState).not.toHaveProperty('unexpectedStatus')
     })
 
     it('does not replace a reference the run already has', async () => {
@@ -1013,7 +1060,7 @@ describe('dispatch on the database clock', () => {
         ],
         [
             'a refusal, naming the provider’s error',
-            rejects(failure('not_found', 'yes')),
+            rejects(failure('not_found', 'yes', { providerStatus: 404 })),
             'dispatch_failed',
             { status: 'dispatch_failed', finishedAt: claimed, result: { error: { code: 'not_found' } } }
         ]
@@ -1028,7 +1075,7 @@ describe('dispatch on the database clock', () => {
         expect(await dispatchRun({ ...ports, clock: database }, input)).toMatchObject({ kind })
         expect(database.reads).toBe(2)
         expect(run()).toMatchObject({ ...stored, updatedAt: claimed })
-        expect(runs.events.map((event) => event.at)).toEqual([claimed, claimed])
+        expect(runs.events.map((event) => event.at)).toEqual(runs.events.map(() => claimed))
         await dispatchRun(ports, { ...input, attempt: 2 })
         expect(sent.dispatch).toHaveBeenCalledTimes(1)
     })
@@ -1270,7 +1317,12 @@ describe('reconcileUncertainDispatch', () => {
             async () => ({}),
             async () => undefined
         )
-    const errors = () => runs.events.filter(({ type }) => type === 'error')
+    /** What was said of the searches; the send has a word of its own. */
+    const errors = () =>
+        runs.events.filter(
+            ({ type, payload }) =>
+                type === 'error' && (payload as { during: string }).during === 'correlation'
+        )
     const look = (lookup: DispatchTarget) =>
         reconcileUncertainDispatch(ports, { runId: 'r1', target: lookup })
     const held = { status: 'queued', dispatchUncertain: true, result: null }

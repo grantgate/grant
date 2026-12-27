@@ -304,7 +304,12 @@ const checkFirst = (host: string) =>
 
 /** What `ctx.http` threw: only what certainly never left may be sent again. */
 function sendFailure(log: Logger, error: unknown, host: string, retry: boolean): ConnectorError {
-    const unsure = { retryable: false, sentToProvider: 'unknown', hint: checkFirst(host) } as const
+    const unsure = {
+        retryable: false,
+        sentToProvider: 'unknown',
+        hint: checkFirst(host),
+        hintLooksFirst: true
+    } as const
 
     if (!(error instanceof ConnectorError)) {
         log.warn('An HTTP request failed unexpectedly', { errorName: classNameOf(error) })
@@ -328,7 +333,6 @@ const HINTS: Partial<Record<ConnectorErrorCode, string>> = {
     auth_failed: 'Check the action’s auth settings, and set the secret it uses again.',
     permission_denied: 'Check what these credentials may do at the target.',
     not_found: 'Check the connection’s base URL and the action’s path.',
-    conflict: 'Check its state at the target before you run the action again.',
     // Only 429 is `unavailable` among the 4xx.
     unavailable: 'The target limits how often it is asked: wait, then run the action again.',
     invalid_request: 'Check the method, headers and body against what the target accepts.'
@@ -347,36 +351,38 @@ const STATUS_CODES: Partial<Record<number, ConnectorErrorCode>> = {
 /** An answer that does not count as success. Which 4xx say the target took nothing on is core's to judge. */
 function refusal(status: number, host: string): ConnectorError {
     const answered = `${host} answered HTTP ${status}`
+    /** `after` is what to do once the target was looked at; `instead`, a hint that says nothing of looking. */
     const failed = (
         code: ConnectorErrorCode,
         sentToProvider: 'yes' | 'unknown',
         message: string,
-        hint = checkFirst(host)
-    ) => new ConnectorError(code, message, { retryable: false, sentToProvider, providerStatus: status, hint })
+        { after, instead }: { after?: string; instead?: string | undefined } = {}
+    ) =>
+        new ConnectorError(code, message, {
+            retryable: false,
+            sentToProvider,
+            providerStatus: status,
+            hint: instead ?? [checkFirst(host), after].filter(Boolean).join(' '),
+            ...(instead === undefined && { hintLooksFirst: true })
+        })
 
     if (status >= 500) return failed('unavailable', 'unknown', `${answered}.`)
 
     if (status >= 400) {
         const code = STATUS_CODES[status] ?? 'invalid_request'
 
-        return failed(code, 'yes', `${answered}.`, HINTS[code])
+        return failed(code, 'yes', `${answered}.`, { instead: HINTS[code] })
     }
 
     if (status >= 300) {
-        return failed(
-            'unknown',
-            'unknown',
-            `${answered}, a redirect, which Grant does not follow.`,
-            `Use the address that answers in the base URL and path. ${checkFirst(host)}`
-        )
+        return failed('unknown', 'unknown', `${answered}, a redirect, which Grant does not follow.`, {
+            after: 'Use the address that answers in the base URL and path.'
+        })
     }
 
-    return failed(
-        'unknown',
-        'unknown',
-        `${answered}, which this action does not count as success.`,
-        `If it means accepted, add it to success.statusCodes. ${checkFirst(host)}`
-    )
+    return failed('unknown', 'unknown', `${answered}, which this action does not count as success.`, {
+        after: 'If it means accepted, add it to success.statusCodes.'
+    })
 }
 
 async function accepted(

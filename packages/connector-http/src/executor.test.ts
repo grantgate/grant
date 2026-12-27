@@ -339,6 +339,30 @@ describe('an answer that is not success', () => {
         expect(sent()).toHaveLength(1)
     })
 
+    // What says to look first says so of itself, for core to keep it over its own.
+    it.each([
+        [409, /^Check at \S+ whether anything started before you run the action again\.$/],
+        [502, /^Check at \S+ whether anything started before you run the action again\.$/],
+        [302, /^Check at \S+ whether anything started .* Use the address that answers/],
+        [200, /^Check at \S+ whether anything started .* add it to success\.statusCodes\.$/]
+    ])('says to look first after a %i', async (status, hint) => {
+        answer = () => new Response(null, { status })
+
+        const { options } = await failure(dispatch({ success: { statusCodes: [201] } }))
+
+        expect(options.hintLooksFirst).toBe(true)
+        expect(options.hint).toMatch(hint)
+    })
+
+    it.each([400, 404, 429])('says what to fix after a %i, and nothing of looking', async (status) => {
+        answer = () => new Response(null, { status })
+
+        const { options } = await failure(dispatch())
+
+        expect(options).not.toHaveProperty('hintLooksFirst')
+        expect(options.hint).not.toMatch(/before you run/)
+    })
+
     it('counts only the statuses success.statusCodes names', async () => {
         answer = () => new Response(null, { status: 200 })
         expect(await failure(dispatch({ success: { statusCodes: [201] } }))).toMatchObject({
@@ -457,7 +481,10 @@ describe('what the network does', () => {
                 dispatch({ timeoutMs: 20, auth: { type: 'bearer', secret: secret() } })
             )
 
-            expect(error).toMatchObject({ code, options: { sentToProvider: 'unknown', retryable: false } })
+            expect(error).toMatchObject({
+                code,
+                options: { sentToProvider: 'unknown', retryable: false, hintLooksFirst: true }
+            })
             expect(error.options.hint).toMatch(/before you run/)
             expect(everything(error)).not.toContain('Sentinel')
         }

@@ -1066,6 +1066,22 @@ describe('a send answered with a status that does not only say no', () => {
             }
         )
 
+        // A server’s error and a redirect hold the run for as long, and are told of as well.
+        it.each([502, 307])('says what a %i answered, and what frees the run', async (status) => {
+            const runId = await answered(provider, status)
+
+            expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+            expect(await said(runId)).toEqual([
+                expect.objectContaining({
+                    during: 'dispatch',
+                    providerStatus: status,
+                    hint: expect.stringMatching(
+                        /before you (run the action|try) again.*If nothing started, cancel this run\.$/
+                    )
+                })
+            ])
+        })
+
         it('ends a run a plain refusal answered, and lets go of its lock', async () => {
             const runId = await answered(provider, 422)
 

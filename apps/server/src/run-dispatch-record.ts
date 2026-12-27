@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The writes that record what a send led to: that the provider accepted it, that nothing was started, or what
-// an answer that rules neither out said. Lost, any leaves the run marked as possibly sent: it is not sent
+// was said of one that rules neither out. Lost, any leaves the run marked as possibly sent: it is not sent
 // again, and keeps its lock until a search or its report says what became of it, or its time limit passes,
 // and the last leaves no word of why. So they are tried again, for as long as the job's claim gives.
 
@@ -74,7 +74,7 @@ export function recording(runs: RunRepository, { log, left, pause }: RecordingOp
                 change.patch?.executorState?.dispatchAccepted === true
             const unstarted = !accepted && change.patch?.dispatchUncertain === false
             const claim = !!change.patch?.callbackTokenHash
-            const doubted = !accepted && !claim && change.patch?.executorState?.unexpectedStatus !== undefined
+            const doubted = !accepted && !claim && !!change.events?.some(({ type }) => type === 'error')
 
             if (!accepted && !unstarted && !doubted) {
                 try {

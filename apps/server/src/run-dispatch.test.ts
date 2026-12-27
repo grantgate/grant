@@ -338,7 +338,7 @@ describe('a refused run', () => {
         const limited = executor(async () => {
             throw Object.assign(new Error('limited'), {
                 code: 'rate_limited',
-                options: { retryable: true, sentToProvider: 'yes', retryAfterMs: 60_000 }
+                options: { retryable: true, sentToProvider: 'yes', providerStatus: 429, retryAfterMs: 60_000 }
             })
         })
         expect(await send(runId, (await judged('send', runId)).claim, limited)).toMatchObject({

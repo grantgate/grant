@@ -133,10 +133,11 @@ describe('the write that records that nothing was started', () => {
     })
 })
 
-describe('the write that records what an answer that rules nothing out said', () => {
+describe('the write that records what was said of a send that rules nothing out', () => {
     const doubted: Change = {
         ...change('queued'),
-        patch: { dispatchUncertain: true, executorState: { unexpectedStatus: 409 } }
+        patch: { dispatchUncertain: true },
+        events: [{ type: 'error', actor: 'system', payload: { during: 'dispatch' } }]
     }
 
     it('is tried again, held to the version the claim left', async () => {
