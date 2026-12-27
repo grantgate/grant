@@ -8,12 +8,14 @@ import {
     readExport,
     SCHEMA_VERSION
 } from '@grantgate/config-model'
+import { ROW_FIELDS } from '@grantgate/expression/rows'
 import { describe, expect, it } from 'vitest'
 import {
     type ActionRuleContext,
     actionAvailability,
     actionRuleVersion,
     evaluateActionRules,
+    offeredEffects,
     ruleEffectsFor,
     tooLargeToRead
 } from './action-rules.ts'
@@ -23,6 +25,7 @@ import { releaseNamespace } from './release-card.ts'
 import { matchReleaseType } from './release-type.ts'
 import { versionSortKey } from './release-version.ts'
 import { memoryReleases } from './releases.fixtures.ts'
+import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 const context: ActionRuleContext = {
     project: { slug: 'web', vars: { ON_CALL: 'yes' } },
@@ -257,6 +260,53 @@ describe('project action rules', () => {
             visibility: 'available',
             recommended: false
         })
+    })
+
+    it('lets the first rule that recommends win, in each environment for itself', () => {
+        const rules = [
+            rule(
+                'production',
+                { recommend: 'rollback' },
+                { appliesTo: { releaseTypes: [], environments: ['production'] } }
+            ),
+            rule('broken', { recommend: 'notify' }, { when: 'release.fields.missing' }),
+            rule('unmatched', { recommend: 'notify' }, { when: 'false' }),
+            rule('everywhere', { recommend: 'ship' }),
+            rule('later', { recommend: 'rollback' })
+        ]
+        const at = (id: string) =>
+            evaluateActionRules(rules, { ...context, environment: { id } }).recommendedActionId
+
+        expect(at('staging')).toBe('ship')
+        expect(at('production')).toBe('rollback')
+    })
+
+    it('recommends nothing where the first such action is not offered: no later rule takes its place', () => {
+        const rules = [rule('first', { recommend: 'ship' }), rule('second', { recommend: 'rollback' })]
+        const offered = (list: Rule[], facts: ActionRuleContext, id: string) =>
+            offeredEffects({ ...action(), id }, facts, evaluateActionRules(list, facts))
+        const stopped = [...rules, rule('stop', { disable: ['ship'] })]
+        const elsewhere = { ...context, environment: { id: 'production' } }
+
+        expect(offered(stopped, context, 'ship')).toBeUndefined()
+        expect(offered(stopped, context, 'rollback')).toMatchObject({ recommended: false })
+        // The action is not available in production, and the second rule's is still not the recommended one.
+        expect(offered(rules, elsewhere, 'ship')).toBeUndefined()
+        expect(evaluateActionRules(rules, elsewhere).recommendedActionId).toBe('ship')
+    })
+
+    it('has a row for no fact of a release that Grant does not record', () => {
+        // What stands under an unrecorded fact too, as `deployments.<id>.status` does (condition-nulls.ts).
+        const unrecorded = Object.keys(ROW_FIELDS).filter((field) => {
+            const [namespace, ...steps] = field.split('.')
+
+            return (
+                namespace === 'release' &&
+                steps.some((_, at) => UNRECORDED_RELEASE_FACTS.has(steps.slice(0, at + 1).join('.')))
+            )
+        })
+
+        expect(unrecorded).toEqual([])
     })
 
     it('takes the strongest visibility restriction without losing approval or reasons', () => {
