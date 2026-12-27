@@ -181,6 +181,27 @@ const publishing = merged(ifMatched, {
     503: ['config.base_read_unavailable', 'config.connections_unavailable', 'config.members_unavailable']
 })
 
+/** What the organization holds every project to, whatever its document says (12 §16). */
+export const guardrailValues = z.strictObject({
+    minApprovalsOnProtected: z.int().describe('The fewest approvals a protected environment may require.'),
+    preventSelfApprovalOnProtected: z
+        .boolean()
+        .describe('Whether a protected environment may not let people approve their own runs.'),
+    requireApprovalForProtectedScope: z
+        .boolean()
+        .describe(
+            'Whether publishing a change that can affect a protected environment waits for another person.'
+        )
+})
+
+export const guardrails: RouteDoc = {
+    id: 'getConfigGuardrails',
+    summary: 'What the organization holds every configuration to.',
+    caller: 'member',
+    answers: { 200: guardrailValues },
+    errors: { 404: ['not_found'] }
+}
+
 export const published: RouteDoc = {
     id: 'getPublishedConfig',
     summary: 'The published configuration.',
