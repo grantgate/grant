@@ -31,8 +31,11 @@ function whyNot(run: RunDetail, { canFinish, blocked }: NonNullable<Checklist['m
     if (!blocked) return undefined
     if (blocked.code === 'run.checklist_incomplete')
         return 'It can be marked as succeeded once every required step is ticked.'
-    // Who could, where the title says only that the reader may not.
-    const who = blocked.title === 'You cannot work on this run' && `It is finished by ${finishers(run)}.`
+    // Who could. Of an action no longer published, nobody may run it, and the title says that.
+    const who =
+        blocked.code === 'auth.forbidden' &&
+        blocked.reason !== 'ACTION_UNPUBLISHED' &&
+        `It is finished by ${finishers(run)}.`
     const rest = canFinish
         ? 'You can still mark it as failed.'
         : blocked.code === 'auth.forbidden' && 'A project admin can always mark it as failed.'

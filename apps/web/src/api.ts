@@ -629,7 +629,7 @@ export interface RunDetail extends RunRow {
             canFinish: boolean
             canSucceed: boolean
             /** Why it would not be taken as succeeded, and so why anything else false here is refused. */
-            blocked: { code: string; title: string } | null
+            blocked: { code: string; title: string; reason?: 'ACTION_UNPUBLISHED' } | null
         } | null
     } | null
     /** Null for a run that asked for none. */

@@ -46,7 +46,11 @@ const action = (config: object = {}) => ({
 
 const INCOMPLETE = { code: 'run.checklist_incomplete', title: 'Required items are not ticked' }
 const NOT_YOURS = { code: 'auth.forbidden', title: 'You cannot work on this run' }
-const UNPUBLISHED = { code: 'auth.forbidden', title: 'Its action is no longer published' }
+const UNPUBLISHED = {
+    code: 'auth.forbidden',
+    title: 'Its action is no longer published',
+    reason: 'ACTION_UNPUBLISHED'
+}
 
 /** A checklist run that the dispatch job has started. */
 async function running(config: object = {}) {
@@ -373,8 +377,12 @@ describe.each(['tick', 'succeed', 'fail'] as const)('a checklist offers to %s wh
     it.each(cases)('for %s', async (_what, offered, blocked, arrange) => {
         const { runId, user } = await arrange()
 
-        expect(await checklistOf(runId, user)).toMatchObject({
-            mine: { canTick: offered.tick, canSucceed: offered.succeed, canFinish: offered.fail, blocked }
+        // Exactly: a `reason` is absent wherever it is not said.
+        expect(((await checklistOf(runId, user)) as { mine: unknown }).mine).toEqual({
+            canTick: offered.tick,
+            canSucceed: offered.succeed,
+            canFinish: offered.fail,
+            blocked
         })
         const response = await sent(user, runId, verb)
         expect(response.status === 200).toBe(offered[verb])

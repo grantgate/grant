@@ -40,7 +40,11 @@ const may = (patch: Partial<NonNullable<Checklist['mine']>> = {}) => ({
 })
 const incomplete = { code: 'run.checklist_incomplete', title: 'Required items are not ticked' }
 const notYours = { code: 'auth.forbidden', title: 'You cannot work on this run' }
-const unpublished = { code: 'auth.forbidden', title: 'Its action is no longer published' }
+const unpublished = {
+    code: 'auth.forbidden',
+    title: 'Its action is no longer published',
+    reason: 'ACTION_UNPUBLISHED' as const
+}
 const nothing = { canTick: false, canFinish: false, canSucceed: false }
 
 const checklist = (patch: Partial<Checklist> = {}): Checklist => ({
@@ -294,7 +298,7 @@ describe('a run done by hand', () => {
         ],
         [
             'it is finished by roles',
-            may({ ...nothing, blocked: notYours }),
+            may({ ...nothing, blocked: { code: 'auth.forbidden', title: 'In other words' } }),
             ['release_manager', 'deployer'],
             'It is finished by someone with the role release manager or deployer.'
         ],
