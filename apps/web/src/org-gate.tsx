@@ -6,10 +6,11 @@
 
 import type { Permission } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate } from '@tanstack/react-router'
-import { type ReactNode, useContext, useEffect, useRef } from 'react'
+import { Link, Navigate, useRouterState } from '@tanstack/react-router'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { TellFrame } from './frame-organization.ts'
+import { returnPath } from './pages/login.tsx'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
 
@@ -90,6 +91,9 @@ export function OrgGate({
     children: (me: Me, organization: PinnedOrganization) => ReactNode
 }) {
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+    // The address the page opened at, read once: by the time of a redirect the address is changing.
+    const path = useRouterState({ select: (state) => state.location.pathname })
+    const [returnsTo] = useState(() => returnPath(path))
     // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
     // not take the page (and edits not saved on it) away: it says so above the page instead.
     const known = useRef<Me | null>(null)
@@ -118,7 +122,7 @@ export function OrgGate({
                 <ErrorNote error={me.error} />
             </Page>
         ) : (
-            <Navigate to="/login" />
+            <Navigate to="/login" search={returnsTo === '/' ? {} : { next: returnsTo }} />
         )
     }
 

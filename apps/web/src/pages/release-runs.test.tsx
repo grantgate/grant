@@ -86,8 +86,11 @@ describe('the runs of a release', () => {
             expect.stringContaining('#7 ShipProductionSucceededAlice'),
             expect.stringContaining('#6 ShipProductionDispatch failedAlice')
         ])
-        expect([...section().querySelectorAll('a')].map((link) => link.href)).toEqual([
-            'https://ci.acme.test/runs/1'
+        expect([...section().querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
+            '/projects/web/runs/8',
+            '/projects/web/runs/7',
+            'https://ci.acme.test/runs/1',
+            '/projects/web/runs/6'
         ])
         const query = new URL(api.reads[0] ?? '', 'https://grant.test').searchParams
         expect(Object.fromEntries(query)).toEqual({ projectId: 'p-1', releaseId: 'rel-v1.2.0' })

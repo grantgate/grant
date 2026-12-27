@@ -6,9 +6,12 @@ import type {
     ChangeSummary,
     ColorToken,
     ConfigIssue,
+    ExecutorKind,
     Permission,
     ReleaseEventType,
     ReleaseStatus,
+    ResultMode,
+    RunEventType,
     RunStatus,
     RunUnstarted
 } from '@grantgate/config-model'
@@ -579,6 +582,65 @@ export interface RunFilter {
     environmentId?: string
 }
 
+type Scalar = string | number | boolean
+
+export interface RunDecision {
+    by: { id: string; name: string | null }
+    decision: 'approved' | 'rejected'
+    comment: string | null
+    at: string
+}
+
+/** One run as its page shows it (`GET /api/v1/projects/{project}/runs/{number}`). */
+export interface RunDetail extends RunRow {
+    project: { id: string; slug: string; name: string }
+    environment: { id: string; name: string; protected: boolean | null } | null
+    release: RunRow['release'] & { commitSha: string | null }
+    reason: string | null
+    /** A secret input is left out. Null when nothing says which inputs were secret. */
+    inputs: Array<{ key: string; label: string; value: Scalar | Array<Scalar | null> | null }> | null
+    /** The release was built again since: approving is refused. */
+    releaseChanged: boolean
+    executor: ExecutorKind | null
+    resultMode: ResultMode | null
+    timeoutAt: string | null
+    updatedAt: string
+    result: {
+        conclusion?: string
+        providerStatus?: string
+        note?: string
+        links?: Array<{ label?: string; url?: string }>
+        error?: { code?: string; message?: string; hint?: string; providerStatus?: Scalar }
+    } | null
+    /** Null for a run that asked for none. */
+    approval: {
+        required: number
+        /** Of the approvals recorded, those that still count. Null once the run does not wait. */
+        counting: number | null
+        expiresAt: string | null
+        decisions: RunDecision[]
+        approvers: { roles: string[]; named: number } | null
+    } | null
+}
+
+export interface RunEvent {
+    id: number
+    type: RunEventType
+    fromStatus: RunStatus | null
+    toStatus: RunStatus | null
+    actor: string
+    by: { id: string; name: string | null } | null
+    payload: Record<string, unknown>
+    createdAt: string
+}
+
+/** A run with its latest events, oldest first. */
+export interface RunAnswer {
+    run: RunDetail
+    events: RunEvent[]
+    olderEvents: boolean
+}
+
 /** 4xx answers that may pass when asked again: a timeout, and too many requests. */
 const PASSING = [408, 429]
 
@@ -976,6 +1038,10 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return call<{ items: RunRow[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
         },
+        run: (project: string, number: string) =>
+            call<RunAnswer>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(number)}`
+            ),
         /** A release's newest runs; a `nextCursor` says there are older ones. */
         releaseRuns: (projectId: string, releaseId: string) => {
             const query = new URLSearchParams({ projectId, releaseId })

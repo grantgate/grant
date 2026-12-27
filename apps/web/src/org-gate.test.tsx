@@ -8,6 +8,17 @@ import { container, render, scriptedPages, server } from './pages/project-pages.
 scriptedPages()
 
 describe('OrgGate', () => {
+    it.each([
+        ['/projects/web/runs/7', { next: '/projects/web/runs/7' }],
+        ['/projects/web/releases', {}]
+    ])('sends someone signed out at %s to sign in, to come back where it may', async (path, search) => {
+        server.me = 'ended'
+        const router = await render(path)
+
+        expect(router.state.location.pathname).toBe('/login')
+        expect(router.state.location.search).toEqual(search)
+    })
+
     it('tells someone in no organization to ask for an invitation', async () => {
         server.inOrganization = false
         await render('/gate')

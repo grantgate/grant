@@ -245,7 +245,7 @@ function Took({ run, now }: { run: RunRow; now: number }) {
         const end = run.finishedAt ? Date.parse(run.finishedAt) : null
         const from = Date.parse(run.startedAt)
 
-        if (end !== null) return <>{durationText(end - from)}</>
+        if (end !== null) return durationText(end - from)
         // One that is going has run for a second at least, whatever the two clocks say.
         return isOver(run.status) ? soft('Not known') : <>{durationText(Math.max(1000, now - from))}</>
     }
@@ -275,21 +275,19 @@ function Row({ project, run, places, reading, now }: RowProps) {
     return (
         <tr>
             <th scope="row">
-                <span className="ledger__free">
+                <Link
+                    to="/projects/$project/runs/$number"
+                    params={{ project, number: String(run.number) }}
+                    className="ledger__free cover"
+                >
                     <span className="text-ink-soft">#{run.number}</span> {run.action.label}
-                </span>
+                </Link>
             </th>
             <td data-label="Release">
                 {run.release.tag === null ? (
                     <span className="ledger__free text-ink-soft">Not kept</span>
                 ) : (
-                    <Link
-                        to="/projects/$project/releases/$releaseId"
-                        params={{ project, releaseId: run.release.id }}
-                        className="ledger__free cover"
-                    >
-                        {run.release.tag}
-                    </Link>
+                    <span className="ledger__free">{run.release.tag}</span>
                 )}
             </td>
             <td data-label="Place">

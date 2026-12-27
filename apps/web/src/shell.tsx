@@ -171,6 +171,7 @@ function useProjectName(organization: string | undefined, project: string | unde
 type Crumb = [label: string, to?: LinkProps['to']]
 
 const RELEASES: Crumb = ['Releases', '/projects/$project/releases']
+const RUNS: Crumb = ['Runs', '/projects/$project/runs']
 const CONNECTIONS: Crumb = ['Connections', '/connections']
 
 /** What follows the organization, and for a page of a project its name, by route. */
@@ -181,6 +182,7 @@ const TRAILS: Record<string, Crumb[]> = {
     '/projects/$project/export': [['Export']],
     '/projects/$project/releases': [['Releases']],
     '/projects/$project/runs': [['Runs']],
+    '/projects/$project/runs/$number': [RUNS, ['Run']],
     '/projects/$project/releases/new': [RELEASES, ['Create a release']],
     '/projects/$project/releases/$releaseId': [RELEASES, ['Release']],
     '/connections': [['Connections']],

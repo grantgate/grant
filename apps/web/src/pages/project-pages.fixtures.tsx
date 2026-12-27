@@ -34,6 +34,7 @@ import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { CreateRelease } from './release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
+import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
@@ -960,6 +961,11 @@ export async function render(path: string, framed = false) {
                 path: '/projects/$project/runs',
                 validateSearch: readRunSearch,
                 component: Runs
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/runs/$number',
+                component: Run
             }),
             createRoute({
                 getParentRoute: () => rootRoute,

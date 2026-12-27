@@ -148,8 +148,8 @@ describe('the runs of a project', () => {
         const flags = [...container.querySelectorAll('tbody .flag')]
         expect(flags.map((flag) => flag.getAttribute('data-place'))).toEqual(['orange'])
         expect(container.querySelector('thead')?.textContent).toContain('Asked')
-        expect(rows()[0]?.querySelector('a')?.getAttribute('href')).toBe('/projects/web/releases/rel-1')
-        expect(rows()[1]?.querySelector('a')).toBeNull()
+        expect(rows()[0]?.querySelector('a')?.getAttribute('href')).toBe('/projects/web/runs/3')
+        expect(rows()[1]?.querySelector('a')?.getAttribute('href')).toBe('/projects/web/runs/2')
         expect(api.reads).toEqual(['projectId=web'])
     })
 
