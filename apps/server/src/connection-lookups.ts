@@ -230,7 +230,7 @@ export function lookupRoutes(
             return forbidden(
                 c,
                 'project.configure',
-                'Only the organization’s owners and admins can list everything a connection reaches. Type the repository as owner/name: its workflows, branches and tags can be listed for a project you configure.'
+                'Only the organization’s owners and admins can list everything a connection reaches. Type the repository as owner/name: its workflows, branches and tags, and the inputs of its workflows, can be listed for a project you configure.'
             )
         }
 
