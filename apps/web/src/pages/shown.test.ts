@@ -2,7 +2,7 @@
 // How days, times and lengths of time are written.
 
 import { describe, expect, it } from 'vitest'
-import { dayText, durationText } from './shown.ts'
+import { dayText, durationText, momentText } from './shown.ts'
 
 const NOW = Date.parse('2026-12-10T12:00:00Z')
 const day = (at: string) => dayText(at, NOW, 'UTC')
@@ -25,6 +25,17 @@ describe('a day and time', () => {
         expect(ny('2026-10-31T12:00:00-04:00', '2026-11-01T23:30:00-05:00')).toBe('Yesterday, 12:00')
         expect(ny('2026-11-01T00:15:00-04:00', '2026-11-01T23:30:00-05:00')).toBe('00:15')
         expect(ny('2026-12-31T12:00:00-05:00', '2027-01-01T09:00:00-05:00')).toBe('Yesterday, 12:00')
+    })
+})
+
+describe('a moment of a run', () => {
+    it('gives its day only where it is not that of the moment before', () => {
+        const moment = (at: string, before: string) => momentText(at, before, NOW, 'UTC')
+
+        expect(moment('2026-12-10T10:00:05Z', '2026-12-10T08:00:00Z')).toBe('10:00:05')
+        expect(moment('2026-12-10T10:00:05Z', '2026-12-09T23:00:00Z')).toBe('Today, 10:00:05')
+        expect(moment('2026-12-09T23:00:00Z', '2026-12-09T08:00:00Z')).toBe('23:00:00')
+        expect(moment('2026-12-11T10:45:00Z', '2026-12-10T10:45:00Z')).toBe('Fri 11 Dec, 10:45:00')
     })
 })
 

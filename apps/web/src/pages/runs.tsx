@@ -13,7 +13,7 @@ import { ErrorNote } from '../ui.tsx'
 import { type Place, placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, publishedName, Waiting } from './releases.tsx'
-import { isOver, unstartedRun, whyNotKnown } from './run-outcome.ts'
+import { isOver, whyNotKnown } from './run-outcome.ts'
 import { Source, Who } from './run-who.tsx'
 import { dayText, durationText, timeText } from './shown.ts'
 
@@ -240,6 +240,8 @@ function Took({ run, now }: { run: RunRow; now: number }) {
     )
 
     if (run.startedAt) {
+        // Sent and not heard of again, both times are the moment it was sent: no length of a run.
+        if (run.finishedAt === run.startedAt) return soft('Not timed', 'Grant did not see it run')
         const end = run.finishedAt ? Date.parse(run.finishedAt) : null
         const from = Date.parse(run.startedAt)
 
@@ -248,10 +250,9 @@ function Took({ run, now }: { run: RunRow; now: number }) {
         return isOver(run.status) ? soft('Not known') : <>{durationText(Math.max(1000, now - from))}</>
     }
 
-    const said = unstartedRun(run)
-    if (said === 'never') return soft('Never ran')
+    if (run.unstarted === 'never') return soft('Never ran')
 
-    return said === 'not-yet' ? soft('Not yet') : soft('Not known', whyNotKnown(run))
+    return run.unstarted === 'not_yet' ? soft('Not yet') : soft('Not known', whyNotKnown(run))
 }
 
 /** Where it ran. A flag says whether a place is protected, so it waits for the configuration that knows. */
