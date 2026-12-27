@@ -1,0 +1,1 @@
+CREATE INDEX "run_failed_by" ON "run" ("org_id","actor_id","finished_at" DESC NULLS LAST) WHERE status IN ('failed', 'timed_out', 'dispatch_failed');

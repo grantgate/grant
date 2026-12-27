@@ -4,13 +4,12 @@ import {
     type Action,
     type Environment,
     type ProjectConfig,
-    parseConfig,
     type ResultMode,
     resultModeOf
 } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import type { ConfigStore, GuardedCallbackResultStore, RunAdmissionSnapshot, RunStore } from '@grantgate/db'
-import { matchesRevisionHash } from './revision-hash.ts'
+import { revisionConfig } from './revision-hash.ts'
 
 type SnapshotStore = Pick<RunStore, 'getRunAdmission'> & Pick<ConfigStore, 'getRevision'>
 
@@ -47,10 +46,9 @@ export async function readAdmittedRevision(
         return undefined
     }
 
-    const { config } = parseConfig(revision.document)
-    if (!config) return undefined
+    const config = revisionConfig(revision, () => revision.document)
 
-    return matchesRevisionHash(revision) ? { document: revision.document, config } : undefined
+    return config && { document: revision.document, config }
 }
 
 /** The action and environment a run was admitted for, of that revision; undefined when it has them not. */

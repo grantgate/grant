@@ -1,0 +1,72 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "25d6f922-8b99-4d0e-af34-c16d8c713768",
+  "prevIds": [
+    "bd6f22d1-1361-472c-b96a-dc41f3f276e6"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run",
+        "run_failed_by"
+      ],
+      "writes": [
+        "s|idx|public.run_failed_by",
+        "n|idx|public.run_failed_by",
+        "e|idx|public.run_failed_by",
+        "n|rel|public.run_failed_by"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public",
+        "n|col|public.run.org_id",
+        "n|col|public.run.actor_id",
+        "n|col|public.run.finished_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run",
+        "name": "run_failed_by",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "org_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "finished_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "status IN ('failed', 'timed_out', 'dispatch_failed')",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

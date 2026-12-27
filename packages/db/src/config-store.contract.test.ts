@@ -10,7 +10,7 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
@@ -410,6 +410,48 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await set(false, ids.next())).toBe(false)
         expect(await set(false)).toBe(true)
         expect(await archivedNow()).toBe(false)
+    })
+
+    it('lists the revisions that wait for approval, but none of an archived project', async () => {
+        const draft = draftOf(await openDraft())
+        const listed = (orgId: string) => store.listPendingRevisions({ orgId })
+        expect(await listed(org)).toEqual([])
+        const summary = { added: 0, changed: 0, removed: 0, touchesProtected: true, items: [] }
+        const sent = clock.now()
+        expect(await store.requestApproval(draft.id, 1, summary as never, sent, 'bob')).toBe(true)
+
+        expect(await listed(org)).toEqual([
+            {
+                id: draft.id,
+                project: { id: projectId, slug: expect.any(String), name: expect.any(String) },
+                editors: ['alice', 'bob'],
+                submittedAt: sent,
+                submittedBy: 'bob'
+            }
+        ])
+        expect(await listed(ids.next())).toEqual([])
+        await store.setProjectArchived(org, projectId, true, clock.now())
+        expect(await listed(org)).toEqual([])
+    })
+
+    it('tells of a waiting revision it cannot read rather than failing the list', async () => {
+        // D1 takes no PRAGMA that would let such a row be written.
+        if (_name === 'd1') return
+        const draft = draftOf(await openDraft())
+        const summary = { added: 0, changed: 0, removed: 0, touchesProtected: true, items: [] }
+        await store.requestApproval(draft.id, 1, summary as never, clock.now(), 'bob')
+        const { db, provider } = store.authDatabase
+        const run = async (statement: SQL) => {
+            await (provider === 'pg' ? (db as PgDb).execute(statement) : (db as SqliteDb).run(statement))
+        }
+        if (provider === 'sqlite') await run(sql`PRAGMA ignore_check_constraints = 1`)
+        await run(sql`UPDATE config_revision SET editors = '{}' WHERE id = ${draft.id}`)
+        // The connection is the next test's too.
+        if (provider === 'sqlite') await run(sql`PRAGMA ignore_check_constraints = 0`)
+
+        expect(await store.listPendingRevisions({ orgId: org })).toEqual([
+            expect.objectContaining({ id: draft.id, editors: null, submittedBy: null })
+        ])
     })
 
     it('lists the published environments of the organization’s projects, each in its order', async () => {

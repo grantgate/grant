@@ -4,17 +4,11 @@
 // wrote them, so they may hold an address put in the template.
 
 import { runApproverPrincipals } from '@grantgate/auth'
-import {
-    type Action,
-    type ProjectConfig,
-    parseConfig,
-    type RunEventType,
-    resultModeOf
-} from '@grantgate/config-model'
+import { type Action, type ProjectConfig, type RunEventType, resultModeOf } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { type ExternalRunRef, redactSecrets, runUnstarted } from '@grantgate/core'
 import type { ConfigStore, ListedRun, RunDecisionRow, RunEventRow, ViewedRun } from '@grantgate/db'
-import { matchesRevisionHash } from './revision-hash.ts'
+import { revisionConfig } from './revision-hash.ts'
 import { progressOf } from './run-work.ts'
 
 export interface RunViewPorts {
@@ -37,10 +31,8 @@ export function admittedConfigs({ store, log }: RunViewPorts, orgId: string) {
         const scope = { orgId, projectId: project.id, exactId: true }
         try {
             const revision = await store.getRevision(revisionId, scope)
-            if (revision && matchesRevisionHash(revision)) {
-                const { config } = parseConfig(revision.document)
-                if (config) return config
-            }
+            const config = revision && revisionConfig(revision, () => revision.document)
+            if (config) return config
         } catch (error) {
             // A damaged row: its stored text is no JSON. Any other failure is the request's.
             if (!(error instanceof SyntaxError)) throw error
@@ -58,8 +50,13 @@ export function admittedConfigs({ store, log }: RunViewPorts, orgId: string) {
         const { configRevisionId: revisionId, project } = run
         if (revisionId === null) return Promise.resolve(undefined)
         const key = `${project.id} ${revisionId}`
-        const known = read.get(key) ?? load(run, revisionId)
-        read.set(key, known)
+        let known = read.get(key)
+        if (!known) {
+            known = load(run, revisionId)
+            read.set(key, known)
+            // A read that failed is made again for the next run that names it.
+            known.catch(() => read.delete(key))
+        }
         return known
     }
 }

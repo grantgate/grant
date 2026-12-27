@@ -5,13 +5,13 @@
 // checks the person and the run again as it writes.
 
 import { permissionsOfOrgRole, sessionValidUntil } from '@grantgate/auth'
-import { parseConfig, type RunStatus, resultModeOf } from '@grantgate/config-model'
+import { type RunStatus, resultModeOf } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { checklistTicks, mayWorkOnChecklist, missingForSuccess } from '@grantgate/core'
 import type { EvaluatedRunWork, StoredRunDetail } from '@grantgate/db'
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
-import { matchesRevisionHash } from './revision-hash.ts'
+import { revisionConfig } from './revision-hash.ts'
 import { findRunInOrg, type RunDecisionReads, runNotFound } from './run-decision.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import { mayRunAction, projectRolesOf, runView } from './run-shared.ts'
@@ -188,9 +188,8 @@ export async function evaluateRunWork(
     const published = await store.getRevision(publishedId, scope)
     // A publish since the project was read: who may run the action is judged from the newer one.
     if (published?.status === 'superseded') return { kind: 'moved' }
-    const current = published && parseConfig(published.document).config
-    if (published?.status !== 'published' || !current || !matchesRevisionHash(published))
-        return refused(invalidConfig)
+    const current = published && revisionConfig(published, () => published.document)
+    if (published?.status !== 'published' || !current) return refused(invalidConfig)
 
     const { kind, config } = snapshot.action.executor
     let checklist: Checklist | undefined

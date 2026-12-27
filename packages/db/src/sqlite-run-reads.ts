@@ -220,7 +220,58 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
             return rows.map(toListed)
         },
 
-        async listActiveRuns({ orgId }, limit) {
+        async listFailedRunsBy({ orgId }, actorId, { since, createdSince, limit }) {
+            if (actorId.includes('\u0000')) return []
+            const rows = await db
+                .select(listed)
+                .from(project)
+                // In this order: the recent runs of each project off `run_project_recent`, never the history.
+                .crossJoin(run)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        isNull(project.archivedAt),
+                        inItsProject,
+                        sql`run.created_at >= ${createdSince.toISOString()}`,
+                        ofOrg(run.orgId, orgId),
+                        eq(run.actorId, actorId),
+                        sql`run.status IN ('failed', 'timed_out', 'dispatch_failed')`,
+                        // The write that recorded the failure: a provider's own time may be long before it.
+                        sql`run.updated_at >= ${since.toISOString()}`
+                    )
+                )
+                .orderBy(asc(run.updatedAt), asc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listWaitingRuns({ orgId }, limit) {
+            const rows = await db
+                .select(listed)
+                .from(run)
+                // In this order: the few runs that wait first, not every run of each project.
+                .crossJoin(project)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        inItsProject,
+                        ofOrg(run.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // Written out, so that the partial index of the waiting runs serves it.
+                        sql`run.status = 'awaiting_approval' AND run.expires_at IS NOT NULL`
+                    )
+                )
+                .orderBy(asc(run.createdAt), asc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listActiveRuns({ orgId }, limit, { actorId, oldestFirst = false } = {}) {
+            if (actorId?.includes('\u0000')) return []
+            const by = oldestFirst ? asc : desc
             const rows = await db
                 .select(listed)
                 .from(run)
@@ -233,10 +284,11 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                         ofOrg(run.orgId, orgId),
                         isNull(project.archivedAt),
                         // Written out, so that the partial index `run_reconcile` serves it.
-                        sql`run.status IN ('queued', 'running')`
+                        sql`run.status IN ('queued', 'running')`,
+                        actorId === undefined ? undefined : eq(run.actorId, actorId)
                     )
                 )
-                .orderBy(desc(run.createdAt), desc(run.id))
+                .orderBy(by(run.createdAt), by(run.id))
                 .limit(limit)
 
             return rows.map(toListed)
