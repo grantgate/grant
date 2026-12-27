@@ -2,31 +2,33 @@
 // Saving the builder's draft by itself (04 §3.3): after typing stops, or at once for a choice, one save at a
 // time. It holds two documents: the server's as last read or saved, and the one the person sees. An edit
 // changes only the second, and a save sends it. Where the server has something newer, ours is merged onto it.
+//
+// Known limits, left as they are. A save thrown away by a drop may still land: it then shows as a change of the
+// draft, which can be dropped again. A merge, or an offer taken, may leave two items of one id, which the check
+// of the configuration names. An item with no name that was removed, where another of its sort was added, is
+// taken for that one, changed. Where one was changed by both as another of its sort was added, both versions
+// stay, as the order cannot say which is which.
 
+import { canonicalJson } from '@grantgate/config-model'
 import { ApiError, type Draft } from './api.ts'
 import {
     arrange,
+    fits,
     isItemList,
     isObject,
     keyed,
     keyOf,
     keysIn,
+    member,
     type Path,
+    pathOf,
     same,
     sameName,
     samePath,
     valueAt,
     withValue
 } from './draft-document.ts'
-import {
-    type Conflict,
-    carries,
-    type Doubt,
-    type Gone,
-    type Merged,
-    merge3,
-    overtaken
-} from './draft-merge.ts'
+import { type Conflict, carries, type Doubt, type Gone, merge3, overtaken } from './draft-merge.ts'
 
 /** What the server holds: the open draft, or with none, what a first change opens one from. */
 export type Stored =
@@ -44,6 +46,8 @@ export interface DraftPorts {
     open(): Promise<{ draft: Draft; etag: string } | null>
     /** What a first change would be made to: what is published, or the starter. */
     published(): Promise<Stored>
+    /** What a draft was made on: the document of that revision, or with none, the starter. */
+    madeOn(revisionId: string | null): Promise<unknown>
     /** What became of a draft that is not open any more. */
     fate(draftId: string): Promise<'published' | 'discarded'>
     /** A version the server holds now, for the rest of the app to show. */
@@ -72,6 +76,7 @@ export interface DraftState {
 
 export const TYPING_MS = 800
 const RETRY_MS = [2000, 5000, 15_000, 30_000]
+const BEING_READ = 'The draft is being read again. Try again once that is done.'
 
 /** Answers that say the server's document is not the one written over. */
 const MOVED = [
@@ -106,7 +111,7 @@ const follows = (over: Stored, next: Stored) =>
 type Removed = Gone & { was: unknown }
 
 const keyAt = (path: Path) => (path.at(-1) as { key: string }).key
-const fields = (item: unknown) => (isObject(item) ? item : {})
+const fields = (item: unknown) => Object.keys(isObject(item) ? item : {})
 
 /** A conflict takes the place of an earlier one about the same thing. */
 const noted = (earlier: readonly Conflict[], found: readonly Conflict[]) => [
@@ -114,15 +119,54 @@ const noted = (earlier: readonly Conflict[], found: readonly Conflict[]) => [
     ...found
 ]
 
+/** An offer for each field of the item at `path` where `offered` says what neither `had` nor `now` does. */
+const perField = (
+    path: Path,
+    name: string,
+    offered: unknown,
+    had: unknown,
+    now: unknown,
+    typed?: boolean
+): Conflict[] =>
+    [...new Set([...fields(had), ...fields(offered)])]
+        .filter((field) => {
+            const value = member(offered, field)
+            return !same(value, member(had, field)) && !same(value, member(now, field))
+        })
+        .map((field) => ({
+            kind: 'changed',
+            path: [...path, field],
+            name: `${name}.${field}`,
+            other: { value: member(offered, field) },
+            typed
+        }))
+
+/** What we removed and they had changed, once it is there again: theirs is offered on it, not as removed. */
+const revived = (conflicts: readonly Conflict[], mine: unknown) =>
+    conflicts.flatMap((conflict): Conflict[] => {
+        if (conflict.kind !== 'we-removed') return [conflict]
+        const last = conflict.path.at(-1)
+        const path = typeof last === 'object' ? pathOf(mine, last.key) : conflict.path
+        const now = path && valueAt(mine, path)
+        if (!path || now === undefined) return [conflict]
+
+        const theirs = (conflict.other as { value: unknown }).value
+        if (same(theirs, now)) return []
+        if (isObject(theirs) && isObject(now)) return perField(path, conflict.name, theirs, now, now)
+
+        return [{ ...conflict, kind: 'changed', path }]
+    })
+
 /**
- * A removed item that arrives from the server again, under its name, is an item of its own: the offer to put
- * the old one back goes, as that would make a second, and what had been typed into it is offered on the new.
+ * A removed item that is back needs no putting back: itself, as an undo writes it, or one of its name arriving
+ * from the server, which is an item of its own. The offer goes, as taking it would write over what stands
+ * there, or make a second. What had been typed into the removed one is offered on the one that is back.
  */
 function returned(
     conflicts: Conflict[],
     gone: Map<string, Removed>,
-    before: unknown,
-    { base, mine }: Merged
+    mine: unknown,
+    server?: { before: unknown; base: unknown }
 ) {
     let out = conflicts
 
@@ -133,9 +177,11 @@ function returned(
             return isItemList(found) ? found : []
         }
         const called = (each: object) => sameName(each, was as object)
-        const arrived = inList(before).some(called) ? undefined : inList(base).find(called)
-        const back = arrived && inList(mine).find((each) => keyOf(each) === keyOf(arrived))
-        if (!back) continue
+        const arrived =
+            server && !inList(server.before).some(called) ? inList(server.base).find(called) : undefined
+        // Itself, wherever it stands now, or else the one of its name that has arrived.
+        const place = pathOf(mine, key) ?? (arrived && pathOf(mine, keyOf(arrived) as string))
+        if (!place) continue
 
         gone.delete(key)
         const offer = out.find((each) => each.kind === 'gone' && samePath(each.path, path))
@@ -143,20 +189,7 @@ function returned(
 
         out = out.filter((each) => each !== offer)
         const { value } = offer.other as { value: unknown }
-        const [old, typed] = [fields(was), fields(value)]
-        const changed = [...new Set([...Object.keys(old), ...Object.keys(typed)])].filter(
-            (name) => !same(typed[name], old[name]) && !same(typed[name], back[name])
-        )
-        out = noted(
-            out,
-            changed.map((name) => ({
-                kind: 'changed',
-                path: [...list, { key: keyOf(back) as string }, name],
-                name: `${offer.name}.${name}`,
-                other: { value: typed[name] },
-                typed: true
-            }))
-        )
+        out = noted(out, perField(place, offer.name, value, was, valueAt(mine, place), true))
     }
 
     return out
@@ -178,7 +211,8 @@ export class DraftSaver {
     #error: unknown = null
     #failures = 0
     #moves = 0
-    #sending = false
+    /** What is on its way to the server, while it is. */
+    #sending: unknown
     /** The last drop or reopen asked for, while it is under way. */
     #busy: { kind: string; done: Promise<void> } | null = null
     #running: Promise<void> | null = null
@@ -229,7 +263,7 @@ export class DraftSaver {
         after?: readonly string[]
     ): string | undefined {
         if (this.#disposed) return
-        if (this.#busy) return 'The draft is being read again. Type this once that is done.'
+        if (this.#busy) return BEING_READ
         if (value !== undefined && !writable(value)) {
             return 'This cannot be saved. Check that each number is finite and each entry of a list is filled in.'
         }
@@ -242,13 +276,19 @@ export class DraftSaver {
                 valueAt(this.#mine, path.slice(0, i + 1)) === undefined
         )
         if (absent >= 0) return this.#tooLate(path, absent + 1, value, after)
+        if (value !== undefined && !fits(this.#mine, path)) {
+            return 'The draft holds something else here than this writes into. Change it on the JSON page.'
+        }
 
         const had = keysIn(this.#mine)
-        this.#mine = keyed(withValue(this.#mine, path, value, after), this.#fresh, this.#mine)
+        const mine = keyed(withValue(this.#mine, path, value, after), this.#fresh, this.#mine)
+        // Read whole before it is kept: what cannot be compared would fail every edit after it.
+        canonicalJson(mine)
+        this.#mine = mine
         const has = keysIn(this.#mine)
         for (const key of had) if (!has.has(key)) this.#removed.add(key)
-        // Put back: from here on, its removal is ours.
-        for (const key of has) this.#gone.delete(key)
+        for (const key of has) this.#removed.delete(key)
+        this.#conflicts = revived(returned(this.#conflicts, this.#gone, this.#mine), this.#mine)
 
         this.#refused = false
         if (this.#wait === undefined && this.#held !== 'forbidden') this.#error = null
@@ -289,26 +329,34 @@ export class DraftSaver {
         return this.flush()
     }
 
-    /** The other way with a conflict: theirs where ours was kept, or what of ours was left out. */
-    take(conflict: Conflict) {
-        if (this.#busy) return
-        this.dismiss(conflict)
+    /**
+     * The other way with a conflict: theirs where ours was kept, or what of ours was left out. Where that cannot
+     * be written now, why is returned, and the offer stays.
+     */
+    take(conflict: Conflict): string | undefined {
         const { other, path } = conflict
-        if (!other) return
+        let refused: string | undefined
 
-        if ('order' in other) {
-            const list = valueAt(this.#mine, path)
-            if (!Array.isArray(list)) return
-            const now = list.map((item) => keyOf(item) as string)
-            const order = arrange(other.order, now, (key) => now.includes(key))
-            this.edit(
-                path,
-                order.map((key) => list[now.indexOf(key)]),
-                'choice'
-            )
-        } else {
-            this.edit(path, other.value, 'choice', other.after)
-        }
+        if (other && 'order' in other) refused = this.#reorder(path, other.order)
+        else if (other) refused = this.edit(path, other.value, 'choice', other.after)
+        if (refused === undefined) this.dismiss(conflict)
+
+        return refused
+    }
+
+    /** What is in the list at `path`, in the order `theirs` has what they share. */
+    #reorder(path: Path, theirs: readonly string[]) {
+        const list = valueAt(this.#mine, path)
+        if (!isItemList(list)) return 'This list no longer holds what can be put in that order. Dismiss this.'
+
+        const now = list.map((item) => keyOf(item) as string)
+        const order = arrange(theirs, now, (key) => now.includes(key))
+
+        return this.edit(
+            path,
+            order.map((key) => list[now.indexOf(key)]),
+            'choice'
+        )
     }
 
     dismiss(conflict: Conflict) {
@@ -327,6 +375,7 @@ export class DraftSaver {
 
             // With the keys of what is still there, so that what points at an item goes on pointing at it.
             this.#base = this.#mine = merge3(this.#base, this.#mine, documentOf(next), this.#fresh).base
+            for (const key of keysIn(this.#mine)) this.#removed.delete(key)
             this.#stored = next
             this.#lost = undefined
             this.#behind = this.#refused = false
@@ -343,12 +392,13 @@ export class DraftSaver {
     /** The draft was discarded and our changes are still wanted: all that is seen goes onto what there is now. */
     reopen = () =>
         this.#alone('reopen', async () => {
-            const published = await this.#ports.published()
-            const next = (await this.#ports.open()) ?? published
+            const { draft } = this.#stored
+            const from = await this.#ports.madeOn(draft ? draft.baseRevisionId : this.#stored.revisionId)
+            const next = await this.#latest()
             if (this.#disposed) return
 
-            // Made over what is live: what differs from that is what is kept.
-            this.#base = merge3(this.#base, this.#mine, documentOf(published), this.#fresh).base
+            // What differs from what the draft was made on is ours and kept: what was published since stands.
+            this.#base = merge3(this.#base, this.#mine, from, this.#fresh).base
             this.#lost = undefined
             this.#conflicts = []
             this.#gone.clear()
@@ -362,7 +412,7 @@ export class DraftSaver {
      * read before what is held, so it is read again here.
      */
     adopt(stored: Stored) {
-        if (this.#disposed || this.#busy || this.#sending || this.#held === 'discarded') return
+        if (this.#disposed || this.#busy || this.#sending !== undefined || this.#held === 'discarded') return
 
         const mine = this.#stored
 
@@ -394,7 +444,9 @@ export class DraftSaver {
     }
 
     #unsaved() {
-        return this.#lost !== undefined || !same(this.#mine, this.#base)
+        if (this.#lost !== undefined || !same(this.#mine, this.#base)) return true
+        // Typed back to what the server holds, while something else is on its way there.
+        return this.#sending !== undefined && !same(this.#mine, this.#sending)
     }
 
     /** The server holds `base`. Where ours says the same, it is ours to the keys of its items. */
@@ -405,7 +457,8 @@ export class DraftSaver {
     /** Whether a save may be sent now. */
     #may() {
         const stopped = this.#disposed || this.#busy || this.#held || this.#refused
-        return !stopped && this.#wait === undefined && this.#typing === undefined && this.#unsaved()
+        const due = this.#behind || this.#unsaved()
+        return !stopped && this.#wait === undefined && this.#typing === undefined && due
     }
 
     #pump(): Promise<void> {
@@ -430,6 +483,8 @@ export class DraftSaver {
         try {
             if (this.#behind) {
                 await this.#catchUp()
+                // With nothing of ours to save, one read is all there was to do.
+                if (!this.#unsaved()) this.#behind = false
                 if (!this.#may()) {
                     if (!this.#unsaved()) this.#done()
                     return
@@ -439,14 +494,14 @@ export class DraftSaver {
             const stored = this.#stored
             // Until the version moves, what was sent is sent again: whichever of the two arrives, it is that.
             sent = this.#lost?.sent ?? this.#mine
-            this.#sending = true
+            this.#sending = sent
             this.#seq += 1
             this.#tell()
 
             const saved = await this.#ports
                 .save(sent, stored.draft ? { etag: stored.etag } : { baseRevisionId: stored.revisionId })
                 .finally(() => {
-                    this.#sending = false
+                    this.#sending = undefined
                     this.#seq += 1
                 })
             if (this.#disposed) return
@@ -598,7 +653,8 @@ export class DraftSaver {
         const mine = this.#stored.draft
         const older = mine && next.draft?.id === mine.id && next.draft.draftVersion < mine.draftVersion
 
-        if (!this.#disposed && !this.#sending && !older && since === this.#seq) this.#apply(next)
+        const idle = !this.#disposed && this.#sending === undefined
+        if (idle && !older && since === this.#seq) this.#apply(next)
     }
 
     /**
@@ -628,7 +684,8 @@ export class DraftSaver {
         const gone = new Map(this.#gone)
         for (const each of merged.gone) gone.set(keyAt(each.path), { ...each, was: each.item })
         const standing = this.#conflicts.filter((old) => old.typed || !overtaken(old, base, merged.base))
-        const conflicts = returned(noted(standing, merged.conflicts), gone, base, merged)
+        const server = { before: base, base: merged.base }
+        const conflicts = returned(noted(standing, merged.conflicts), gone, merged.mine, server)
         const lost = this.#lost !== undefined
 
         if (judged) this.#lost = undefined
@@ -638,6 +695,7 @@ export class DraftSaver {
         this.#behind = this.#refused = false
         this.#gone = gone
         this.#conflicts = conflicts
+        for (const key of keysIn(merged.mine)) this.#removed.delete(key)
         if (next.draft?.status === 'pending_approval') this.#hold('pending_approval')
         else if (this.#held !== 'forbidden') this.#held = null
         // A read may show that a save whose answer was lost had arrived.
@@ -661,8 +719,17 @@ export class DraftSaver {
             return 'This item is not in the draft any more, so this was not taken. Open it again from its list.'
         }
 
+        const rest = path.slice(depth)
+        const item = withValue(gone.item, rest, value, after)
+        // Nothing is made inside what the removed item does not have, and where nothing was ever typed into it
+        // there is nothing to offer.
+        const nothing = same(item, gone.item) && same(item, gone.was)
+        if (nothing || !same(valueAt(item, rest), value)) {
+            return 'Someone else removed this item, so this was not taken. Type it again once the item is back.'
+        }
+
         // Kept, so that what is typed next joins it.
-        gone.item = withValue(gone.item, path.slice(depth), value, after)
+        gone.item = item
         const other = { value: gone.item, after: gone.after }
         this.#conflicts = noted(this.#conflicts, [{ kind: 'gone', path: gone.path, name: gone.name, other }])
         this.#tell()
@@ -670,11 +737,24 @@ export class DraftSaver {
         return 'Someone else removed this item. What you typed is kept: put the item back to keep it.'
     }
 
+    /**
+     * What is about an item we removed is hidden while it is gone, as an undo brings both back. That others
+     * changed the item we removed is told all the same.
+     */
+    #offered() {
+        return this.#conflicts.filter(({ kind, path }) =>
+            path.every((step, at) => {
+                const gone = typeof step !== 'string' && this.#removed.has(step.key)
+                return !gone || (kind === 'we-removed' && at === path.length - 1)
+            })
+        )
+    }
+
     #read(): DraftState {
         const unsaved = this.#unsaved()
         const status = this.#held
             ? 'held'
-            : this.#sending
+            : this.#sending !== undefined
               ? 'saving'
               : !unsaved
                 ? 'saved'
@@ -693,7 +773,7 @@ export class DraftSaver {
             busy: this.#busy !== null,
             error,
             retrying: this.#wait !== undefined && error !== null,
-            conflicts: this.#conflicts,
+            conflicts: this.#offered(),
             savedAt: this.#savedAt,
             unsaved
         }

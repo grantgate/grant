@@ -128,3 +128,22 @@ describe('removing what is not there', () => {
         expect(withValue(null, ['only'], undefined)).toBeNull()
     })
 })
+
+describe('writing what does not fit', () => {
+    const document = { actions: [{ id: 'a' }], title: 'T', guards: { only: 1 }, empty: null }
+
+    it('leaves a list, a word or an object as it is', () => {
+        expect(withValue(document, ['actions', 'first'], 1)).toEqual(document)
+        expect(withValue(document, ['title', 'first'], 1)).toEqual(document)
+        expect(withValue(document, ['guards', { key: 'k1' }], { id: 'n' }, [])).toEqual(document)
+        const plain = { see: ['also'] }
+        expect(withValue(plain, ['see', { key: 'k1' }], { id: 'n' }, [])).toEqual(plain)
+    })
+
+    it('makes what is written into where there is nothing', () => {
+        expect(withValue(document, ['empty', 'first'], 1)).toMatchObject({ empty: { first: 1 } })
+        expect(withValue(document, ['other', { key: 'k1' }], { id: 'n' }, [])).toMatchObject({
+            other: [{ id: 'n' }]
+        })
+    })
+})

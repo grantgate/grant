@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     action,
     actions,
+    type Doc,
     gate,
     ids,
     list,
@@ -214,6 +215,54 @@ describe('what is thrown away, kept or put back', () => {
 
         expect(from.document).toMatchObject({ title: 'Draft', actions: [{ label: 'Ship' }, {}] })
         expect(names(saver)).toEqual([])
+    })
+})
+
+describe('a reopen over what was published since the draft was made', () => {
+    /** Our draft is discarded with a change not saved, and someone else publishes. */
+    async function overtaken(change: (actions: Doc['actions']) => Doc['actions']) {
+        const { from, saver } = await saved()
+        saver.edit(label(saver), 'Ship')
+        from.close(false)
+        from.publish({ ...published, actions: change(published.actions) })
+        await pass(800)
+        await saver.reopen()
+        await pass()
+        return { from, saver }
+    }
+
+    it('keeps what they published, and puts ours on it', async () => {
+        const { from, saver } = await overtaken(
+            ([ota, native]) =>
+                [ota as Doc, { ...native, label: 'Compile' }, { id: 'qa', label: 'QA' }] as Doc['actions']
+        )
+
+        expect(from.document).toMatchObject({
+            title: 'Draft',
+            actions: [{ label: 'Ship' }, { label: 'Compile' }, { id: 'qa' }]
+        })
+        expect(names(saver)).toEqual([])
+    })
+
+    it('tells where they published a change at the place ours changed', async () => {
+        const { from, saver } = await overtaken(
+            ([ota, native]) => [{ ...ota, label: 'Release it' }, native as Doc] as Doc['actions']
+        )
+
+        expect(actions(from.document)[0]).toMatchObject({ label: 'Ship' })
+        expect(names(saver)).toEqual(['changed actions[ota].label'])
+        expect(saver.state.conflicts[0]?.other).toMatchObject({ value: 'Release it' })
+    })
+
+    it('changes nothing where what the draft was made on cannot be read', async () => {
+        const { from, saver } = await saved()
+        saver.edit(label(saver), 'Ship')
+        from.close(false)
+        await pass(800)
+        from.offline = true
+
+        await expect(saver.reopen()).rejects.toThrow('Failed to fetch')
+        expect(saver.state).toMatchObject({ held: 'discarded', unsaved: true })
     })
 })
 
