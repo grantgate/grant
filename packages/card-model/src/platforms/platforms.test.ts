@@ -18,6 +18,7 @@ import type {
 } from '../types.ts'
 import {
     cardHash,
+    chatAnswerText,
     chatParameters,
     chatPlainText,
     GOOGLE_CHAT_LIMITS,
@@ -325,6 +326,40 @@ describe('Google Chat message', () => {
 
         expect(chatPlainText(written)).toBe(
             broken('v1.2.0 at www.·acme.·com/a_·b, https:·//x.·test, ตัวอย่าง.·ไทย a@acme.·com. Done.')
+        )
+    })
+
+    // An app reads a message's text in Chat's own syntax or in Markdown, and an answer cannot say which.
+    it('writes no mention, formatting or link of either syntax into the text of an answer', () => {
+        /** `·` marks where a zero-width space breaks a link or markup. */
+        const broken = (text: string) => text.replaceAll('·', '\u200B')
+
+        expect(chatAnswerText('**a** *b* _c_ ~d~ `e` snake_case __init__')).toBe(
+            broken('∗∗a∗∗ ∗b∗ ˍcˍ ∼d∼ ˋeˋ snake_·case ˍˍinitˍˍ')
+        )
+        expect(chatAnswerText('[x](https://x.test) <u>y</u> <users/all> &amp; a\\b')).toBe(
+            broken('[x]·(https:·//x.·test) <·u>y<·/u> <·users/all> &·amp; a\\·b')
+        )
+        expect(chatAnswerText('www.evil.com WWW.1.com a@evil.1com app@sha256')).toBe(
+            broken('w·ww.·evil.·com W·WW.1.·com a@·evil.1com app@sha256')
+        )
+    })
+
+    it('leaves a mark that is alone in an answer, and a keycap, to be copied and searched', () => {
+        const alone = '1.2.0~rc1 is app_v2 at 5*3, it`s here'
+
+        expect(chatAnswerText(alone)).toBe(alone)
+        expect(chatAnswerText('press *️⃣ for *x')).toBe('press *️⃣ for ∗x')
+    })
+
+    it('ends each line of an answer but the last in two spaces, and starts no block with one', () => {
+        const lines = ['# a', '> b', '- c', '+ d', '= e', '| f |', ':--', '1. g', '12) h', '    i', '\tj']
+
+        expect(chatAnswerText(lines.join('\n'))).toBe(lines.map((line) => `\u200B${line}`).join('  \n'))
+        // A lone `*` is no look-alike, and still no list.
+        expect(chatAnswerText('* k')).toBe('\u200B* k')
+        expect(chatAnswerText('1.5 and v1.2 \r\n    \na - b # c > d')).toBe(
+            '1.5 and v1.2  \n  \na - b # c > d'
         )
     })
 

@@ -199,6 +199,33 @@ function invalidCard(body: Record<string, unknown>): string | undefined {
 }
 
 /**
+ * The link of an answer to a hook: the button of its card that opens a page, if it has one. Throws for a card
+ * Chat would refuse.
+ */
+export function linkIn(message: unknown): { label: string; url: string } | undefined {
+    const problem = invalidCard(message as Record<string, unknown>)
+
+    if (problem) {
+        throw new Error(`Chat would refuse this answer: ${problem}`)
+    }
+
+    const { cardsV2 = [] } = message as {
+        cardsV2?: Array<{ card: { sections: Array<{ widgets: Array<{ buttonList?: ButtonList }> }> } }>
+    }
+    const button = cardsV2
+        .flatMap(({ card }) => card.sections)
+        .flatMap(({ widgets }) => widgets)
+        .flatMap(({ buttonList }) => buttonList?.buttons ?? [])
+        .find(({ onClick }) => onClick.openLink)
+
+    return button && { label: button.text, url: button.onClick.openLink?.url as string }
+}
+
+interface ButtonList {
+    buttons: Array<{ text: string; onClick: { openLink?: { url: string } } }>
+}
+
+/**
  * RSA keys are slow to make, so every fake in a test process shares one set: Google's, the Chat system
  * account's, a rogue key under Google's kid, and the posting service account's.
  */
@@ -391,6 +418,7 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
 
         const message = messages.find((candidate) => candidate.name === name)
         const mask = (url.searchParams.get('updateMask') ?? '').split(',').filter(Boolean)
+        // Not `markupSyntax`: it goes in the body with `text`, and Chat refuses it in the mask.
         const allowed = ['text', 'attachment', 'cards', 'cardsV2', 'accessoryWidgets']
 
         if (!message) {

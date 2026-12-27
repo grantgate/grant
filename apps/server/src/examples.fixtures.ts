@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApiTokens, SESSION } from '@grantgate/auth'
-import { createTestContext, fakeGitHub, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import { createTestContext, fakeGitHub, fakeGoogleChat, linkIn } from '@grantgate/connector-sdk/testing'
 import { RELEASE_CARD_JOB, RUN_CARD_JOB, uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite } from '@grantgate/db'
 import { expect } from 'vitest'
@@ -434,7 +434,9 @@ export async function startServer({ runActions = false, reports = '', runners = 
         })
         const sent = await json(answered)
 
-        return sent.hostAppDataAction.chatDataAction.createMessageAction.message.text as string
+        const answer = sent.hostAppDataAction.chatDataAction.createMessageAction.message
+
+        return { text: answer.text as string, link: linkIn(answer) }
     }
 
     /** What the confirm page does with a link: reads what it is for, and starts that. */

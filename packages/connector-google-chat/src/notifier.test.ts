@@ -4,7 +4,7 @@
 
 import { type CardDocument, type CardInput, defaultCards, renderCard } from '@grantgate/card-model'
 import { ConnectorError, type InteractionContext, type Notifier } from '@grantgate/connector-sdk'
-import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import { createTestClock, createTestContext, fakeGoogleChat, linkIn } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it, vi } from 'vitest'
 import { googleChat } from './index.ts'
 
@@ -133,7 +133,7 @@ describe('post and update', () => {
     })
 
     it('updates the card in place (BH-08)', async () => {
-        const { chat, notifier } = await setup()
+        const { chat, ctx, notifier } = await setup()
         const ref = await notifier.post(
             { mode: 'app', address: 'spaces/AAAA' },
             notifier.render(readyCard(), { mode: 'app' })
@@ -148,6 +148,13 @@ describe('post and update', () => {
 
         expect(chat.messages[0]?.updates).toBe(1)
         expect(JSON.stringify(chat.messages[0]?.body.cardsV2)).toContain('Running')
+        // Cards only: with no `text`, the app's markup syntax setting changes nothing, on a post or an update.
+        const sent = ctx.http.recorder.requests.filter((request) => request.url.includes('/messages'))
+
+        expect(sent.map((request) => Object.keys(JSON.parse(request.body)).sort())).toEqual([
+            ['cardsV2', 'fallbackText'],
+            ['cardsV2']
+        ])
     })
 
     it('says what to fix when the app is not in the space (BH-16)', async () => {
@@ -751,6 +758,7 @@ describe('webhook mode', () => {
         const ref = await notifier.post({ mode: 'webhook', address: 'WEBHOOK_RELEASES' }, message)
 
         expect(ref).toEqual({ name: 'spaces/WEBH/messages/m1', via: 'webhook' })
+        expect(chat.messages[0]?.body).not.toHaveProperty('text')
         expect(ctx.http.recorder.requests[0]?.headers).not.toHaveProperty('authorization')
         expect(JSON.stringify(chat.messages[0]?.body)).toContain('https://grant.example.com/l/run')
         expect(message.warnings.map((warning) => warning.code)).toContain('CARD-301')
@@ -998,22 +1006,19 @@ describe('reply', () => {
         expect(notifier.reply({ kind: 'message', text: 'Ready.' }, context).body).toEqual({ text: 'Ready.' })
     })
 
-    it('sends a reply’s link byte for byte, so a signed token survives, and neutralises only the text', async () => {
+    it('gives a reply’s link as a button, byte for byte, and neutralises only the words', async () => {
         const { notifier } = await setup()
         const url = 'https://grant.example.com/l/eyJh_bG*ci~O`iJ_IUzI1NiJ9'
         const body = notifier.reply(
-            { kind: 'ephemeral', text: 'Confirm *this* in Grant', link: { label: 'Open <Grant>|now', url } },
+            { kind: 'ephemeral', text: 'Confirm *this* in Grant', link: { label: 'Open Grant', url } },
             context
         ).body as {
             hostAppDataAction: { chatDataAction: { createMessageAction: { message: { text: string } } } }
         }
-        const text = body.hostAppDataAction.chatDataAction.createMessageAction.message.text
+        const { message } = body.hostAppDataAction.chatDataAction.createMessageAction
 
-        expect(text).toContain(`<${url}|`)
-        expect(text).not.toContain('*this*')
-        // The label cannot end the link early: it ends at the one `>` Grant writes.
-        expect(text.endsWith('>')).toBe(true)
-        expect(text.split(`<${url}|`)[1]?.slice(0, -1)).not.toMatch(/[<>|]/)
+        expect(message.text).toBe('Confirm \u2217this\u2217 in Grant')
+        expect(linkIn(message)).toEqual({ label: 'Open Grant', url })
     })
 
     // A reply that carries a confirm link must reach only the person who pressed, in both registrations,
@@ -1028,8 +1033,15 @@ describe('reply', () => {
             { kind: 'ephemeral', text: 'Confirm in Grant.', link: { label: 'Confirm', url } },
             context
         )
+        const button = { text: 'Confirm', onClick: { openLink: { url } } }
         const message = {
-            text: `Confirm in Grant.\n<${url}|Confirm>`,
+            text: 'Confirm in Grant.',
+            cardsV2: [
+                {
+                    cardId: 'grant-link',
+                    card: { sections: [{ widgets: [{ buttonList: { buttons: [button] } }] }] }
+                }
+            ],
             privateMessageViewer: { name: 'users/1001' }
         }
 
@@ -1040,16 +1052,29 @@ describe('reply', () => {
         )
     })
 
-    it('leaves out a reply link that is not a plain https URL', async () => {
-        const { ctx, notifier } = await setup()
-        const body = JSON.stringify(
-            notifier.reply(
-                { kind: 'message', text: 'Hi', link: { label: 'x', url: 'javascript:alert(1)' } },
-                context
-            ).body
-        )
+    it('shows nothing hidden in a button’s label, and never an empty one', async () => {
+        const { notifier } = await setup({
+            config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }
+        })
+        const url = 'https://grant.example.com/l/abc'
+        const labelled = (label: string) =>
+            linkIn(notifier.reply({ kind: 'message', text: 'Hi', link: { label, url } }, context).body)?.label
 
-        expect(body).not.toContain('javascript')
+        expect(labelled('Con\u202Efirm\u200B\u0000')).toBe('Confirm')
+        expect(labelled('\u200B\u202E\u2028 ')).toBe('Open Grant')
+    })
+
+    it('leaves out a reply link that is not a plain https URL, and says why there is none', async () => {
+        const { ctx, notifier } = await setup({
+            config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }
+        })
+        const link = { label: 'x', url: 'javascript:alert(1)' }
+
+        expect(notifier.reply({ kind: 'message', text: 'Confirm it in Grant.', link }, context).body).toEqual(
+            {
+                text: 'Confirm it in Grant.  \nThe link is missing because GRANT_BASE_URL is not an https address. A Grant administrator can correct it.'
+            }
+        )
         expect(ctx.logs).toEqual([expect.objectContaining({ level: 'warn' })])
     })
 

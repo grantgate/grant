@@ -34,7 +34,7 @@ async function pressed() {
     const [button] = pressable(server.messages[0])
     if (!button) throw new Error('the card has no button')
 
-    return /<(https:[^|>]+)\|/.exec(await server.pressInChat(button))?.[1] as string
+    return (await server.pressInChat(button)).link?.url as string
 }
 
 /** A run started from that button, sent, and told to Chat. */
