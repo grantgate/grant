@@ -68,6 +68,13 @@ const itsRelease = and(
     eq(release.orgId, run.orgId)
 )
 
+/**
+ * Newest first, written as `run_release` and `run_project_recent` are made. `created_at` is never null, so the
+ * order is the same as with `DESC` alone, but that puts nulls first, which neither index does: Postgres then
+ * reads and sorts every run of the release or project to give one page.
+ */
+const newestFirst = sql`${run.createdAt} DESC NULLS LAST`
+
 function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
     const text = (key: keyof typeof listed) => row[key] as string
     const optional = (key: keyof typeof listed) => row[key] as string | null
@@ -151,7 +158,7 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .innerJoin(project, inItsProject)
                 .leftJoin(release, itsRelease)
                 .where(matching(orgId, query))
-                .orderBy(desc(run.createdAt), desc(run.id))
+                .orderBy(newestFirst, desc(run.id))
                 .limit(query.limit)
 
             return rows.map(toListed)
@@ -234,7 +241,7 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                         or(isNotNull(run.callbackTokenHash), eq(run.status, 'running'))
                     )
                 )
-                .orderBy(desc(run.createdAt), desc(run.id))
+                .orderBy(newestFirst, desc(run.id))
                 .limit(limit)
 
             return rows
@@ -262,8 +269,7 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                         eq(run.projectId, release.projectId)
                     )
                 )
-                // As `run_release` has it: with the nulls first, Postgres sorts every run of the release.
-                .orderBy(sql`${run.createdAt} DESC NULLS LAST`, desc(run.id))
+                .orderBy(newestFirst, desc(run.id))
                 .limit(look + 1)
                 .as('newest')
             const looked = db

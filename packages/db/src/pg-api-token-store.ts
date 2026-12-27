@@ -60,12 +60,14 @@ export function createPgApiTokenStore(db: PgDb): ApiTokenRepository {
                         // Still live at `since`: not revoked or expired before it.
                         or(isNull(apiToken.revokedAt), gte(apiToken.revokedAt, since)),
                         gte(apiToken.expiresAt, since),
-                        after === undefined
-                            ? undefined
-                            : or(
-                                  lt(apiToken.createdAt, after.createdAt),
-                                  and(eq(apiToken.createdAt, after.createdAt), lt(apiToken.id, after.id))
-                              )
+                        ...(after === undefined
+                            ? []
+                            : [
+                                  // Where the index starts reading: without it, every token newer than the
+                                  // cursor is read and tested.
+                                  lte(apiToken.createdAt, after.createdAt),
+                                  or(lt(apiToken.createdAt, after.createdAt), lt(apiToken.id, after.id))
+                              ])
                     )
                 )
                 .orderBy(desc(apiToken.createdAt), desc(apiToken.id))
