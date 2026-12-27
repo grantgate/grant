@@ -1,0 +1,258 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The pages outside the frame: signing in and setup (the door), and the page a chat button opens. */
+
+@layer components {
+    .door {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+        min-height: 100dvh;
+    }
+
+    .door__form {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto 1fr auto;
+        padding: var(--s-8);
+        overflow-wrap: anywhere;
+    }
+
+    .door__brand,
+    .request__brand {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        font-size: var(--size-l);
+        font-weight: var(--weight-strong);
+    }
+
+    .door__in {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: center;
+        gap: var(--s-4);
+        width: 100%;
+        max-width: 24rem;
+        margin-inline: auto;
+        padding-block: var(--s-10);
+    }
+
+    .door__foot {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--s-2) var(--s-3);
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .door__view {
+        position: relative;
+        display: grid;
+        grid-template-columns: 1fr 1.15fr 1.7fr;
+        overflow: hidden;
+    }
+
+    .door__view > div {
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        padding: var(--s-6) var(--s-4);
+        background: var(--place);
+        color: var(--place-on);
+        font-size: var(--size-l);
+    }
+
+    .door__view > div + div {
+        border-inline-start: 1px solid var(--ink);
+    }
+
+    .door__mark {
+        position: absolute;
+        top: 50%;
+        left: -11.7%;
+        width: 90%;
+        translate: 0 -54%;
+        fill: none;
+        stroke: var(--ink);
+        stroke-width: 3;
+    }
+
+    .or {
+        display: flex;
+        align-items: center;
+        gap: var(--s-3);
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    /* Lines and marks are borders, which forced colours keep. */
+    .or::before,
+    .or::after {
+        content: "";
+        flex: 1;
+        border-top: 1px solid var(--line);
+    }
+
+    .steps {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    /* A line with a station for each step: filled once passed, hollow until reached. */
+    .steps li {
+        position: relative;
+        padding: 0 0 var(--s-3) var(--s-8);
+    }
+
+    .steps li:last-child {
+        padding-bottom: 0;
+    }
+
+    .steps li::before {
+        content: "";
+        position: absolute;
+        inset: 0.25rem auto auto 0;
+        width: 0.75rem;
+        height: 0.75rem;
+        border: 1.5px solid var(--line-control);
+    }
+
+    .steps li:not(:last-child)::after {
+        content: "";
+        position: absolute;
+        inset: 1.15rem auto 0.1rem 0.3125rem;
+        border-inline-start: 2px solid var(--line-control);
+    }
+
+    .steps li[aria-current] {
+        color: var(--ink);
+        font-weight: var(--weight-strong);
+    }
+
+    .steps li[aria-current]::before {
+        border-color: var(--ink);
+    }
+
+    /* Borders that fill the square, so that a step passed stays solid. */
+    .steps .steps__done::before {
+        border: 0.375rem solid var(--pass);
+    }
+
+    .steps .steps__done::after {
+        border-color: var(--ink);
+    }
+
+    .single {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: start;
+        width: 100%;
+        max-width: 34rem;
+        min-height: 100dvh;
+        margin-inline: auto;
+        border-inline: 1px solid var(--line);
+        overflow-wrap: anywhere;
+    }
+
+    .request {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--s-1);
+        padding: var(--s-5) var(--s-8) var(--s-6);
+    }
+
+    .request[data-place] {
+        --focus: var(--place-on);
+        background: var(--place);
+        color: var(--place-on);
+    }
+
+    .request--plain {
+        border-bottom: 1px dashed var(--ink);
+    }
+
+    .request__top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-2) var(--s-3);
+        margin-bottom: var(--s-8);
+        font-size: var(--size-s);
+    }
+
+    .request__place {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        margin-bottom: var(--s-2);
+        font-weight: var(--weight-name);
+    }
+
+    .title--m {
+        font-size: var(--size-2xl);
+    }
+
+    .single__body {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: start;
+        gap: var(--s-4);
+        padding: var(--s-6) var(--s-8) var(--s-8);
+    }
+
+    /* The picture becomes a band, too small for its captions. */
+    @media (max-width: 47.99rem) {
+        .door {
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-rows: 9rem 1fr;
+        }
+
+        .door__view {
+            order: -1;
+        }
+
+        .door__view > div {
+            font-size: 0;
+        }
+
+        .door__mark {
+            left: 50%;
+            width: 8rem;
+            translate: -50% -50%;
+        }
+
+        .door__form {
+            padding: var(--s-5);
+        }
+
+        .door__in {
+            align-content: start;
+            padding-block: var(--s-8);
+        }
+
+        .single {
+            border: 0;
+        }
+
+        .request {
+            padding: var(--s-3) var(--s-4) var(--s-5);
+        }
+
+        .request__top {
+            margin-bottom: var(--s-4);
+        }
+
+        .single__body {
+            padding: var(--s-5) var(--s-4) var(--s-6);
+        }
+    }
+}
+
+/* The colour of a place is what it says: it stays, with the text that was chosen to be read on it. */
+@media (forced-colors: active) {
+    .door__view,
+    .request[data-place] {
+        forced-color-adjust: none;
+    }
+}

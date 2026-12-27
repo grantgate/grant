@@ -171,9 +171,9 @@ export function ProviderButtons({
     return (
         <div className="space-y-2">
             {providers.map((provider) => (
-                <Button key={provider.id} onClick={() => onPick(provider)} disabled={busy}>
+                <UiButton key={provider.id} size="l" wide onClick={() => onPick(provider)} disabled={busy}>
                     Continue with {provider.name}
-                </Button>
+                </UiButton>
             ))}
         </div>
     )

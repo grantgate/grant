@@ -2,7 +2,7 @@
 // What the confirm page shows for a chat link (08 §10.2). It reads and writes nothing, so opening, previewing
 // or prefetching a link starts nothing. The page confirms with `POST /api/v1/runs`.
 
-import type { Action } from '@grantgate/config-model'
+import type { Action, ColorToken } from '@grantgate/config-model'
 import { inputSupported } from '@grantgate/core'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { describe } from './api-docs.ts'
@@ -152,7 +152,9 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
             environment: environment && {
                 id: environment.id,
                 name: environment.name,
-                protected: environment.protected
+                protected: environment.protected,
+                // Where the document gives none, `parseConfig` fills one, though its type says otherwise.
+                color: environment.color as ColorToken
             },
             outdated: pressed.outdated
         })

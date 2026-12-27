@@ -30,6 +30,10 @@ const server = {
     signedIn: false,
     signOut: 200,
     setupRequired: false,
+    /** Whether a server still being set up takes passkeys. */
+    setupPasskey: false,
+    loginPasskey: true,
+    providers: [{ id: 'oidc', name: 'Acme SSO' }],
     metaStatus: 200,
     finished: 0,
     signIns: [] as unknown[],
@@ -54,7 +58,10 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
                   version: 't',
                   edition: 'node',
                   setupRequired: server.setupRequired,
-                  auth: { providers: [{ id: 'oidc', name: 'Acme SSO' }], passkey: !server.setupRequired }
+                  auth: {
+                      providers: server.providers,
+                      passkey: server.setupRequired ? server.setupPasskey : server.loginPasskey
+                  }
               })
             : json(server.metaStatus, { detail: 'The server is restarting.' })
     }
@@ -90,6 +97,10 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
+    }
+
+    if (url === '/api/auth/passkey/list-user-passkeys') {
+        return json(200, [])
     }
 
     if (url === '/api/auth/sign-out') {
@@ -211,6 +222,9 @@ beforeEach(() => {
         signedIn: false,
         signOut: 200,
         setupRequired: false,
+        setupPasskey: false,
+        loginPasskey: true,
+        providers: [{ id: 'oidc', name: 'Acme SSO' }],
         metaStatus: 200,
         finished: 0,
         signIns: [],
@@ -254,6 +268,26 @@ describe('signing in with a passkey', () => {
     })
 })
 
+describe('the sign-in page', () => {
+    const passkey = 'Sign in with a passkey'
+    const sso = 'Continue with Acme SSO'
+
+    it.each([
+        ['passkeys only', true, false, [passkey]],
+        ['providers only', false, true, [sso]],
+        ['both', true, true, [passkey, sso]],
+        ['neither', false, false, []]
+    ])('offers %s', async (_case, passkeys, providers, buttons) => {
+        Object.assign(server, { loginPasskey: passkeys, providers: providers ? server.providers : [] })
+        await render('/login')
+        await settle()
+
+        expect([...container.querySelectorAll('button')].map((each) => each.textContent)).toEqual(buttons)
+        expect(container.querySelector('.or') !== null).toBe(passkeys && providers)
+        expect(container.textContent?.includes('No sign-in method is set up')).toBe(buttons.length === 0)
+    })
+})
+
 describe('signing out', () => {
     it('says why when the server refuses', async () => {
         server.signedIn = true
@@ -277,6 +311,39 @@ describe('setting up', () => {
     afterEach(() => {
         window.sessionStorage.clear()
         window.history.replaceState(null, '', '/')
+    })
+
+    it.each([
+        [
+            true,
+            false,
+            'Sign in',
+            ['Open the setup link, done', 'Sign in', 'Add a passkey', 'Name your organization']
+        ],
+        [
+            false,
+            true,
+            'Name your organization',
+            ['Open the setup link, done', 'Sign in, done', 'Name your organization']
+        ]
+    ])('shows where setup stands (passkeys %s, signed in %s)', async (passkeys, signedIn, at, steps) => {
+        Object.assign(server, { setupPasskey: passkeys, signedIn })
+        await render('/setup')
+        await settle()
+
+        const listed = [...container.querySelectorAll('[aria-label="Setup steps"] li')]
+        expect(listed.map((each) => each.textContent)).toEqual(steps)
+        expect(container.querySelector('[aria-current="step"]')?.textContent).toBe(at)
+    })
+
+    it('keeps the steps where a passkey cannot work', async () => {
+        vi.stubGlobal('isSecureContext', false)
+        Object.assign(server, { setupPasskey: true, signedIn: true })
+        await render('/setup')
+        await settle()
+
+        expect(container.querySelector('h1')?.textContent).toBe('Passkeys cannot work here')
+        expect(container.querySelector('[aria-current="step"]')?.textContent).toBe('Add a passkey')
     })
 
     it('shows why the provider refused, back on the setup page', async () => {
