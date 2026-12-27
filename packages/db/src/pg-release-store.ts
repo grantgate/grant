@@ -436,18 +436,23 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                         query.search === undefined
                             ? undefined
                             : sql`strpos(lower(${release.tag} COLLATE "C"), lower(${query.search}::text COLLATE "C")) > 0`,
-                        after === undefined
-                            ? undefined
-                            : or(
-                                  sql`${release.createdAt} < ${after.createdAt}`,
-                                  and(
-                                      eq(release.createdAt, after.createdAt),
+                        ...(after === undefined
+                            ? []
+                            : [
+                                  // Where the index starts reading: without it, every release newer than
+                                  // the cursor is read and tested.
+                                  sql`${release.createdAt} <= ${after.createdAt}`,
+                                  or(
+                                      sql`${release.createdAt} < ${after.createdAt}`,
                                       sql`${release.id} < ${after.id}`
                                   )
-                              )
+                              ])
                     )
                 )
-                .orderBy(desc(release.createdAt), desc(release.id))
+                // Written as `release_recent` is made. `created_at` is never null, so `DESC` alone would give
+                // the same order, but it puts nulls first, and Postgres then sorts every release of the
+                // project to give one page.
+                .orderBy(sql`${release.createdAt} DESC NULLS LAST`, desc(release.id))
                 .limit(query.limit)
 
             return rows.map(toSummary)

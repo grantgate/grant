@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+// How much Postgres reads to give one page of a list. A page costs its own rows only while the query is
+// ordered as the index is, and the cursor is a bound of the index, not a test of each row on the way.
+
+import { sql } from 'drizzle-orm'
+import { Pool, type QueryConfig } from 'pg'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { PgDb } from './pg-store.ts'
+import type { Store } from './store.ts'
+
+const postgres = harnesses.find(([dialect]) => dialect === 'postgres')?.[1]
+
+/** A node of a plan as `EXPLAIN (ANALYZE, FORMAT JSON)` gives it. */
+interface PlanNode {
+    'Relation Name'?: string
+    'Index Name'?: string
+    'Actual Rows'?: number
+    'Rows Removed by Filter'?: number
+    Plans?: PlanNode[]
+}
+
+/** How many rows a page takes, and how many of each list there are. */
+const PAGE = 10
+const MANY = 2000
+
+describe.runIf(postgres)('the rows Postgres reads for one page of a list', () => {
+    let harness: Harness
+    let store: Store
+    const orgId = ids.next()
+    const projectId = ids.next()
+    let releaseId: string
+
+    const execute = (statement: ReturnType<typeof sql>) => (store.authDatabase.db as PgDb).execute(statement)
+    const pool = () => (store.authDatabase.db as PgDb & { $client: Pool }).$client
+
+    /** A release of a project, and `MANY` releases, runs and tokens of it, each a second older than the last. */
+    async function fill(project: string, slug: string) {
+        const now = clock.now().toISOString()
+        await store.createProject({ id: project, orgId, slug, name: slug, now: clock.now() })
+        const release = ids.next()
+        await execute(sql`INSERT INTO release
+            (id, org_id, project_id, release_type_id, tag, version, version_sort, status, source, revision,
+             config_revision_id, announced_by, created_at, updated_at)
+            VALUES (${release}, ${orgId}, ${project}, 'app', 'v0', '{"raw":"1.0.0"}', 'a', 'ready', 'api', 1,
+                    ${ids.next()}, 'token:t', ${now}, ${now})`)
+        await execute(sql`INSERT INTO release
+            SELECT (jsonb_populate_record(release, jsonb_build_object('id', gen_random_uuid(), 'tag', 'v' || n,
+                'created_at', release.created_at - n * interval '1 second'))).*
+            FROM release, generate_series(1, ${MANY}::int) AS n WHERE release.id = ${release}`)
+        const run = ids.next()
+        await store.createRun({
+            id: run,
+            orgId,
+            projectId: project,
+            releaseId: release,
+            actionId: 'ship',
+            environmentId: 'prod',
+            status: 'queued',
+            actorId: 'user:alex',
+            source: 'web',
+            lockKey: null,
+            envKey: null,
+            envExclusive: false,
+            now: clock.now()
+        })
+        // Sent, so each has a token its provider reports with.
+        await execute(sql`INSERT INTO run
+            SELECT (jsonb_populate_record(run, jsonb_build_object('id', gen_random_uuid(), 'number', 1 + n,
+                'status', 'succeeded', 'callback_token_hash', 'h',
+                'created_at', run.created_at - n * interval '1 second'))).*
+            FROM run, generate_series(1, ${MANY}::int) AS n WHERE run.id = ${run}`)
+        const token = ids.next()
+        await execute(sql`INSERT INTO api_token
+            (id, org_id, kind, project_id, name, prefix, last4, token_hash, scopes, expires_at, created_at)
+            VALUES (${token}, ${orgId}, 'ci', ${project}, 'ci', 'grt', 'abcd', ${token}, '[]', '2099-01-01',
+                    ${now})`)
+        await execute(sql`INSERT INTO api_token
+            SELECT (jsonb_populate_record(api_token, jsonb_build_object('id', gen_random_uuid(),
+                'token_hash', gen_random_uuid(),
+                'created_at', api_token.created_at - n * interval '1 second'))).*
+            FROM api_token, generate_series(1, ${MANY}::int) AS n WHERE api_token.id = ${token}`)
+
+        return release
+    }
+
+    beforeAll(async () => {
+        harness = (postgres as () => Harness)()
+        store = await harness.open()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${orgId}, 'Acme', ${orgId}, ${clock.now().toISOString()})`)
+        releaseId = await fill(projectId, 'web')
+        // Another project beside it, so that reading a whole table is not the cheap way to one.
+        await fill(ids.next(), 'api')
+        await execute(sql`ANALYZE`)
+    })
+    afterAll(async () => {
+        try {
+            await store?.close()
+        } finally {
+            await harness?.dispose()
+        }
+    })
+
+    /** The reads of `table` by the statement that `read` sends for it, as Postgres runs it. */
+    async function readsOf(table: string, read: () => Promise<unknown[]>) {
+        // What the store sends is what is explained.
+        const sent = vi.spyOn(Pool.prototype, 'query')
+        expect(await read()).toHaveLength(PAGE)
+        const calls = sent.mock.calls as unknown as [QueryConfig, unknown[]][]
+        const [query, values] = calls.find(([each]) => each.text?.includes(`from "${table}"`)) ?? []
+        sent.mockRestore()
+        const { rows } = await pool().query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query?.text}`, values)
+        const plan = (rows[0] as { 'QUERY PLAN': [{ Plan: PlanNode }] })['QUERY PLAN'][0].Plan
+        const reads = (node: PlanNode): PlanNode[] => [
+            ...(node['Relation Name'] === table ? [node] : []),
+            ...(node.Plans ?? []).flatMap(reads)
+        ]
+
+        return reads(plan).map((node) => ({
+            index: node['Index Name'],
+            rows: (node['Actual Rows'] ?? 0) + (node['Rows Removed by Filter'] ?? 0)
+        }))
+    }
+
+    /** The row this far down a list, as the position a page starts after. */
+    async function position(table: string, column: string, value: string, down: number) {
+        const { rows } = await pool().query(
+            `SELECT created_at, id FROM ${table} WHERE ${column} = $1
+             ORDER BY created_at DESC, id DESC OFFSET $2 LIMIT 1`,
+            [value, down]
+        )
+        const [row] = rows as { created_at: Date; id: string }[]
+
+        return { createdAt: row?.created_at as Date, id: row?.id as string }
+    }
+
+    /** One page and the little more that an index scan reads before it stops. */
+    const onePage = (index: string) => [{ index, rows: expect.toSatisfy((rows: number) => rows < 2 * PAGE) }]
+
+    type After = { createdAt: Date; id: string } | undefined
+
+    it.each([
+        {
+            list: 'the runs of a project',
+            table: 'run',
+            column: 'project_id',
+            of: () => projectId,
+            index: 'run_project_recent',
+            read: (after: After) =>
+                store.listRuns({ orgId }, { projectId, limit: PAGE, ...(after && { after }) })
+        },
+        {
+            list: 'the runs of a release',
+            table: 'run',
+            column: 'release_id',
+            of: () => releaseId,
+            index: 'run_release',
+            read: (after: After) =>
+                store.listRuns({ orgId }, { projectId, releaseId, limit: PAGE, ...(after && { after }) })
+        },
+        {
+            list: 'the releases of a project',
+            table: 'release',
+            column: 'project_id',
+            of: () => projectId,
+            index: 'release_recent',
+            read: (after: After) =>
+                store.listReleases({ orgId }, { projectId, limit: PAGE, ...(after && { after }) })
+        },
+        {
+            list: 'the tokens of an organization',
+            table: 'api_token',
+            column: 'org_id',
+            of: () => orgId,
+            index: 'api_token_org_recent',
+            read: (after: After) =>
+                store.listApiTokens({ orgId }, { since: clock.now(), limit: PAGE, ...(after && { after }) })
+        },
+        {
+            list: 'the tokens of a project',
+            table: 'api_token',
+            column: 'project_id',
+            of: () => projectId,
+            index: 'api_token_project_recent',
+            read: (after: After) =>
+                store.listApiTokens(
+                    { orgId },
+                    { projectId, since: clock.now(), limit: PAGE, ...(after && { after }) }
+                )
+        }
+    ])('$list: the first page and a later one come off `$index`', async (list) => {
+        const after = await position(list.table, list.column, list.of(), MANY * 0.75)
+
+        expect(await readsOf(list.table, () => list.read(undefined))).toEqual(onePage(list.index))
+        expect(await readsOf(list.table, () => list.read(after))).toEqual(onePage(list.index))
+    })
+
+    it('the runs of a release that may report: the newest few come off `run_release`', async () => {
+        expect(await readsOf('run', () => store.listReportableRuns({ orgId }, releaseId, PAGE))).toEqual(
+            onePage('run_release')
+        )
+    })
+})
