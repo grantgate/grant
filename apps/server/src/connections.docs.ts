@@ -29,6 +29,7 @@ export const kind = z.strictObject({
                 z.strictObject({ name: z.string(), ...help, multiline: z.boolean().optional() })
             ),
             otherSecrets: z.strictObject({ help: z.string() }).optional(),
+            endpoint: z.strictObject({ help: z.string() }).optional(),
             setup: z.strictObject({ kind: z.literal('form') })
         })
         .nullable()
@@ -48,6 +49,8 @@ export const connection = z.strictObject({
     createdBy: z.string().nullable(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
+    // Where the service sends this connection's events; null for a connector that takes none.
+    hookUrl: z.string().nullable(),
     // Never a value: which secrets are kept, and which version of each.
     secrets: z.array(
         z.strictObject({

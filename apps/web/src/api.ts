@@ -242,6 +242,8 @@ export interface ConnectionView extends ConnectionSummary {
     rowVersion: number
     createdAt: string
     updatedAt: string
+    /** Where the service sends this connection's events; null for a connector that takes none. */
+    hookUrl: string | null
     secrets: Array<{ name: string; version: number; fingerprint: string; updatedAt: string }>
 }
 
@@ -276,6 +278,7 @@ export interface ConnectorKindView {
         fields: ConnectionFieldSpec[]
         secrets: ConnectionSecretSpec[]
         otherSecrets?: { help: string }
+        endpoint?: { help: string }
         setup: { kind: 'form' }
     } | null
 }

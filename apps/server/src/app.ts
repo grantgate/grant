@@ -366,7 +366,7 @@ export function createApp(options: AppOptions): Hono {
         if (identity.connections) {
             app.route(
                 '/api/v1/connections',
-                connectionRoutes({ auth: identity.auth, ...identity.connections })
+                connectionRoutes({ auth: identity.auth, baseUrl, ...identity.connections })
             )
         }
 

@@ -4,7 +4,7 @@
 // each connector declares, and a secret typed in never comes back.
 
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConnectorKindView } from '../api.ts'
 import {
     alert,
@@ -284,6 +284,62 @@ describe('connections', () => {
             'This server no longer offers GitHub connections: it can only be deleted.'
         )
         expect(button('Save')).toBeUndefined()
+    })
+
+    it('shows the endpoint URL to give a service that sends events, and copies it', async () => {
+        const url = 'https://grant.example.com/hooks/c-1'
+
+        server.connections = [connectionAt({ kind: 'google_chat', kindName: 'Google Chat', hookUrl: url })]
+        await render('/connections/c-1')
+
+        const shown = field('Endpoint URL') as HTMLInputElement
+
+        expect(shown.value).toBe(url)
+        expect(shown.readOnly).toBe(true)
+        expect(container.textContent).toContain('Give this to the Google Chat app as its endpoint URL')
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await press('Copy')
+        expect(alert()).toContain('Select the URL and copy it yourself')
+
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await press('Copy')
+        expect(writeText).toHaveBeenCalledWith(url)
+        expect(alert()).toBe('')
+
+        // Refused this time: the same advice, not the browser's own words, and no longer "Copied".
+        writeText.mockRejectedValueOnce(new DOMException('Write permission denied.', 'NotAllowedError'))
+        await press('Copied')
+        expect(alert()).toBe('This page could not copy. Select the URL and copy it yourself.')
+        expect(button('Copy')).toBeDefined()
+    })
+
+    it('says under the URL what the connector adds of it, to those who set it up', async () => {
+        manage()
+        server.connectorKinds = [
+            {
+                ...CHAT,
+                connection: {
+                    ...(CHAT.connection as NonNullable<ConnectorKindView['connection']>),
+                    endpoint: { help: 'Only buttons need it.' }
+                }
+            }
+        ]
+        server.connections = [
+            connectionAt({ kind: 'google_chat', config: {}, hookUrl: 'https://grant.example.com/hooks/c-1' })
+        ]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('can reach. Only buttons need it.')
+    })
+
+    it('shows no endpoint URL for a connector that is sent nothing', async () => {
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        expect(container.textContent).not.toContain('Endpoint URL')
+        expect(button('Copy')).toBeUndefined()
     })
 
     it('shows a member what is set, and nothing to change or delete', async () => {

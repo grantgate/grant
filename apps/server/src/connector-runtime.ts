@@ -9,6 +9,7 @@ import {
     type ConnectionInfo,
     type ConnectorContext,
     ConnectorError,
+    type ConnectorManifest,
     type ConnectorModule,
     connectorCrypto,
     type HealthCheck,
@@ -220,9 +221,20 @@ export function connectorContext(
         crypto: connectorCrypto,
         signal,
         baseUrl,
-        hookUrl: `${baseUrl}/hooks/${connection.id}`
+        hookUrl: hookUrlOf(baseUrl, connection.id)
     }
 }
+
+/** Whether the service of this kind sends events to a connection's `/hooks/{id}`. */
+export const takesHooks = (manifest: ConnectorManifest) =>
+    manifest.notifier !== undefined && manifest.capabilities.includes('inbound')
+
+/**
+ * A connection's `/hooks/{id}`, the exact text a service signs its requests for: GRANT_BASE_URL may end in a
+ * slash, and joined as it is the two would not match.
+ */
+export const hookUrlOf = (baseUrl: string, connectionId: string) =>
+    `${baseUrl.replace(/\/+$/, '')}/hooks/${connectionId}`
 
 /** `log` for as long as `allow` says, asked at each line. */
 export function limitedLog(log: Logger, allow: () => boolean): Logger {

@@ -261,6 +261,7 @@ export const connectionAt = (overrides: Partial<ConnectionView> = {}): Connectio
     rowVersion: 1,
     createdAt: '2026-12-11T09:00:00.000Z',
     updatedAt: '2026-12-11T09:00:00.000Z',
+    hookUrl: null,
     secrets: [
         { name: 'PRIVATE_KEY', version: 1, fingerprint: 'a1b2c3d4', updatedAt: '2026-12-11T09:00:00.000Z' }
     ],

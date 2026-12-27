@@ -15,13 +15,38 @@ Chat app that is not one.
 - **Audiences**: for a Chat app that is not an add-on, its Cloud project number, and only that. For an
   add-on, leave it empty: Grant then expects the connection's endpoint URL.
 - **Service account key**: the JSON key of the service account that posts as the app. Its PEM key works too,
-  and then **Service account email** has to hold that account's address.
+  and then **Service account email** has to hold that account's address. Google Cloud may refuse to make one:
+  see [If Google refuses to create the key](#if-google-refuses-to-create-the-key).
 - **User token audiences**: for an add-on, see [Mentions](#mentions).
 
-The app's endpoint URL is `https://<your Grant>/hooks/<connection id>`.
+The connection's page shows the app's **Endpoint URL**, `<GRANT_BASE_URL>/hooks/<connection id>`, with a
+button to copy it. Paste it into the Chat API configuration as the app's HTTP endpoint URL. Google has to be
+able to reach it over https.
 
-A connection that only posts to incoming webhooks needs none of these settings. Each webhook URL is a secret
-of the connection, under the name a channel's target gives.
+A connection that only posts to incoming webhooks needs none of these settings, and no key. Each webhook URL
+is a secret of the connection, under the name a channel's target gives. A webhook cannot receive presses, so a
+card posted through one has no action buttons, only links such as the one that opens the release.
+
+## If Google refuses to create the key
+
+Google Cloud organizations created on or after 3 May 2024, and some created shortly before, by default let
+nobody create a service account key: the console says "Service account key creation is disabled". The
+organization policy behind it is `iam.disableServiceAccountKeyCreation`, or its newer form
+`iam.managed.disableServiceAccountKeyCreation`; either or both may be enforced. Grant needs a key to post as
+the app.
+
+An **Organization Policy Administrator** (`roles/orgpolicy.policyAdmin`) can make an exception for the one
+project that holds the app. In the Google Cloud console:
+
+1. Open **IAM & Admin**, then **Organization policies**, and pick that project.
+2. Open the policy that is enforced, and click **Manage policy**.
+3. Choose **Override parent's policy**, add a rule with **Enforcement** off, and click **Set policy**.
+4. If both forms of the policy are enforced, do the same for the other.
+
+A change can take 15 minutes to apply. Then create the key, paste it into the connection, and delete the
+downloaded file: keep the key only in Grant. The exception can be removed afterwards. The policy stops new
+keys from being made, not the ones already made from working. See Google's
+[organization policy guide](https://docs.cloud.google.com/organization-policy/apply-policies).
 
 ## Buttons
 
@@ -58,7 +83,7 @@ address that is neither `gmail.com` nor of a Google Workspace domain, where no s
 is not an add-on has no user token, so its mentions always get this answer.
 
 :::caution
-This has not been tried against a real Google Workspace add-on. Grant's handling of the token is tested
-against a stand-in that signs tokens as Google does, and whether a Chat add-on sends the token at all is not
-confirmed.
+With a real Google Workspace add-on, Grant accepts and answers the events Google signs, but the user ID token
+has not been tried. Grant's handling of it is tested against a stand-in that signs tokens as Google does, and
+whether a Chat add-on sends the token at all is not confirmed.
 :::
