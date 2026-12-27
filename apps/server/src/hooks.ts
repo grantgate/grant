@@ -19,7 +19,12 @@ import type { CardMessageStore, ConnectionStore, InboundConnection } from '@gran
 import { type Context, Hono } from 'hono'
 import { type ReadinessOptions, type ReadinessReads, readiness } from './chat-readiness.ts'
 import type { ClientIp } from './client-ip.ts'
-import { type ConnectorRuntimeOptions, connectorContext, limitedLog } from './connector-runtime.ts'
+import {
+    type ConnectorRuntimeOptions,
+    connectorContext,
+    limitedLog,
+    takesHooks
+} from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import { BodyNotReceived, BodyTooLarge, boundedBody } from './hook-body.ts'
@@ -250,7 +255,7 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         const address = clientKey(clientIp(c) ?? 'unknown').replaceAll(':', '.')
         const connection = id ? await store.getInboundConnection(id) : undefined
         const module = connection && modules.get(connection.kind)
-        const chat = module?.manifest.notifier && module.manifest.capabilities.includes('inbound')
+        const chat = module && takesHooks(module.manifest)
 
         if (!connection || !module || !chat || connection.status === 'disabled') {
             return refuse(c, `none|${address}`, notServed, {

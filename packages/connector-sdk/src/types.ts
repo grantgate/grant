@@ -82,6 +82,8 @@ export interface ConnectionManifest {
      * webhook URL: said here, or none are taken.
      */
     otherSecrets?: { help: string }
+    /** What else to know of the URL the service sends events to, said under it on a connection's page. */
+    endpoint?: { help: string }
     /** `form`: the fields and secrets are typed in. A redirect flow (GitHub's App manifest) comes later. */
     setup: { kind: 'form' }
 }

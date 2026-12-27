@@ -81,6 +81,7 @@ export const googleChat: ConnectorModule = {
             otherSecrets: {
                 help: 'An incoming webhook URL, under the name a channel’s target gives, such as RELEASE_HOOK_URL.'
             },
+            endpoint: { help: 'A connection that only posts to incoming webhooks does not need it.' },
             setup: { kind: 'form' }
         },
         notifier: {

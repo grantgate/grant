@@ -433,6 +433,14 @@ function Editor({
                 <strong>{view.name}</strong> · {view.kindName} · {STATUS[view.status]}
                 {view.statusDetail && `: ${view.statusDetail}`}
             </p>
+            {view.hookUrl && (
+                <Endpoint
+                    key={view.id}
+                    url={view.hookUrl}
+                    service={view.kindName}
+                    help={kind?.connection?.endpoint?.help}
+                />
+            )}
             {view.secrets.length > 0 && (
                 <ul className="list-disc pl-6 text-sm">
                     {view.secrets.map((secret) => (
@@ -485,6 +493,52 @@ function Editor({
                     All connections
                 </Link>
             </p>
+        </div>
+    )
+}
+
+/** The address to give the service's app, on the page of a connection the service sends events to. */
+function Endpoint({ url, service, help }: { url: string; service: string; help?: string }) {
+    const id = useId()
+    const [copied, setCopied] = useState(false)
+    const [error, setError] = useState<unknown>(null)
+
+    async function copy() {
+        setError(null)
+        setCopied(false)
+
+        try {
+            // No clipboard outside https and localhost, and a browser may refuse to write to the one it has.
+            await navigator.clipboard.writeText(url)
+            setCopied(true)
+        } catch {
+            setError(new Error('This page could not copy. Select the URL and copy it yourself.'))
+        }
+    }
+
+    return (
+        <div className="space-y-1 text-sm">
+            <label htmlFor={id} className="font-medium">
+                Endpoint URL
+            </label>
+            <p className="text-gray-600">
+                Give this to the {service} app as its endpoint URL: what people do there, such as a button
+                press, arrives here. It starts with GRANT_BASE_URL, which has to be an https address that{' '}
+                {service} can reach. {help}
+            </p>
+            <div className="flex gap-2">
+                <input
+                    id={id}
+                    className="w-full rounded-md border px-3 py-2 font-mono"
+                    readOnly
+                    value={url}
+                    onFocus={(event) => event.target.select()}
+                />
+                <div>
+                    <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
+                </div>
+            </div>
+            <ErrorNote error={error} />
         </div>
     )
 }

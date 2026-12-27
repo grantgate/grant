@@ -23,6 +23,7 @@ import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.t
 import { lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
+import { hookUrlOf, takesHooks } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -43,6 +44,8 @@ export type ConnectionEvent = {
 
 export interface ConnectionRouteOptions {
     auth: OrgAuth
+    /** GRANT_BASE_URL, for the address a service is given to send its events to. */
+    baseUrl: string
     store: Pick<
         ConnectionStore,
         | 'listConnections'
@@ -165,27 +168,36 @@ const canonical = (value: unknown): unknown =>
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
 /** What may be shown of a connection: never a secret's value. */
-export const connectionView = (row: ConnectionRow, registry: ConnectorRegistry = CONNECTORS) => ({
-    id: row.id,
-    kind: row.kind,
-    kindName: registry.get(row.kind)?.displayName ?? row.kind,
-    name: row.name,
-    config: row.config,
-    status: row.status,
-    statusDetail: row.statusDetail,
-    connectorVersion: row.connectorVersion,
-    lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
-    rowVersion: row.rowVersion,
-    createdBy: row.createdBy,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    secrets: row.secrets.map((item) => ({
-        name: item.name,
-        version: item.version,
-        fingerprint: item.fingerprint,
-        updatedAt: item.updatedAt.toISOString()
-    }))
-})
+export const connectionView = (
+    row: ConnectionRow,
+    baseUrl: string,
+    registry: ConnectorRegistry = CONNECTORS
+) => {
+    const manifest = registry.get(row.kind)
+
+    return {
+        id: row.id,
+        kind: row.kind,
+        kindName: manifest?.displayName ?? row.kind,
+        name: row.name,
+        config: row.config,
+        status: row.status,
+        statusDetail: row.statusDetail,
+        connectorVersion: row.connectorVersion,
+        lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
+        rowVersion: row.rowVersion,
+        createdBy: row.createdBy,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        hookUrl: manifest && takesHooks(manifest) ? hookUrlOf(baseUrl, row.id) : null,
+        secrets: row.secrets.map((item) => ({
+            name: item.name,
+            version: item.version,
+            fingerprint: item.fingerprint,
+            updatedAt: item.updatedAt.toISOString()
+        }))
+    }
+}
 
 /** The kinds an organization may create, for the dashboard to offer. */
 export const kindView = (manifest: ConnectorManifest) => ({
@@ -203,6 +215,7 @@ export function connectionRoutes(
 ): Hono<{ Variables: { access: OrgAccess } }> {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
     const { store, vault, clock, ids, registry = CONNECTORS } = options
+    const view = (row: ConnectionRow) => connectionView(row, options.baseUrl, registry)
 
     const member = async (c: Context, next: () => Promise<void>) => {
         const allowed = await orgAccess(c, options.auth)
@@ -286,7 +299,7 @@ export function connectionRoutes(
         const { orgId } = c.get('access')
 
         return c.json({
-            items: (await store.listConnections({ orgId })).map((row) => connectionView(row, registry))
+            items: (await store.listConnections({ orgId })).map(view)
         } satisfies z.infer<typeof api.connectionList>)
     })
 
@@ -295,7 +308,7 @@ export function connectionRoutes(
         const { orgId } = c.get('access')
         const row = await store.getConnection({ orgId }, idOf(c))
 
-        return row ? c.json(connectionView(row, registry)) : notFound(c)
+        return row ? c.json(view(row)) : notFound(c)
     })
 
     app.post('/', describe(api.create, createBody))
@@ -382,7 +395,7 @@ export function connectionRoutes(
             actor: `user:${session.user.id}`,
             secretsWritten: secrets.map((item) => item.name)
         })
-        return c.json(connectionView(row, registry), 201)
+        return c.json(view(row), 201)
     })
 
     app.patch('/:id', describe(api.update, updateBody))
@@ -535,7 +548,7 @@ export function connectionRoutes(
             put.length === 0 &&
             remove.length === 0
         ) {
-            return c.json(connectionView(current, registry))
+            return c.json(view(current))
         }
 
         let result: Awaited<ReturnType<typeof store.updateConnection>>
@@ -586,7 +599,7 @@ export function connectionRoutes(
             secretsWritten: put.map((item) => item.name),
             secretsRemoved: remove
         })
-        return c.json(connectionView(row, registry))
+        return c.json(view(row))
     })
 
     // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
@@ -665,7 +678,7 @@ export function connectionRoutes(
             checks: result.checks,
             checkedAt: result.checkedAt.toISOString(),
             recorded,
-            ...(tested && { connection: connectionView(tested, registry) })
+            ...(tested && { connection: view(tested) })
         } satisfies z.infer<typeof api.tested>)
     })
 

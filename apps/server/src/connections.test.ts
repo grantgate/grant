@@ -87,11 +87,12 @@ describe('connections over HTTP', () => {
             vault?: SecretVault
             projects?: Store
             test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
-        } = {}
+        } = {},
+        baseUrl = BASE
     ) =>
         createApp({
             version: '0.0.0-test',
-            baseUrl: BASE,
+            baseUrl,
             identity: {
                 auth: fakeAuth(people, () => now),
                 setup: {
@@ -201,6 +202,23 @@ describe('connections over HTTP', () => {
         }
     })
 
+    it('gives the endpoint URL of a connection that is sent chat events, and none for another', async () => {
+        // GRANT_BASE_URL may end in a slash, and Google signs for the URL as it is written here.
+        app = build({}, `${BASE}/`)
+
+        const owner = person({ [org]: 'owner' })
+        const chat = await created(owner, { kind: 'google_chat', name: 'Chat', config: {}, secrets: {} })
+        // GitHub declares `inbound` too, but no chat events are served for it.
+        const github = await created(owner)
+
+        expect(chat).toHaveProperty('hookUrl', `${BASE}/hooks/${chat.id}`)
+        expect(github).toHaveProperty('hookUrl', null)
+
+        const one = await call(person({ [org]: 'member' }), 'GET', `/${chat.id}`)
+
+        expect(await one.json()).toEqual(chat)
+    })
+
     it('offers the kinds this server has connectors for', async () => {
         const response = await call(person({ [org]: 'member' }), 'GET', '/kinds')
 
@@ -224,7 +242,14 @@ describe('connections over HTTP', () => {
                         setup: { kind: 'form' }
                     }
                 },
-                expect.objectContaining({ kind: 'google_chat', capabilities: ['notifier', 'inbound'] }),
+                expect.objectContaining({
+                    kind: 'google_chat',
+                    capabilities: ['notifier', 'inbound'],
+                    // What the connection's page adds under the endpoint URL.
+                    connection: expect.objectContaining({
+                        endpoint: { help: expect.stringContaining('incoming webhooks') }
+                    })
+                }),
                 expect.objectContaining({ kind: 'http', executorKinds: ['http.request'] })
             ]
         })

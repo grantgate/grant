@@ -19,7 +19,7 @@ top of the CI a team already has. Each project designs its own environments, rel
 
 | Task                                                    | Command                                          |
 | ------------------------------------------------------- | ------------------------------------------------ |
-| Run server (:8080) and dashboard (Vite, proxies `/api`) | `pnpm dev`                                       |
+| Server (:8080) and dashboard (proxies `/api`, `/hooks`) | `pnpm dev`                                       |
 | Everything CI checks; run before you finish             | `pnpm check`                                     |
 | Format and auto-fix lint                                | `pnpm format`                                    |
 | Build all packages and apps                             | `pnpm build`                                     |
