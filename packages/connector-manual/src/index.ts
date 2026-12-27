@@ -4,6 +4,7 @@
 
 import { type ConnectorManifest, type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateChecklist } from './checklist.ts'
+import { CHECKLIST_SETTINGS } from './settings.ts'
 
 export {
     type Checklist,
@@ -41,7 +42,8 @@ export const manifest: ConnectorManifest = {
             supportsCancel: false,
             supportsStatus: false,
             correlation: 'none',
-            snippet: false
+            snippet: false,
+            settings: CHECKLIST_SETTINGS
         }
     ]
 }

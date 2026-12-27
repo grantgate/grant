@@ -3,7 +3,7 @@
 // import core, db or auth, and every HTTP call goes through `ctx.http`.
 
 import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
-import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode } from '@grantgate/config-model'
+import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode, SourceKind } from '@grantgate/config-model'
 
 export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_source'
 
@@ -14,6 +14,64 @@ export const SDK_VERSION = 1
 export const MASK = '••••'
 /** How long a run's token (`grant_run_…`) is, for a preview to measure a request as it will be sent. */
 export const RUN_TOKEN_LENGTH = 59
+
+/**
+ * One setting of an action's `executor.config`, as a form draws it. It describes and never judges: what a
+ * config must hold is for the connector's validator to say (`ConnectorModule.validators`).
+ *
+ * A client edits as JSON what it cannot draw: the whole config of a kind that declares no settings, a key
+ * that is not declared, a value of another shape than declared, and a setting of a type it does not know.
+ * What it cannot draw it keeps as it is.
+ */
+export interface ExecutorField {
+    /** Its key in `executor.config`, or in the group or the list entry that holds it. */
+    key: string
+    label: string
+    /** What it is for and what may be written, shown under the field. */
+    help: string
+    /** `number` is a whole number; `choice` is one of `options`; `map` is names to texts, such as headers. */
+    type: 'text' | 'number' | 'boolean' | 'choice' | 'map'
+    /**
+     * A config without it is refused, unless `fromSource` gives it one. Of a field in a group or a list, that
+     * is when the group or the entry is there; of one with `when`, when that holds.
+     */
+    required?: boolean
+    /**
+     * Left out, the project's `sources` give it: the `field` of the first source of this `kind` and, with
+     * `matching`, of the first whose own field of that name is, ignoring case, the setting of that name beside
+     * this one, written or given. Where none has it, it stays left out.
+     */
+    fromSource?: { kind: SourceKind; field: 'repo' | 'defaultBranch'; matching?: 'repo' }
+    /** What leaving it out means. */
+    default?: JsonValue
+    /** A value to show in the empty field. */
+    example?: JsonValue
+    options?: readonly string[]
+    /** Text of several lines. */
+    multiline?: boolean
+    /** Takes `{{ … }}` templates; a `map` takes them in its texts. */
+    template?: boolean
+    /** A template here may read a secret, as `{{ secrets.NAME }}` (`allowed`), or has to (`required`). */
+    secrets?: 'allowed' | 'required'
+    /**
+     * The list of the connector's `lookups` that offers values for it. `params` says, for each of the
+     * lookup's params, which setting beside this one it is: as written, or as its `fromSource` gives it.
+     */
+    lookup?: { resource: string; params?: Readonly<Record<string, string>> }
+    /** Of use only while the choice `key` beside it is one of `is`. */
+    when?: { key: string; is: readonly string[] }
+}
+
+/**
+ * A setting of its own, or one made of fields: a `group` is an object of them and a `list` is a list of such
+ * objects. Neither holds another group or list: what is nested deeper is edited as JSON.
+ */
+export type ExecutorSetting =
+    | ExecutorField
+    | (Pick<ExecutorField, 'key' | 'label' | 'help' | 'required' | 'default'> & {
+          type: 'group' | 'list'
+          fields: readonly ExecutorField[]
+      })
 
 export interface ExecutorManifest {
     kind: ExecutorKind
@@ -26,6 +84,8 @@ export interface ExecutorManifest {
     supportsStatus: boolean
     correlation: 'run_details' | 'title_marker' | 'none'
     snippet: boolean
+    /** The settings of `executor.config`, in the order a form asks them. Absent: they are edited as JSON. */
+    settings?: readonly ExecutorSetting[]
 }
 
 export interface MappingSpec {

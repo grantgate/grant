@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { manifest } from './index.ts'
+import { CHECKLIST_SETTINGS } from './settings.ts'
 
 describe('manual checklist manifest', () => {
     it('is a built-in executor that needs no connection to be set up', () => {
@@ -25,7 +26,8 @@ describe('manual checklist manifest', () => {
                 supportsCancel: false,
                 supportsStatus: false,
                 correlation: 'none',
-                snippet: false
+                snippet: false,
+                settings: CHECKLIST_SETTINGS
             }
         ])
     })
