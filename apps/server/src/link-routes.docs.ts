@@ -6,8 +6,8 @@ import type { RouteDoc } from './api-docs.ts'
 
 const named = { id: z.string(), name: z.string() }
 
-/** An input of the action, as the confirm page draws it. */
-const input = z.strictObject({
+/** An input of the action, as a page draws it. */
+export const input = z.strictObject({
     key: z.string(),
     label: z.string(),
     type: z.enum(INPUT_TYPES),

@@ -148,6 +148,8 @@ export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-free
 export { redactSecrets, storedText } from './redact.ts'
 export {
     asksApproval,
+    inOrder,
+    placeActions,
     type ReleasePlaces,
     releaseButtons,
     releasePlaces,

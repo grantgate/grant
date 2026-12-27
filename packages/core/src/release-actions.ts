@@ -10,13 +10,15 @@ import {
     truncate,
     VALUE_LIMITS
 } from '@grantgate/card-model'
-import type { Environment, ProjectConfig } from '@grantgate/config-model'
+import type { Action, Environment, ProjectConfig } from '@grantgate/config-model'
 import type { WorkBudget } from '@grantgate/expression'
 import {
     type ActionRuleEffects,
+    actionAvailability,
     actionRuleVersion,
+    blockedByRules,
     evaluateActionRules,
-    offeredEffects,
+    ruleEffectsFor,
     type SharedAnswers
 } from './action-rules.ts'
 import { type CalendarState, calendarAt } from './calendar.ts'
@@ -97,7 +99,8 @@ export const asksApproval = (effects: ActionRuleEffects, calendar: CalendarState
     effects.requiresApproval ||
     (calendar.withinBusinessHours === false && calendar.outsideHoursPolicy === 'require_approval')
 
-const inOrder = <Item extends { order?: number | undefined }>(items: readonly Item[]) =>
+/** Environments and actions as they are listed: by `order`, and as the document has them where it says none. */
+export const inOrder = <Item extends { order?: number | undefined }>(items: readonly Item[]) =>
     [...items].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
 
 /**
@@ -149,6 +152,23 @@ export function releasePlaces({
 }
 
 export type ReleasePlaces = ReturnType<typeof releasePlaces>
+
+/**
+ * Each action that can be run in a place, those its rules block or hide among them, in the order of the
+ * configuration: with what the rules say of it, and the approvals a run of it would wait for.
+ */
+export function placeActions(
+    actions: readonly Action[],
+    { environment, calendar, context, rules, asking }: ReleasePlaces[number]
+) {
+    return inOrder(actions).flatMap((action) => {
+        if (!actionAvailability(action, context, asking).visible) return []
+        const effects = ruleEffectsFor(rules, action.id)
+        const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar))
+
+        return [{ action, effects, blocked: blockedByRules(effects), approvals: required }]
+    })
+}
 
 const SEPARATOR = ' · '
 /** The least of an action's label kept beside a long environment name. */
@@ -224,17 +244,12 @@ export function releaseButtons({
     /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
     places?: ReleasePlaces
 }) {
-    const actions = inOrder(config.actions)
-    const offered = places.flatMap(({ environment, calendar, context, rules, asking }) =>
-        actions.flatMap((action) => {
-            const effects = offeredEffects(action, context, rules, asking)
+    const offered = places.flatMap((place) =>
+        placeActions(config.actions, place).flatMap(({ action, effects, blocked, approvals }) => {
+            if (blocked) return []
+            const { environment } = place
 
-            if (!effects) return []
-
-            const asked = asksApproval(effects, calendar)
-            const { required } = runApprovalRequirement(action, environment, asked)
-
-            return [{ action, environment, recommended: effects.recommended, approval: required > 0 }]
+            return [{ action, environment, recommended: effects.recommended, approval: approvals > 0 }]
         })
     )
 
