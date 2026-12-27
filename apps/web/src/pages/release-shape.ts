@@ -2,8 +2,9 @@
 // How the places of a release are laid out by their number and `order`, what the gate before each asks for,
 // and which comes next. It reads nothing: what was read is handed to it.
 
+import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type { GateProps } from '@grantgate/ui'
-import type { ActionPlace, ListedRun } from '../api.ts'
+import type { ActionPlace, Blocked, ListedRun } from '../api.ts'
 
 export type Placed = ActionPlace & { environment: NonNullable<ActionPlace['environment']> }
 
@@ -71,12 +72,16 @@ function approvalGate(offers: ActionPlace['actions']): GateProps | undefined {
     return { state: 'approval', title: `Needs ${needed} approval${needed === 1 ? '' : 's'}` }
 }
 
+/** A refusal of the person, which says nothing of the place: it stands in for a freeze or a lock. */
+const ofPerson = (blocked: Blocked | null) =>
+    blocked?.code === 'auth.forbidden' || blocked?.code === 'run.not_in_run_list'
+
 /** What a place's gate asks for. None where there is nothing to say. */
 export function gateOf(place: ActionPlace): GateProps | undefined {
     if (place.blocked) return { state: 'shut', title: place.blocked.title }
 
-    const offers = place.actions.filter((offer) => offer.blocked?.code !== 'auth.forbidden')
-    // That refusal stands in for a freeze or a lock, so nothing here can be called open.
+    const offers = place.actions.filter((offer) => !ofPerson(offer.blocked))
+    // Where each refuses the person, nothing here can be called open.
     if (offers.length === 0) return approvalGate(place.actions)
 
     const free = offers.filter((offer) => !offer.blocked)
@@ -117,17 +122,31 @@ export function latestRuns(runs: ListedRun[], revision: number) {
     return latest
 }
 
+const FINISHED: readonly RunStatus[] = TERMINAL_RUN_STATUSES
+
 /**
- * The next place for this release: the first with something to press where this build has not succeeded, else
- * the first with something to press, else the first there is.
+ * The next place for this release: the first with something to press where this build has not succeeded. While
+ * a run of this build is under way, nothing further along the line is next. With none such: the place under
+ * way, else the first with something to press, else the first there is.
  */
 export function nextPlace(places: Placed[], latest: Map<string, ListedRun>, revision: number) {
-    const pressable = places.filter((place) => place.actions.some((offer) => !offer.blocked))
-    const next = pressable.find((place) => {
+    const ran = (place: Placed) => {
         const run = latest.get(place.environment.id)
 
-        return run?.status !== 'succeeded' || run.releaseRevision !== revision
+        return run?.releaseRevision === revision ? run.status : undefined
+    }
+    const underWay = places.find((place) => {
+        const status = ran(place)
+
+        return status !== undefined && !FINISHED.includes(status)
+    })
+    const pressable = places.filter((place) => place.actions.some((offer) => !offer.blocked))
+    const next = pressable.find((place) => {
+        if (underWay && place.environment.order > underWay.environment.order) return false
+        const status = ran(place)
+
+        return status === undefined || (FINISHED.includes(status) && status !== 'succeeded')
     })
 
-    return (next ?? pressable[0] ?? places[0])?.environment.id
+    return (next ?? underWay ?? pressable[0] ?? places[0])?.environment.id
 }

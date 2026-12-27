@@ -278,7 +278,9 @@ describe('a release', () => {
         await render('/projects/web/releases/rel-v1.1.0')
 
         const text = container.textContent as string
-        expect(text).toContain('Superseded · Web app · announced by a CI token')
+        expect(container.querySelector('header .stamp')?.textContent).toBe('Superseded')
+        expect(text).toContain('Web app')
+        expect(text).toContain('announced by a CI token')
         expect(text).toContain('build 2')
         expect(text).toContain('Channelbeta')
         // Names are text, never markup.
@@ -379,7 +381,7 @@ describe('a release', () => {
         const router = await render('/projects/shop-old/releases/rel-v1.0.0')
 
         expect(router.state.location.pathname).toBe('/projects/web/releases/rel-v1.0.0')
-        expect(container.querySelector('h2')?.textContent).toBe('v1.0.0')
+        expect(container.querySelector('h1')?.textContent).toBe('v1.0.0')
         expect(alert()).toBe('')
     })
 

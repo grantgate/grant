@@ -137,7 +137,7 @@ describe('the runs of a release', () => {
         await open()
 
         expect(alert()).toContain('Runs cannot be read now.')
-        expect(container.querySelector('h2')?.textContent).toBe('v1.2.0')
+        expect(container.querySelector('h1')?.textContent).toBe('v1.2.0')
     })
 
     it('are read again after a read that failed, though none is known to be under way', async () => {

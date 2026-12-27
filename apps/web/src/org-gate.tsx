@@ -72,6 +72,7 @@ export function OrgGate({
     permission,
     denied,
     wide,
+    ownHeading,
     children
 }: {
     title: string
@@ -80,6 +81,8 @@ export function OrgGate({
     /** Why the page is not for this person, and whom to ask. */
     denied?: ReactNode
     wide?: boolean
+    /** The page's content writes its own heading, once it is shown. */
+    ownHeading?: boolean
     /**
      * The page, given who is signed in as of the organization it opened in (their role there, not in one
      * chosen since) and that organization. A stopped page keeps what was written on it in view.
@@ -190,7 +193,7 @@ export function OrgGate({
     const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
 
     return (
-        <Page title={title} wide={wide}>
+        <Page title={ownHeading ? undefined : title} wide={wide} broad={ownHeading}>
             {me.isError ? (
                 <ErrorNote error={me.error} />
             ) : me.data === null ? (

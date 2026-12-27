@@ -82,7 +82,7 @@ describe('an environment of the action panel', () => {
             )
         )
 
-        expect(container.querySelector('h4')?.textContent).toBe('Production (protected)')
+        expect(container.querySelector('h3')?.textContent).toBe('Production (protected)')
         expect(buttons().map((each) => each.textContent)).toEqual(['ota', 'build', 'secret'])
         expect(text()).toContain('Recommended: a patch release')
         expect(text()).toContain('Warning: This takes an hour.')
@@ -210,5 +210,158 @@ describe('an environment of the action panel', () => {
 
         expect(text()).toContain('The form.')
         expect(buttons()).toHaveLength(0)
+    })
+
+    it('has the gate that says what it asks for, and none beside an upright line', async () => {
+        const place = production(offer('ship', { approvalsRequired: 1 }))
+        await show(place)
+        expect(container.querySelector('.place__gate')?.textContent).toBe('Needs 1 approval')
+
+        await show(place, { layout: { beside: true } })
+        expect(container.querySelector('.place__gate')).toBeNull()
+    })
+
+    it('says how this release’s newest run there stands, or that there is none', async () => {
+        const run = {
+            id: 'r-7',
+            number: 7,
+            status: 'failed' as const,
+            action: { id: 'ship', label: 'Ship' },
+            environment: { id: 'production', name: 'Production' },
+            releaseRevision: 2,
+            requester: { id: 'u-1', name: 'Alice' },
+            createdAt: new Date(Date.now() - 120_000).toISOString(),
+            external: null
+        }
+        await show(production(), { latest: run })
+        expect(container.querySelector('.place__state')?.textContent).toBe(
+            'FailedRun #7 Ship · 2 minutes ago, Alice'
+        )
+
+        await show(production(), { latest: null })
+        expect(container.querySelector('.place__state')?.textContent).toBe('This release has not run here.')
+
+        await show(production())
+        expect(container.querySelector('.place__state')).toBeNull()
+    })
+
+    it('says there is nothing to press where it has no action', async () => {
+        await show(production())
+
+        expect(text()).toContain('Nothing to press here')
+    })
+
+    it('is plain, with no field and no gate, where it is no environment', async () => {
+        await show({ ...production(offer('notes')), environment: null })
+
+        expect(container.querySelector('section[aria-label="No environment"] h3')?.textContent).toBe(
+            'No environment'
+        )
+        expect(container.querySelector('.field, .place__gate')).toBeNull()
+        expect(buttons().map((each) => each.textContent)).toEqual(['notes'])
+    })
+
+    describe('with ten actions or more', () => {
+        const many = (patch: (at: number) => Partial<ActionOffer> = () => ({})) =>
+            production(...Array.from({ length: 13 }, (_, at) => offer(`action ${at + 1}`, patch(at))))
+        const names = () => buttons().map((each) => each.textContent)
+        const press = (label: string) =>
+            act(async () =>
+                buttons()
+                    .find((each) => each.textContent === label)
+                    ?.click()
+            )
+        const look = (value: string) =>
+            act(async () => {
+                const box = container.querySelector('input[type="search"]') as HTMLInputElement
+                const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+                native?.set?.call(box, value)
+                box.dispatchEvent(new Event('input', { bubbles: true }))
+            })
+
+        it('keeps the field while the list it searches shrinks, so nothing stays hidden', async () => {
+            await show(many())
+            await press('9 more')
+            await look('action 1')
+            const fewer = many()
+            fewer.actions = fewer.actions.slice(0, 6)
+
+            await show(fewer)
+            expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe('action 1')
+            await look('')
+            expect(names()).toEqual(['Close', ...fewer.actions.map((each) => each.label)])
+
+            await press('Close')
+            expect(container.querySelector('input[type="search"]')).toBeNull()
+            expect(names()).toEqual(fewer.actions.map((each) => each.label))
+            // With no button left that opens it, the focus goes to the first action.
+            expect(document.activeElement?.textContent).toBe('action 1')
+        })
+
+        it('moves the focus to the field as it opens, and back to the button as it closes', async () => {
+            await show(many())
+
+            await press('9 more')
+            expect(document.activeElement).toBe(container.querySelector('input[type="search"]'))
+
+            await press('Close')
+            expect(document.activeElement?.textContent).toBe('9 more')
+        })
+
+        it('shows four and the rest on asking, with a field to find one', async () => {
+            await show(
+                many((at) =>
+                    at === 9
+                        ? {
+                              blocked: {
+                                  code: 'run.unavailable',
+                                  title: 'Unavailable',
+                                  detail: 'Not now.'
+                              }
+                          }
+                        : {}
+                )
+            )
+            expect(names()).toEqual([
+                'action 1',
+                'action 2',
+                'action 3',
+                'action 4',
+                '9 more, 1 cannot be run now'
+            ])
+
+            await press('9 more, 1 cannot be run now')
+            expect(names()).toHaveLength(14)
+            expect(container.querySelector('label')?.textContent).toBe('Find one of 13 actions')
+
+            await look('ACTION 1')
+            expect(names()).toEqual(['Close', 'action 1', 'action 10', 'action 11', 'action 12', 'action 13'])
+
+            await look('nothing')
+            expect(text()).toContain('No action has that name.')
+
+            await press('Close')
+            expect(names()).toHaveLength(5)
+        })
+
+        it('never folds away an action whose press may have started a run', async () => {
+            await show(many(), { unconfirmed: (id) => id === 'action 12' })
+
+            expect(names()).toEqual(['action 1', 'action 2', 'action 3', 'action 4', 'action 12', '8 more'])
+        })
+
+        it('unfolds to give the focus back to one of those folded away', async () => {
+            const onFocused = vi.fn()
+            await show(many(), { focus: 'action 9', onFocused })
+
+            expect(document.activeElement?.textContent).toBe('action 9')
+            expect(onFocused).toHaveBeenCalledOnce()
+        })
+
+        it('has no folding for fewer than ten', async () => {
+            await show(production(...Array.from({ length: 9 }, (_, at) => offer(`a${at}`))))
+
+            expect(names()).toHaveLength(9)
+        })
     })
 })

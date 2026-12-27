@@ -3,6 +3,7 @@
 // shared, and one release with what may be run on it, its runs, its fields and what happened to it.
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
+import { StatusStamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
@@ -483,7 +484,7 @@ export function Release() {
     const { project, releaseId } = useParams({ from: '/projects/$project/releases/$releaseId' })
 
     return (
-        <OrgGate title="Release" wide>
+        <OrgGate title="Release" wide ownHeading>
             {(me, organization) => (
                 <ReleaseDetail
                     key={releaseId}
@@ -540,6 +541,7 @@ function ReleaseDetail({
     if (detail.isPending) {
         return (
             <>
+                <h1 className="title">Release</h1>
                 <ProjectNotes project={project} organization={organization} />
                 <p>Loading the release…</p>
             </>
@@ -549,6 +551,7 @@ function ReleaseDetail({
     if (!detail.data) {
         return (
             <>
+                <h1 className="title">Release</h1>
                 <ProjectNotes project={project} organization={organization} />
                 {created?.releaseId === releaseId && <CreatedNote created={created} />}
                 <ErrorNote error={detail.error} />
@@ -583,13 +586,23 @@ function ReleaseDetail({
     return (
         <>
             <ProjectNotes project={project} organization={organization} />
-            <h2 className="font-mono text-2xl font-semibold">{release.tag}</h2>
-            <p>
-                <span className="font-medium">{STATUS_TEXT[release.status]}</span> ·{' '}
-                {type?.name ?? release.type} · announced by {actorText(release.announcedBy)}{' '}
-                <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
-                {release.revision > 1 && ` · build ${release.revision}`}
-            </p>
+            <header className="space-y-2">
+                <h1 className="title">{release.tag}</h1>
+                <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-s text-ink-soft">
+                    <StatusStamp release={release.status} />
+                    <span>{type?.name ?? release.type}</span>
+                    {release.commitSha && (
+                        <span className="font-mono" title={release.commitSha}>
+                            {release.commitSha.slice(0, 7)}
+                        </span>
+                    )}
+                    <span>
+                        announced by {actorText(release.announcedBy)}{' '}
+                        <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
+                    </span>
+                    {release.revision > 1 && <span>build {release.revision}</span>}
+                </p>
+            </header>
             <ErrorNote error={config.error} />
             {/* Once the configuration is read, so that the fields it waits for are named. */}
             {created?.releaseId === release.id && !config.isPending && (
