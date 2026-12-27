@@ -893,6 +893,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url.startsWith('/api/v1/runs?')) return json(200, { items: [], nextCursor: null })
+    if (url.endsWith('/runs/filters')) return json(200, { requesters: { items: [], more: false } })
 
     if (url.startsWith('/api/v1/releases/') && method === 'GET') {
         const id = decodeURIComponent(url.slice('/api/v1/releases/'.length))

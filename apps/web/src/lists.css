@@ -143,7 +143,8 @@
         border-color: var(--line-control);
     }
 
-    .pick > select {
+    .pick > select,
+    .pick > input {
         min-width: 0;
         max-width: 14rem;
         min-height: calc(var(--control) - 2px);
@@ -390,6 +391,19 @@
     @media (max-width: 47.99rem) {
         .search {
             flex-basis: 100%;
+        }
+
+        /* Many filters stay one row, moved sideways. */
+        .bar--scroll {
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            margin-inline: calc(var(--s-4) * -1);
+            padding-inline: var(--s-4);
+            scrollbar-width: none;
+        }
+
+        .bar--scroll > * {
+            flex: none;
         }
 
         .ledger thead {

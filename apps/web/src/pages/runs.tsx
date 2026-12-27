@@ -2,23 +2,38 @@
 // A project's runs (05 §8): newest first, filtered in the URL so that a list can be shared, and read again
 // while one of them is under way.
 
-import { RUN_STATUSES } from '@grantgate/config-model'
+import { RUN_SOURCES, RUN_STATUSES } from '@grantgate/config-model'
 import { GateIcon, PlaceFlag, runStatusWord, SearchIcon, StatusStamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { ApiError, isRefused, type PublishedConfig, type RunFilter, type RunRow } from '../api.ts'
+import {
+    ApiError,
+    isRefused,
+    type PublishedConfig,
+    type RunFilter,
+    type RunFilters,
+    type RunRow
+} from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { type Place, placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, publishedName, Waiting } from './releases.tsx'
 import { isOver } from './run-outcome.ts'
-import { Source, Who } from './run-who.tsx'
+import { nameOf, Source, sourceWord, tailOf, Who } from './run-who.tsx'
 import { dayText, durationText, timeText } from './shown.ts'
 
 /** Each filter of the URL, and the API's name for it. A new one is a line here and a choice in the bar. */
-const SENDS = { status: 'status', action: 'actionId', place: 'environmentId' } as const
+const SENDS = {
+    status: 'status',
+    action: 'actionId',
+    place: 'environmentId',
+    who: 'requester',
+    source: 'source',
+    since: 'since',
+    until: 'until'
+} as const
 
 /** The list's filters as the URL holds them. */
 export type RunSearch = Partial<Record<keyof typeof SENDS, string>>
@@ -34,8 +49,52 @@ export function readRunSearch(search: Record<string, unknown>): RunSearch {
     )
 }
 
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/** The parts of a day written as `2026-12-01`, where the calendar has it. */
+function dayOf(value: string) {
+    const [year, month, day] = DAY.exec(value)?.slice(1).map(Number) ?? []
+    if (year === undefined || month === undefined || day === undefined) return undefined
+    const at = new Date(year, month - 1, day)
+    // A day that is not there, as 31 June or month 13, would be taken for another, and so would a year
+    // under 100.
+    const same = at.getFullYear() === year && at.getMonth() === month - 1 && at.getDate() === day
+
+    return same ? { year, month, day } : undefined
+}
+
+/**
+ * A day of the address as the API takes it, on the reader's calendar: from its start for `since`, to its end
+ * for `until`. Anything else is sent as written, for the server to say what is wrong with it.
+ */
+function instantOf(value: string, toItsEnd: boolean) {
+    const day = dayOf(value)
+    if (!day) return value
+    const at = new Date(day.year, day.month - 1, toItsEnd ? day.day + 1 : day.day)
+
+    // The API reads no year after 9999.
+    return new Date(Math.min(at.getTime(), Date.UTC(9999, 11, 31, 23, 59, 59, 999))).toISOString()
+}
+
 const filterOf = (search: RunSearch): RunFilter =>
-    Object.fromEntries(Object.entries(search).map(([key, value]) => [SENDS[key as keyof RunSearch], value]))
+    Object.fromEntries(
+        Object.entries(search).map(([key, value]) => [
+            SENDS[key as keyof RunSearch],
+            key === 'since' || key === 'until' ? instantOf(value, key === 'until') : value
+        ])
+    )
+
+/** Those who asked, as options: two of one name, or of none, are told apart by the end of their ids. */
+function requesterOptions(items: RunFilters['requesters']['items']): Array<[string, string]> {
+    const names = items.map(nameOf)
+
+    return items.map((who) => {
+        const name = nameOf(who)
+        const tail = tailOf(who) ?? (names.indexOf(name) === names.lastIndexOf(name) ? '' : who.id.slice(-4))
+
+        return [who.id, tail ? `${name} ·${tail}` : name]
+    })
+}
 
 /** The actions of the published configuration, read loosely, as its environments are. */
 function actionsOf(config: PublishedConfig | null | undefined) {
@@ -107,6 +166,16 @@ function RunList({ project, title, organization, onName }: ListProps) {
         refetchInterval: ({ state }) => pagedEvery(state, pollEvery(listed(state.data)))
     })
     useAskAgainOnError(runs.error)
+    const filters = useQuery({
+        queryKey: ['run-filters', org, project],
+        queryFn: () => client.runFilters(project),
+        enabled: !stopped,
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn
+    })
+    useAskAgainOnError(filters.error)
+    const requesters = filters.data?.requesters
 
     const name = publishedName(config.data)
     useEffect(() => {
@@ -126,14 +195,37 @@ function RunList({ project, title, organization, onName }: ListProps) {
     const choices: Array<[keyof RunSearch, string, Array<[string, string]>]> = [
         ['status', 'Status', RUN_STATUSES.map((status) => [status, runStatusWord(status)])],
         ['action', 'Action', actionsOf(config.data)],
-        ['place', 'Place', places.map(({ id, name }) => [id, name])]
+        ['place', 'Place', places.map(({ id, name }) => [id, name])],
+        ['who', 'Who', requesterOptions(requesters?.items ?? [])],
+        ['source', 'From', RUN_SOURCES.map((source) => [source, sourceWord(source)])]
     ]
+    // Of a chosen one that is not listed: its runs name who asked. An id says nothing to who reads it, so
+    // without a name it stands as a person's.
+    const unlisted = (key: keyof RunSearch, chosen: string) => {
+        if (key !== 'who') return chosen.split(',').join(', ')
+        const found = items.find((run) => run.requester.id === chosen)?.requester
+
+        return requesterOptions([found ?? { id: chosen, name: null }])[0]?.[1]
+    }
+    const chosenCount = Object.keys(search).length
+    // Both fields are named here, where the API's sentence names one.
+    const { since, until } = search
+    const swapped = badFilter && since && until && instantOf(since, false) > instantOf(until, true)
 
     return (
         <>
             <h1 className="title">{title}</h1>
             <ProjectNotes project={project} organization={organization} saysAccess={false} />
-            <search className="bar" aria-label="Filter runs">
+            {/* On a phone the bar is moved sideways, and what is chosen may all be off screen. */}
+            {narrowed && (
+                <p className="text-sm md:hidden">
+                    {chosenCount} {chosenCount === 1 ? 'filter' : 'filters'} ·{' '}
+                    <button type="button" className="underline" onClick={reset}>
+                        Reset filters
+                    </button>
+                </p>
+            )}
+            <search className="bar bar--scroll" aria-label="Filter runs">
                 {choices.map(([key, label, options]) => {
                     const chosen = search[key]
 
@@ -150,22 +242,68 @@ function RunList({ project, title, organization, onName }: ListProps) {
                                         {text}
                                     </option>
                                 ))}
-                                {/* Several, or one the configuration no longer has, as the URL has it. */}
+                                {/* Several, or one that is not listed, as the URL has it. */}
                                 {chosen && !options.some(([value]) => value === chosen) && (
-                                    <option value={chosen}>{chosen.split(',').join(', ')}</option>
+                                    <option value={chosen}>{unlisted(key, chosen)}</option>
+                                )}
+                                {key === 'who' && requesters?.more && (
+                                    <option disabled>Not everyone who asked is listed</option>
                                 )}
                             </select>
                         </label>
                     )
                 })}
+                {/* The two wrap together. */}
+                <div className="flex gap-2">
+                    <DayPick
+                        label="Since"
+                        value={search.since ?? ''}
+                        max={search.until ?? LAST_DAY}
+                        onPick={(since) => set({ since })}
+                    />
+                    <DayPick
+                        label="Until"
+                        value={search.until ?? ''}
+                        min={search.since}
+                        max={LAST_DAY}
+                        onPick={(until) => set({ until })}
+                    />
+                </div>
             </search>
+            {/* A project that is not there fails every read: the list's refusal says it. */}
+            {/* Only without a list of them: what was read before still serves. */}
+            {!runs.error && !filters.data && (
+                <ErrorNote error={filters.error}>
+                    <p>So who asked cannot be chosen.</p>
+                    {!isRefused(filters.error) && (
+                        <p>
+                            <button
+                                type="button"
+                                className="btn btn--s"
+                                onClick={() => void filters.refetch()}
+                            >
+                                Read again
+                            </button>
+                        </p>
+                    )}
+                </ErrorNote>
+            )}
             {runs.isLoading && <Waiting label="Loading runs…" />}
             {runs.isPending && runs.isPaused && (
                 <p className="text-sm" role="status">
                     This browser is offline. The list is read once it is back online.
                 </p>
             )}
-            <ErrorNote error={runs.error}>
+            <ErrorNote
+                error={
+                    swapped
+                        ? {
+                              message:
+                                  'Since is after Until, so no day is between them. Change one of the two.'
+                          }
+                        : runs.error
+                }
+            >
                 {runs.isFetchNextPageError && <p>So the older runs are not shown.</p>}
                 {runs.isRefetchError && <p>So this list may be out of date.</p>}
             </ErrorNote>
@@ -227,6 +365,68 @@ function RunList({ project, title, organization, onName }: ListProps) {
                 </p>
             )}
         </>
+    )
+}
+
+/** The last day a date field takes: a longer year is none the API reads. */
+const LAST_DAY = '9999-12-31'
+
+type DayPickProps = {
+    label: string
+    value: string
+    min?: string | undefined
+    max?: string | undefined
+    onPick: (day: string) => void
+}
+
+/**
+ * A day to narrow by. What is typed is applied once it is a whole day, and on Enter or on leaving the field
+ * it is applied or put back, so that the field never says other than the list.
+ */
+function DayPick({ label, value, onPick, ...limits }: DayPickProps) {
+    const [typed, setTyped] = useState(value)
+    const [from, setFrom] = useState(value)
+    // Kept while the field has the focus: it does not turn into another under the person's hands.
+    const [kept, setKept] = useState<'date' | 'text'>()
+    if (from !== value) {
+        setFrom(value)
+        setTyped(value)
+    }
+    // A day field would show nothing of what is not a day of the calendar.
+    const type = kept ?? (value === '' || dayOf(value) ? 'date' : 'text')
+    const leave = (field: HTMLInputElement) => {
+        const written = field.value
+        // A day field half filled in has no value, and is not the same as an empty one.
+        const whole = written === '' ? !field.validity.badInput : !!dayOf(written)
+        if (type === 'date' && !whole) {
+            field.value = value
+            setTyped(value)
+        } else if (written !== value) {
+            onPick(written)
+        }
+    }
+
+    return (
+        <label className="pick">
+            <span className="text-ink-soft">{label}</span>
+            <input
+                type={type}
+                value={typed}
+                {...limits}
+                onFocus={() => setKept(type)}
+                onBlur={(event) => {
+                    setKept(undefined)
+                    leave(event.target)
+                }}
+                onKeyDown={(event) => event.key === 'Enter' && leave(event.currentTarget)}
+                onChange={(event) => {
+                    const day = event.target.value
+                    setTyped(day)
+                    // A year typed digit by digit passes through years that are none.
+                    if (type === 'date' && (day === '' || (dayOf(day) && day >= '1000'))) onPick(day)
+                }}
+            />
+        </label>
     )
 }
 
