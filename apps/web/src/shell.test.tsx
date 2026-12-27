@@ -196,6 +196,7 @@ describe('the frame', () => {
             ['Releases', '/projects/web/releases'],
             ['Runs', '/projects/web/runs'],
             ['Configuration', '/projects/web'],
+            ['Actions', '/projects/web/configure/actions'],
             ['Export', '/projects/web/export']
         ])
         expect(texts('.side [aria-current="page"]')).toEqual(['Releases'])

@@ -3,6 +3,7 @@
 // the breadcrumbs above. Signing in, setup and the page of a chat button stand on their own.
 
 import {
+    ActionsIcon,
     ConfigureIcon,
     ConnectionsIcon,
     ExportIcon,
@@ -148,6 +149,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                     {entry('/projects/$project/releases', <ReleasesIcon />, 'Releases', false)}
                     {entry('/projects/$project/runs', <RunsIcon />, 'Runs', false)}
                     {entry('/projects/$project', <ConfigureIcon />, 'Configuration')}
+                    {entry('/projects/$project/configure/actions', <ActionsIcon />, 'Actions')}
                     {entry('/projects/$project/export', <ExportIcon />, 'Export')}
                 </nav>
             )}
@@ -179,6 +181,7 @@ const TRAILS: Record<string, Crumb[]> = {
     '/projects': [['Projects']],
     '/import': [['Projects', '/projects'], ['Import a project']],
     '/projects/$project': [['Configuration']],
+    '/projects/$project/configure/actions': [['Configuration', '/projects/$project'], ['Actions']],
     '/projects/$project/export': [['Export']],
     '/projects/$project/releases': [['Releases']],
     '/projects/$project/runs': [['Runs']],

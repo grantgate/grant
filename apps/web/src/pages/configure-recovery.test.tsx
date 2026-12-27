@@ -296,7 +296,7 @@ describe('the room', () => {
         await settle()
 
         expect(asked).not.toHaveBeenCalled()
-        expect(router.state.location.pathname).toBe('/projects/web/configure')
+        expect(router.state.location.pathname).toBe('/projects/web/configure/actions')
     })
 
     it('does not name a first draft after an address that is no project in the list', async () => {

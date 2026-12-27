@@ -17,6 +17,7 @@ import type {
     ConnectionView,
     ConnectorKindView,
     CreatedRelease,
+    ExecutorKindView,
     ListedRelease,
     NewRelease,
     ReleaseChangeView,
@@ -28,7 +29,8 @@ import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
-import { type Builder, ConfigureLayout, useBuilder } from './configure.tsx'
+import { ProjectActions } from './actions.tsx'
+import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
@@ -141,6 +143,8 @@ export const server = {
     connections: [] as ConnectionView[],
     /** The kinds of connection the server offers. */
     connectorKinds: [] as ConnectorKindView[],
+    /** The kinds of executor that need no connection. */
+    localExecutors: [] as ExecutorKindView[],
     /** What the next write to a connection answers instead, once. */
     connectionProblem: null as Problem | null,
     /** Reads of one connection, or of the connector kinds, fail (503). */
@@ -314,7 +318,7 @@ async function connections(url: string, method: string, body: Record<string, any
     if (url === '/api/v1/connections/kinds') {
         return server.kindsDown
             ? json(503, { code: 'unavailable', detail: 'The connector kinds could not be read.' })
-            : json(200, { items: server.connectorKinds })
+            : json(200, { items: server.connectorKinds, localExecutors: server.localExecutors })
     }
 
     if (url === '/api/v1/connections' && method === 'POST') {
@@ -1025,7 +1029,9 @@ export async function render(path: string, framed = false) {
                 component: ExportProject
             }),
             configure.addChildren([
-                createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe })
+                createRoute({ getParentRoute: () => configure, path: '/', component: ConfigureIndex }),
+                createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe }),
+                createRoute({ getParentRoute: () => configure, path: 'actions', component: ProjectActions })
             ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
@@ -1162,6 +1168,7 @@ export function scriptedPages() {
             importCheck: null,
             connections: [],
             connectorKinds: [],
+            localExecutors: [],
             connectionProblem: null,
             connectionReadDown: false,
             kindsDown: false,

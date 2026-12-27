@@ -165,6 +165,26 @@ export const ConfigureIcon = () => (
     </Icon>
 )
 
+export const ActionsIcon = () => (
+    <Icon>
+        <path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z" />
+    </Icon>
+)
+
+export const UpIcon = () => (
+    <Icon>
+        <path d="m5 12 7-7 7 7" />
+        <path d="M12 19V5" />
+    </Icon>
+)
+
+export const DownIcon = () => (
+    <Icon>
+        <path d="M12 5v14" />
+        <path d="m19 12-7 7-7-7" />
+    </Icon>
+)
+
 export const ExportIcon = () => (
     <Icon>
         <path d="M12 3v12" />
