@@ -80,7 +80,7 @@ export {
     schemaWords
 } from './json-schema.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
-export { type ParseResult, parseConfig } from './parse.ts'
+export { ENVIRONMENT_COLORS, type ParseResult, parseConfig } from './parse.ts'
 export {
     type CronMinute,
     compileCron,
