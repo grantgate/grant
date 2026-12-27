@@ -2,7 +2,7 @@
 // A project's CI tokens (.plan/12 §7, D-12.27): create one for a pipeline, see when each was last used,
 // revoke one. A new token is shown once; Grant keeps only its hash.
 
-import { CI_TOKEN_SCOPES, type CiTokenScope } from '@grantgate/config-model'
+import type { CiTokenScope } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
@@ -10,10 +10,12 @@ import { type ApiTokenView, api } from '../api.ts'
 import { Button, ErrorNote, Page } from '../ui.tsx'
 
 const LIFETIMES = [30, 90, 180, 365] as const
-/** Every CI token announces releases; pressing buttons is opt-in (12 §7.3). */
-const ANNOUNCE = 'release.create' satisfies CiTokenScope
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
+
+/** A token made earlier may have `action.run`, which nothing takes from a token yet. */
+const scopeShown = (scope: string) =>
+    scope === ('action.run' satisfies CiTokenScope) ? `${scope} (no use yet)` : scope
 
 function statusOf(token: ApiTokenView, now: number) {
     if (token.revokedAt) {
@@ -27,7 +29,6 @@ export function Tokens() {
     const queryClient = useQueryClient()
     const [picked, setPicked] = useState<string | null>(null)
     const [name, setName] = useState('')
-    const [runActions, setRunActions] = useState(false)
     const [days, setDays] = useState<number>(90)
     // Kept with its project: shown only while that project is the one picked.
     const [created, setCreated] = useState<{ token: string; name: string; project: string } | null>(null)
@@ -138,7 +139,7 @@ export function Tokens() {
             const result = await api.createToken({
                 project: project as string,
                 name,
-                scopes: CI_TOKEN_SCOPES.filter((scope) => scope === ANNOUNCE || runActions),
+                scopes: ['release.create'] satisfies CiTokenScope[],
                 expiresInDays: days
             })
 
@@ -204,6 +205,9 @@ export function Tokens() {
 
             <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
                 <h2 className="font-semibold">New CI token</h2>
+                <p className="text-sm">
+                    A CI token announces releases. Starting a run takes a signed-in person.
+                </p>
                 <label className="block">
                     <span className="text-sm font-medium">Name</span>
                     <input
@@ -214,14 +218,6 @@ export function Tokens() {
                         placeholder="release pipeline"
                         onChange={(event) => setName(event.target.value)}
                     />
-                </label>
-                <label className="flex items-center gap-2 text-sm">
-                    <input
-                        type="checkbox"
-                        checked={runActions}
-                        onChange={(event) => setRunActions(event.target.checked)}
-                    />
-                    Can also press buttons (action.run), not only announce releases
                 </label>
                 <label className="block">
                     <span className="text-sm font-medium">Expires after</span>
@@ -254,8 +250,8 @@ export function Tokens() {
                                 <p className="font-medium">{token.name}</p>
                                 <p className="font-mono">{token.display}</p>
                                 <p>
-                                    {token.scopes.join(', ')} · {statusOf(token, Date.now())} · last used{' '}
-                                    {when(token.lastUsedAt)}
+                                    {token.scopes.map(scopeShown).join(', ')} · {statusOf(token, Date.now())}{' '}
+                                    · last used {when(token.lastUsedAt)}
                                 </p>
                             </div>
                             {!token.revokedAt && (

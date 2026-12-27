@@ -19,6 +19,9 @@ export const API_TOKEN_DAYS = { default: 90, max: 365 } as const
 export const API_TOKEN_NAME_MAX = 100
 /** A token's last use is written at most this often (12 §7.2). */
 export const API_TOKEN_TOUCH_MS = 60_000
+/** Why no token is given `action.run` yet: no route takes it from one, as a person starts a run. */
+const NO_ACTION_RUN =
+    'A CI token cannot be given action.run yet: starting a run takes a signed-in person. Announce the release with the token (release.create) and have a person press the button.'
 
 export interface ApiTokenPorts {
     apiTokens: ApiTokenRepository
@@ -67,13 +70,14 @@ export async function issueCiToken(
 
     const unknown = scopes.filter((scope) => !(CI_TOKEN_SCOPES as readonly string[]).includes(scope))
 
+    if (scopes.includes('action.run')) {
+        issues.push({ field: 'scopes', message: NO_ACTION_RUN })
+    }
+
     if (scopes.length === 0 || unknown.length > 0) {
-        issues.push({
-            field: 'scopes',
-            message: `A CI token can have ${CI_TOKEN_SCOPES.join(' and ')}${
-                unknown.length > 0 ? `, not ${unknown.join(', ')}` : ', and needs at least one'
-            }.`
-        })
+        const wrong = unknown.length > 0 ? `not ${unknown.join(', ')}` : 'and needs it'
+
+        issues.push({ field: 'scopes', message: `A CI token can have release.create, ${wrong}.` })
     }
 
     if (!Number.isInteger(days) || days < 1 || days > API_TOKEN_DAYS.max) {

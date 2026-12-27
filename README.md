@@ -30,8 +30,9 @@ Grant is not feature-complete. On `main` you can:
 - See runs in chat: a run that waits for approval has a card of its own, and a run that is sent shows its start
   and end on its release's card.
 - Run an action of a release on GitHub Actions, as an HTTP request or as a manual checklist: from its button
-  on the release's card in Google Chat, confirmed in Grant, or with `POST /api/v1/runs`. A webhook channel's
-  card has no buttons, as a press cannot come back from it.
+  on the release's card in Google Chat, confirmed in Grant, or with `POST /api/v1/runs` by a signed-in person
+  (a CI token cannot start a run yet). A webhook channel's card has no buttons, as a press cannot come back from
+  it.
 - Check the structure and internal references of a project JSON file locally with
   `grant project validate ./project.json`. It does not check card blocks, expressions, templates, database
   storage, connections, the settings each action's connector needs, organization policy, what this version
