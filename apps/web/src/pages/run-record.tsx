@@ -21,36 +21,48 @@ const SETTLED_AFTER = 60_000
 /** Core's TOKEN_GRACE_MS: how long past its time limit a run's token still lives. */
 const TOKEN_GRACE_MS = 60 * 60_000
 
+/** Core's EVENTS_GRACE_MS: how long after a run ended its events are still taken. */
+const EVENTS_GRACE_MS = 15 * 60_000
+
 type RecordProps = {
     answer: RunAnswer
     organization: PinnedOrganization
+    /** When the answer was read. */
+    readAt: number
     /** Whether the page still reads the run. */
     following: boolean
     now: number
 }
 
-export function RunRecord({ answer, organization, following, now }: RecordProps) {
+export function RunRecord({ answer, readAt, organization, following, now }: RecordProps) {
     const { run, events, olderEvents } = answer
     const { id: org, client, stopped } = organization
     const [wanted, setWanted] = useState(false)
     const first = events[0]?.id ?? 0
     const onReturn = ({ state }: { state: { error: Error | null; errorUpdatedAt: number } }) =>
         !isWaiting(state)
-    const readFrom = useRef(new Set<number>())
+    // When each place was first read from, by this browser's clock: only the time since is asked of it.
+    const readFrom = useRef(new Map<number, number>())
+    const longOver = !!run.finishedAt && readAt - Date.parse(run.finishedAt) > EVENTS_GRACE_MS
     const older = useInfiniteQuery({
         queryKey: ['run-events', org, run.id],
         // Two reports can be written out of the order of their numbers, so the end of a page may be short of
         // one. It is kept whole, and the next read starts before whatever was that new.
         queryFn: async ({ pageParam }) => {
+            const before = readFrom.current.get(pageParam)
+            const began = Date.now()
             const read = await client.runEvents(run.id, pageParam)
+            // Only a read that came back counts.
+            readFrom.current.set(pageParam, before ?? began)
             // By the newest time the server has told of: the browser's clock has no say.
             const newest = Math.max(...[...read.events, ...events].map((each) => Date.parse(each.createdAt)))
-            // A full page is gone on from its end, and a place is not gone back to a second time.
-            const settled = read.newerEvents || readFrom.current.has(pageParam)
-            readFrom.current.add(pageParam)
-            const young = settled
+            // Nothing is still being written of a run long over, nor of a place first read a minute ago.
+            const settled = longOver || (before !== undefined && Date.now() - before >= SETTLED_AFTER)
+            let young = settled
                 ? -1
                 : read.events.findIndex(({ createdAt }) => newest - Date.parse(createdAt) < SETTLED_AFTER)
+            // A full page that is all new is gone on from its end: there is no other way on.
+            if (young === 0 && read.newerEvents) young = -1
             const last = young < 0 ? read.events.at(-1) : read.events[young - 1]
 
             return { events: read.events, from: last?.id ?? pageParam, unsettled: read.events[young]?.id }
@@ -88,7 +100,7 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
     const ended = !!reportedAfter(run, events)
     // "Complete" only when nothing of it is left unread, and no report is still taken for it.
     const stands = isOver(run.status)
-        ? !more && !takesReports(run, now) && 'Complete'
+        ? !more && !takesReports(run, readAt) && 'Complete'
         : following && 'Following live'
 
     const read = () => {
@@ -144,10 +156,14 @@ export function RunRecord({ answer, organization, following, now }: RecordProps)
     )
 }
 
-/** Whether a run that is over still takes word of how it ended (core's run-callback.ts). */
-function takesReports({ status, result, resultMode, timeoutAt }: RunDetail, now: number) {
-    // Nothing reports for a run done by hand, and no report is taken once the run's token has died.
-    if (resultMode === 'manual' || (timeoutAt && now > Date.parse(timeoutAt) + TOKEN_GRACE_MS)) return false
+/** Whether more may still be written of a run that is over (core's run-callback.ts), as of `at`. */
+function takesReports(run: RunDetail, at: number) {
+    const { status, result, executor, unstarted, timeoutAt, finishedAt } = run
+    // Nothing reports for a checklist or a run never sent, and nothing once the run's token has died.
+    if (executor === 'manual.checklist' || unstarted === 'never') return false
+    if (timeoutAt && at > Date.parse(timeoutAt) + TOKEN_GRACE_MS) return false
+    // For a while after the end its events are taken as before.
+    if (finishedAt && at - Date.parse(finishedAt) <= EVENTS_GRACE_MS) return true
     const code = result?.error?.code
 
     return (

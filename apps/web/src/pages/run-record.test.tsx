@@ -186,6 +186,11 @@ describe('what an event of a run says', () => {
             'Grant cannot tell whether it started',
             'Refused. GitHub answered 409.'
         ],
+        [
+            { type: 'error', payload: { during: 'dispatch', message: 'Run 14091.', providerStatus: 409 } },
+            'Grant cannot tell whether it started',
+            'Run 14091. GitHub answered 409.'
+        ],
         [failedToSend({ code: 'correlation_timeout' }), 'Grant gave up looking for it'],
         [
             changed('running', 'timed_out', { error: { code: 'run_timed_out', message: 'No result' } }),
@@ -432,6 +437,7 @@ describe('the record of a run', () => {
     const head = () => container.querySelector('.record__head')?.textContent
 
     it('reads again from before what was new, so that an event written late is not lost', async () => {
+        Object.assign(api, { status: 'running', detail: { finishedAt: null } })
         api.olderEvents = true
         api.full = false
         api.latest = range(61, 62)
@@ -441,15 +447,16 @@ describe('the record of a run', () => {
         await press('Show older events')
 
         expect(rows()).toEqual(told(57, 58, 60, 61, 62))
-        expect(head()).toBe('The record')
+        expect(head()).toBe('The recordFollowing live')
         await press('Show older events')
         expect(api.asked).toEqual([0, 58])
         expect(rows()).toEqual(told(57, 58, 59, 60, 61, 62))
         expect(button('Show older events')).toBeUndefined()
-        expect(head()).toBe('The recordComplete')
+        expect(head()).toBe('The recordFollowing live')
     })
 
-    it('goes back to a place once, though what is there stays as new as the newest', async () => {
+    it('counts a place as settled only a minute after it was first read, however often it is asked', async () => {
+        Object.assign(api, { status: 'running', detail: { finishedAt: null } })
         api.olderEvents = true
         api.full = false
         api.latest = range(5, 6)
@@ -457,10 +464,62 @@ describe('the record of a run', () => {
         await render('/projects/web/runs/7')
         await press('Show older events')
         await press('Show older events')
+        expect(button('Show older events')).toBeDefined()
 
-        expect(api.asked).toEqual([0, 0])
+        const real = Date.now.bind(Date)
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + 61_000)
+        await press('Show older events')
+        clock.mockRestore()
+
+        expect(api.asked).toEqual([0, 0, 0])
         expect(rows()).toEqual(told(1, 2, 3, 4, 5, 6))
         expect(button('Show older events')).toBeUndefined()
+    })
+
+    it('does not count a read that failed as the first look at its place', async () => {
+        Object.assign(api, {
+            status: 'running',
+            detail: { finishedAt: null },
+            olderEvents: true,
+            full: false
+        })
+        api.latest = range(5, 6)
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+
+        const real = Date.now.bind(Date)
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + 61_000)
+        api.older = () => range(1, 6)
+        await press('Show older events')
+        clock.mockRestore()
+
+        expect(rows()).toEqual(told(1, 2, 3, 4, 5, 6))
+        expect(button('Show older events')).toBeDefined()
+    })
+
+    it('looks for what was new in a full page too', async () => {
+        Object.assign(api, { status: 'running', detail: { finishedAt: null } })
+        api.olderEvents = true
+        api.latest = range(61, 62)
+        api.older = (after) => (after === 0 ? [early(57), early(58), event(60)] : range(59, 62))
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+        await press('Show older events')
+
+        expect(api.asked).toEqual([0, 58])
+        expect(rows()).toEqual(told(57, 58, 59, 60, 61, 62))
+    })
+
+    it('reads a run that is long over in one press', async () => {
+        api.olderEvents = true
+        api.full = false
+        api.latest = range(5, 6)
+        api.older = () => range(1, 6)
+        await render('/projects/web/runs/7')
+        await press('Show older events')
+
+        expect(button('Show older events')).toBeUndefined()
+        expect(head()).toBe('The recordComplete')
     })
 
     it('keeps what was read as the latest events move on past it', async () => {
@@ -497,9 +556,10 @@ describe('the record of a run', () => {
 
     it.each([
         ['is past its token', { timeoutAt: '2020-01-01T00:00:00.000Z' }],
-        ['is done by hand', { resultMode: 'manual' }]
+        ['is a checklist', { executor: 'manual.checklist' }],
+        ['was never sent', { unstarted: 'never' }]
     ])('calls the record of a timed out run that %s complete', async (_name, detail) => {
-        Object.assign(api, { status: 'timed_out', detail })
+        Object.assign(api, { status: 'timed_out', detail: { unstarted: null, ...detail } })
         await render('/projects/web/runs/7')
 
         expect(head()).toBe('The recordComplete')
@@ -536,7 +596,14 @@ describe('the record of a run', () => {
         ['dispatch_failed', { error: { code: 'correlation_timeout' } }],
         ['cancelled', { error: { code: 'cancelled_unconfirmed' } }]
     ])('does not call the record of a %s run complete while reports are taken', async (status, result) => {
-        Object.assign(api, { status, result })
+        Object.assign(api, { status, result, detail: { unstarted: null, resultMode: 'manual' } })
+        await render('/projects/web/runs/7')
+
+        expect(container.querySelector('.record__head')?.textContent).toBe('The record')
+    })
+
+    it('does not call a record complete just after the run ended, as events are still taken', async () => {
+        api.detail = { unstarted: null, finishedAt: new Date(Date.now() - 60_000).toISOString() }
         await render('/projects/web/runs/7')
 
         expect(container.querySelector('.record__head')?.textContent).toBe('The record')

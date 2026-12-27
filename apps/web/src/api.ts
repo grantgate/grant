@@ -612,8 +612,26 @@ export interface RunDetail extends RunRow {
         links?: Array<{ label?: string; url?: string }>
         error?: { code?: string; message?: string; hint?: string; providerStatus?: Scalar }
     } | null
-    /** The steps of a run finished by hand. */
-    checklist?: { items: Array<{ id: string; text: string }> } | null
+    /** Of a run a person finishes: its steps, once it has started. */
+    checklist?: {
+        instructions: string
+        items: Array<{
+            id: string
+            text: string
+            required: boolean
+            ticked: { by: { id: string; name: string | null }; at: string } | null
+        }>
+        completedBy: 'requester' | 'runners' | string[]
+        requireAllRequired: boolean
+        /** What the reader may send, while the run is under way. */
+        mine: {
+            canTick: boolean
+            canFinish: boolean
+            canSucceed: boolean
+            /** Why it would not be taken as succeeded, and so why anything else false here is refused. */
+            blocked: { code: string; title: string } | null
+        } | null
+    } | null
     /** Null for a run that asked for none. */
     approval: {
         required: number
@@ -623,7 +641,13 @@ export interface RunDetail extends RunRow {
         decisions: RunDecision[]
         approvers: { roles: string[]; named: number } | null
         /** What the reader may decide, while the run waits. */
-        mine?: { canApprove: boolean; canReject: boolean; blocked: RunBlocked | null } | null
+        mine?: {
+            canApprove: boolean
+            canReject: boolean
+            /** Why approving is refused, or else why rejecting is. */
+            blocked: RunBlocked | null
+            rejectBlocked: RunBlocked | null
+        } | null
     } | null
 }
 
@@ -637,11 +661,13 @@ export interface RunBlocked {
     decision?: 'approved' | 'rejected'
 }
 
-/** What a person decides about a run, as the address and the body of each say it. */
+/** What a person sends about a run, as the address and the body of each say it. */
 export type RunPress =
     | { kind: 'approve'; comment?: string }
     | { kind: 'reject'; comment: string }
     | { kind: 'cancel'; comment?: string; confirmMayStillBeRunning?: boolean }
+    | { kind: 'checklist'; itemId: string; checked: boolean }
+    | { kind: 'finish'; status: 'succeeded' | 'failed'; note?: string }
 
 export interface RunEvent {
     id: number

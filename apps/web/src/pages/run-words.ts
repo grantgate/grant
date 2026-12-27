@@ -116,7 +116,7 @@ export function eventText(
             const status = payload.providerStatus
             // Said where the message does not have it already.
             const answered =
-                status !== undefined && !message?.includes(String(status))
+                status !== undefined && !message?.split(/\W+/).includes(String(status))
                     ? `${Provider} answered ${String(status)}.`
                     : undefined
             const more = [message, answered, text(payload.hint)].filter(Boolean).join(' ')

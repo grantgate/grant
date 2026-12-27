@@ -18,6 +18,7 @@ import { isOver } from './run-outcome.ts'
 import { RunRecord } from './run-record.tsx'
 import { providerOf, reportedAfter, type Station, sending, stationsOf, unanswered } from './run-story.ts'
 import { Named } from './run-who.tsx'
+import { Work } from './run-work.tsx'
 import { durationText, isWebUrl, momentText, timeText } from './shown.ts'
 
 /** As the address allows it: a word there is another route of the API, which answers with something else. */
@@ -237,15 +238,23 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
             <Cancel
                 run={run}
                 organization={organization}
+                asked={cancelling}
                 open={cancelling && canCancel}
                 onClose={keep}
                 roles={roles}
                 inFlight={sending(events, readAt)}
             />
             <Decide run={run} organization={organization} />
+            <Work run={run} organization={organization} readAt={readAt} />
             <RunNotes run={run} events={events} readAt={readAt} link={link} sent={sent} reported={reported} />
             <div className="cols">
-                <RunRecord answer={answer} organization={organization} following={following} now={now} />
+                <RunRecord
+                    answer={answer}
+                    readAt={readAt}
+                    organization={organization}
+                    following={following}
+                    now={now}
+                />
                 <div className="cols__rail">
                     <Given run={run} />
                     <Runs run={run} link={link} reported={!!reported} />
