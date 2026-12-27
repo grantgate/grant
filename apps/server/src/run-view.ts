@@ -156,7 +156,7 @@ const EVENT_FIELDS: Record<RunEventType, readonly string[]> = {
     link: [],
     card_updated: [],
     late_update: ['source', 'status', 'note', 'links', 'title', 'requestedBy', 'detailsOmitted'],
-    error: ['during', 'code', 'message', 'hint', 'reported', 'provider']
+    error: ['during', 'code', 'message', 'hint', 'providerStatus', 'reported', 'provider']
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

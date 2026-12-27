@@ -308,6 +308,14 @@ function dispatchCall(
 const needsMarker = (config: WorkflowDispatchConfig, { resultMode }: DispatchRequest) =>
     !config.includeGrantContext && resultMode !== 'fire_and_forget'
 
+/**
+ * The statuses under which a dispatch is refused and nothing else, of those that reach the wording below. It
+ * is core's list, which a connector cannot import, less 407: a proxy's own answer says nothing of GitHub.
+ */
+const REFUSALS: ReadonlySet<number> = new Set([
+    400, 402, 405, 406, 411, 412, 414, 415, 421, 422, 426, 428, 431, 451
+])
+
 /** GitHub quotes the refused value first, which can hold anything, so the input's name is read from the end. */
 const NOT_ALLOWED = /^Provided value '[\s\S]*' for input '([^']*)' not in the list of allowed values$/
 const MISSING = /^Required input '([A-Za-z0-9_-]{1,100})' not provided$/
@@ -344,6 +352,10 @@ async function dispatchError(
         case 'auth_failed':
             return tokenRefused(error)
         case 'invalid_request': {
+            // Another status, a proxy's 408 say, is no answer about the workflow or what was sent to it, and
+            // may follow a run that did start.
+            if (!REFUSALS.has(response.status)) return error
+
             // First: the value it quotes could read as any of the refusals below.
             if (said.startsWith("Provided value '")) {
                 const name = NOT_ALLOWED.exec(said)?.[1]

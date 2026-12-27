@@ -679,6 +679,96 @@ describe('dispatchRun', () => {
         )
     })
 
+    it.each([408, 409, 425, 418])(
+        'keeps a run a %s answered open, with what was said of it, until a search finds none',
+        async (status) => {
+            const answered = target(
+                async () => {
+                    throw failure('conflict', 'unknown', {
+                        providerStatus: status,
+                        hint: 'Look there first.'
+                    })
+                },
+                async () => undefined
+            )
+
+            expect(await dispatchRun(ports, { runId: 'r1', target: answered, attempt: 1 })).toEqual({
+                kind: 'uncertain'
+            })
+
+            expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: true })
+            expect(runs.events.find(({ type }) => type === 'error')?.payload).toEqual({
+                during: 'dispatch',
+                code: 'conflict',
+                message: 'conflict happened',
+                // The connector's hint may be about a refusal, so it gives way.
+                hint: 'Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.',
+                hintLooksFirst: true,
+                providerStatus: status
+            })
+
+            clock.advance(CORRELATION_WINDOW_MS)
+            expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: answered })).toEqual({
+                kind: 'dispatch_failed'
+            })
+            expect(run()?.result?.error).toMatchObject({
+                code: 'correlation_timeout',
+                message:
+                    `The provider answered the dispatch with an error that does not rule out a run (HTTP ${status}); ` +
+                    'Grant could not confirm whether it started a run. Grant searched for the run and found none.',
+                // The address answered: it is not what to check.
+                hint: expect.not.stringContaining('API URL')
+            })
+        }
+    )
+
+    it.each([302, 408, 409, 425, 500])(
+        'takes no connector’s word that a %i refused the send',
+        async (providerStatus) => {
+            const sure = target(async () => {
+                throw failure('invalid_request', 'yes', { providerStatus })
+            })
+
+            expect(await dispatchRun(ports, { runId: 'r1', target: sure, attempt: 1 })).toEqual({
+                kind: 'uncertain'
+            })
+
+            expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: true })
+            expect(run()?.callbackTokenHash).not.toBeNull()
+        }
+    )
+
+    it('keeps a connector’s hint that looks first, which knows where', async () => {
+        const answered = target(async () => {
+            throw failure('conflict', 'unknown', {
+                providerStatus: 409,
+                hint: 'Look under Actions first.',
+                hintLooksFirst: true
+            })
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: answered, attempt: 1 })
+
+        expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
+            hint: 'Look under Actions first.'
+        })
+    })
+
+    it.each([
+        ['a plain refusal', 422],
+        ['a server’s error', 502],
+        ['nothing at all', undefined]
+    ])('adds no word of its own for %s whose outcome is unknown', async (_case, providerStatus) => {
+        const lost = target(async () => {
+            throw failure('unknown', 'unknown', providerStatus === undefined ? {} : { providerStatus })
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: lost, attempt: 1 })
+
+        expect(runs.events.filter(({ type }) => type === 'error')).toEqual([])
+        expect(run()?.executorState).not.toHaveProperty('unexpectedStatus')
+    })
+
     it('does not replace a reference the run already has', async () => {
         const raced = target(async () => {
             runs.setStatus('r1', 'cancelled')

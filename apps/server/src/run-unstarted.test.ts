@@ -191,9 +191,9 @@ describe('what a run with no start time says of itself', () => {
         expect(await told(silent)).toEqual(['timed_out', 'not_known'])
     })
 
-    it('is not known where the answer does not only say no', async () => {
+    it('is not known where the answer does not only say no, and the run stays open', async () => {
         for (const status of [408, 409, 425]) {
-            expect(await told(await sent(failing('yes', status)))).toEqual(['dispatch_failed', 'not_known'])
+            expect(await told(await sent(failing('yes', status)))).toEqual(['queued', 'not_known'])
         }
     })
 

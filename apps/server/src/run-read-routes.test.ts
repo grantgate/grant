@@ -767,7 +767,8 @@ describe('GET /api/v1/runs/{runId}', () => {
             ['checklist_item', { itemId: 'smoke', checked: true }],
             ['late_update', { source: 'callback', detailsOmitted: true }],
             ['error', { during: 'callback', code: 'CALLBACK_MISMATCH', reported: 'failed', provider: 'ok' }],
-            ['error', { during: 'status', code: 'network', message: PASTED, hint: PASTED }]
+            ['error', { during: 'status', code: 'network', message: PASTED, hint: PASTED }],
+            ['error', { during: 'dispatch', code: 'conflict', providerStatus: 409 }]
         ]
         for (const [type, payload] of written) record(id, type, payload, 'run_token')
 

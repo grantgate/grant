@@ -344,7 +344,7 @@ const STATUS_CODES: Partial<Record<number, ConnectorErrorCode>> = {
     429: 'unavailable'
 }
 
-/** An answer that does not count as success. Only a 4xx says the target took nothing on. */
+/** An answer that does not count as success. Which 4xx say the target took nothing on is core's to judge. */
 function refusal(status: number, host: string): ConnectorError {
     const answered = `${host} answered HTTP ${status}`
     const failed = (

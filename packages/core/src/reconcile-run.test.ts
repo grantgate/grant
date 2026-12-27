@@ -783,6 +783,21 @@ describe('an uncertain dispatch', () => {
         expect(run()).toMatchObject({ startedAt: new Date(sent), finishedAt: new Date(sent + 30_000) })
     })
 
+    it('says at the time limit what a dispatch was answered with, where that ruled nothing out', async () => {
+        uncertain({
+            timeoutAt: clock.now(),
+            executorState: { dispatchedAt: clock.now().toISOString(), unexpectedStatus: 409 }
+        })
+
+        await reconcile({})
+
+        expect(run().result?.error).toMatchObject({
+            message:
+                'The provider answered the dispatch with an error that does not rule out a run (HTTP 409); Grant could not confirm whether it started a run. Its time limit has passed. Its executor has no way to look for it.',
+            hint: 'Check the provider for a run before running the action again.'
+        })
+    })
+
     it('says of a redirected dispatch what gave it away', async () => {
         uncertain({
             timeoutAt: clock.now(),

@@ -351,7 +351,13 @@ describe('what a failed call is recorded as', () => {
         ['with a success status', 200, 'unknown'],
         ['with a redirect status', 307, 'unknown'],
         ['with a server’s error status', 502, 'unknown'],
-        ['with a refusal’s status', 404, 'yes']
+        ['with a refusal’s status', 404, 'yes'],
+        ['with a rate limit’s status', 429, 'yes'],
+        // What may come after the request was taken on.
+        ['with a timeout’s status', 408, 'unknown'],
+        ['with a conflict’s status', 409, 'unknown'],
+        ['with the status of a request sent too early', 425, 'unknown'],
+        ['with a status that is not listed', 418, 'unknown']
     ])('takes `yes` %s for %s', (_case, providerStatus, sentToProvider) => {
         const error = new ConnectorError('unavailable', 'the answer broke off', {
             retryable: true,
