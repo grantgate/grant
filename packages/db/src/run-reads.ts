@@ -4,7 +4,7 @@
 // and its idempotency key.
 
 import type { RunStatus } from '@grantgate/config-model'
-import type { ExternalRunRef, OrgScope, RunResult } from '@grantgate/core'
+import type { ExternalRunRef, OrgScope, RunHistoryRepository, RunResult } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import type { RunEventRow, RunSource } from './store.ts'
 
@@ -99,7 +99,7 @@ export interface ReportableRunRow {
     createdAt: Date
 }
 
-export interface RunReadStore {
+export interface RunReadStore extends RunHistoryRepository {
     listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
     /**
      * A release's runs that a report from outside can be about: those that were, or may have been, sent, which

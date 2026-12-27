@@ -200,7 +200,7 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
 
     // The form stays where it was opened, also when that environment is no longer listed.
     if (open && !places.some((place) => sameEnvironment(place.environment, open.environment))) {
-        places.push({ environment: open.environment, blocked: null, actions: [] })
+        places.push({ environment: open.environment, lastSucceeded: null, blocked: null, actions: [] })
     }
 
     const listed = places.filter(

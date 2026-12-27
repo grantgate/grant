@@ -154,6 +154,64 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
             return rows.map(toListed)
         },
 
+        async findLastSucceeded({ orgId }, projectId, environmentIds) {
+            if (!isUuid(orgId) || !isUuid(projectId) || !environmentIds.length) return []
+            // One pass over the project's runs, whatever the number of environments.
+            const newest = db
+                .select({
+                    environmentId: run.environmentId,
+                    id: run.id,
+                    number: run.number,
+                    finishedAt: run.finishedAt,
+                    releaseId: run.releaseId,
+                    projectId: run.projectId,
+                    orgId: run.orgId,
+                    place: sql<number>`row_number() OVER (PARTITION BY ${run.environmentId}
+                        ORDER BY ${run.finishedAt} DESC, ${run.number} DESC)`.as('place')
+                })
+                .from(run)
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        eq(run.projectId, projectId),
+                        eq(run.status, 'succeeded'),
+                        isNotNull(run.finishedAt),
+                        inArray(run.environmentId, [...environmentIds])
+                    )
+                )
+                .as('newest')
+            const rows = await db
+                .select({
+                    environmentId: newest.environmentId,
+                    id: newest.id,
+                    number: newest.number,
+                    finishedAt: newest.finishedAt,
+                    releaseId: newest.releaseId,
+                    tag: release.tag,
+                    version: release.version
+                })
+                .from(newest)
+                .leftJoin(
+                    release,
+                    and(
+                        eq(release.id, newest.releaseId),
+                        eq(release.projectId, newest.projectId),
+                        eq(release.orgId, newest.orgId)
+                    )
+                )
+                .where(eq(newest.place, 1))
+
+            return rows.map((row) => ({
+                environmentId: row.environmentId as string,
+                run: { id: row.id, number: row.number, finishedAt: row.finishedAt as Date },
+                release: {
+                    id: row.releaseId,
+                    tag: row.tag,
+                    version: (row.version as { raw: string } | null)?.raw ?? null
+                }
+            }))
+        },
+
         async listReportableRuns({ orgId }, releaseId, limit) {
             if (!isUuid(orgId) || !isUuid(releaseId)) return []
             const rows = await db

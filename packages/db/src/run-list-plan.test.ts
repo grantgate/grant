@@ -100,4 +100,11 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
         expect(holders).not.toContain('run_project')
         expect(runs).toMatch(/USING INDEX run_release(_action_number)? \(release_id=\?/)
     })
+
+    it('walks one project’s runs for what succeeded last in its environments', async () => {
+        const [plan] = await plansOf(() => store.findLastSucceeded({ orgId: ID }, ID, ['prod', 'staging']))
+
+        // No index leads with what is asked for: every run of the project is looked at.
+        expect(plan).toMatch(/SEARCH run USING INDEX run_project_(number|recent) \(project_id=\?\)/)
+    })
 })

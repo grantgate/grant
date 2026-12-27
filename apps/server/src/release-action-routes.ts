@@ -5,7 +5,14 @@
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
-import { type Clock, namesTeamsOnly, type ReleaseRecord, tooLargeSaid } from '@grantgate/core'
+import {
+    type Clock,
+    type LastSucceededRun,
+    namesTeamsOnly,
+    type ReleaseRecord,
+    type RunHistoryRepository,
+    tooLargeSaid
+} from '@grantgate/core'
 import type {
     ConfigStore,
     GuardedCallbackResultStore,
@@ -32,7 +39,8 @@ export interface ReleaseActionOptions {
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'findReleaseHolds'> &
-        Pick<GuardedCallbackResultStore, 'databaseTime'>
+        Pick<GuardedCallbackResultStore, 'databaseTime'> &
+        RunHistoryRepository
     clock: Clock
     log?: { error(fields: object, message: string): void }
 }
@@ -50,6 +58,11 @@ type Action = ProjectConfig['actions'][number]
 interface Clocks {
     asked: number
     databaseNow: Date
+}
+
+/** The run that succeeded last in an environment, as a place says it. */
+function succeededLast({ run, release }: LastSucceededRun) {
+    return { run: { ...run, finishedAt: run.finishedAt.toISOString() }, release }
 }
 
 /** What the person asking holds in the project. */
@@ -229,7 +242,11 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
         /** Those that nothing but another run may still refuse, to be asked of together. */
         const open: { offer: Offer; target: HoldTarget }[] = []
         const places = judged.places.flatMap(
-            ({ environment, blocked: unreadable, actions }): Answer['places'] => {
+            ({
+                environment,
+                blocked: unreadable,
+                actions
+            }): Omit<Answer['places'][number], 'lastSucceeded'>[] => {
                 const mine = actions
                     .filter(({ offer, refused, tooLarge }) => {
                         if (person.configures) return true
@@ -264,6 +281,13 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
                   targets: open.map(({ target }) => target)
               })
             : []
+        // Read anew, as the holds are: a run that has just ended shows at once.
+        const succeeded = await store.findLastSucceeded(
+            scope,
+            project.id,
+            places.flatMap(({ environment }) => environment?.id ?? [])
+        )
+        const last = new Map(succeeded.map((each) => [each.environmentId, succeededLast(each)]))
         for (const [at, { offer }] of open.entries()) {
             const held = holds[at]
             if (held) holdBack(offer, held)
@@ -273,7 +297,10 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
             releaseId: release.id,
             releaseRevision: release.revision,
             configRevisionId: judged.revisionId,
-            places,
+            places: places.map((place) => ({
+                ...place,
+                lastSucceeded: (place.environment && last.get(place.environment.id)) ?? null
+            })),
             incomplete: [judged.incomplete, ...unshown].filter(Boolean).join(' ') || null
         } satisfies Answer)
     }

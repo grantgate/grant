@@ -3,7 +3,7 @@
 // would offer, as the configuration, the calendar and the rules have them at one moment. Who may press one,
 // and what other runs hold back, is not judged here: that is for each read anew.
 
-import type { Environment, ProjectConfig } from '@grantgate/config-model'
+import type { ColorToken, Environment, ProjectConfig } from '@grantgate/config-model'
 import {
     inOrder,
     matchesActionTarget,
@@ -43,7 +43,10 @@ export interface JudgedAction {
     tooLarge?: TooLarge
 }
 
-export type JudgedPlace = Omit<Answer['places'][number], 'actions'> & { actions: JudgedAction[] }
+/** What the configuration says of a place: what its runs have come to is read apart, and not kept with this. */
+export type JudgedPlace = Omit<Answer['places'][number], 'actions' | 'lastSucceeded'> & {
+    actions: JudgedAction[]
+}
 
 /** A rule's reason: whatever its writer, or a fact of the release it repeats, put there. */
 const said = ({ ruleId, reason }: { ruleId: string; reason: string }) => ({
@@ -188,7 +191,14 @@ export function releaseOffers({
         const actions = place ? actionsIn(place) : []
         // The place with no environment is there only where it has something to show.
         if (!environment) return actions.length ? [{ environment, blocked: null, actions }] : []
-        const shown = { id: environment.id, name: environment.name, protected: environment.protected }
+        const shown = {
+            id: environment.id,
+            name: environment.name,
+            protected: environment.protected,
+            // Where the document gives none, `parseConfig` fills both, though their types say otherwise.
+            color: environment.color as ColorToken,
+            order: environment.order as number
+        }
         // releasePlaces leaves out one whose calendar cannot be read: that matters where something would
         // run in it.
         const unread =

@@ -3,6 +3,7 @@
 // started from the answer is judged alike.
 
 import type { ProjectRole } from '@grantgate/config-model'
+import { parseVersion, versionSortKey } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
 import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
@@ -15,11 +16,14 @@ import {
     exec,
     grant,
     ids,
+    orgId,
     person,
     post,
+    projectId,
     publish,
     releaseId,
     requester,
+    requestTime,
     rev,
     type Store,
     setUp,
@@ -142,7 +146,8 @@ describe('what a release offers', () => {
         })
         expect(body.places.map(({ environment }) => environment?.id)).toEqual(['production', 'staging'])
         expect(body.places[0]).toEqual({
-            environment: { id: 'production', name: 'Production', protected: true },
+            environment: { ...production, color: 'amber', order: 1 },
+            lastSucceeded: null,
             blocked: null,
             actions: [
                 {
@@ -228,6 +233,133 @@ describe('what a release offers', () => {
         expect(offers(ready.body).map(({ id }) => id)).toEqual(['ship'])
         expect(offers(superseded.body).map(({ id }) => id)).toEqual(['rollback'])
         expect(await press(requester, superseded.body, 'rollback')).toMatchObject({ http: 201 })
+    })
+})
+
+describe('what a place says of its environment', () => {
+    /** A release of the project that is not the one that is read. */
+    async function otherRelease(tag: string) {
+        const id = ids.next()
+        const version = parseVersion(tag, { scheme: 'semver' })
+        if (!version) throw new Error(`${tag} is not valid semver`)
+        await store.createRelease(
+            {
+                id,
+                orgId,
+                projectId,
+                releaseTypeId: 'web',
+                tag,
+                version,
+                versionSort: versionSortKey(version, requestTime),
+                commitSha: null,
+                ref: null,
+                url: null,
+                status: 'ready',
+                source: 'api',
+                fields: {},
+                revision: 1,
+                configRevisionId: rev,
+                announcedBy: 'token:ci',
+                readyAt: requestTime,
+                createdAt: requestTime
+            },
+            { events: [], jobs: [] }
+        )
+        return id
+    }
+
+    const lastOfEach = ({ places }: Actions) =>
+        places.map(({ environment, lastSucceeded }) => [environment?.id ?? null, lastSucceeded])
+
+    it('has the colour and order of the revision used, and comes in that order', async () => {
+        const actions = [another('deploy', inProduction)]
+        const staging = { id: 'staging', name: 'Staging', protected: false }
+        const shown = async () => (await read()).body.places.map(({ environment }) => environment)
+
+        // What the document leaves out, publishing decides by the position of each in it.
+        await publish({ environments: [production], actions })
+        expect(await shown()).toEqual([
+            { ...staging, color: 'teal', order: 0 },
+            { ...production, color: 'amber', order: 1 }
+        ])
+
+        await publish({
+            environment: { color: 'red', order: 5 },
+            environments: [{ ...production, color: 'violet', order: 2 }],
+            actions
+        })
+        expect(await shown()).toEqual([
+            { ...production, color: 'violet', order: 2 },
+            { ...staging, color: 'red', order: 5 }
+        ])
+    })
+
+    it('says what succeeded last there, of whatever release, read once for all environments', async () => {
+        const actions = [another('deploy', inProduction), another('tag', nowhere)]
+        await publish({ environments: [production], actions })
+        const asked: (readonly string[])[] = []
+        const app = build({
+            findLastSucceeded: (scoped, project, environmentIds) => {
+                asked.push(environmentIds)
+                return store.findLastSucceeded(scoped, project, environmentIds)
+            }
+        })
+        const viewer = await member('viewer')
+        const runId = await waiting()
+        const earlier = await otherRelease('v1.1.0')
+        const finishedAt = '2026-01-05T09:30:00.000Z'
+        exec(
+            "UPDATE run SET status = 'succeeded', finished_at = ?, release_id = ? WHERE id = ?",
+            finishedAt,
+            earlier,
+            runId
+        )
+        const run = { id: runId, number: 1, finishedAt }
+        const last = { run, release: { id: earlier, tag: 'v1.1.0', version: '1.1.0' } }
+
+        // Whoever can read the project's releases and runs is told, whether or not they may run anything.
+        for (const user of [requester, viewer]) {
+            expect(lastOfEach((await read(user, { app })).body)).toEqual([
+                ['staging', last],
+                ['production', null],
+                [null, null]
+            ])
+        }
+        expect(asked).toEqual([
+            ['staging', 'production'],
+            ['staging', 'production']
+        ])
+
+        // Grant no longer has the release it was a run of.
+        const gone = ids.next()
+        exec('UPDATE run SET release_id = ?', gone)
+        expect(lastOfEach((await read(requester, { app })).body)[0]).toEqual([
+            'staging',
+            { run, release: { id: gone, tag: null, version: null } }
+        ])
+
+        // A run with no environment is not in the place with none.
+        exec('UPDATE run SET environment_id = NULL')
+        expect(lastOfEach((await read(requester, { app })).body).map(([, found]) => found)).toEqual([
+            null,
+            null,
+            null
+        ])
+    })
+
+    it('lists no environment that the configuration has no more, whatever ran there', async () => {
+        await publish({ environments: [production], actions: [another('deploy', inProduction)] })
+        const runId = await waiting()
+        exec(
+            "UPDATE run SET status = 'succeeded', finished_at = ?, environment_id = 'production' WHERE id = ?",
+            requestTime.toISOString(),
+            runId
+        )
+        expect((await read()).body.places[1]?.lastSucceeded?.run.id).toBe(runId)
+
+        await publish()
+
+        expect(lastOfEach((await read()).body)).toEqual([['staging', null]])
     })
 })
 
@@ -478,6 +610,22 @@ describe('what is kept of a release for the next read', () => {
         expect(offerOf(second.body, 'ship').blocked).toMatchObject({ code: 'auth.forbidden' })
         expect(offerOf(later.body, 'ship').blocked).toMatchObject({ code: 'run.lock_conflict' })
         expect(await read(stranger, { app })).toMatchObject({ http: 404 })
+    })
+
+    it('reads anew what succeeded last, so a run that has just ended shows at once', async () => {
+        const { judged, app } = serving()
+        const last = async () => (await read(requester, { app })).body.places[0]?.lastSucceeded
+        expect(await last()).toBeNull()
+        const runId = await waiting()
+        expect(await last()).toBeNull()
+        const finishedAt = requestTime.toISOString()
+        exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", finishedAt, runId)
+
+        expect(await last()).toEqual({
+            run: { id: runId, number: 1, finishedAt },
+            release: { id: releaseId, tag: 'v1.2.0', version: '1.2.0' }
+        })
+        expect(judged.times).toBe(1)
     })
 
     it('judges again after ten seconds, a write to the release or a publish', async () => {
