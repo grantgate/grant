@@ -12,7 +12,7 @@ import {
     resultModeOf
 } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
-import { type ExternalRunRef, redactSecrets } from '@grantgate/core'
+import { type ExternalRunRef, redactSecrets, runUnstarted } from '@grantgate/core'
 import type { ConfigStore, ListedRun, RunDecisionRow, RunEventRow, ViewedRun } from '@grantgate/db'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { progressOf } from './run-work.ts'
@@ -110,6 +110,7 @@ export function runView(run: ListedRun, config: ProjectConfig | undefined, names
         source: run.source,
         createdAt: run.createdAt.toISOString(),
         startedAt: time(run.startedAt),
+        unstarted: runUnstarted({ ...run, foundAtProvider: run.externalRef !== null }),
         finishedAt: time(run.finishedAt),
         updatedAt: run.updatedAt.toISOString(),
         expiresAt: time(run.expiresAt),

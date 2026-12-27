@@ -12,6 +12,7 @@ import {
     byRelease,
     isEventCursor,
     isRunNumber,
+    keepsToken,
     type ListedRun,
     namesNothing,
     pageStart,
@@ -19,7 +20,9 @@ import {
     type RunListQuery,
     type RunReadStore,
     type RunRef,
+    reportedBack,
     requestersIn,
+    storedError,
     unfinishedOf
 } from './run-reads.ts'
 import { approval, project, release, run, runEvent } from './schema/pg.ts'
@@ -50,7 +53,11 @@ const listed = {
     finishedAt: run.finishedAt,
     updatedAt: run.updatedAt,
     expiresAt: run.expiresAt,
-    externalRef: run.externalRef
+    externalRef: run.externalRef,
+    keepsToken,
+    reportedBack,
+    errorCode: sql<unknown>`run.result -> 'error' ->> 'code'`,
+    errorStatus: sql<unknown>`run.result -> 'error' -> 'providerStatus'`
 }
 const viewed = {
     ...listed,
@@ -106,7 +113,10 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
         finishedAt: date('finishedAt'),
         updatedAt: row.updatedAt as Date,
         expiresAt: date('expiresAt'),
-        externalRef: row.externalRef as ExternalRunRef | null
+        externalRef: row.externalRef as ExternalRunRef | null,
+        keepsToken: row.keepsToken as boolean,
+        reportedBack: row.reportedBack as boolean,
+        ...storedError(row.errorCode, row.errorStatus)
     }
 }
 

@@ -44,6 +44,10 @@ export const CANCELLABLE_RUN_STATUSES = [
 export const CANCEL_REASONS = ['requester', 'admin'] as const
 export type CancelReason = (typeof CANCEL_REASONS)[number]
 
+/** What is said of a run with no start time: it never ran, it has not yet, or Grant does not know. */
+export const RUN_UNSTARTED = ['never', 'not_yet', 'not_known'] as const
+export type RunUnstarted = (typeof RUN_UNSTARTED)[number]
+
 /** Where a run is asked from. */
 export const RUN_SOURCES = ['web', 'chat', 'api', 'agent'] as const
 export type RunSource = (typeof RUN_SOURCES)[number]

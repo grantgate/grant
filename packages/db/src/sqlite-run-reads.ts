@@ -24,6 +24,7 @@ import {
     byRelease,
     isEventCursor,
     isRunNumber,
+    keepsToken,
     type ListedRun,
     namesNothing,
     pageStart,
@@ -31,7 +32,9 @@ import {
     type RunListQuery,
     type RunReadStore,
     type RunRef,
+    reportedBack,
     requestersIn,
+    storedError,
     unfinishedOf
 } from './run-reads.ts'
 import { approval, project, release, run, runEvent } from './schema/sqlite.ts'
@@ -66,7 +69,13 @@ const listed = {
     finishedAt: run.finishedAt,
     updatedAt: run.updatedAt,
     expiresAt: run.expiresAt,
-    externalRef: run.externalRef
+    externalRef: run.externalRef,
+    keepsToken,
+    reportedBack,
+    // Guarded, as one row a JSON reader cannot take would fail the whole list.
+    errorCode: sql<unknown>`CASE WHEN json_valid(run.result) THEN json_extract(run.result, '$.error.code') END`,
+    errorStatus: sql<unknown>`CASE WHEN json_valid(run.result)
+        THEN json_extract(run.result, '$.error.providerStatus') END`
 }
 const viewed = {
     ...listed,
@@ -132,7 +141,10 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
         finishedAt: date(optional('finishedAt')),
         updatedAt: new Date(text('updatedAt')),
         expiresAt: date(optional('expiresAt')),
-        externalRef: json<ExternalRunRef>(optional('externalRef'))
+        externalRef: json<ExternalRunRef>(optional('externalRef')),
+        keepsToken: row.keepsToken as boolean,
+        reportedBack: row.reportedBack as boolean,
+        ...storedError(row.errorCode, row.errorStatus)
     }
 }
 
