@@ -56,6 +56,8 @@ export interface ListedRun {
     finishedAt: Date | null
     updatedAt: Date
     expiresAt: Date | null
+    /** Where the run is at its provider; `data` is the connector's own. */
+    externalRef: ExternalRunRef | null
 }
 
 /** One run with what its page is built from. Whoever answers with it picks what goes out. */
@@ -69,8 +71,6 @@ export interface ViewedRun extends ListedRun {
     inputs: unknown
     reason: string | null
     timeoutAt: Date | null
-    /** `data` is the connector's own. */
-    externalRef: ExternalRunRef | null
     result: RunResult | null
     /** What Grant keeps for the executor while the run goes on. */
     executorState: Record<string, unknown> | null

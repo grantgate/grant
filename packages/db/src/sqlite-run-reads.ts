@@ -47,7 +47,8 @@ const listed = {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     updatedAt: run.updatedAt,
-    expiresAt: run.expiresAt
+    expiresAt: run.expiresAt,
+    externalRef: run.externalRef
 }
 const viewed = {
     ...listed,
@@ -57,7 +58,6 @@ const viewed = {
     inputs: run.inputs,
     reason: run.reason,
     timeoutAt: run.timeoutAt,
-    externalRef: run.externalRef,
     result: run.result,
     executorState: run.executorState
 }
@@ -113,7 +113,8 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
         startedAt: date(optional('startedAt')),
         finishedAt: date(optional('finishedAt')),
         updatedAt: new Date(text('updatedAt')),
-        expiresAt: date(optional('expiresAt'))
+        expiresAt: date(optional('expiresAt')),
+        externalRef: json<ExternalRunRef>(optional('externalRef'))
     }
 }
 
@@ -216,7 +217,6 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                     inputs: json(row.inputs),
                     reason: row.reason,
                     timeoutAt: date(row.timeoutAt),
-                    externalRef: json<ExternalRunRef>(row.externalRef),
                     result: json<RunResult>(row.result),
                     executorState: json<Record<string, unknown>>(row.executorState)
                 }
