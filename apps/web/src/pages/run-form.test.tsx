@@ -18,6 +18,7 @@ const asking = (patch: Partial<Asking> = {}): Asking => ({
     key: '0193d1f2-0000-7000-8000-00000000000a',
     confirm: undefined,
     organizationId: 'o-1',
+    project: 'web',
     viewerId: 'u-1',
     viewerEmail: 'alice@acme.test',
     fields: [],

@@ -307,8 +307,9 @@ its run, as `github.workflow_dispatch` can, Grant does. An `http.request` run ha
 stays until a report ends it, its time limit passes, or a person who has checked the target cancels it, as
 below.
 
-A run that has not been sent to a provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the
-person who asked for it, a project admin or an organization owner or admin. The same request cancels a run
+A run that has not been sent to a provider can be cancelled on its page in the dashboard, or with
+`POST /api/v1/runs/{runId}/cancel`, by the person who asked for it, a project admin or an organization owner
+or admin. The same request cancels a run
 that Grant may have sent but cannot tell whether it started, once you have checked your CI or provider: add
 `"confirmMayStillBeRunning": true` to the body, 60 seconds or more after Grant began sending it. The run may
 still be working. A report that a cancelled run's workflow sends is noted on the run, which stays cancelled. A

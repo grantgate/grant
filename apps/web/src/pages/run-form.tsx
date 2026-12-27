@@ -39,6 +39,8 @@ export interface Asking {
     titled?: boolean
     /** The organization and the person the page shows. */
     organizationId: string
+    /** The project, as the address of a run of it names it. */
+    project: string
     viewerId: string
     viewerEmail: string
     fields: LinkInput[]
@@ -132,7 +134,7 @@ function lockHeld(holder: Holder | undefined, label: string) {
     // A run that has started cannot be cancelled here or anywhere in Grant.
     return holder.status === 'running'
         ? said
-        : `${said} While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. Grant has no button for that yet: it is POST /api/v1/runs/${holder.id}/cancel, signed in.`
+        : `${said} While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. That is done on the run’s own page.`
 }
 
 /** What was asked for, as the page shows it. */
@@ -469,6 +471,7 @@ export function RunForm({
         : checked && run.error && !outdated
           ? nothingRun(worded)
           : worded
+    const holder = refused?.code === 'run.lock_conflict' ? (refused.body.holder as Holder) : undefined
     const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
     // What no field shows is listed with the refusal.
     const elsewhere = issues.filter((issue) => !fields.some((field) => pointerOf(field) === issue.pointer))
@@ -623,7 +626,21 @@ export function RunForm({
                         <span>{mismatch}</span>
                     </p>
                 ) : (
-                    <ErrorNote error={said} />
+                    <ErrorNote error={said}>
+                        {holder && holder.status !== 'running' && (
+                            // A new tab, so that what the form holds stays.
+                            <p>
+                                <a
+                                    href={`/projects/${asking.project}/runs/${holder.number}`}
+                                    target="_blank"
+                                    rel="noopener"
+                                    className="underline"
+                                >
+                                    Open run #{holder.number}
+                                </a>
+                            </p>
+                        )}
+                    </ErrorNote>
                 )}
                 {elsewhere.map((issue) => (
                     <p key={issue.pointer + issue.message} className="text-sm">

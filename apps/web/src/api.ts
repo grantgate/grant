@@ -622,8 +622,26 @@ export interface RunDetail extends RunRow {
         expiresAt: string | null
         decisions: RunDecision[]
         approvers: { roles: string[]; named: number } | null
+        /** What the reader may decide, while the run waits. */
+        mine?: { canApprove: boolean; canReject: boolean; blocked: RunBlocked | null } | null
     } | null
 }
+
+/** Why a decision is refused to the reader: of approving, or else of rejecting. */
+export interface RunBlocked {
+    code: string
+    title: string
+    freezeReason?: string | null
+    freezeEndsAt?: string | null
+    /** Of `approval.duplicate`: what they had decided. */
+    decision?: 'approved' | 'rejected'
+}
+
+/** What a person decides about a run, as the address and the body of each say it. */
+export type RunPress =
+    | { kind: 'approve'; comment?: string }
+    | { kind: 'reject'; comment: string }
+    | { kind: 'cancel'; comment?: string; confirmMayStillBeRunning?: boolean }
 
 export interface RunEvent {
     id: number
@@ -1040,6 +1058,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return call<{ items: RunRow[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
         },
+        decideRun: (runId: string, { kind, ...body }: RunPress) =>
+            post<{ run: RunSummary }>(`${API_BASE_PATH}/runs/${encodeURIComponent(runId)}/${kind}`, body),
         /** The record from its start: the events after one, 200 at a time. */
         runEvents: (runId: string, after: number) =>
             call<{ events: RunEvent[]; newerEvents: boolean }>(

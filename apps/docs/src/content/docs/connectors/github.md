@@ -258,7 +258,7 @@ such a run again. The run stays `queued` and keeps its lock while Grant looks fo
 
 ## Cancel
 
-- A run not yet sent: `POST /api/v1/runs/{runId}/cancel`.
+- A run not yet sent: on the run's page in the dashboard, or `POST /api/v1/runs/{runId}/cancel`.
 - A run Grant cannot tell was started: the same, after checking GitHub, with `"confirmMayStillBeRunning": true`,
   60 seconds or more after sending began.
 - A running run: stop it in GitHub Actions. **Grant does not cancel on GitHub.** Under `provider_status` and

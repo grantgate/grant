@@ -32,6 +32,7 @@ import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
+import { readReleasePress } from './release-actions.tsx'
 import { CreateRelease } from './release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
 import { Run } from './run.tsx'
@@ -954,6 +955,7 @@ export async function render(path: string, framed = false) {
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project/releases/$releaseId',
+                validateSearch: readReleasePress,
                 component: Release
             }),
             createRoute({

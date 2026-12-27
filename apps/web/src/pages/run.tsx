@@ -6,16 +6,17 @@ import type { ExecutorKind } from '@grantgate/config-model'
 import { ArrowIcon, Note, OutIcon, ShieldIcon, StatusStamp, Trail } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, Waiting } from './releases.tsx'
+import { Cancel, Decide, useCanCancel, withdraws } from './run-actions.tsx'
 import { isOver } from './run-outcome.ts'
 import { RunRecord } from './run-record.tsx'
-import { providerOf, reportedAfter, type Station, stationsOf, unanswered } from './run-story.ts'
+import { providerOf, reportedAfter, type Station, sending, stationsOf, unanswered } from './run-story.ts'
 import { Named } from './run-who.tsx'
 import { durationText, isWebUrl, momentText, timeText } from './shown.ts'
 
@@ -136,6 +137,13 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
     const environment = run.environment
     const reported = reportedAfter(run, events)
     const clock = clockOf(run, now, !!reported)
+    const { can: canCancel, roles } = useCanCancel(run, project, organization)
+    const [cancelling, setCancelling] = useState(false)
+    const cancelButton = useRef<HTMLButtonElement>(null)
+    const keep = () => {
+        setCancelling(false)
+        cancelButton.current?.focus()
+    }
     const sent = unanswered(events, readAt)
 
     return (
@@ -184,12 +192,38 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                                 {clock.small && <small>{clock.small}</small>}
                             </p>
                         )}
-                        {link && (
-                            <a href={link} target="_blank" rel="noopener noreferrer" className="btn">
-                                Open {provider === 'GitHub' ? 'in GitHub' : 'at the provider'}
-                                <OutIcon />
-                            </a>
-                        )}
+                        <div className="runhead__do">
+                            {link && (
+                                <a href={link} target="_blank" rel="noopener noreferrer" className="btn">
+                                    Open {provider === 'GitHub' ? 'in GitHub' : 'at the provider'}
+                                    <OutIcon />
+                                </a>
+                            )}
+                            {canCancel && (
+                                <button
+                                    ref={cancelButton}
+                                    type="button"
+                                    className="btn"
+                                    aria-expanded={cancelling}
+                                    onClick={() => setCancelling(!cancelling)}
+                                >
+                                    {withdraws(run, organization.viewer)
+                                        ? 'Withdraw request…'
+                                        : 'Cancel run…'}
+                                </button>
+                            )}
+                            {/* The release's own form asks and decides: nothing is sent from here. */}
+                            {isOver(run.status) && run.release.tag !== null && (
+                                <Link
+                                    to="/projects/$project/releases/$releaseId"
+                                    params={{ project, releaseId: run.release.id }}
+                                    search={{ action: run.action.id, environment: environment?.id }}
+                                    className="btn"
+                                >
+                                    Run again
+                                </Link>
+                            )}
+                        </div>
                     </div>
                     <div className="runhead__line">
                         <Trail
@@ -200,6 +234,15 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                     </div>
                 </div>
             </section>
+            <Cancel
+                run={run}
+                organization={organization}
+                open={cancelling && canCancel}
+                onClose={keep}
+                roles={roles}
+                inFlight={sending(events, readAt)}
+            />
+            <Decide run={run} organization={organization} />
             <RunNotes run={run} events={events} readAt={readAt} link={link} sent={sent} reported={reported} />
             <div className="cols">
                 <RunRecord answer={answer} organization={organization} following={following} now={now} />

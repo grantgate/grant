@@ -65,6 +65,13 @@ const IN_FLIGHT_MS = 60_000
 /** Whether a send claimed by `attempt` has had its time by `at`. */
 export const overdue = (attempt: RunEvent, at: number) => at - Date.parse(attempt.createdAt) > IN_FLIGHT_MS
 
+/** Whether the newest send may still be on its way at `at`: Grant cancels nothing under it until it is over. */
+export function sending(events: RunEvent[], at: number) {
+    const claimed = events.findLast(({ type }) => type === 'dispatch_attempt')
+
+    return claimed !== undefined && !overdue(claimed, at)
+}
+
 /**
  * What the record has, at `at`, of a send with no run to show for it. `accepted`: the provider took it.
  * `silent`: no answer came. `unclear`: an answer that settles nothing, or none written because Grant stopped.

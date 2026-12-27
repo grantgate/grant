@@ -5,7 +5,7 @@
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { InfoIcon, Note, Places, Stations, StatusStamp, Trail, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
     type ActionOffer,
@@ -85,6 +85,21 @@ interface Shown {
     now: number
     /** The published configuration, which tells what an action runs. */
     published?: PublishedConfig | null
+}
+
+/** What a release page was asked to open: the form of one action, in one environment. */
+export interface ReleasePress {
+    action?: string
+    environment?: string
+}
+
+export function readReleasePress(search: Record<string, unknown>): ReleasePress {
+    const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
+
+    return {
+        ...(text(search.action) && { action: text(search.action) }),
+        ...(text(search.environment) && { environment: text(search.environment) })
+    }
 }
 
 /** What was pressed, as it was offered then. */
@@ -336,6 +351,21 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     const selected = here(chosen) ? chosen : first
     // Nor does it move once the person has chosen a place or opened a form.
     const hold = () => setAnchor((held) => held ?? first)
+    // Asked for by the link that brought the person here, as "Run again" does: taken up once, by the first
+    // read of the actions. It opens the form as a press would, and sends nothing.
+    const asked = useSearch({ strict: false }) as ReleasePress
+    const takenUp = useRef(false)
+    useEffect(() => {
+        if (takenUp.current || !asked.action || !data || !actionsRead) return
+        takenUp.current = true
+        const place = data.places.find(({ environment }) => environment?.id === asked.environment)
+        const offer = place?.actions.find(({ id }) => id === asked.action)
+        if (!place || !offer) return
+        // A button that cannot be pressed is brought into view, with its reason under it.
+        if (offer.blocked) setChosen(asked.environment)
+        else press(place, offer)
+        panel.current?.focus()
+    })
     // The column a form is open in takes the room. A place beside an upright line has it already.
     const openAt = placed.findIndex(
         (place) => open !== null && sameEnvironment(place.environment, open.environment)
@@ -412,6 +442,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                         danger: isDanger(now),
                         titled: true,
                         organizationId: organization.id,
+                        project: project.slug,
                         viewerId: organization.viewer,
                         viewerEmail: user.email,
                         fields: now.inputs,
@@ -525,6 +556,25 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         )
     }
 
+    function press(place: ActionPlace, offer: ActionOffer) {
+        if (!data) return
+        hold()
+        // What has no environment is beside the line, and leaves the station as it was chosen.
+        if (place.environment) setChosen(place.environment.id)
+        setSeen({ place, at: data.places.indexOf(place) })
+        // The form this one takes the place of may have been the unsure one.
+        if (open && isLost(open.key)) lookForRun()
+        // A focus still owed to a button is not to be taken from this form.
+        setReturned(null)
+        setOpen({
+            environment: place.environment,
+            offer,
+            key: newKey(),
+            releaseRevision: data.releaseRevision,
+            configRevisionId: data.configRevisionId
+        })
+    }
+
     function placeOf(place: ActionPlace) {
         const mine = open && sameEnvironment(place.environment, open.environment) ? open : undefined
         // The form says itself why its action is gone, the environment's reason with it.
@@ -588,24 +638,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                                       : undefined
                           }
                 }
-                onPress={(offer) => {
-                    if (!data) return
-                    hold()
-                    // What has no environment is beside the line, and leaves the station as it was chosen.
-                    if (id !== undefined) setChosen(id)
-                    setSeen({ place, at: data.places.indexOf(place) })
-                    // The form this one takes the place of may have been the unsure one.
-                    if (open && isLost(open.key)) lookForRun()
-                    // A focus still owed to a button is not to be taken from this form.
-                    setReturned(null)
-                    setOpen({
-                        environment: place.environment,
-                        offer,
-                        key: newKey(),
-                        releaseRevision: data.releaseRevision,
-                        configRevisionId: data.configRevisionId
-                    })
-                }}
+                onPress={(offer) => press(place, offer)}
             >
                 {mine ? form(mine, place) : undefined}
             </Place>
