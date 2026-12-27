@@ -8,6 +8,7 @@ import {
     action,
     actions,
     type Doc,
+    gate,
     list,
     names,
     pass,
@@ -146,6 +147,288 @@ describe('an item they removed that comes back', () => {
             id: 'ota',
             steps: [{ id: 'a' }, { id: 'c' }, { id: 'b' }]
         })
+    })
+})
+
+describe('an item that is back by any way', () => {
+    it('is not to be put back once an undo has written it, and gets what was typed offered', async () => {
+        const { from, saver } = await saved()
+        const before = list(saver)
+        const gone = item(saver)
+        theirs(from, (now) => ({ actions: now.actions.slice(1) }))
+        await read(saver, from)
+        saver.edit([...gone, 'label'], 'Ship')
+
+        saver.edit(['actions'], before, 'choice')
+        await pass()
+        expect(names(saver)).toEqual(['changed actions[ota].label'])
+
+        saver.edit([...gone, 'style'], 'primary', 'choice')
+        expect(saver.take(saver.state.conflicts[0] as never)).toBeUndefined()
+        await pass()
+        expect(actions(from.document)[0]).toMatchObject({ label: 'Ship', style: 'primary' })
+    })
+
+    type Back = (saver: DraftSaver, from: Server, before: Doc['actions']) => Promise<unknown>
+    const native = (saver: DraftSaver) => item(saver, 'native')
+
+    it.each<[string, Back]>([
+        [
+            'an undo wrote it back',
+            async (saver, _, before) => {
+                saver.edit(native(saver), undefined, 'choice')
+                saver.edit(['actions'], before, 'choice')
+                await pass()
+            }
+        ],
+        [
+            'a drop brought it back',
+            (saver) => {
+                saver.edit(native(saver), undefined)
+                return saver.drop()
+            }
+        ],
+        [
+            'their change brought it back',
+            async (saver, from, before) => {
+                from.lose = true
+                saver.edit(['title'], 'Shipping')
+                saver.edit(native(saver), undefined)
+                await pass(800)
+                const changed = { ...published.actions[1], label: 'Compile' }
+                theirs(from, (now) => ({ actions: [...now.actions, changed] }))
+                await pass(2000)
+                expect(list(saver).map(keyOf)).toEqual(before.map(keyOf))
+            }
+        ]
+    ])('is not one we removed any longer, where %s', async (_, back) => {
+        const { from, saver } = await saved()
+        const gone = native(saver)
+        await back(saver, from, list(saver))
+        theirs(from, (now) => ({ actions: now.actions.filter((each) => each.id !== 'native') }))
+        await read(saver, from)
+        theirs(from, (now) => ({ actions: [...now.actions, published.actions[1]] }))
+        await read(saver, from)
+
+        expect(saver.edit([...gone, 'label'], 'x')).toMatch(/not in the draft/)
+    })
+})
+
+describe('an offer that is taken, or goes', () => {
+    it('stays, and says why, where it cannot be taken now', async () => {
+        const { from, saver, gone } = await removed()
+        saver.edit([...gone, 'label'], 'Ship')
+        putBack(from)
+        await read(saver, from)
+        const [offer] = saver.state.conflicts
+        theirs(from, (now) => ({ actions: now.actions.slice(1) }))
+        await read(saver, from)
+
+        expect(saver.take(offer as never)).toMatch(/Someone else removed/)
+        expect(saver.state.conflicts).toContain(offer)
+
+        const { held, release } = gate()
+        from.holdRead = held
+        const dropped = saver.drop()
+        await pass()
+        expect(saver.take(offer as never)).toMatch(/being read/)
+        expect(saver.state.conflicts).toContain(offer)
+        release()
+        await dropped
+    })
+
+    it('goes where we remove the item it is about', async () => {
+        const { from, saver } = await saved()
+        theirs(from, (now) => ({
+            title: 'Theirs',
+            actions: now.actions.map((each) => ({ ...each, label: 'Theirs' }))
+        }))
+        saver.edit(['title'], 'Mine')
+        saver.edit([...item(saver), 'label'], 'Mine', 'choice')
+        await pass(800)
+        expect(names(saver)).toEqual(['changed title', 'changed actions[ota].label'])
+
+        saver.edit(item(saver), undefined, 'choice')
+        expect(names(saver)).toEqual(['changed title'])
+    })
+})
+
+describe('an item we remove, or one that moves', () => {
+    it('hides what is offered about it while it is gone, and has it again with an undo', async () => {
+        const { from, saver } = await saved()
+        theirs(from, (now) => ({
+            title: 'Theirs',
+            actions: now.actions.map((each) => ({ ...each, label: 'Theirs' }))
+        }))
+        saver.edit(['title'], 'Mine')
+        saver.edit([...item(saver), 'label'], 'Mine', 'choice')
+        await pass(800)
+        const before = list(saver)
+
+        saver.edit(item(saver), undefined, 'choice')
+        expect(names(saver)).toEqual(['changed title'])
+        saver.edit(['actions'], before, 'choice')
+        expect(names(saver)).toEqual(['changed title', 'changed actions[ota].label'])
+    })
+
+    it('offers what was typed where the item now stands, in another list too', async () => {
+        const { from, saver } = await saved()
+        const [ota] = list(saver)
+        const gone = item(saver)
+        theirs(from, (now) => ({ actions: now.actions.slice(1) }))
+        await read(saver, from)
+        saver.edit([...gone, 'label'], 'Ship')
+
+        saver.edit(['archive'], [ota], 'choice')
+        expect(names(saver)).toEqual(['changed actions[ota].label'])
+        expect(saver.take(saver.state.conflicts[0] as never)).toBeUndefined()
+        await pass()
+        expect(from.document).toMatchObject({ archive: [{ id: 'ota', label: 'Ship' }] })
+    })
+
+    it('does not order a list whose entries cannot be told apart', async () => {
+        const from = server()
+        from.write({ actions: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] })
+        const { saver } = start(from)
+        const [a, b, c] = list(saver)
+        from.write({ actions: [{ id: 'b' }, { id: 'a' }, { id: 'c' }] })
+        saver.edit(['actions'], [c, a, b], 'choice')
+        await pass()
+        saver.edit(['actions'], ['see', 'also'], 'choice')
+        await pass()
+
+        expect(saver.take(saver.state.conflicts[0] as never)).toMatch(/Dismiss this/)
+        await pass()
+        expect(from.document).toEqual({ actions: ['see', 'also'] })
+    })
+})
+
+describe('what we removed, and they had changed, back again', () => {
+    /** We remove `ota` as they change its label. */
+    async function both() {
+        const { from, saver } = await saved()
+        const before = list(saver)
+        theirs(from, (now) => ({
+            actions: now.actions.map((each) => (each.id === 'ota' ? { ...each, label: 'Theirs' } : each))
+        }))
+        saver.edit(item(saver), undefined, 'choice')
+        await pass()
+        expect(names(saver)).toEqual(['we-removed actions[ota]'])
+        return { from, saver, before }
+    }
+
+    it('offers their values on it once an undo has written it', async () => {
+        const { from, saver, before } = await both()
+        saver.edit(['actions'], before, 'choice')
+        await pass()
+
+        expect(names(saver)).toEqual(['changed actions[ota].label'])
+        saver.take(saver.state.conflicts[0] as never)
+        await pass()
+        expect(actions(from.document)[0]).toMatchObject({ label: 'Theirs' })
+    })
+
+    it('says nothing more where what is written is what they have', async () => {
+        const { saver, before } = await both()
+        const theirsToo = before.map((each) => (each.id === 'ota' ? { ...each, label: 'Theirs' } : each))
+        saver.edit(['actions'], theirsToo, 'choice')
+        await pass()
+
+        expect(names(saver)).toEqual([])
+    })
+
+    it.each([
+        ['Mine', ['changed title']],
+        ['Theirs', []]
+    ])('does so for a value that is no item, written as %s', async (typed, told) => {
+        const { from, saver } = await saved()
+        from.write({ ...from.document, title: 'Theirs' })
+        saver.edit(['title'], undefined, 'choice')
+        await pass()
+        saver.edit(['title'], typed, 'choice')
+
+        expect(names(saver)).toEqual(told)
+    })
+})
+
+describe('a key that every object seems to have', () => {
+    it.each(['constructor', 'toString', '__proto__'])('is written like any other: %s', async (name) => {
+        const { from, saver } = await saved()
+        saver.edit([...item(saver), 'mapping', name, 'x'], 1, 'choice')
+        await pass()
+
+        expect(JSON.stringify(from.document)).toContain(`"${name}":{"x":1}`)
+        expect(saver.edit(['title'], 'Goes on', 'choice')).toBeUndefined()
+    })
+
+    it.each([
+        ['typed', 'x', 'y'],
+        ['cleared', undefined, undefined]
+    ])('is offered like any other field, %s', async (_, has, typed) => {
+        const { from, saver } = await saved()
+        theirs(from, (now) => ({
+            actions: now.actions.map((each) => ({
+                ...each,
+                ...(typed === undefined && { constructor: 'a' })
+            }))
+        }))
+        await read(saver, from)
+        const gone = item(saver)
+        theirs(from, (now) => ({ actions: now.actions.slice(1) }))
+        await read(saver, from)
+        saver.edit([...gone, 'constructor'], has)
+        putBack(from, typed === undefined ? { constructor: 'a' } : {})
+        await read(saver, from)
+
+        expect(names(saver)).toEqual(['changed actions[ota].constructor'])
+        expect(saver.state.conflicts[0]?.other).toEqual({ value: has })
+    })
+
+    it('keeps what is shown where an edit throws', async () => {
+        const { saver } = await saved()
+        const before = plain(saver.state.document)
+        let seen = false
+        // Plain when it is checked, and not when it is read again.
+        const odd = {
+            get a() {
+                const first = !seen
+                seen = true
+                return first ? 1 : () => {}
+            }
+        }
+
+        expect(() => saver.edit(['odd'], odd)).toThrow()
+        expect(plain(saver.state.document)).toEqual(before)
+        expect(saver.edit(['title'], 'Goes on')).toBeUndefined()
+    })
+})
+
+describe('what does not fit what the draft holds', () => {
+    it.each([
+        ['a name in a list', ['actions', 'first']],
+        ['a name in a word', ['title', 'first']],
+        ['an item in an object', ['guards', { key: 'k9' }]]
+    ])('is refused with why: %s', async (_, path) => {
+        const { saver } = await saved()
+        saver.edit(['guards'], { only: [] })
+        const before = plain(saver.state.document)
+
+        expect(saver.edit(path as never, 'x', 'typing', [])).toMatch(/holds something else/)
+        expect(plain(saver.state.document)).toEqual(before)
+    })
+
+    it('says that what was typed is kept only where it is, and offers nothing else', async () => {
+        const { saver, gone } = await removed()
+        const inner = [...gone, 'steps', { key: 'nobody' }, 'run']
+
+        expect(saver.edit(inner, 'x')).toMatch(/not taken. Type it again once the item is back/)
+        expect(saver.edit([...gone, 'nothing'], undefined)).toMatch(/not taken/)
+        expect(names(saver)).toEqual([])
+        expect(saver.edit([...gone, 'label'], 'Ship')).toMatch(/is kept/)
+        expect(names(saver)).toEqual(['gone actions[ota]'])
+        // Typed back to what it was, the offer says that too.
+        expect(saver.edit([...gone, 'label'], 'Publish')).toMatch(/is kept/)
+        expect(saver.state.conflicts[0]?.other).toMatchObject({ value: { label: 'Publish' } })
     })
 })
 

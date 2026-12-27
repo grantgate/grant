@@ -216,3 +216,64 @@ describe('putting ours on a newer document', () => {
         expect(plain(out.mine)).toEqual(texts('new', 'a', 'B'))
     })
 })
+
+describe('items that are called nothing', () => {
+    const text = (said: string) => ({ type: 'text', text: said })
+    const button = { type: 'button', to: 'run' }
+    const merged = (base: object[], mine: (blocks: object[]) => object[], latest: object[]) => {
+        const fresh = counter()
+        const held = keyed({ blocks: base }, fresh) as { blocks: object[] }
+        const ours = keyed({ blocks: mine(held.blocks) }, fresh, held)
+        const out = merge3(held, ours, { blocks: latest }, fresh)
+        return { blocks: plain(out.mine as { blocks: unknown }).blocks, told: told(out.conflicts) }
+    }
+
+    it('are not taken for one another across types', () => {
+        const out = merged([text('a')], ([only]) => [{ ...only, text: 'mine' }], [button])
+
+        expect(out.blocks).toEqual(expect.arrayContaining([text('mine'), button]))
+        expect(out.blocks).toHaveLength(2)
+        expect(out.told).toEqual(['they-removed blocks[0]'])
+    })
+
+    it('are not paired by their order where the list is longer or shorter', () => {
+        const out = merged([text('a'), text('b')], ([a, b]) => [{ ...a, text: 'mine' }, b as object], [
+            text('theirs')
+        ])
+
+        expect(out.blocks).toEqual(expect.arrayContaining([text('mine'), text('theirs')]))
+        expect(out.blocks).toHaveLength(2)
+    })
+
+    it('are paired although a block of another type was added elsewhere', () => {
+        const image = { type: 'image', url: 'u', alt: 'a' }
+        const out = merged([text('a')], ([only]) => [{ ...only, text: 'mine' }], [text('theirs'), image])
+
+        expect(out.blocks).toEqual(expect.arrayContaining([text('mine'), image]))
+        expect(out.blocks).toHaveLength(2)
+        expect(out.told).toEqual(['changed blocks[0].text'])
+    })
+
+    it.each(['type', 'kind', 'op'])('are told apart by their %s', (field) => {
+        const [one, other] = [
+            { [field]: 'one', to: 'a' },
+            { [field]: 'other', to: 'b' }
+        ]
+        const out = merged([one], ([only]) => [{ ...only, to: 'mine' }], [other])
+
+        expect(out.blocks).toHaveLength(2)
+        expect(out.told).toEqual(['they-removed blocks[0]'])
+    })
+
+    it('are paired by their order among those of their type where none was added or removed', () => {
+        const out = merged(
+            [text('a'), button],
+            ([a, b]) => [{ ...a, text: 'mine' }, b as object],
+            // Both changed by them, and the other way round: neither is found by what it says.
+            [{ ...button, to: 'docs' }, text('theirs')]
+        )
+
+        expect(out.blocks).toEqual(expect.arrayContaining([text('mine'), { ...button, to: 'docs' }]))
+        expect(out.blocks).toHaveLength(2)
+    })
+})

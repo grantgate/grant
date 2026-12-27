@@ -16,6 +16,9 @@ export const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 export const isItemList = (value: unknown): value is Record<string, unknown>[] =>
     Array.isArray(value) && value.every(isObject)
+/** What `value` itself holds under `name`: nothing of what every object has, as under `constructor`. */
+export const member = (value: unknown, name: string) =>
+    isObject(value) && Object.hasOwn(value, name) ? value[name] : undefined
 
 export const keyOf = (item: unknown) => (item as { [KEY]?: string } | null | undefined)?.[KEY]
 export const withKey = <T>(item: T, key: string): T => ({ ...item, [KEY]: key })
@@ -135,6 +138,27 @@ export function keyed(value: unknown, fresh: () => string, before?: unknown): un
     return walk(value, '')
 }
 
+/** Where the item with `key` stands in `value`, if it is there. */
+export function pathOf(value: unknown, key: string): Path | undefined {
+    const inner: [Step | undefined, unknown][] = Array.isArray(value)
+        ? value.map((item) => {
+              const own = keyOf(item)
+              return [own === undefined ? undefined : { key: own }, item]
+          })
+        : isObject(value)
+          ? Object.entries(value)
+          : []
+
+    for (const [step, each] of inner) {
+        if (step === undefined) continue
+        if (typeof step !== 'string' && step.key === key) return [step]
+        const rest = pathOf(each, key)
+        if (rest) return [step, ...rest]
+    }
+
+    return undefined
+}
+
 export function valueAt(document: unknown, path: Path): unknown {
     let current = document
 
@@ -142,22 +166,32 @@ export function valueAt(document: unknown, path: Path): unknown {
         if (typeof step !== 'string') {
             current = Array.isArray(current) ? current.find((item) => keyOf(item) === step.key) : undefined
         } else {
-            current = isObject(current) && Object.hasOwn(current, step) ? current[step] : undefined
+            current = member(current, step)
         }
     }
 
     return current
 }
 
+/** Whether `step` can be taken into `value`: a name into an object, an item into a list, or into nothing. */
+const enters = (value: unknown, step: Step) =>
+    value === undefined || value === null || (typeof step === 'string' ? isObject(value) : isItemList(value))
+
+/** Whether each step of `path` finds what it can be taken into. */
+export const fits = (document: unknown, path: Path) =>
+    path.every((step, i) => enters(valueAt(document, path.slice(0, i)), step))
+
 /**
  * A copy of `document` holding `value` at `path`, the rest shared; undefined removes it. A list item that is
  * not there goes behind the nearest still there of those `after` names, which stood before it; in front if none
- * is, and last without `after`. Nothing is made inside an item that is not there.
+ * is, and last without `after`. Nothing is made inside an item that is not there, and what is there is never
+ * turned into something else to step into it.
  */
 export function withValue(document: unknown, path: Path, value: unknown, after?: readonly string[]): unknown {
     const [step, ...rest] = path
 
     if (step === undefined) return value
+    if (!enters(document, step)) return document
 
     if (typeof step === 'string') {
         const object = isObject(document) ? document : {}
@@ -169,7 +203,7 @@ export function withValue(document: unknown, path: Path, value: unknown, after?:
             return left
         }
 
-        return { ...object, [step]: withValue(object[step], rest, value, after) }
+        return { ...object, [step]: withValue(member(object, step), rest, value, after) }
     }
 
     const list: unknown[] = Array.isArray(document) ? document : []

@@ -35,6 +35,9 @@ export function server(start: unknown = published) {
     let version = 0
     let id = 1
     let live: unknown = start
+    /** Each published document by its revision's id, and which is live. */
+    const revisions = new Map([['r-0', start]])
+    let revision = 'r-0'
     const self = {
         puts: [] as { document: Doc; from: object }[],
         offline: false,
@@ -66,15 +69,20 @@ export function server(start: unknown = published) {
         },
         write(document: unknown, status: Draft['status'] = 'draft') {
             version += 1
-            open = {
-                draft: { id: `d-${id}`, status, draftVersion: version, document: plain(document) } as Draft,
-                etag: `"d-${id}.${version}"`
-            }
+            const baseRevisionId = open?.draft.baseRevisionId ?? revision
+            const draft = { id: `d-${id}`, status, draftVersion: version, baseRevisionId }
+            open = { draft: { ...draft, document: plain(document) } as Draft, etag: `"d-${id}.${version}"` }
             return open
+        },
+        /** Someone publishes: what is live, under a revision of its own. */
+        publish(document: unknown) {
+            live = plain(document)
+            revision = `r-${revisions.size}`
+            revisions.set(revision, live)
         },
         /** Publishing or discarding takes the draft away. */
         close(publish: boolean) {
-            if (publish) live = open?.draft.document
+            if (publish) self.publish(open?.draft.document)
             self.closed = publish ? 'published' : 'discarded'
             open = null
             id += 1
@@ -134,7 +142,11 @@ export function server(start: unknown = published) {
                 const hold = self.holdPublished
                 self.holdPublished = null
                 await hold
-                return { draft: null, document: plain(live), revisionId: live === start ? 'r-0' : 'r-9' }
+                return { draft: null, document: plain(live), revisionId: revision }
+            },
+            madeOn: async (id: string | null) => {
+                if (self.offline) throw new TypeError('Failed to fetch')
+                return plain(id === null ? start : revisions.get(id))
             },
             fate: async () => self.closed,
             holds: (stored: Stored) => void self.holds.push(stored),

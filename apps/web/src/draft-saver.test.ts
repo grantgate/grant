@@ -170,3 +170,58 @@ describe('saving the draft by itself', () => {
         expect(saver.state).toMatchObject({ status: 'saved', held: null })
     })
 })
+
+describe('a save on its way while the person types back', () => {
+    it('counts what is shown as unsaved until what was sent is it, or has been written over', async () => {
+        const { from, saver } = await saved()
+        const { held, release } = gate()
+        from.hold = held
+        saver.edit(['title'], 'New', 'choice')
+        await pass()
+        saver.edit(['title'], 'Draft')
+
+        expect(saver.state.unsaved).toBe(true)
+        release()
+        await pass(800)
+        expect(from.document).toMatchObject({ title: 'Draft' })
+        expect(saver.state).toMatchObject({ status: 'saved', unsaved: false })
+    })
+
+    it('reads the newer draft after a refused save of what was typed back meanwhile', async () => {
+        const { from, saver } = await saved()
+        const { held, release } = gate()
+        from.hold = held
+        saver.edit(['title'], 'New', 'choice')
+        await pass()
+        saver.edit(['title'], 'Draft', 'choice')
+        from.write({ ...from.document, note: 'Theirs' })
+        release()
+        await pass(1000)
+
+        expect(plain(saver.state.document)).toMatchObject({ title: 'Draft', note: 'Theirs' })
+        expect(saver.state).toMatchObject({ status: 'saved', conflicts: [] })
+        expect(from.puts).toHaveLength(2)
+    })
+
+    it('reads once, not over and over, where that read is of an older version', async () => {
+        const { from, saver } = await saved()
+        const older = from.draft
+        saver.edit(['title'], 'Again', 'choice')
+        await pass()
+        const open = from.ports.open
+        let reads = 0
+        // Behind for a few answers, as a copy of the database can be.
+        from.ports.open = async () => (++reads < 4 ? older : await open())
+        const { held, release } = gate()
+        from.hold = held
+        saver.edit(['title'], 'New', 'choice')
+        await pass()
+        saver.edit(['title'], 'Again', 'choice')
+        from.write({ ...from.document, note: 'Theirs' })
+        release()
+        await pass(1000)
+
+        expect(reads).toBe(1)
+        expect(saver.state.status).toBe('saved')
+    })
+})

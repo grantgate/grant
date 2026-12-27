@@ -631,7 +631,7 @@ describe('what is offered back, and where a draft was published meanwhile', () =
         saver.edit(label(saver), 'Ship', 'choice')
         await pass()
 
-        expect(from.puts.at(-1)?.from).toEqual({ baseRevisionId: 'r-9' })
+        expect(from.puts.at(-1)?.from).toEqual({ baseRevisionId: 'r-1' })
         expect(from.document).toMatchObject({ title: 'Draft' })
         expect(saver.state).toMatchObject({ status: 'saved', conflicts: [] })
     })

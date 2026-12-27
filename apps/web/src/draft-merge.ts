@@ -12,6 +12,7 @@ import {
     isObject,
     keyOf,
     keysIn,
+    member,
     type Path,
     same,
     sameName,
@@ -60,8 +61,6 @@ interface At {
 }
 
 const items = (value: unknown) => (isItemList(value) ? value : [])
-const member = (value: unknown, name: string) =>
-    isObject(value) && Object.hasOwn(value, name) ? value[name] : undefined
 const keys = (list: readonly unknown[]) => list.map((item) => keyOf(item) as string)
 const below = (at: At, name: string): At => ({
     path: [...at.path, name],
@@ -77,6 +76,13 @@ export interface Doubt {
     was: unknown
     sent: unknown
 }
+
+/**
+ * What sort of thing an item with no name is, by the fields the schema tells such items apart by. A card, told
+ * apart by its event, is named by it.
+ */
+const sortOf = (item: object) =>
+    JSON.stringify(['type', 'kind', 'op'].map((field) => (item as Record<string, unknown>)[field]))
 
 /**
  * `latest` as read, each list item given the key it has in what is held: that of the item of one of `bases`
@@ -108,8 +114,14 @@ function rekey(
 
     claim(known, same)
     claim(known, sameName)
-    // Items that are called nothing are taken in their order.
-    claim(was, (item, each) => identityOf(item) === undefined && identityOf(each) === undefined)
+    // Those called nothing are taken in their order, sort by sort, where as many of a sort are left on each side:
+    // only then can the order say which is which.
+    const unnamed = (item: object) => identityOf(item) === undefined
+    const spare = was.filter((each) => unnamed(each) && !used.has(keyOf(each) as string))
+    const open = latest.filter((item, at) => unnamed(item) && found[at] === undefined)
+    const many = (list: object[], sort: string) => list.filter((each) => sortOf(each) === sort).length
+    const even = new Set(spare.map(sortOf).filter((sort) => many(spare, sort) === many(open, sort)))
+    claim(spare, (item, each) => unnamed(item) && sortOf(item) === sortOf(each) && even.has(sortOf(each)))
     claim(ours, same)
     // What both added, or renamed, to one name is one item: where they differ in it is merged and told.
     claim(
