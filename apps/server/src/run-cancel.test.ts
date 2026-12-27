@@ -2,8 +2,9 @@
 // POST /api/v1/runs/{runId}/cancel end to end. What the write itself refuses is in the store contract tests.
 import { inspect } from 'node:util'
 import type { ProjectRole } from '@grantgate/config-model'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Person } from './auth.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import {
     answer,
     appFor,
@@ -28,6 +29,10 @@ import {
     tearDown,
     waiting
 } from './run-decision.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 let app: ReturnType<typeof appFor>
 let logs: object[]
@@ -591,7 +596,9 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
         expect(await answer(crossSite)).toMatchObject({ http: 403, code: 'auth.forbidden' })
         expect(calls).toBe(0)
         // One counter for cancellations and decisions.
-        for (let i = bad.length + 1; i < 30; i++) await cancel(requester, runId, 'not json')
+        // The refused ones and the one too large were counted: these bring the count to 30.
+        await asIfSent(28 - bad.length, () => cancel(requester, runId, 'not json'))
+        expect(await cancel(requester, runId, 'not json')).toMatchObject({ http: 422 })
         for (const verb of ['cancel', 'approve']) {
             const limited = await post(app, requester, `/${runId}/${verb}`, {})
             expect([limited.status, limited.headers.get('retry-after')]).toEqual([429, '60'])

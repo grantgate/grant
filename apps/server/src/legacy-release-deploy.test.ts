@@ -8,13 +8,18 @@ import { join } from 'node:path'
 import { type Auth, createRunTokens } from '@grantgate/auth'
 import { startLocalRun } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { byHand, publishConfig } from './legacy-release.fixtures.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { createDescribedApp } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 import { compareEarlierReports } from './run-mismatch.ts'
 import { createSecretVault } from './secret-vault.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const ORG = '00000000-0000-7000-8000-000000000001'
 const SECRET = 'correct-horse-battery-staple-correct-horse'
@@ -1008,8 +1013,10 @@ describe('a report that is not taken', () => {
     })
 
     it('takes 30 results of a project a minute', async () => {
-        for (let n = 0; n < 30; n += 1) await send({ status: 'success', result_note: `${n}` })
+        const result = () => send({ status: 'success' })
 
+        expect((await asIfSent(29, result))[0]).toBe(200)
+        expect((await result())[0]).toBe(200)
         await expect(send({ status: 'success' })).resolves.toEqual([
             429,
             '{"ok":false,"error":"too many requests"}'

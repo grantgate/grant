@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ticking and finishing a run by hand: POST /api/v1/runs/{runId}/checklist and /finish.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import {
     appFor,
     approver,
@@ -30,6 +31,10 @@ import {
 } from './run-dispatch-job.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 import type { RunWorkRouteOptions } from './run-work-routes.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 beforeEach(async () => {
     await setUp()
@@ -398,7 +403,7 @@ describe('a write that cannot be judged or confirmed', () => {
         const tickIt = { itemId: 'login', checked: true }
 
         // The limit is counted before the body is read: a wrong one counts, and costs no reading.
-        for (let n = 0; n < 119; n++) expect((await ask('not json')).http).toBe(422)
+        expect((await asIfSent(119, () => ask('not json'))).http).toBe(422)
         expect((await ask(tickIt)).http).toBe(200)
         expect(await ask(tickIt)).toMatchObject({ http: 429, code: 'rate_limited' })
     })

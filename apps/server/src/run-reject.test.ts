@@ -4,6 +4,7 @@
 import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Person } from './auth.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import {
     answer,
     appFor,
@@ -32,6 +33,10 @@ import {
     votes,
     waiting
 } from './run-decision.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 let app: ReturnType<typeof appFor>
 let logs: { message: string }[]
@@ -210,7 +215,9 @@ describe.each(variants)('$what: access and input', (chosen) => {
         expect(
             await answer(post(app, approver, `/${runId}/${verb}`, {}, { origin: 'https://evil.test' }))
         ).toMatchObject({ http: 403, code: 'auth.forbidden' })
-        for (let i = bad.length + 1; i < 30; i++) await send(approver, runId, 'not json')
+        // The refused ones and the one too large were counted: these bring the count to 30.
+        await asIfSent(28 - bad.length, () => send(approver, runId, 'not json'))
+        expect(await send(approver, runId, 'not json')).toMatchObject({ http: 422 })
         const limited = await post(app, approver, `/${runId}/${verb}`, { comment: COMMENT })
         expect([limited.status, limited.headers.get('retry-after')]).toEqual([429, '60'])
         expect(calls).toBe(0)

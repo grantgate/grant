@@ -13,7 +13,12 @@ import {
     MAX_HELD_PER_ADDRESS,
     MAX_LEGACY_BODY
 } from './legacy-release-routes.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { createSecretVault } from './secret-vault.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const ORG = '00000000-0000-7000-8000-000000000001'
 const SECRET = 'correct-horse-battery-staple-correct-horse'
@@ -335,9 +340,10 @@ describe('limits of POST /internal/release (PV-30)', () => {
         const route = setup()
         const wrong = { ...release, secret: 'wrong' }
 
-        for (let i = 0; i < 30; i++) {
-            await expect(answered(route.send(wrong))).resolves.toEqual(exact.unauthorized)
-        }
+        const guess = () => answered(route.send(wrong))
+
+        await expect(asIfSent(29, guess)).resolves.toEqual(exact.unauthorized)
+        await expect(guess()).resolves.toEqual(exact.unauthorized)
 
         const logged = route.lines.length
         const refused = await route.send(wrong)
@@ -362,9 +368,7 @@ describe('limits of POST /internal/release (PV-30)', () => {
             const route = setup()
             route.from(address)
 
-            for (let i = 0; i < 40; i++) {
-                await route.send({ ...release, secret: 'wrong' })
-            }
+            await asIfSent(40, () => route.send({ ...release, secret: 'wrong' }))
 
             await expect(answered(route.send(release))).resolves.toEqual(exact.card)
             expect(route.releaseReady).toHaveBeenCalledOnce()

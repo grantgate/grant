@@ -15,14 +15,19 @@ import {
 } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { lookupWith } from './connection-lookups.ts'
 import { connectorLogger, memoryKv } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { capturedLog } from './leak.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { createSecretVault } from './secret-vault.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const BASE = 'https://grant.test'
 const START = new Date('2026-12-26T10:00:00Z')
@@ -504,9 +509,12 @@ describe('a connection’s lists over HTTP', () => {
         const owner = person({ [org]: 'owner' })
         const id = await connect(owner)
 
-        for (let at = 0; at < 60; at++) {
-            expect((await list(owner, id, 'repos')).status).toBe(200)
-        }
+        const repos = () => list(owner, id, 'repos')
+
+        // The first is read from GitHub; the ones after it are answered from what was kept.
+        expect((await repos()).status).toBe(200)
+        expect((await asIfSent(58, repos)).status).toBe(200)
+        expect((await repos()).status).toBe(200)
 
         expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
             status: 429,

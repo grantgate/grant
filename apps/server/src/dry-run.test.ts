@@ -5,6 +5,7 @@
 import { MASK } from '@grantgate/connector-sdk'
 import { parseVersion, versionSortKey } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import {
     appFor,
     BASE,
@@ -37,6 +38,10 @@ import {
     startProviders
 } from './run-dispatch-job.fixtures.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const NO_ID = '00000000-0000-0000-0000-000000000000'
 
@@ -382,9 +387,11 @@ describe('who may try an action, on what', () => {
     it('takes 30 a minute from a person', async () => {
         await publishFor('http')
 
-        for (let at = 0; at < 30; at++) expect((await tried(onStaging())).http).toBe(200)
+        const preview = () => tried(onStaging())
 
-        expect(await tried(onStaging())).toMatchObject({ http: 429, code: 'rate_limited' })
+        expect((await asIfSent(29, preview)).http).toBe(200)
+        expect((await preview()).http).toBe(200)
+        expect(await preview()).toMatchObject({ http: 429, code: 'rate_limited' })
     })
 
     it('does not refuse a try of the draft for the previews of what is published', async () => {
@@ -392,8 +399,8 @@ describe('who may try an action, on what', () => {
         await draftDocument(() => {})
         const published = () => tried(onStaging({ config: 'published' }))
 
-        for (let at = 0; at < 30; at++) expect((await published()).http).toBe(200)
-
+        expect((await asIfSent(29, published)).http).toBe(200)
+        expect((await published()).http).toBe(200)
         expect(await published()).toMatchObject({
             http: 429,
             code: 'rate_limited',
@@ -407,21 +414,29 @@ describe('who may try an action, on what', () => {
         await draftDocument(() => {})
         const published = () => tried(onStaging({ config: 'published' }))
 
-        for (let at = 0; at < 15; at++) expect((await tried(onStaging())).http).toBe(200)
+        const draft = () => tried(onStaging())
 
-        expect(await tried(onStaging())).toMatchObject({
+        expect((await asIfSent(14, draft)).http).toBe(200)
+        expect((await draft()).http).toBe(200)
+        expect(await draft()).toMatchObject({
             http: 429,
             code: 'rate_limited',
             detail: expect.stringContaining('15 calls a minute')
         })
-        for (let at = 0; at < 30; at++) expect((await published()).http).toBe(200)
+        expect((await asIfSent(29, published)).http).toBe(200)
+        expect((await published()).http).toBe(200)
         expect((await published()).http).toBe(429)
     })
 
     it('bounds all that a person asks before the body is read, refused calls too', async () => {
         await publishFor('http')
 
-        for (let at = 0; at < 90; at++) expect((await tried(onStaging())).http).toBe(at < 30 ? 200 : 429)
+        const preview = () => tried(onStaging())
+
+        expect((await asIfSent(30, preview)).http).toBe(200)
+        // Refused from here on by the limit on previews, and counted all the same: 89, then the 90th.
+        expect((await asIfSent(59, preview)).http).toBe(429)
+        expect(await preview()).toMatchObject({ http: 429, detail: expect.stringContaining('30 times') })
 
         // Refused before what it says is looked at.
         expect(await tried({ release: 'nothing' })).toMatchObject({
