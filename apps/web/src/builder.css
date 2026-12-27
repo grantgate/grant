@@ -215,6 +215,23 @@
         border-top: 1px solid var(--line);
     }
 
+    .newaction,
+    .newaction fieldset {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+    }
+
+    .newaction fieldset {
+        gap: var(--s-2);
+    }
+
+    .choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2) var(--s-5);
+    }
+
     /* A phone only looks (D-04.3): what changes the list is left out, and said to be. */
     .phone-only {
         display: none;

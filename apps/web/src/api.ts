@@ -301,6 +301,11 @@ export interface ExecutorSettingView {
     type: 'text' | 'number' | 'boolean' | 'choice' | 'map' | 'group' | 'list'
     required?: boolean
     multiline?: boolean
+    /** What leaving it out means. */
+    default?: unknown
+    /** A value to show in the empty field. */
+    example?: unknown
+    options?: string[]
     /** The project's sources give it where it is left out. */
     fromSource?: { kind: string; field: string }
     /** Of use only while the choice `key` beside it is one of `is`. */
