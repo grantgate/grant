@@ -251,7 +251,8 @@ function duplicates(config: ProjectConfig): ConfigIssue[] {
     return issues
 }
 
-const ENVIRONMENT_COLORS = ['cyan', 'yellow', 'orange'] as const
+/** The colour publishing gives an environment that names none, by its place in the list. */
+export const ENVIRONMENT_COLORS = ['cyan', 'yellow', 'orange'] as const
 
 /**
  * Fills the defaults that depend on other values (§6.1, §6.2, §8.1), so a published revision says
