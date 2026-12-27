@@ -312,7 +312,7 @@ const needsMarker = (config: WorkflowDispatchConfig, { resultMode }: DispatchReq
  * The statuses under which a dispatch is refused and nothing else, of those that reach the wording below. It
  * is core's list, which a connector cannot import, less 407: a proxy's own answer says nothing of GitHub.
  */
-const REFUSALS: ReadonlySet<number> = new Set([
+export const DISPATCH_REFUSALS: ReadonlySet<number> = new Set([
     400, 402, 405, 406, 411, 412, 414, 415, 421, 422, 426, 428, 431, 451
 ])
 
@@ -354,7 +354,7 @@ async function dispatchError(
         case 'invalid_request': {
             // Another status, a proxy's 408 say, is no answer about the workflow or what was sent to it, and
             // may follow a run that did start.
-            if (!REFUSALS.has(response.status)) return error
+            if (!DISPATCH_REFUSALS.has(response.status)) return error
 
             // First: the value it quotes could read as any of the refusals below.
             if (said.startsWith("Provided value '")) {

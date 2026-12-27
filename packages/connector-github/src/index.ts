@@ -10,7 +10,7 @@ import { snippet } from './snippet.ts'
 import { testGitHub } from './test.ts'
 
 export { parseConnectionConfig } from './client.ts'
-export { validateWorkflowDispatch } from './executor.ts'
+export { DISPATCH_REFUSALS, validateWorkflowDispatch } from './executor.ts'
 export { GRANT_CONTEXT_INPUT, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 export { snippet } from './snippet.ts'
 export { mapWorkflowRun } from './status.ts'
