@@ -185,7 +185,8 @@ describe('GET /api/v1/runs', () => {
             ['?status=failed', ['/projectId']],
             ['?status=awaiting_approval,failed', ['/projectId']],
             ['?status=awaiting_approval&actionId=ship', ['/actionId']],
-            ['?status=awaiting_approval&environmentId=staging', ['/environmentId']]
+            ['?status=awaiting_approval&environmentId=staging', ['/environmentId']],
+            ['?status=awaiting_approval&releaseId=1', ['/releaseId']]
         ] as const) {
             const refused = await list(query)
             expect(refused).toMatchObject({ http: 422, code: 'validation.failed' })
@@ -208,6 +209,17 @@ describe('GET /api/v1/runs', () => {
         expect(idsOf(await list('?projectId=web&environmentId=other'))).toEqual([])
     })
 
+    it('lists the runs of one release of the project', async () => {
+        const id = await waiting()
+
+        expect(idsOf(await list(`?projectId=web&releaseId=${releaseId}`))).toEqual([id])
+        expect(idsOf(await list(`?projectId=web&releaseId=${releaseId.toUpperCase()}`))).toEqual([id])
+        expect(idsOf(await list(`?projectId=web&releaseId=${releaseId}&status=failed`))).toEqual([])
+        for (const none of [ids.next(), 'v1.2.0']) {
+            expect(await list(`?projectId=web&releaseId=${none}`)).toMatchObject({ http: 200, items: [] })
+        }
+    })
+
     it('pages newest first', async () => {
         const older = await waiting()
         end(older)
@@ -222,7 +234,7 @@ describe('GET /api/v1/runs', () => {
 
     it('names everything wrong with a request at once', async () => {
         const body = await list(
-            `?projectId=&status=done&actionId=${'a'.repeat(201)}&environmentId=%00&limit=0&cursor=nope`
+            `?projectId=&status=done&actionId=${'a'.repeat(201)}&environmentId=%00&releaseId=&limit=0&cursor=nope`
         )
 
         expect(body).toMatchObject({ http: 422, code: 'validation.failed' })
@@ -232,7 +244,8 @@ describe('GET /api/v1/runs', () => {
             '/status',
             '/projectId',
             '/actionId',
-            '/environmentId'
+            '/environmentId',
+            '/releaseId'
         ])
     })
 

@@ -20,6 +20,7 @@ export type RunListQuery = {
           statuses?: readonly RunStatus[]
           actionId?: string
           environmentId?: string
+          releaseId?: string
       }
     /** The runs of every project that wait for approval. */
     | {
@@ -27,6 +28,7 @@ export type RunListQuery = {
           statuses: readonly ['awaiting_approval']
           actionId?: undefined
           environmentId?: undefined
+          releaseId?: undefined
       }
 )
 
@@ -126,8 +128,8 @@ export interface RunReadStore {
 }
 
 /** Postgres cannot compare text with U+0000, so no run is asked for by it, on any dialect. */
-export const namesNothing = ({ actionId, environmentId }: RunListQuery) =>
-    [actionId, environmentId].some((value) => value?.includes('\u0000'))
+export const namesNothing = ({ actionId, environmentId, releaseId }: RunListQuery) =>
+    [actionId, environmentId, releaseId].some((value) => value?.includes('\u0000'))
 
 /** The number a run has within its project: what the column holds on every dialect. */
 export const isRunNumber = (value: number) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647

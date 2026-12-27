@@ -163,6 +163,7 @@ export const listRuns: RouteDoc = {
         { name: 'status', description: 'One or more run statuses, separated by commas.' },
         { name: 'actionId', description: 'The id of an action of the project. Needs projectId.' },
         { name: 'environmentId', description: 'The id of an environment of the project. Needs projectId.' },
+        { name: 'releaseId', description: 'The id of a release of the project. Needs projectId.' },
         ...paging
     ],
     errors: { 404: ['not_found'] }

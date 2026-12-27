@@ -110,7 +110,8 @@ function matching(orgId: string, query: RunListQuery): SQL | undefined {
                   eq(run.projectId, query.projectId),
                   query.statuses && inArray(run.status, [...query.statuses]),
                   query.actionId === undefined ? undefined : eq(run.actionId, query.actionId),
-                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId)
+                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId),
+                  query.releaseId === undefined ? undefined : eq(run.releaseId, query.releaseId)
               ]),
         ...(after
             ? [
@@ -136,7 +137,9 @@ const toRunEvent = ({ orgId: _org, ...row }: typeof runEvent.$inferSelect): RunE
 export function createPgRunReadStore(db: PgDb): RunReadStore {
     return {
         async listRuns({ orgId }, query) {
-            const ids = [orgId, query.projectId, query.after?.id].filter((id) => id !== undefined)
+            const ids = [orgId, query.projectId, query.releaseId, query.after?.id].filter(
+                (id) => id !== undefined
+            )
             if (!ids.every(isUuid) || namesNothing(query)) return []
             const rows = await db
                 .select(listed)

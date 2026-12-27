@@ -128,10 +128,15 @@ function matching(orgId: string, query: RunListQuery): SQL | undefined {
             ? // Written out, so that the partial index of the waiting runs serves it.
               [sql`run.status = 'awaiting_approval' AND run.expires_at IS NOT NULL`]
             : [
-                  eq(run.projectId, sameId(query.projectId)),
+                  // Off its index where a release is asked for, whose own index holds far fewer: with no
+                  // statistics SQLite rates the two alike, and takes whichever was made later.
+                  query.releaseId === undefined
+                      ? eq(run.projectId, sameId(query.projectId))
+                      : sql`+${run.projectId} = ${sameId(query.projectId)}`,
                   query.statuses && inArray(run.status, [...query.statuses]),
                   query.actionId === undefined ? undefined : eq(run.actionId, query.actionId),
-                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId)
+                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId),
+                  query.releaseId === undefined ? undefined : eq(run.releaseId, sameId(query.releaseId))
               ]),
         ...(after
             ? [
