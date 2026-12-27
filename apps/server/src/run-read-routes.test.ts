@@ -94,7 +94,8 @@ describe('GET /api/v1/runs', () => {
             updatedAt: expect.any(String),
             expiresAt: expect.any(String),
             approvals: { required: 1, recorded: 0 },
-            dispatchUncertain: false
+            dispatchUncertain: false,
+            external: null
         })
         expect(body.items[0]).toMatchObject({
             action: { label: 'Deploy' },
@@ -102,6 +103,26 @@ describe('GET /api/v1/runs', () => {
         })
         expect(JSON.stringify(body)).not.toContain('@acme.test')
         expect(logs).toEqual([])
+    })
+
+    it('gives where each run is at its provider, as its own page does', async () => {
+        const id = await waiting()
+        const token = `grant_ci_${'a1'.repeat(16)}`
+        setRun(id, {
+            external_ref: JSON.stringify({
+                id: 42,
+                url: `https://ci.acme.test/42?token=${token}`,
+                data: { repo: 'zz-ref-data' },
+                token: 'zz-ref-token'
+            })
+        })
+
+        const body = await list()
+
+        const external = { id: 42, url: 'https://ci.acme.test/42?token=[REDACTED:grant-token]' }
+        expect(body.items).toMatchObject([{ id, external }])
+        expect(JSON.stringify(body)).not.toContain('zz-')
+        expect(await view(id)).toMatchObject({ run: { external } })
     })
 
     it.each([

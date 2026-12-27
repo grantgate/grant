@@ -17,6 +17,12 @@ const decision = z.enum(['approved', 'rejected'])
 /** Who did something: `name` is null when Grant has none it may show. */
 const person = z.strictObject({ id: z.string(), name: z.string().nullable() })
 
+/** What a stored value is shown as. */
+const scalar = z.union([z.string(), z.number(), z.boolean()])
+
+/** Where a run is at its provider, as far as it may be shown. */
+const external = z.strictObject({ id: scalar.nullable(), url: scalar.nullable() }).nullable()
+
 export const listedRun = z.strictObject({
     id: z.string(),
     number: z.int(),
@@ -34,13 +40,11 @@ export const listedRun = z.strictObject({
     updatedAt: z.iso.datetime(),
     expiresAt: z.iso.datetime().nullable(),
     approvals: z.strictObject({ required: z.int(), recorded: z.int() }),
-    dispatchUncertain: z.boolean()
+    dispatchUncertain: z.boolean(),
+    external
 })
 
 export const runPage = z.strictObject({ items: z.array(listedRun), nextCursor: z.string().nullable() })
-
-/** What a stored value is shown as. */
-const scalar = z.union([z.string(), z.number(), z.boolean()])
 
 export const shownRun = listedRun.extend({
     environment: z
@@ -63,7 +67,6 @@ export const shownRun = listedRun.extend({
     executor: z.enum(EXECUTOR_KINDS).nullable(),
     resultMode: z.enum(RESULT_MODES).nullable(),
     timeoutAt: z.iso.datetime().nullable(),
-    external: z.strictObject({ id: scalar.nullable(), url: scalar.nullable() }).nullable(),
     // Those it has of conclusion, providerStatus, note, links and error.
     result: z.record(z.string(), z.unknown()).nullable()
 })
@@ -151,7 +154,8 @@ export const eventPage = z.union([
 
 export const listRuns: RouteDoc = {
     id: 'listRuns',
-    summary: "A project's runs, or those of every project that wait for approval, newest first.",
+    summary:
+        "A project's runs, or those of every project that wait for approval, newest first. `external` is where a run is at its provider, as its own page gives it.",
     caller: 'member',
     answers: { 200: runPage },
     query: [

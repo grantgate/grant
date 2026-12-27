@@ -44,7 +44,8 @@ const listed = {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     updatedAt: run.updatedAt,
-    expiresAt: run.expiresAt
+    expiresAt: run.expiresAt,
+    externalRef: run.externalRef
 }
 const viewed = {
     ...listed,
@@ -54,7 +55,6 @@ const viewed = {
     inputs: run.inputs,
     reason: run.reason,
     timeoutAt: run.timeoutAt,
-    externalRef: run.externalRef,
     result: run.result,
     executorState: run.executorState
 }
@@ -93,7 +93,8 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
         startedAt: date('startedAt'),
         finishedAt: date('finishedAt'),
         updatedAt: row.updatedAt as Date,
-        expiresAt: date('expiresAt')
+        expiresAt: date('expiresAt'),
+        externalRef: row.externalRef as ExternalRunRef | null
     }
 }
 
@@ -191,7 +192,6 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                     inputs: row.inputs,
                     reason: row.reason,
                     timeoutAt: row.timeoutAt,
-                    externalRef: row.externalRef as ExternalRunRef | null,
                     result: row.result as RunResult | null,
                     executorState: row.executorState as Record<string, unknown> | null
                 }

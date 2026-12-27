@@ -184,7 +184,8 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             startedAt: null,
             finishedAt: null,
             updatedAt: expect.any(Date),
-            expiresAt: expect.any(Date)
+            expiresAt: expect.any(Date),
+            externalRef: null
         })
     })
 
@@ -335,6 +336,9 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         })
         expect(await store.viewRun(scope(), { projectId, number: 1 })).toEqual(view)
         expect(await store.viewRun(scope(), { id: id.toUpperCase() })).toEqual(view)
+        // A list gives the reference with its row, the connector's own data and all.
+        const [row] = await store.listRuns(scope(), { projectId, limit: 1 })
+        expect(row?.externalRef).toEqual(view?.externalRef)
     })
 
     it('finds no run for what cannot name one', async () => {

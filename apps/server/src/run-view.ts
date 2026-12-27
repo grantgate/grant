@@ -80,6 +80,10 @@ export const personView = (id: string, names: Names) => {
 
 export const time = (value: Date | null) => value?.toISOString() ?? null
 
+/** Where the run is at its provider. The connector's own `data` stays in. */
+const externalView = (ref: ExternalRunRef | null) =>
+    ref && { id: scalar(ref.id) ?? null, url: scalar(ref.url) ?? null }
+
 /** What a list shows of a run, and what its page starts with. */
 export function runView(run: ListedRun, config: ProjectConfig | undefined, names: Names) {
     const action = config?.actions.find(({ id }) => id === run.actionId)
@@ -105,7 +109,8 @@ export function runView(run: ListedRun, config: ProjectConfig | undefined, names
         expiresAt: time(run.expiresAt),
         // Every approval on record, also one whose approver may no longer give it.
         approvals: { required: run.approvalsRequired, recorded: run.approvalsGiven },
-        dispatchUncertain: run.dispatchUncertain
+        dispatchUncertain: run.dispatchUncertain,
+        external: externalView(run.externalRef)
     }
 }
 
@@ -202,10 +207,6 @@ function inputsView(action: Action, stored: unknown) {
     })
 }
 
-/** Where the run is at its provider. The connector's own `data` stays in. */
-const externalView = (ref: ExternalRunRef | null) =>
-    ref && { id: scalar(ref.id) ?? null, url: scalar(ref.url) ?? null }
-
 /** A run as its page shows it. */
 export function runDetail(run: ViewedRun, config: ProjectConfig | undefined, names: Names) {
     const action = config?.actions.find(({ id }) => id === run.actionId)
@@ -228,7 +229,6 @@ export function runDetail(run: ViewedRun, config: ProjectConfig | undefined, nam
         executor: action?.executor.kind ?? null,
         resultMode: (action && resultModeOf(action)) ?? null,
         timeoutAt: time(run.timeoutAt),
-        external: externalView(run.externalRef),
         result: run.result && pick(run.result, RESULT_FIELDS)
     }
 }
