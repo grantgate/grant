@@ -4,7 +4,7 @@
 // through `POST /runs`, which decides; nothing is sent until the person presses.
 
 import { useMutation } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { ApiError, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
 import { Button, ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
@@ -24,8 +24,17 @@ export interface Asking {
     request: Omit<RunRequest, 'reason' | 'inputs'>
     /** The Idempotency-Key of every try made from this form, so that they start one run. */
     key: string
-    /** The `X-Grant-Confirm` of a press, until the server asks for words. */
-    confirm: string
+    /** The `X-Grant-Confirm` of a press, until the server asks for something else; none is sent without. */
+    confirm: string | undefined
+    /** The words to type, and the warnings, where the page knows them before a press. */
+    words?: Typed
+    warnings?: Array<{ ruleId: string; reason: string }>
+    /** A reason of at least 10 characters is wanted. */
+    reasonRequired?: boolean
+    /** The button does not look like the page's main one. */
+    danger?: boolean
+    /** A refusal the form has no words of its own for is shown with its title. */
+    titled?: boolean
     /** The organization and the person the page shows. */
     organizationId: string
     viewerId: string
@@ -42,6 +51,64 @@ interface Typed {
     headerValue: string
     warnings?: Array<{ ruleId: string; reason: string }>
 }
+
+/** A dangerous action must not look like the main one. */
+export const DANGER_BUTTON =
+    'w-full rounded-md border border-red-300 px-4 py-2 font-medium text-red-900 disabled:opacity-50'
+
+/** The shortest reason `POST /runs` takes where one is required. */
+const REASON_MIN = 10
+
+/** Refusals about how things stood at the press: a later read of the action puts their advice out of date. */
+const PASSING_STATE = [
+    'run.lock_conflict',
+    'run.rerun_not_allowed',
+    'run.freeze_active',
+    'run.stale_revision'
+]
+
+/**
+ * Refusals by the rules and the action's condition. The server keeps what it judged of those a while, so a
+ * read may still call the action open: their words stand until the page shows why it cannot be run.
+ */
+const KEPT_JUDGEMENT = ['run.rule_blocked', 'run.unavailable']
+
+/** Whether a press may have started its run although nothing that came back says so. */
+const unheard = (error: Error) =>
+    !(error instanceof ApiError) ||
+    ['run.write_unconfirmed', 'run.replay_unavailable', 'internal'].includes(error.code) ||
+    // A proxy answered in the server's place.
+    error.code.startsWith('http.5')
+
+/**
+ * What `POST /runs` answers only once it has looked for a run under the key and found none. `not_found` is
+ * also said of a release before a run found under the key is answered with, but no run is of a release that
+ * is not there. `validation.failed` is also said before the key is looked at, so it is not one of these.
+ */
+const NO_RUN_UNDER_THE_KEY = [
+    'run.stale_revision',
+    'run.invalid_config',
+    'project.archived',
+    'not_found',
+    'run.not_in_run_list',
+    'run.unavailable',
+    'run.policy_unavailable',
+    'run.rule_blocked',
+    'run.freeze_active',
+    'run.confirm_required',
+    'auth.step_up_required',
+    'auth.passkey_required',
+    'auth.passkey_unavailable',
+    'run.no_eligible_approver',
+    'run.unusable_id',
+    'run.lock_conflict',
+    'run.rerun_not_allowed'
+]
+
+/** Whether an answer tells what became of a press: no run under its key, or one for another request. */
+const tells = (error: Error) =>
+    error instanceof ApiError &&
+    (NO_RUN_UNDER_THE_KEY.includes(error.code) || error.code === 'idempotency.mismatch')
 
 const asksForWords = (error: ApiError) =>
     error.code === 'run.confirm_required' && typeof error.body.expected === 'string'
@@ -89,8 +156,15 @@ function noRerun({ number, status }: Holder, { label, tag, environment }: Asked)
     return `Run #${number} of ${label} for ${build} ${state}, so nothing was run. Wait for it, and press Run ${label} again if it does not succeed.`
 }
 
+/** What the refused press sent, and the words the field asks for now. */
+interface Words {
+    header: string | undefined
+    typed: string | undefined
+    shown: string | undefined
+}
+
 /** What is said of a refusal: in the page's own words where the API's are written for a program. */
-function told(error: Error | null, sent: string | undefined, { label, tag, environment }: Asked) {
+function told(error: Error | null, words: Words, { label, tag, environment }: Asked) {
     if (!(error instanceof ApiError)) return error
 
     if (error.code === 'run.lock_conflict') {
@@ -137,42 +211,115 @@ function told(error: Error | null, sent: string | undefined, { label, tag, envir
 
     if (error.code !== 'run.confirm_required') return error
 
-    // The field above names the words to type.
-    if (asksForWords(error)) return null
+    const changed = `The confirmation this action needs has changed. Press Run ${label} again.`
+    const lost = `Grant did not get the confirmation. Press Run ${label} again. If this repeats, ask your administrator whether a proxy in front of Grant removes the X-Grant-Confirm header.`
+
+    if (!asksForWords(error)) return { message: words.header === 'yes' ? lost : changed }
+
+    const wanted = error.body.expected
+
+    if (words.typed === wanted) return { message: lost }
+    if (words.shown !== wanted) return { message: changed }
+    // The field above names the words, and none had been typed: there is nothing more to say.
+    if (words.typed === undefined) return null
 
     return {
-        message:
-            sent === 'yes'
-                ? `Grant did not get the confirmation. Press Run ${label} again. If this repeats, ask your administrator whether a proxy in front of Grant removes the X-Grant-Confirm header.`
-                : `The confirmation this action needs has changed. Press Run ${label} again.`
+        message: `The words to type have changed. Type the ones shown above, then press Run ${label} again.`
+    }
+}
+
+/** What is said of a refusal, after its title where the page asks for that. */
+function shownError(error: Error | null, words: Words, asked: Asked, titled: boolean | undefined) {
+    const said = told(error, words, asked)
+
+    if (!titled || said !== error || !(error instanceof ApiError) || typeof error.body.title !== 'string') {
+        return said
+    }
+
+    return { code: error.code, hint: error.hint, message: `${error.body.title}. ${error.message}` }
+}
+
+/** What is said of the refusal of a check: first that nothing was run, where its own words do not say so. */
+function nothingRun(said: { message: string; code?: string; hint?: string | undefined } | null) {
+    if (said && /nothing was run/i.test(said.message)) return said
+
+    return {
+        code: said?.code,
+        hint: said?.hint,
+        message: said ? `Nothing was run. ${said.message}` : 'Nothing was run.'
     }
 }
 
 /** A press as it was sent: sent again, it is this and not what the form holds by then. */
 interface Press {
     request: RunRequest
-    confirm: string
+    key: string
+    organizationId: string
+    viewerId: string
+    confirm: string | undefined
+    /** The words that were typed for it. */
+    typed: string | undefined
+    /** What the page passed for the confirmation when it was pressed. */
+    passes: string
     /** What the page showed when it was pressed. */
     holds: string
     /** Sent after a confirmation. */
     confirmed?: boolean
+    /** Sent again to find out what became of it. */
+    check?: true
 }
 
 export function RunForm({
     asking,
     unavailable,
     mismatch,
-    onRefused
+    blockedWhy,
+    blockedCode,
+    readAt,
+    onUnsure,
+    onRefused,
+    onStarted,
+    onBusy,
+    onClose
 }: {
     asking: Asking
     /** Why nothing can be run any more, shown in place of the form. */
     unavailable: string | undefined
     /** What is said when the key was used for another request before. */
     mismatch: string
+    /** Why it cannot be pressed just now: said above the button, which waits. What was typed stays. */
+    blockedWhy?: ReactNode
+    /** The code of the reason `blockedWhy` gives, where that is why the action itself cannot be run. */
+    blockedCode?: string | undefined
+    /** When the page last read how the action stands. After a later read a refusal about that is not said. */
+    readAt?: number
+    /** Told true where a press's answer is lost, and false once an answer says what became of a press. */
+    onUnsure?: (unsure: boolean) => void
     /** Called with every refusal, so that the page can read again what it shows. */
     onRefused?: (error: Error) => void
+    onStarted?: () => void
+    /** Whether a press is on its way or a passkey is being asked for: the form must stay on the page. */
+    onBusy?: (busy: boolean) => void
+    /** Where the form can be put away: not while a press is on its way. */
+    onClose?: () => void
 }) {
-    const [typed, setTyped] = useState<Typed | null>(null)
+    // What the server asked for in answer to a press: words to type, or a plain yes. It stands while the page
+    // passes the same confirmation as at that press: what the page reads later is newer than the answer.
+    const passes = JSON.stringify([asking.confirm, asking.words, asking.warnings, asking.reasonRequired])
+    const [answered, setAnswered] = useState<{ passes: string; asked: Typed | 'yes' } | null>(null)
+    if (answered && answered.passes !== passes) setAnswered(null)
+    const asked = answered?.passes === passes ? answered.asked : null
+    const typed = asked === null ? (asking.words ?? null) : asked === 'yes' ? null : asked
+    const confirmHeader = typed?.headerValue ?? (asked === 'yes' ? 'yes' : asking.confirm)
+    // The page's warnings and the refusal's, each once.
+    const warnings = [
+        ...new Map(
+            [...(asking.warnings ?? []), ...(typed?.warnings ?? [])].map((warning) => [
+                `${warning.ruleId} ${warning.reason}`,
+                warning
+            ])
+        )
+    ]
     const [words, setWords] = useState('')
     const [reason, setReason] = useState('')
     // Only what was touched is kept: fields of a configuration published since still start at their defaults.
@@ -184,40 +331,102 @@ export function RunForm({
 
     const shown = useShown()
     const [confirming, setConfirming] = useState(false)
-    const holds = JSON.stringify([asking.request, unavailable, reason, touched])
+    const holds = JSON.stringify([asking.request, passes, unavailable, reason, touched])
+    /** `readAt` as it was when the last refusal came. */
+    const [refusedAt, setRefusedAt] = useState<number>()
+    // Since that refusal, a read has shown in its place why it cannot be run.
+    const [replaced, setReplaced] = useState(false)
+    // The press whose answer was lost: until it is known what became of it, only it can be sent again.
+    const [lost, setLost] = useState<Press | null>(null)
     const run = useMutation({
-        // Pinned to the organization and the person shown: a switch in another tab refuses the request.
-        mutationFn: ({ request, confirm, confirmed }: Press) => {
-            const client = apiFor(asking.organizationId, asking.viewerId)
-            const send = () => client.startRun(request, asking.key, confirm)
+        // Pinned to the organization and the person who pressed: a switch in another tab refuses the request.
+        mutationFn: ({ request, key, organizationId, viewerId, confirm, confirmed }: Press) => {
+            const client = apiFor(organizationId, viewerId)
+            const send = () => client.startRun(request, key, confirm)
 
             return confirmed ? pastClockSkew(send, () => shown.current) : send()
         },
-        onError: (error) => {
+        onError: (error, press) => {
+            setRefusedAt(readAt)
+            setReplaced(false)
+            if (tells(error)) {
+                setLost(null)
+                onUnsure?.(false)
+            } else if (unheard(error)) {
+                setLost(press)
+                onUnsure?.(true)
+            }
+
             if (error instanceof ApiError && error.code === 'run.confirm_required') {
                 // Without words to type, a plain confirm is what is asked for now.
-                setTyped(asksForWords(error) ? (error.body as unknown as Typed) : null)
-                if (!asksForWords(error)) setWords('')
+                const asked = asksForWords(error) ? (error.body as unknown as Typed) : 'yes'
+                setAnswered({ passes: press.passes, asked })
+                if (asked === 'yes') setWords('')
             }
 
             onRefused?.(error)
+        },
+        onSuccess: () => {
+            setLost(null)
+            onUnsure?.(false)
+            onStarted?.()
         }
     })
+    const busy = confirming || run.isPending
+    const say = useRef(onBusy)
+    say.current = onBusy
+    useEffect(() => {
+        say.current?.(busy)
+
+        return () => say.current?.(false)
+    }, [busy])
     // Held still while a passkey is asked for, and until what it confirmed has been answered.
     const held = confirming || (run.isPending && run.variables.confirmed === true)
     const refused = run.error instanceof ApiError ? run.error : null
+    const shows = Boolean(unavailable || blockedWhy)
+    const readSince = refused !== null && readAt !== refusedAt
+    const byRules = refused !== null && KEPT_JUDGEMENT.includes(refused.code)
+    // Only a reason of the refusal's own kind says what the refusal said: not a lock, or a wait for a read.
+    const inPlace =
+        byRules &&
+        (blockedCode === refused.code || (refused.code === 'run.unavailable' && unavailable !== undefined))
+    if (inPlace && readSince && !replaced) setReplaced(true)
+    const outdated = readSince && (PASSING_STATE.includes(refused.code) || (byRules && (inPlace || replaced)))
+    // The person still has to know that nothing is on its way. Why it is not is left to the page, where the
+    // page says that.
+    const notRun = shows
+        ? 'Nothing was run.'
+        : `Nothing was run. What stood in the way has passed: press Run ${label} again.`
+    const worded = outdated
+        ? { message: notRun }
+        : shownError(
+              run.error,
+              { header: run.variables?.confirm, typed: run.variables?.typed, shown: typed?.expected },
+              { label, tag, environment },
+              asking.titled
+          )
+    // Of a lost press only what a check was answered with is said, beside the note that it may have started.
+    const checked = run.variables?.check === true
+    const said = lost ? checked && worded : checked && run.error && !outdated ? nothingRun(worded) : worded
     const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
     // What no field shows is listed with the refusal.
     const elsewhere = issues.filter((issue) => !fields.some((field) => pointerOf(field) === issue.pointer))
+    // Counted as the server counts it: by character, not by UTF-16 unit.
+    const reasonShort = asking.reasonRequired === true && [...reason.trim()].length < REASON_MIN
     const submit = (event: FormEvent) => {
         event.preventDefault()
-        if (blocked.length > 0 || unread.length > 0) return
+        if (lost || blocked.length > 0 || unread.length > 0 || reasonShort || blockedWhy) return
 
         const inputs = inputValues(fields, touched)
 
         run.mutate({
+            key: asking.key,
+            organizationId: asking.organizationId,
+            viewerId: asking.viewerId,
             holds,
-            confirm: typed?.headerValue ?? asking.confirm,
+            passes,
+            typed: typed?.expected,
+            confirm: confirmHeader,
             request: {
                 ...asking.request,
                 ...(reason.trim() && { reason: reason.trim() }),
@@ -230,16 +439,18 @@ export function RunForm({
         <>
             {run.data ? (
                 <p role="status">
-                    Run #{run.data.run.number} was created. Status: {run.data.run.status.replaceAll('_', ' ')}
-                    .
+                    {run.variables.check
+                        ? `Your press started run #${run.data.run.number}.`
+                        : `Run #${run.data.run.number} was created.`}{' '}
+                    Status: {run.data.run.status.replaceAll('_', ' ')}.
                 </p>
-            ) : unavailable ? (
+            ) : unavailable && !lost ? (
                 <p role="alert">{unavailable}</p>
             ) : (
                 <form onSubmit={submit}>
-                    <fieldset disabled={held} className="space-y-3">
-                        {typed?.warnings?.map((warning) => (
-                            <p key={warning.ruleId} className="text-sm font-medium">
+                    <fieldset disabled={held || lost !== null} className="space-y-3">
+                        {warnings.map(([key, warning]) => (
+                            <p key={key} className="text-sm font-medium">
                                 Warning: {warning.reason}
                             </p>
                         ))}
@@ -263,7 +474,9 @@ export function RunForm({
                             </label>
                         )}
                         <label className="block text-sm">
-                            Reason (some actions require one)
+                            {asking.reasonRequired
+                                ? `Reason (required: at least ${REASON_MIN} characters)`
+                                : 'Reason (some actions require one)'}
                             <textarea
                                 name="reason"
                                 value={reason}
@@ -279,19 +492,42 @@ export function RunForm({
                                 to change the action.
                             </p>
                         )}
-                        <Button
-                            type="submit"
-                            disabled={
-                                run.isPending ||
-                                blocked.length > 0 ||
-                                unread.length > 0 ||
-                                (typed !== null && words.trim() !== typed.expected)
-                            }
-                        >
-                            Run {label}
-                        </Button>
+                        {blockedWhy}
+                        {lost && unavailable && <p role="alert">{unavailable}</p>}
+                        {!lost && (
+                            <PressButton
+                                danger={asking.danger}
+                                disabled={
+                                    run.isPending ||
+                                    Boolean(blockedWhy) ||
+                                    blocked.length > 0 ||
+                                    unread.length > 0 ||
+                                    reasonShort ||
+                                    (typed !== null && words.trim() !== typed.expected)
+                                }
+                            >
+                                Run {label}
+                            </PressButton>
+                        )}
                     </fieldset>
                 </form>
+            )}
+
+            {lost && !run.data && (
+                <div className="space-y-2">
+                    <ErrorNote
+                        error={{ message: 'The run may have started: Grant could not confirm the press.' }}
+                    />
+                    <p className="text-sm">If it did not arrive, this sends it now.</p>
+                    {/* What was pressed, whatever the form and the page show by now. */}
+                    <PressButton
+                        danger={asking.danger}
+                        disabled={run.isPending}
+                        onClick={() => run.mutate({ ...lost, check: true })}
+                    >
+                        Check what became of it
+                    </PressButton>
+                </div>
             )}
 
             {refused?.code === 'idempotency.mismatch' ? (
@@ -299,7 +535,7 @@ export function RunForm({
                     {mismatch}
                 </p>
             ) : (
-                <ErrorNote error={told(run.error, run.variables?.confirm, { label, tag, environment })} />
+                <ErrorNote error={said} />
             )}
             {elsewhere.map((issue) => (
                 <p key={issue.pointer + issue.message} className="text-sm">
@@ -308,21 +544,59 @@ export function RunForm({
             ))}
             {/* Sent as refused, under the form's own idempotency key, so it cannot run twice. Not offered, nor
                 sent, once the page shows something else. */}
-            {refused?.code === 'auth.step_up_required' && run.variables?.holds === holds && (
-                <ConfirmWithPasskey
-                    userId={asking.viewerId}
-                    begin={() => {
-                        const sent = run.variables as Press
-                        setConfirming(true)
+            {refused?.code === 'auth.step_up_required' &&
+                run.variables?.holds === holds &&
+                // While a confirmation is under way it stays, to send what was confirmed.
+                (confirming || !blockedWhy) && (
+                    <ConfirmWithPasskey
+                        userId={asking.viewerId}
+                        begin={() => {
+                            const sent = run.variables as Press
+                            setConfirming(true)
 
-                        return (confirmed) => {
-                            setConfirming(false)
-                            if (confirmed) run.mutate({ ...sent, confirmed: true })
-                        }
-                    }}
-                />
+                            return (confirmed) => {
+                                setConfirming(false)
+                                if (confirmed) run.mutate({ ...sent, confirmed: true })
+                            }
+                        }}
+                    />
+                )}
+            {onClose && (
+                <button
+                    type="button"
+                    disabled={run.isPending || confirming}
+                    onClick={onClose}
+                    className="rounded-md border px-3 py-2 text-sm disabled:opacity-50"
+                >
+                    Close
+                </button>
             )}
         </>
+    )
+}
+
+/** A button that runs: without a click of its own it sends the form. */
+function PressButton({
+    danger,
+    disabled,
+    onClick,
+    children
+}: {
+    danger: boolean | undefined
+    disabled: boolean
+    onClick?: () => void
+    children: ReactNode
+}) {
+    const type = onClick ? 'button' : 'submit'
+
+    return danger ? (
+        <button type={type} disabled={disabled} onClick={onClick} className={DANGER_BUTTON}>
+            {children}
+        </button>
+    ) : (
+        <Button type={type} disabled={disabled} onClick={onClick}>
+            {children}
+        </Button>
     )
 }
 

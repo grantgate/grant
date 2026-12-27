@@ -22,6 +22,11 @@ export function createQueryClient(options: { retryDelay?: number } = {}) {
             queries: {
                 retry: retryUnlessRefused,
                 ...(options.retryDelay !== undefined && { retryDelay: options.retryDelay })
+            },
+            mutations: {
+                // A press is sent as it is made, or fails. One held while offline would be sent by itself
+                // once the network is back, maybe hours later and with nobody there.
+                networkMode: 'always'
             }
         }
     })

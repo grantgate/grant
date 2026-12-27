@@ -847,11 +847,14 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return call<{ items: ListedRun[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
         },
-        /** `key` stays the same for every try of one request, so that it starts one run. */
-        startRun: (request: RunRequest, key: string, confirm: string) =>
+        /**
+         * `key` stays the same for every try of one request, so that it starts one run. Without `confirm`,
+         * no `X-Grant-Confirm` is sent.
+         */
+        startRun: (request: RunRequest, key: string, confirm: string | undefined) =>
             post<{ run: RunSummary }>(`${API_BASE_PATH}/runs`, request, {
                 'idempotency-key': key,
-                'x-grant-confirm': confirm
+                ...(confirm !== undefined && { 'x-grant-confirm': confirm })
             }),
         /** The organization the dashboard works in (09 D-09.7). */
         setActiveOrganization: (organizationId: string) =>
