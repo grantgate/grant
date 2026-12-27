@@ -446,6 +446,63 @@ describe('a form open in its place', () => {
         expect(text('Production')).not.toContain('Needs 1 approval before it runs.')
     })
 
+    const configured = (revisionId: string, kind: string) => ({
+        revisionId,
+        number: Number(revisionId.slice(2)),
+        publishedAt: '2026-12-10T09:00:00.000Z',
+        document: { actions: [{ id: 'ship', executor: { kind, config: {} } }] }
+    })
+    const readAgain = async () => {
+        await act(async () => button('Read again')?.click())
+        await settle()
+    }
+    const configReads = () => server.requests.filter((request) => request.url.endsWith('/config')).length
+
+    it('reads the configuration again once a newer one is published while the page is open', async () => {
+        api.actions = shipped()
+        server.published = configured('c-1', 'http.request')
+        await open()
+
+        server.published = configured('c-2', 'manual.checklist')
+        api.actions = offered([place(production, offer('ship', 'Ship'))], { configRevisionId: 'c-2' })
+        await readAgain()
+        await press()
+
+        expect(steps()).toContain('Someone works through its checklist')
+    })
+
+    it('asks for it once where the two keep differing', async () => {
+        api.actions = shipped()
+        server.published = configured('c-9', 'http.request')
+        await open()
+        expect(configReads()).toBe(2)
+
+        await readAgain()
+        await press()
+
+        expect(configReads()).toBe(2)
+    })
+
+    it('repeats none of what the head over the form says, also where that is no environment', async () => {
+        api.actions = offered([
+            place(production, offer('ship', 'Ship')),
+            place(null, offer('notes', 'Post notes'))
+        ])
+        await open()
+        const facts = () => [...container.querySelectorAll('.press dt')].map((term) => term.textContent)
+
+        await press()
+        expect(facts()).toEqual(['Requested by'])
+
+        await act(async () => button('Close')?.click())
+        await act(async () => button('Post notes')?.click())
+        await settle()
+        expect(section('No environment').querySelector('.place__press')?.textContent).toBe(
+            'Post notes v1.2.0'
+        )
+        expect(facts()).toEqual(['Requested by'])
+    })
+
     it('tells nothing of the action from another configuration than the offer’s', async () => {
         api.actions = shipped()
         server.published = {
@@ -521,7 +578,9 @@ describe('pressing an action', () => {
         await press('Ship')
 
         expect(posts()).toHaveLength(0)
-        expect(text('Production')).toContain('v1.2.0 (version 1.2.0)')
+        // Said by the head over the form, so not a second time in it.
+        expect(section('Production').querySelector('.place__press')?.textContent).toBe('Ship v1.2.0')
+        expect(text('Production')).not.toContain('(version 1.2.0)')
         expect(text('Production')).toContain('u-owner@acme.test')
         expect(wordsBox()).toBeNull()
 

@@ -7,7 +7,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '../query-client.ts'
-import { type Asking, RunForm } from './run-form.tsx'
+import { AskedFor, type Asking, RunForm } from './run-form.tsx'
 
 const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
 
@@ -30,6 +30,8 @@ const asking = (patch: Partial<Asking> = {}): Asking => ({
 const created = { status: 201, body: { run: { id: 'run-1', number: 7, status: 'queued' } } }
 type Answer = { status: number; body: unknown; headers?: Record<string, string> | undefined }
 let answers: Array<Answer | Promise<Answer>>
+/** Whether the server takes passkeys. */
+let passkeys: boolean
 /** As the browser has it then: nothing leaves, and the request fails. */
 let offline: boolean
 let sent: Array<Record<string, string>>
@@ -40,6 +42,7 @@ let queries: ReturnType<typeof createQueryClient>
 
 beforeEach(() => {
     answers = [created]
+    passkeys = true
     sent = []
     bodies = []
     offline = false
@@ -47,7 +50,7 @@ beforeEach(() => {
         'fetch',
         vi.fn(async (url: string, init?: RequestInit) => {
             // What a passkey confirmation reads.
-            if (url === '/api/v1/meta') return Response.json({ auth: { providers: [], passkey: true } })
+            if (url === '/api/v1/meta') return Response.json({ auth: { providers: [], passkey: passkeys } })
             if (url === '/api/v1/me') return Response.json({ user: { id: 'u-1' } })
 
             if (offline) throw new TypeError('Failed to fetch')
@@ -210,6 +213,19 @@ describe('the run form, told before a press', () => {
 
         expect(busy()).toBe(false)
         expect(container.textContent).toContain('Run #7 was created.')
+    })
+
+    it('keeps Run the button to press where no passkey can confirm it', async () => {
+        passkeys = false
+        answers = [{ status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }]
+        await show()
+
+        await press('Run Ship')
+
+        expect(button('Confirm with your passkey')).toBeUndefined()
+        expect(button('Run Ship')?.classList.contains('btn--main')).toBe(true)
+        const rows = [...container.querySelectorAll('.press__buttons')]
+        expect(rows.map((row) => row.childElementCount > 0)).toEqual([true])
     })
 
     it('offers no passkey confirmation while it cannot be run', async () => {
@@ -620,5 +636,24 @@ describe('a press whose answer was lost', () => {
         await press('Run Ship')
 
         expect(button(check)?.classList.contains('btn--main')).toBe(false)
+    })
+})
+
+describe('who a run is asked for by', () => {
+    it('is the address alone where the person has no name, with nothing round it', async () => {
+        await act(async () =>
+            root.render(
+                <AskedFor
+                    headed
+                    action="Ship"
+                    environment={null}
+                    release={{ tag: 'v1.2.0', version: '1.2.0' }}
+                    project={{ name: 'Web' }}
+                    requester={{ name: '', email: 'alice@acme.test' }}
+                />
+            )
+        )
+
+        expect(container.textContent).toBe('Requested byalice@acme.test')
     })
 })

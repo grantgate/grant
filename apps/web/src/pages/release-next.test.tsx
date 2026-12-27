@@ -65,6 +65,15 @@ describe('what happens after Run is pressed', () => {
         ).toEqual(['GitHub runs its workflow', undefined])
     })
 
+    it('begins what it shows with a capital, whichever part is left to show', () => {
+        const config = { repo: 'acme/shop', workflow: 'deploy.yml', ref: '{{ release.ref }}' }
+
+        expect(what({ kind: 'github.workflow_dispatch', config })).toEqual([
+            'GitHub runs deploy.yml',
+            'In acme/shop'
+        ])
+    })
+
     it('never says where a request goes, or what it carries', () => {
         expect(
             what({ kind: 'http.request', config: { url: 'https://hooks.acme.test/x', headers: {} } })

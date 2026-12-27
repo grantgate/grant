@@ -5,9 +5,9 @@
 
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import { Button, Note, StatusStamp, WarnIcon } from '@grantgate/ui'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { ApiError, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
+import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
     blocking,
@@ -497,6 +497,9 @@ export function RunForm({
         refused?.code === 'auth.step_up_required' &&
         run.variables?.holds === holds &&
         (confirming || !blockedWhy)
+    // Where no passkey can be asked for there is no button to confirm with, and Run stays the one to press.
+    const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, enabled: stepUp })
+    const confirmable = stepUp && Boolean(meta.data?.auth?.passkey)
     const gone = Boolean(unavailable) && !lost
     const status = run.data?.run.status
     // What comes next is said until a run is made, or nothing can be.
@@ -619,7 +622,7 @@ export function RunForm({
                 )}
                 {/* Sent as refused, under the form's own idempotency key, so it cannot run twice. Not
                     offered, nor sent, once the page shows something else. */}
-                {stepUp && (
+                {confirmable && (
                     <div className="press__buttons">
                         <ConfirmWithPasskey
                             userId={viewerId}
@@ -651,7 +654,7 @@ export function RunForm({
                     {!run.data && !gone && !lost && (
                         <PressButton
                             danger={asking.danger}
-                            quiet={stepUp}
+                            quiet={confirmable}
                             form={formId}
                             disabled={
                                 held ||
@@ -709,22 +712,24 @@ function PressButton({
     )
 }
 
-/** What a run is asked for, above the form. */
+/** What a run is asked for, above the form. Under a head that says the rest, only who asks. */
 export function AskedFor({
+    headed,
     action,
     environment,
     release,
     project,
     requester
 }: {
+    headed?: boolean
     action: string | undefined
     environment: { name: string; protected: boolean } | null
     release: { tag: string; version: string }
     project: { name: string }
     requester: { name: string; email: string }
 }) {
-    return (
-        <dl className="space-y-1 text-sm">
+    const facts = !headed && (
+        <>
             <Fact label="Action">{action ?? 'Not available'}</Fact>
             {environment && (
                 <Fact label="Environment">
@@ -736,8 +741,14 @@ export function AskedFor({
                 {release.tag} (version {release.version})
             </Fact>
             <Fact label="Project">{project.name}</Fact>
+        </>
+    )
+
+    return (
+        <dl className="space-y-1 text-sm">
+            {facts}
             <Fact label="Requested by">
-                {requester.name} ({requester.email})
+                {requester.name ? `${requester.name} (${requester.email})` : requester.email}
             </Fact>
         </dl>
     )

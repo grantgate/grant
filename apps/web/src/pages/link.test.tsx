@@ -249,6 +249,8 @@ describe('confirming a chat link', () => {
         expect(container.querySelector('h1')?.textContent).toBe('Ship v1.2.0')
         const head = container.querySelector('header')
         expect(head?.dataset.place).toBe('orange')
+        // Not the plain head, which has no field of a colour.
+        expect(head?.className).toBe('request')
         expect(head?.textContent).toContain('Confirm in Grant')
         expect(head?.textContent).toContain('Production')
     })
@@ -541,6 +543,21 @@ describe('confirming a chat link', () => {
         server.link = problem(401, 'auth.unauthenticated', 'Sign in to continue.')
         await readLinks()
         expect(router.state.location.pathname).toBe('/login')
+    })
+
+    const facts = () => [...container.querySelectorAll('dt')].map((term) => term.textContent)
+
+    it('keeps only who asks under a head that says the rest, and every fact under a plain one', async () => {
+        await render()
+        expect(facts()).toEqual(['Requested by'])
+        expect(container.querySelector('.request__place')?.textContent).toBe('Production (protected)')
+
+        const gone = view({ outdated: 'action_unavailable', action: null })
+        server.link = { status: 200, body: gone as unknown as Record<string, unknown> }
+        await readLinks()
+
+        expect(container.querySelector('.request--plain')).not.toBeNull()
+        expect(facts()).toEqual(['Action', 'Environment', 'Release', 'Project', 'Requested by'])
     })
 
     it('names who pressed where someone else has signed in since', async () => {

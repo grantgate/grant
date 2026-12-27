@@ -108,6 +108,7 @@ export function Place({
         return (
             <section aria-label="No environment" className="mt-4 space-y-4 border border-line-control p-4">
                 <h3 className="font-semibold">No environment</h3>
+                {here && <div>{here}</div>}
                 {body}
             </section>
         )

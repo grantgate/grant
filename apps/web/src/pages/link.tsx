@@ -148,6 +148,7 @@ function Confirm({
                             <p className="request__place">
                                 {head.environment.protected && <ShieldIcon />}
                                 {head.environment.name}
+                                {head.environment.protected && <span className="sr"> (protected)</span>}
                             </p>
                         )}
                         <h1 className="title">
@@ -159,6 +160,7 @@ function Confirm({
             }
         >
             <AskedFor
+                headed={Boolean(head)}
                 action={action?.label}
                 environment={environment}
                 release={release}
