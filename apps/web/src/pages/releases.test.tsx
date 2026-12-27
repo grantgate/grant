@@ -19,7 +19,8 @@ import {
     settle,
     type
 } from './project-pages.fixtures.tsx'
-import { actorText, ageText, readReleaseSearch, timeText } from './releases.tsx'
+import { actorText, readReleaseSearch } from './releases.tsx'
+import { ageText, timeText } from './shown.ts'
 
 scriptedPages()
 

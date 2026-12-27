@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's releases (05 §5–6, 09 §13.4): the list, newest first and filtered in the URL so it can be
-// shared, and one release with its fields and what happened to it. Buttons to run actions on a release come
-// with runs; this is what CI announced, as Grant read it.
+// shared, and one release with its runs, its fields and what happened to it.
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
@@ -20,6 +19,8 @@ import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
+import { ReleaseRuns } from './release-runs.tsx'
+import { ageText, isWebUrl, timeText } from './shown.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
 export interface ReleaseSearch {
@@ -132,51 +133,6 @@ export function actorText(actor: string) {
 
     return names[kind as string] ?? actor
 }
-
-const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
-
-/** `5 minutes ago`, `yesterday`, or the day (in the reader's zone) once it is more than a month ago. */
-export function ageText(at: string, now = Date.now(), timeZone?: string) {
-    const seconds = Math.round((new Date(at).getTime() - now) / 1000)
-    const steps: Array<[Intl.RelativeTimeFormatUnit, number]> = [
-        ['second', 60],
-        ['minute', 60],
-        ['hour', 24],
-        ['day', 30]
-    ]
-    let value = seconds
-
-    for (const [unit, size] of steps) {
-        if (Math.abs(value) < size) {
-            return unit === 'second' ? 'just now' : relative.format(value, unit)
-        }
-
-        value = Math.round(value / size)
-    }
-
-    // The day in the reader's zone, as a release's page shows its times.
-    return new Intl.DateTimeFormat('en', { dateStyle: 'medium', ...(timeZone && { timeZone }) }).format(
-        new Date(at)
-    )
-}
-
-/** A moment in the reader's own time zone, which it names. */
-export function timeText(at: string, timeZone?: string) {
-    return new Intl.DateTimeFormat('en', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23',
-        timeZoneName: 'short',
-        ...(timeZone && { timeZone })
-    }).format(new Date(at))
-}
-
-/** Whether a value from outside is safe to link to. */
-const isWebUrl = (value: string) => /^https?:\/\//i.test(value)
 
 /** A field's value as text, or a link for a URL field that is one. */
 function FieldValue({ value, type }: { value: unknown; type: string }) {
@@ -691,6 +647,7 @@ function ReleaseDetail({
                     .
                 </p>
             )}
+            <ReleaseRuns releaseId={release.id} projectId={owner.id} organization={organization} />
             <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
                 <dt className="font-medium">Version</dt>
                 <dd className="font-mono">{release.version}</dd>
