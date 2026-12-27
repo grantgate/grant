@@ -61,6 +61,39 @@ export const InfoIcon = () => (
     </Icon>
 )
 
+export const RunsIcon = () => (
+    <Icon>
+        <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+    </Icon>
+)
+
+/** Where something was asked from: the web, a chat, the API or an agent. */
+export const GlobeIcon = () => (
+    <Icon>
+        <circle cx="12" cy="12" r="10" />
+        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" />
+    </Icon>
+)
+
+export const ChatIcon = () => (
+    <Icon>
+        <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
+    </Icon>
+)
+
+export const CodeIcon = () => (
+    <Icon>
+        <path d="m16 18 6-6-6-6M8 6l-6 6 6 6" />
+    </Icon>
+)
+
+export const AgentIcon = () => (
+    <Icon>
+        <rect width="16" height="12" x="4" y="8" rx="2" />
+        <path d="M12 8V4H8M2 14h2m16 0h2m-7-1v2m-6-2v2" />
+    </Icon>
+)
+
 export const ProjectsIcon = () => (
     <Icon>
         <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />

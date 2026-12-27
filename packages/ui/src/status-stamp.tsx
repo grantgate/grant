@@ -33,6 +33,9 @@ const RELEASE: Record<ReleaseStatus, Mark> = {
     withdrawn: ['quiet', 'stop', 'Withdrawn']
 }
 
+/** The word of a run's state, for where it stands without its stamp. */
+export const runStatusWord = (status: RunStatus) => RUN[status]?.[2] ?? status
+
 export type StatusStampProps = ({ run: RunStatus } | { release: ReleaseStatus }) & {
     /** Hides the word from sight, not from screen readers: only where the row already says it. */
     bare?: boolean

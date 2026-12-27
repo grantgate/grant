@@ -42,7 +42,7 @@ const FACES = 3
 const SAID_FOR = 4000
 
 /** The first letters of the first two words. A Thai vowel written before its consonant is passed over. */
-const initials = (name: string) =>
+export const initials = (name: string) =>
     name
         .trim()
         .split(/\s+/)

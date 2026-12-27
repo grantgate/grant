@@ -555,6 +555,27 @@ export interface ListedRun {
     external: { id: string | null; url: string | null } | null
 }
 
+export type RunSource = 'web' | 'chat' | 'api' | 'agent'
+
+/** A run in a project's list of runs, which says more than a release's page needs. */
+export interface RunRow extends ListedRun {
+    source: RunSource
+    startedAt: string | null
+    finishedAt: string | null
+    /** It was sent and no answer came back, so the provider may be running it. */
+    dispatchUncertain: boolean
+    approvals: { required: number; recorded: number }
+    /** `tag` is null when Grant does not have the release. */
+    release: { id: string; tag: string | null; version: string | null }
+}
+
+/** What the list of a project's runs can be narrowed by, as the API names it. */
+export interface RunFilter {
+    status?: string
+    actionId?: string
+    environmentId?: string
+}
+
 /** 4xx answers that may pass when asked again: a timeout, and too many requests. */
 const PASSING = [408, 429]
 
@@ -942,6 +963,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         openLink: (token: string) => call<LinkView>(`${API_BASE_PATH}/links/${encodeURIComponent(token)}`),
         releaseActions: (releaseId: string) =>
             call<ReleaseActions>(`${API_BASE_PATH}/releases/${encodeURIComponent(releaseId)}/actions`),
+        /** A page of a project's runs, newest first; `nextCursor` asks for older ones. */
+        projectRuns: (project: string, filter: RunFilter, cursor?: string | null) => {
+            const query = new URLSearchParams({ projectId: project, ...filter })
+
+            if (cursor) {
+                query.set('cursor', cursor)
+            }
+
+            return call<{ items: RunRow[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
+        },
         /** A release's newest runs; a `nextCursor` says there are older ones. */
         releaseRuns: (projectId: string, releaseId: string) => {
             const query = new URLSearchParams({ projectId, releaseId })
