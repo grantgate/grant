@@ -112,7 +112,7 @@ export async function draftErrors(
     revision: RevisionRow,
     project: Tried['project'],
     now: Date,
-    ports: CheckPorts
+    ports: { store: Parameters<typeof orgConnections>[0] & Pick<ProjectRoleStore, 'listApprovalCandidates'> }
 ) {
     const scope = { orgId: project.orgId }
     const { errors } = checkConfig(revision.document, {

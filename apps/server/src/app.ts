@@ -113,7 +113,7 @@ export interface AppOptions {
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** What a person can run with a release. */
-        releaseActions?: Omit<ReleaseActionOptions, 'auth'>
+        releaseActions?: Omit<ReleaseActionOptions, 'auth' | 'checks'>
         /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
         legacyRelease?: Pick<LegacyReleaseOptions, 'organization' | 'log'> & {
             vault: LegacyReleaseOptions['vault'] & LegacyReleaseSettingsOptions['vault']
@@ -235,7 +235,8 @@ export function createApp(options: AppOptions): Hono {
         const clientIp = identity.clientIp ?? (() => null)
         // A person's checks of a configuration, counted across all the routes that run one.
         const checks = checkLimit(
-            (identity.projects ?? identity.dryRun)?.clock ?? options.clock ?? { now: () => new Date() }
+            (identity.projects ?? identity.dryRun ?? identity.releaseActions)?.clock ??
+                options.clock ?? { now: () => new Date() }
         )
 
         app.on(['GET', 'POST'], '/api/auth/*', (c) => identity.auth.handler(c.req.raw, clientIp(c)))
@@ -387,7 +388,10 @@ export function createApp(options: AppOptions): Hono {
         }
 
         if (identity.releaseActions) {
-            app.route('/api/v1', releaseActionRoutes({ auth: identity.auth, ...identity.releaseActions }))
+            app.route(
+                '/api/v1',
+                releaseActionRoutes({ auth: identity.auth, ...identity.releaseActions, checks })
+            )
         }
 
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.

@@ -15,11 +15,16 @@ export const KEPT_MAX = 100
 export function shortCache<Value>(clock: Clock, max = KEPT_MAX) {
     const entries = new Map<string, { since: number; until: number; made: Promise<Value> }>()
 
-    return (key: string, make: () => Promise<{ value: Value; until: number }>): Promise<Value> => {
-        const asked = clock.now().getTime()
+    /** What is kept of a key, or being made for it, and still holds at `asked`. */
+    const held = (key: string, asked: number) => {
         const found = entries.get(key)
         // One from after now was made before the clock was set back: how old it is cannot be told.
-        if (found && asked >= found.since && asked < found.until) return found.made
+        return found && asked >= found.since && asked < found.until ? found : undefined
+    }
+    const kept = (key: string, make: () => Promise<{ value: Value; until: number }>): Promise<Value> => {
+        const asked = clock.now().getTime()
+        const found = held(key, asked)
+        if (found) return found.made
         entries.delete(key)
         // A Map gives its keys in the order they were put, so the first is the oldest.
         if (entries.size >= max) entries.delete(entries.keys().next().value as string)
@@ -44,4 +49,8 @@ export function shortCache<Value>(clock: Clock, max = KEPT_MAX) {
 
         return entry.made
     }
+    /** Whether asking for the key now would make nothing. */
+    kept.holds = (key: string) => held(key, clock.now().getTime()) !== undefined
+
+    return kept
 }
