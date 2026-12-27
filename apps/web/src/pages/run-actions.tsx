@@ -22,13 +22,13 @@ const MAX_COMMENT = 2000
 /** Said where nothing can be sent any more. */
 export const STOPPED = 'This page stopped, so nothing can be sent from it.'
 
-export function recorded(sent: RunPress) {
+export function recorded(sent: RunPress, step = 'The step') {
     if (sent.kind === 'approve') return 'Your approval is recorded.'
     if (sent.kind === 'reject') return 'The run is rejected.'
     if (sent.kind === 'cancel') return 'The run is cancelled.'
     if (sent.kind === 'finish') return `The run is recorded as ${sent.status}.`
 
-    return sent.checked ? 'The step is ticked.' : 'The step is unticked.'
+    return `${step} is ${sent.checked ? 'ticked' : 'unticked'}.`
 }
 
 const STEP_UP = 'auth.step_up_required'
@@ -50,7 +50,7 @@ export function useCanCancel(run: RunDetail, project: string, organization: Pinn
     }
 }
 
-const cancellable = ({ status }: RunDetail) =>
+const cancellable = ({ status }: Pick<RunDetail, 'status'>) =>
     (CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(status)
 
 /** Cancelling one's own request while it waits is taking it back. */
@@ -98,12 +98,14 @@ type Press = ReturnType<typeof usePress>
 type RefusalProps = {
     press: Press
     organization: PinnedOrganization
+    /** What is said of the refusal, where not in the API's words. */
+    words?: (error: unknown) => unknown
     /** False where the person has put the press away: what came of it is still said. */
     mayResend?: boolean
 }
 
 /** A refused press, and the ways on from it. */
-export function Refusal({ press, organization, mayResend = true }: RefusalProps) {
+export function Refusal({ press, organization, words, mayResend = true }: RefusalProps) {
     const { error, variables } = press
     const { viewer, stopped } = organization
     // Unheard, or not finished: sending the same again never records it twice.
@@ -113,7 +115,10 @@ export function Refusal({ press, organization, mayResend = true }: RefusalProps)
     }
 
     return (
-        <ErrorNote error={error} confirm={stopped ? undefined : { userId: viewer, begin }}>
+        <ErrorNote
+            error={words ? words(error) : error}
+            confirm={stopped ? undefined : { userId: viewer, begin }}
+        >
             {again && mayResend && variables && (
                 <p>
                     <Button
@@ -324,6 +329,20 @@ export function Decide({ run, organization }: DecideProps) {
     )
 }
 
+/** A cancellation's refusal, in the page's words where the API's are written for a program. */
+function toldOfCancel(error: unknown, { executor }: RunDetail, sent: RunPress | undefined) {
+    if (!(error instanceof ApiError) || error.code !== 'run.invalid_transition') return error
+    // A run whose status allows a cancellation is refused one for its send alone.
+    const { status } = (error.body.run ?? {}) as { status?: RunStatus }
+    if (!status || !cancellable({ status })) return error
+    if (sent?.kind === 'cancel' && sent.confirmMayStillBeRunning)
+        return { message: 'Grant may still be sending this run. Cancel it again in a moment.' }
+
+    return {
+        message: `Grant may have sent this run to ${providerOf(executor)} meanwhile, and cannot tell whether it started. Check there, and stop it if it must not go on. Then cancel again with the box ticked.`
+    }
+}
+
 type CancelProps = DecideProps & {
     /** The person asked for the form, and has not put it away. */
     asked: boolean
@@ -429,7 +448,12 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
                     </div>
                 </form>
             )}
-            <Outcome press={press} organization={organization} mayResend={asked} />
+            <Outcome
+                press={press}
+                organization={organization}
+                mayResend={asked}
+                words={(error) => toldOfCancel(error, run, press.variables?.sent)}
+            />
         </div>
     )
 }

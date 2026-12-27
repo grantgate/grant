@@ -3,6 +3,7 @@
 // answer's to say; the server judges each press again.
 
 import { Button } from '@grantgate/ui'
+import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import type { RunDetail } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
@@ -44,6 +45,10 @@ type StepProps = {
     run: RunDetail
     organization: PinnedOrganization
     canTick: boolean
+    /** Success waits for it. */
+    needed: boolean
+    /** The id of the paragraph that says why something is shut, where there is one. */
+    whyId: string | undefined
     /** When the run shown was read. */
     readAt: number
     /** What came of a tick, to be read out; nothing while one is on its way. */
@@ -54,21 +59,26 @@ type StepProps = {
  * One step. Ticks are sent in turn and none is dropped: the box shows what was asked until the run has been
  * read since the answer, and goes back where it was refused.
  */
-function Step({ item, run, organization, canTick, readAt, onSaid }: StepProps) {
-    const { id, text, required, ticked } = item
+function Step({ item, run, organization, canTick, needed, whyId, readAt, onSaid }: StepProps) {
+    const { id, text, ticked } = item
+    const scope = `work-${run.id}`
+    const queryClient = useQueryClient()
     const latest = useRef(readAt)
     latest.current = readAt
     const [answeredAt, setAnsweredAt] = useState<number>()
     const press = usePress(run, organization, {
-        scope: `work-${run.id}`,
+        scope,
         onDone: (sent) => {
             setAnsweredAt(latest.current)
-            onSaid(recorded(sent))
+            // Nothing is said while a newer tick waits: its answer is the news. This one still counts.
+            if (queryClient.isMutating({ predicate: ({ options }) => options.scope?.id === scope }) <= 1)
+                onSaid(recorded(sent, `“${text}”`))
         }
     })
     const sent = press.variables?.sent
     const unread = press.isPending || (press.isSuccess && answeredAt === readAt)
     const checked = unread && sent?.kind === 'checklist' ? sent.checked : ticked !== null
+    const shut = !canTick || organization.stopped
 
     return (
         <li>
@@ -76,8 +86,8 @@ function Step({ item, run, organization, canTick, readAt, onSaid }: StepProps) {
                 <input
                     type="checkbox"
                     checked={checked}
-                    disabled={!canTick || organization.stopped}
-                    aria-describedby={organization.stopped ? 'why-not' : undefined}
+                    disabled={shut}
+                    aria-describedby={shut ? whyId : undefined}
                     onChange={(event) => {
                         onSaid('')
                         press.mutate({
@@ -87,7 +97,7 @@ function Step({ item, run, organization, canTick, readAt, onSaid }: StepProps) {
                 />
                 <span>
                     {text}
-                    {required && <span className="text-ink-soft"> (required)</span>}
+                    {needed && <span className="text-ink-soft"> (required)</span>}
                     {press.isPending ? (
                         <span className="block text-ink-soft">Sending…</span>
                     ) : (
@@ -119,6 +129,7 @@ export function Work({ run, organization, readAt }: WorkProps) {
     // Shut once it is recorded too: the run read before that may still offer the buttons.
     const done = stopped || press.isSuccess
     const why = mine && (stopped ? STOPPED : whyNot(run, mine))
+    const whyId = why ? 'why-not' : undefined
     const finish = (status: 'succeeded' | 'failed') =>
         press.mutate({ sent: { kind: 'finish', status, ...(note.trim() && { note: note.trim() }) } })
 
@@ -140,7 +151,9 @@ export function Work({ run, organization, readAt }: WorkProps) {
                                     item={item}
                                     run={run}
                                     organization={organization}
-                                    canTick={mine?.canTick === true}
+                                    canTick={mine?.canTick === true && !press.isSuccess}
+                                    needed={item.required && checklist.requireAllRequired}
+                                    whyId={whyId}
                                     readAt={readAt}
                                     onSaid={setSaid}
                                 />
@@ -160,13 +173,13 @@ export function Work({ run, organization, readAt }: WorkProps) {
                             />
                         </label>
                     )}
-                    {why && <p id="why-not">{why}</p>}
+                    {why && <p id={whyId}>{why}</p>}
                     {mine && (
                         <div className="press__buttons">
                             <Button
                                 busy={press.isPending}
                                 disabled={done || !mine.canFinish}
-                                aria-describedby={stopped || !mine.canFinish ? 'why-not' : undefined}
+                                aria-describedby={stopped || !mine.canFinish ? whyId : undefined}
                                 onClick={() => finish('failed')}
                             >
                                 Mark as failed
@@ -175,7 +188,7 @@ export function Work({ run, organization, readAt }: WorkProps) {
                                 variant="main"
                                 busy={press.isPending}
                                 disabled={done || !mine.canSucceed}
-                                aria-describedby={why ? 'why-not' : undefined}
+                                aria-describedby={whyId}
                                 onClick={() => finish('succeeded')}
                             >
                                 Mark as succeeded
@@ -184,7 +197,7 @@ export function Work({ run, organization, readAt }: WorkProps) {
                     )}
                 </section>
             )}
-            <p role="status">{said}</p>
+            <p role="status">{mine && !press.isSuccess && said}</p>
             <Outcome press={press} organization={organization} />
         </div>
     )
