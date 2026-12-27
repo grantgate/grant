@@ -2,19 +2,10 @@
 // The buttons of a project's releases, in the order people see them (04 §9): what each does in one line, how
 // much of it is wrong, and the way to reorder, copy and delete them.
 
-import {
-    ActionsIcon,
-    Button,
-    DownIcon,
-    ErrorIcon,
-    PlaceFlag,
-    PlusIcon,
-    UpIcon,
-    WarnIcon
-} from '@grantgate/ui'
+import { ActionsIcon, Button, ErrorIcon, PlaceFlag, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import {
     actionsOf,
     afterSaid,
@@ -33,6 +24,7 @@ import { issuesAt } from '../draft-issues.ts'
 import { ErrorNote } from '../ui.tsx'
 import { NewAction } from './action-new.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
+import { OrderButtons, useOrder } from './order-buttons.tsx'
 
 type Action = ReturnType<typeof actionsOf>[number]
 
@@ -64,35 +56,28 @@ export function ProjectActions() {
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const toolbar = useRef<HTMLDivElement>(null)
-    // Where the keyboard goes once the list is drawn again, what it was on having moved or gone.
-    const focus = useRef<(() => HTMLElement | null | undefined) | null>(null)
+    const order = useOrder(list)
 
-    useEffect(() => {
-        const wanted = focus.current
-        focus.current = null
-        wanted?.()?.focus()
-    })
+    /** Whether the draft took it. */
+    const change = (path: Path, value: unknown) => {
+        const no = edit(path, value, 'choice')
+        setRefused(no)
 
-    const change = (path: Path, value: unknown) => setRefused(edit(path, value, 'choice'))
+        return !no
+    }
     const move = (key: string, way: -1 | 1) => {
         const next = moved(actionsOf(draft), key, way)
         if (!next) return
-        focus.current = () => {
-            const row = list.current?.querySelector(`[data-key="${key}"]`)
-            const [up, down] = row?.querySelectorAll<HTMLButtonElement>('.orderbtns button') ?? []
-            const [pressed, other] = way < 0 ? [up, down] : [down, up]
-            // At an end the one pressed is off, and takes no focus.
-            return pressed?.disabled ? other : pressed
-        }
-        change(['actions'], next)
+        const at = actions.findIndex((action) => keyOf(action) === key)
+        if (change(['actions'], next)) order.moved(key, way, nameOf(actions[at] as Action), at + way + 1)
     }
     const remove = (key: string) => {
         const at = actions.findIndex((action) => keyOf(action) === key)
         // The delete button that is in its place then, or in the last one's; the heading where none is left.
-        focus.current = () => {
+        order.focusNext(() => {
             const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-delete]') ?? [])]
             return left[Math.min(at, left.length - 1)] ?? heading.current
-        }
+        })
         change(['actions', { key }], undefined)
     }
     const duplicate = (key: string) => {
@@ -161,26 +146,12 @@ export function ProjectActions() {
                         return (
                             <li key={key} data-key={key} className="actrow">
                                 {canEdit && (
-                                    <span className="orderbtns edits">
-                                        <button
-                                            type="button"
-                                            className="iconbtn"
-                                            aria-label={`Move ${nameOf(action)} up`}
-                                            disabled={at === 0}
-                                            onClick={() => move(key, -1)}
-                                        >
-                                            <UpIcon />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="iconbtn"
-                                            aria-label={`Move ${nameOf(action)} down`}
-                                            disabled={at === actions.length - 1}
-                                            onClick={() => move(key, 1)}
-                                        >
-                                            <DownIcon />
-                                        </button>
-                                    </span>
+                                    <OrderButtons
+                                        name={nameOf(action)}
+                                        first={at === 0}
+                                        last={at === actions.length - 1}
+                                        onMove={(way) => move(key, way)}
+                                    />
                                 )}
                                 <What builder={builder} action={action} executors={executors} />
                                 {canEdit && (
@@ -209,6 +180,7 @@ export function ProjectActions() {
                     })}
                 </ol>
             )}
+            {order.status}
             {adding && !unreadable && (
                 <NewAction
                     builder={builder}
@@ -216,7 +188,7 @@ export function ProjectActions() {
                     onMade={() => {
                         setAdding(false)
                         // The button in the empty list, which may have opened this, is gone by now.
-                        focus.current = () => toolbar.current?.querySelector('button')
+                        order.focusNext(() => toolbar.current?.querySelector('button'))
                     }}
                 />
             )}

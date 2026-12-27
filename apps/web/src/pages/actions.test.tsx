@@ -99,6 +99,9 @@ describe('the list of actions', () => {
         await click('Move Roll back up')
         expect(names()).toEqual(['Roll back', 'Deploy', 'Tell the team'])
         expect(saved()?.map((each) => each.id)).toEqual(['rollback', 'deploy', 'notify'])
+        expect(document.querySelector('[role="status"].sr-only')?.textContent).toBe(
+            'Moved Roll back to position 1.'
+        )
         // At the top now, so the other of the two is where the keyboard stays.
         expect(document.activeElement).toBe(icon('Move Roll back down'))
 
