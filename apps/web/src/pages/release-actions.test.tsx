@@ -77,7 +77,7 @@ const listed = (number: number, status: ListedRun['status'], patch: Partial<List
     status,
     action: { id: 'ship', label: 'Ship' },
     environment: { id: 'production', name: 'Production' },
-    releaseRevision: 1,
+    releaseRevision: 3,
     requester: { id: 'u-1', name: 'Alice' },
     createdAt: '2026-12-10T09:00:00.000Z',
     external: null,
@@ -180,7 +180,7 @@ describe('what may be run on a release', () => {
         ])
         await open()
 
-        expect([...container.querySelectorAll('h4')].map((heading) => heading.textContent)).toEqual([
+        expect([...section('Actions').querySelectorAll('h3')].map((heading) => heading.textContent)).toEqual([
             'Staging',
             'Production (protected)',
             'No environment'
@@ -213,7 +213,8 @@ describe('what may be run on a release', () => {
         await open()
 
         expect(text('Actions')).toContain('No action is offered for this release.')
-        expect(container.querySelector('h4')).toBeNull()
+        // The place is still there, and says so.
+        expect(text('Production')).toContain('Nothing to press here')
     })
 
     it('says what may be missing as it comes, and then not that nothing is offered', async () => {
@@ -223,6 +224,155 @@ describe('what may be run on a release', () => {
 
         expect(alerts()).toContain(incomplete)
         expect(text('Actions')).not.toContain('No action is offered for this release.')
+    })
+})
+
+describe('the places of a release', () => {
+    const at = (id: string, order: number): NonNullable<ActionPlace['environment']> => ({
+        id,
+        name: id,
+        protected: false,
+        color: 'teal',
+        order
+    })
+    const line = (...orders: number[]) =>
+        orders.map((order, index) => place(at(`p${index}`, order), offer('ship', 'Ship')))
+    const shownPlaces = () =>
+        [...container.querySelectorAll<HTMLElement>('section.place')].filter((each) => !each.hidden)
+    const stations = () => [...container.querySelectorAll<HTMLButtonElement>('.stations button')]
+    const click = (element: Element | undefined) => act(async () => (element as HTMLButtonElement).click())
+
+    it('says what succeeded there last, whichever release it was, and not that it is there now', async () => {
+        api.actions = offered([
+            {
+                ...place(staging),
+                lastSucceeded: {
+                    run: {
+                        id: 'r-1',
+                        number: 1,
+                        finishedAt: new Date(Date.now() - 172_800_000).toISOString(),
+                        releaseRevision: 3
+                    },
+                    release: { id: 'rel-old', tag: 'v1.1.0', version: '1.1.0' }
+                }
+            },
+            {
+                ...place(production),
+                lastSucceeded: {
+                    run: {
+                        id: 'r-2',
+                        number: 2,
+                        finishedAt: new Date(Date.now() - 172_800_000).toISOString(),
+                        releaseRevision: 3
+                    },
+                    release: { id: 'rel-v1.2.0', tag: 'v1.2.0', version: '1.2.0' }
+                }
+            },
+            place({ ...at('third', 2) })
+        ])
+        await open()
+
+        expect(text('Staging')).toContain('Last succeeded herev1.1.02 days ago')
+        expect(section('Staging').querySelector('a.name')?.getAttribute('href')).toBe(
+            '/projects/web/releases/rel-old'
+        )
+        expect(text('Production')).toContain('Last succeeded hereThis release2 days ago')
+        expect(text('third')).toContain('Nothing has succeeded here yet')
+        expect(container.textContent).not.toContain('Here now')
+    })
+
+    it('says in words what succeeded where Grant does not have the release', async () => {
+        const run = { id: 'r-1', number: 1, finishedAt: '2026-12-10T09:00:00.000Z', releaseRevision: 1 }
+        const release = { id: 'gone', tag: null, version: null }
+        api.actions = offered([{ ...place(staging), lastSucceeded: { run, release } }])
+        await open()
+
+        expect(text('Staging')).toContain('Last succeeded hereA release Grant does not have')
+        expect(section('Staging').querySelector('a')).toBeNull()
+    })
+
+    it('says of each place how this release’s newest run there stands', async () => {
+        api.actions = offered(line(0, 1))
+        api.runs = runsAre(
+            listed(9, 'failed', { environment: { id: 'p0', name: 'p0' } }),
+            listed(8, 'succeeded', { environment: { id: 'p0', name: 'p0' } })
+        )
+        await open()
+
+        expect(section('p0').querySelector('.place__state')?.textContent).toContain('FailedRun #9')
+        expect(section('p1').querySelector('.place__state')?.textContent).toBe(
+            'This release has not run here.'
+        )
+    })
+
+    it('says nothing of a place where the list of runs is not all there is', async () => {
+        api.actions = offered(line(0, 1))
+        api.runs = ok({ items: [listed(9, 'failed')], nextCursor: 'more' })
+        await open()
+
+        expect(section('p0').querySelector('.place__state')).toBeNull()
+    })
+
+    it('stands five or more upright, with the next place open beside', async () => {
+        api.actions = offered(line(0, 1, 2, 3, 4))
+        api.runs = runsAre(listed(3, 'succeeded', { environment: { id: 'p0', name: 'p0' } }))
+        await open()
+
+        expect(stations().map((each) => each.textContent)).toEqual([
+            'p0Succeeded',
+            'p1Next',
+            'p2Not run yet',
+            'p3Not run yet',
+            'p4Not run yet'
+        ])
+        expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p1'])
+
+        await click(stations()[3])
+
+        expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p3'])
+        expect(stations()[3]?.getAttribute('aria-current')).toBe('true')
+    })
+
+    it('does not move the open place when a run ends after it opened', async () => {
+        api.actions = offered(line(0, 1, 2, 3, 4))
+        await open()
+        expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p0'])
+
+        api.runs = runsAre(listed(3, 'succeeded', { environment: { id: 'p0', name: 'p0' } }))
+        await click(button('Read again'))
+        await settle()
+
+        expect(stations()[0]?.textContent).toBe('p0Succeeded')
+        expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p0'])
+    })
+
+    it('puts the next place first on a phone', async () => {
+        api.actions = offered(line(0, 1, 2))
+        api.runs = runsAre(listed(3, 'succeeded', { environment: { id: 'p0', name: 'p0' } }))
+        await open()
+
+        expect(
+            [...container.querySelectorAll('.place--first-on-phone')].map((each) =>
+                each.getAttribute('aria-label')
+            )
+        ).toEqual(['p1'])
+    })
+
+    it('stacks places of one step, each placed in the column of its step', async () => {
+        api.actions = offered(line(0, 1, 1))
+        await open()
+
+        expect(container.querySelector('.places--fork')).not.toBeNull()
+        expect(
+            [...container.querySelectorAll<HTMLElement>('section.place')].map((each) => [
+                each.style.getPropertyValue('--column'),
+                each.style.getPropertyValue('--row')
+            ])
+        ).toEqual([
+            ['1', '1 / -1'],
+            ['2', '1'],
+            ['2', '2 / -1']
+        ])
     })
 })
 

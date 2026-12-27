@@ -3,7 +3,9 @@
 // what was pressed. The list advises; `POST /runs` decides, and nothing is sent until Run is pressed there.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import { InfoIcon, Note, Places, Stations, StatusStamp, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
     type ActionOffer,
@@ -19,7 +21,9 @@ import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } f
 import { ErrorNote } from '../ui.tsx'
 import { isDanger, Notes, Place, Why } from './release-place.tsx'
 import { isWaiting, READ_EVERY, READ_WAITING, tryAgain, waitAsAsked } from './release-runs.tsx'
+import { gateOf, isPlaced, latestRuns, layoutOf, nextPlace } from './release-shape.ts'
 import { AskedFor, RunForm } from './run-form.tsx'
+import { ageText } from './shown.ts'
 
 /**
  * A new Idempotency-Key, as `POST /runs` wants one: a UUID. `crypto.randomUUID` needs a secure context, which
@@ -72,7 +76,7 @@ interface Shown {
     release: { id: string; tag: string; version: string; revision: number }
     /** The release's id as the page's address writes it, under which the page keeps what it read. */
     pageId: string
-    project: { id: string; name: string }
+    project: { id: string; slug: string; name: string }
     user: Me['user']
     organization: PinnedOrganization
 }
@@ -146,7 +150,7 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     // observer is on before that: one switched on then would read at once, inside a wait too.
     const looking = lost.length > 0
     const runsKey = ['release-runs', org, release.id]
-    useQuery({
+    const { data: runs, error: runsError } = useQuery({
         queryKey: runsKey,
         queryFn: () => organization.client.releaseRuns(project.id, release.id),
         enabled: !stopped,
@@ -179,6 +183,9 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     // The action whose form was closed, for the focus to go back to.
     const [returned, setReturned] = useState<{ environmentId: string | null; actionId: string } | null>(null)
     const panel = useRef<HTMLElement>(null)
+    // Which place is open beside an upright line: the one chosen, else the next one as it first was.
+    const [chosen, setChosen] = useState<string>()
+    const [anchor, setAnchor] = useState<string>()
 
     // What is pressed must be what the page shows: until the two reads are of one build, nothing is sent.
     const behind = data !== undefined && data.releaseRevision !== release.revision
@@ -203,12 +210,32 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
         places.push({ environment: open.environment, lastSucceeded: null, blocked: null, actions: [] })
     }
 
+    // An environment always has its place; what has none is shown only where there is something in it.
     const listed = places.filter(
         (place) =>
+            place.environment ||
             place.blocked ||
             place.actions.length > 0 ||
             (open && sameEnvironment(place.environment, open.environment))
     )
+    const nothing = !places.some((place) => place.blocked || place.actions.length > 0) && !open
+    const placed = listed.filter(isPlaced)
+    const loose = listed.find((place) => !place.environment)
+    const layout = layoutOf(placed)
+    // Nothing stands before the first step of the line, so its places have no gate.
+    const firstStep = placed[0]?.environment.order
+    const latest = latestRuns(runs?.items ?? [], release.revision)
+    // That nothing ran in a place is known only where every run of the release has been read.
+    const complete = runs !== undefined && !runs.nextCursor
+    const next = nextPlace(placed, latest, release.revision)
+    const known = data !== undefined && (runs !== undefined || runsError !== null)
+    // A run that ends afterwards must not move what is open, or what comes first on a phone.
+    useEffect(() => {
+        if (anchor === undefined && known) setAnchor(next)
+    }, [anchor, known, next])
+    const here = (id: string | undefined) => placed.some((place) => place.environment.id === id)
+    const first = here(anchor) ? anchor : next
+    const selected = here(chosen) ? chosen : first
     // Said once for all buttons: it is the same for each.
     const forbidden = places
         .flatMap((place) => place.actions)
@@ -340,10 +367,100 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
         )
     }
 
+    /** What succeeded last in an environment, whichever release it was of. */
+    const stood = ({ environment, lastSucceeded }: ActionPlace) => {
+        if (!environment) return null
+        if (!lastSucceeded) return <span>Nothing has succeeded here yet</span>
+        const { run, release: last } = lastSucceeded
+        const label = last.tag ?? last.version
+
+        return (
+            <>
+                <span>Last succeeded here</span>
+                {last.id === release.id ? (
+                    <span className="name">This release</span>
+                ) : label === null ? (
+                    // Grant does not have it, so there is no page of it to go to.
+                    <span className="name">A release Grant does not have</span>
+                ) : (
+                    <Link
+                        to="/projects/$project/releases/$releaseId"
+                        params={{ project: project.slug, releaseId: last.id }}
+                        className="name underline"
+                    >
+                        {label}
+                    </Link>
+                )}
+                <time dateTime={run.finishedAt}>{ageText(run.finishedAt)}</time>
+            </>
+        )
+    }
+
+    function placeOf(place: ActionPlace) {
+        const mine = open && sameEnvironment(place.environment, open.environment) ? open : undefined
+        // The form says itself why its action is gone, the environment's reason with it.
+        const toldByForm = mine && !mine.started && !place.actions.some((each) => each.id === mine.offer.id)
+
+        const id = place.environment?.id
+        const forked = id !== undefined && layout.forked.has(id)
+
+        return (
+            <Place
+                key={id ?? ''}
+                place={toldByForm ? { ...place, blocked: null } : place}
+                held={organization.stopped || behind || busy}
+                focus={
+                    returned && returned.environmentId === (place.environment?.id ?? null)
+                        ? returned.actionId
+                        : null
+                }
+                onFocused={() => setReturned(null)}
+                unconfirmed={(actionId) =>
+                    lost.some((mark) => mark.action === actionAt(place.environment, actionId))
+                }
+                latest={id === undefined ? undefined : (latest.get(id) ?? (complete ? null : undefined))}
+                here={stood(place)}
+                layout={
+                    id === undefined
+                        ? undefined
+                        : {
+                              leading: place.environment?.order === firstStep,
+                              row: layout.shape === 'one' || (layout.shape === 'fork' && forked),
+                              forked,
+                              at: layout.at.get(id),
+                              beside: layout.shape === 'upright',
+                              hidden: layout.shape === 'upright' && id !== selected,
+                              className:
+                                  layout.shape === 'row' && !forked && id === first
+                                      ? 'place--first-on-phone'
+                                      : undefined
+                          }
+                }
+                onPress={(offer) => {
+                    if (!data) return
+                    setChosen(id)
+                    // The form this one takes the place of may have been the unsure one.
+                    if (open && isLost(open.key)) lookForRun()
+                    // A focus still owed to a button is not to be taken from this form.
+                    setReturned(null)
+                    setOpen({
+                        environment: place.environment,
+                        offer,
+                        key: newKey(),
+                        releaseRevision: data.releaseRevision,
+                        configRevisionId: data.configRevisionId
+                    })
+                }}
+            >
+                {mine ? form(mine, place) : undefined}
+            </Place>
+        )
+    }
+
     return (
         <section ref={panel} tabIndex={-1} aria-label="Actions" className="space-y-3">
-            <div className="flex items-baseline justify-between">
-                <h3 className="text-lg font-semibold">Actions</h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <h2 className="text-xl font-medium">Where it goes next</h2>
                 <button
                     type="button"
                     className="text-sm underline disabled:opacity-50"
@@ -366,61 +483,67 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                 </p>
             )}
             {data?.incomplete && (
-                <p role="alert" className="text-sm">
-                    {data.incomplete}
+                <p role="alert" className="note note--care">
+                    <WarnIcon />
+                    <span>{data.incomplete}</span>
                 </p>
             )}
             {forbidden && (
-                <p id="actions-forbidden" className="text-sm">
-                    <strong>{forbidden.title}.</strong> {forbidden.detail}
-                </p>
+                <div id="actions-forbidden" className="note">
+                    <InfoIcon />
+                    <p>
+                        <strong>{forbidden.title}.</strong> {forbidden.detail}
+                    </p>
+                </div>
             )}
             {/* What is missing may be all there is: then only that is said. */}
-            {data && listed.length === 0 && !data.incomplete && (
-                <p className="text-sm">
-                    No action is offered for this release. A project builder sets actions up under
-                    Configuration.
-                </p>
+            {data && nothing && !data.incomplete && (
+                <Note title="No action is offered for this release.">
+                    A project builder sets actions up under{' '}
+                    <Link to="/projects/$project" params={{ project: project.slug }} className="underline">
+                        Configuration
+                    </Link>
+                    .
+                </Note>
             )}
-            {listed.map((place) => {
-                const mine = open && sameEnvironment(place.environment, open.environment) ? open : undefined
-                // The form says itself why its action is gone, the environment's reason with it.
-                const toldByForm =
-                    mine && !mine.started && !place.actions.some((each) => each.id === mine.offer.id)
+            {placed.length > 0 && (
+                <Places
+                    shape={layout.shape}
+                    columns={layout.columns}
+                    rows={layout.rows}
+                    stations={
+                        layout.shape === 'upright' && (
+                            <Stations
+                                label="Places"
+                                onChoose={setChosen}
+                                stations={placed.map((place) => {
+                                    const { id, name, color } = place.environment
+                                    const run = latest.get(id)
 
-                return (
-                    <Place
-                        key={place.environment?.id ?? ''}
-                        place={toldByForm ? { ...place, blocked: null } : place}
-                        held={organization.stopped || behind || busy}
-                        focus={
-                            returned && returned.environmentId === (place.environment?.id ?? null)
-                                ? returned.actionId
-                                : null
-                        }
-                        onFocused={() => setReturned(null)}
-                        unconfirmed={(actionId) =>
-                            lost.some((mark) => mark.action === actionAt(place.environment, actionId))
-                        }
-                        onPress={(offer) => {
-                            if (!data) return
-                            // The form this one takes the place of may have been the unsure one.
-                            if (open && isLost(open.key)) lookForRun()
-                            // A focus still owed to a button is not to be taken from this form.
-                            setReturned(null)
-                            setOpen({
-                                environment: place.environment,
-                                offer,
-                                key: newKey(),
-                                releaseRevision: data.releaseRevision,
-                                configRevisionId: data.configRevisionId
-                            })
-                        }}
-                    >
-                        {mine ? form(mine, place) : undefined}
-                    </Place>
-                )
-            })}
+                                    return {
+                                        id,
+                                        name,
+                                        color,
+                                        gate:
+                                            place.environment.order === firstStep ? undefined : gateOf(place),
+                                        selected: id === selected,
+                                        status: run ? (
+                                            <StatusStamp run={run.status} />
+                                        ) : id === next ? (
+                                            'Next'
+                                        ) : complete ? (
+                                            'Not run yet'
+                                        ) : null
+                                    }
+                                })}
+                            />
+                        )
+                    }
+                >
+                    {placed.map(placeOf)}
+                </Places>
+            )}
+            {loose && placeOf(loose)}
         </section>
     )
 }

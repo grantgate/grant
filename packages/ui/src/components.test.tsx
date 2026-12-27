@@ -3,7 +3,7 @@ import { COLOR_TOKENS, RELEASE_STATUSES, RUN_STATUSES } from '@grantgate/config-
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Button, Field, GateIcon, Note, PlaceFlag, StatusStamp } from './index.ts'
+import { Button, Field, GateIcon, Note, PlaceFlag, StatusStamp, type StatusStampProps } from './index.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -105,6 +105,17 @@ describe('StatusStamp', () => {
         expect(one('svg path').getAttribute('d')).toMatch(/^M/)
         expect(one('svg').getAttribute('aria-hidden')).toBe('true')
         expect(spoken(one('.stamp'))).toMatch(/^[A-Z][a-z]+( [a-z]+)*$/)
+    })
+
+    it.each([
+        ['paused', { run: 'paused' }],
+        ['archived', { release: 'archived' }]
+    ])('shows a state it does not know by its own word: %s', async (word, status) => {
+        // A server newer than the page may have one.
+        await render(<StatusStamp {...(status as unknown as StatusStampProps)} />)
+
+        expect(spoken(one('.stamp'))).toBe(word)
+        expect(one('svg path').getAttribute('d')).toMatch(/^M/)
     })
 
     it('keeps the word for screen readers when bare', async () => {

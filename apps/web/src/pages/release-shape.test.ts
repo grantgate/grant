@@ -58,6 +58,7 @@ const words: Record<string, Blocked> = {
         holder: { id: 'r-1', number: 1, status: 'running' }
     },
     forbidden: { code: 'auth.forbidden', permission: 'action.run', title: 'No', detail: 'Ask.' },
+    unlisted: { code: 'run.not_in_run_list', title: 'Not on the list', detail: 'Ask.' },
     unavailable: { code: 'run.unavailable', title: 'Unavailable', detail: 'No.' }
 }
 
@@ -153,6 +154,23 @@ describe('gateOf', () => {
         expect(gate(refused(1), refused(0))).toBeUndefined()
     })
 
+    it('takes the run list’s refusal as the person’s own, like a missing permission', () => {
+        const refused = (approvalsRequired: number, blocked = words.unlisted) =>
+            offer('b', { approvalsRequired, blocked })
+
+        expect(gate(refused(0))).toBeUndefined()
+        expect(gate(refused(2), refused(1, words.forbidden))).toEqual({
+            state: 'approval',
+            title: 'Needs 1 approval'
+        })
+        // What the person may press says how the gate stands.
+        expect(gate(offer('a'), refused(0))).toEqual({ state: 'open', title: 'Open' })
+        expect(gate(offer('a', { blocked: words.frozen }), refused(0))).toEqual({
+            state: 'frozen',
+            title: 'Frozen'
+        })
+    })
+
     it('is shut where the place itself cannot be judged', () => {
         expect(
             gateOf({
@@ -198,6 +216,34 @@ describe('latestRuns and nextPlace', () => {
 
         expect(latest.get('p0')?.number).toBe(4)
         expect(latest.get('p1')?.number).toBe(3)
+    })
+
+    it.each(['running', 'queued', 'awaiting_approval', 'blocked'] as const)(
+        'puts nothing further along the line next while a run of this build is %s',
+        (status) => {
+            const all = places(0, 1, 2)
+            expect(nextPlace(all, latestRuns([run(1, 'p0', status)], 2), 2)).toBe('p0')
+
+            // Also while the place takes no other run for now.
+            const held = [
+                place('p0', 0, offer('ship', { blocked: words.locked })),
+                place('p1', 1, offer('ship'))
+            ]
+            expect(nextPlace(held, latestRuns([run(1, 'p0', status)], 2), 2)).toBe('p0')
+            // A run of an earlier build holds nothing up.
+            expect(nextPlace(held, latestRuns([run(1, 'p0', status, 1)], 2), 2)).toBe('p1')
+        }
+    )
+
+    it('still has the rest of that step next, and whatever was not done before it', () => {
+        const fork = places(0, 1, 1)
+        const beside = [run(1, 'p0', 'succeeded'), run(2, 'p1', 'running')]
+        expect(nextPlace(fork, latestRuns(beside, 2), 2)).toBe('p2')
+
+        const line = places(0, 1, 2)
+        const behind = [run(1, 'p0', 'failed'), run(2, 'p1', 'running')]
+        expect(nextPlace(line, latestRuns(behind, 2), 2)).toBe('p0')
+        expect(nextPlace(line, latestRuns(beside, 2), 2)).toBe('p1')
     })
 
     it('does not take what an earlier build did for this one', () => {

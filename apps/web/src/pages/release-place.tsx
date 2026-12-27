@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-// One environment of a release's action panel (05 §6): its buttons, what is to be known of each before it is
-// pressed, and why one cannot be. It reads nothing and runs nothing: the panel does.
+// One place of a release's action panel (05 §6): its field and what stood there, this release's latest run
+// there, and its buttons with what is to be known of each before it is pressed. It reads nothing and runs
+// nothing: the panel does.
 
 import type { RunStatus } from '@grantgate/config-model'
-import { type ReactNode, useEffect, useRef } from 'react'
-import type { ActionOffer, ActionPlace, Blocked } from '../api.ts'
-import { Button } from '../ui.tsx'
-import { DANGER_BUTTON } from './run-form.tsx'
-import { timeText } from './shown.ts'
+import {
+    ApprovalsIcon,
+    Button,
+    Field,
+    InfoIcon,
+    LockIcon,
+    Offer,
+    PasskeyIcon,
+    PlaceBox,
+    type Reason,
+    SnowflakeIcon,
+    StarIcon,
+    StatusStamp,
+    WarnIcon
+} from '@grantgate/ui'
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
+import type { ActionOffer, ActionPlace, Blocked, ListedRun } from '../api.ts'
+import { gateOf } from './release-shape.ts'
+import { ageText, timeText } from './shown.ts'
 
 export const isDanger = (offer: ActionOffer) => offer.dangerous || offer.style === 'danger'
+
+/** From this many actions in one place, four are shown and the rest on demand. */
+const MANY = 10
+const SHOWN = 4
 
 interface Pressing {
     place: ActionPlace
@@ -25,118 +44,285 @@ interface Pressing {
 
 export function Place({
     children,
+    latest,
+    here,
+    layout,
     ...pressing
 }: Pressing & {
     /** The form of a pressed action, in place of the buttons. */
     children?: ReactNode
+    /** This release's newest run here: not known where undefined, none where null. */
+    latest?: ListedRun | null
+    /** What succeeded here last. */
+    here?: ReactNode
+    layout?: Pick<
+        ComponentProps<typeof PlaceBox>,
+        'row' | 'beside' | 'forked' | 'at' | 'hidden' | 'className'
+    > & {
+        /** In the first step of the line, which has no gate before it. */
+        leading?: boolean
+    }
 }) {
     const { environment, blocked } = pressing.place
-    const name = environment?.name ?? 'No environment'
-
-    return (
-        <section aria-label={name} className="space-y-2 rounded-md border p-3">
-            <h4 className="font-semibold">
-                {name}
-                {environment?.protected && ' (protected)'}
-            </h4>
+    const { leading, ...box } = layout ?? {}
+    // The upright line carries the gates of its places, so the one open beside it has none.
+    const gate = box.beside || leading ? undefined : gateOf(pressing.place)
+    const body = (
+        <>
+            {latest && <Latest run={latest} />}
+            {latest === null && (
+                <p className="place__state text-s text-ink-soft">This release has not run here.</p>
+            )}
             {blocked && (
-                <p className="text-sm">
+                <p className="text-s">
                     <strong>{blocked.title}.</strong> {blocked.detail}
                 </p>
             )}
-            {children ?? <Buttons {...pressing} />}
-        </section>
+            {children ?? <Offers {...pressing} />}
+        </>
+    )
+
+    // No environment is no place: no field and no gate, and not on the line.
+    if (!environment) {
+        return (
+            <section aria-label="No environment" className="mt-4 space-y-4 border border-line-control p-4">
+                <h3 className="font-semibold">No environment</h3>
+                {body}
+            </section>
+        )
+    }
+
+    return (
+        <PlaceBox
+            {...box}
+            name={environment.name}
+            color={environment.color}
+            protected={environment.protected}
+            shut={gateOf(pressing.place)?.state === 'frozen'}
+            gate={gate}
+            here={here}
+        >
+            {body}
+        </PlaceBox>
     )
 }
 
-function Buttons({ place, held, focus, onFocused, onPress, unconfirmed }: Pressing) {
+function Latest({ run }: { run: ListedRun }) {
+    return (
+        <p className="place__state">
+            <StatusStamp run={run.status} />
+            <span className="text-s text-ink-soft">
+                Run #{run.number} {run.action.label} ·{' '}
+                <time dateTime={run.createdAt}>{ageText(run.createdAt)}</time>,{' '}
+                {run.requester.name ?? run.requester.id}
+            </span>
+        </p>
+    )
+}
+
+function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressing) {
+    const { actions } = place
+    const many = actions.length >= MANY
     const list = useRef<HTMLUListElement>(null)
+    // Opened by the focus that is owed to one of those folded away.
+    const [all, setAll] = useState(
+        () => many && focus !== null && !actions.slice(0, SHOWN).some((offer) => offer.id === focus)
+    )
+    const [query, setQuery] = useState('')
+    // What takes the focus once the list has opened or closed, as the button pressed for it is gone then.
+    const [owed, setOwed] = useState<'field' | 'opener'>()
+    const field = useRef<HTMLInputElement>(null)
+    const opener = useRef<HTMLButtonElement>(null)
+
+    useEffect(() => {
+        if (!owed) return
+        if (owed === 'field') field.current?.focus()
+        // A list that shrank has no button that opens it: its first action, then.
+        else (opener.current ?? list.current?.querySelector<HTMLLIElement>('li[data-action]'))?.focus()
+        setOwed(undefined)
+    }, [owed])
+
     useEffect(() => {
         if (focus === null) return
         const item = [...(list.current?.querySelectorAll<HTMLLIElement>('li[data-action]') ?? [])].find(
             (each) => each.dataset.action === focus
         )
+        // One that is folded away or left out by what was searched for is shown first.
+        if (!item && ((many && !all) || query) && actions.some((offer) => offer.id === focus)) {
+            setAll((was) => was || many)
+            setQuery('')
+            return
+        }
         const button = item?.querySelector('button')
         // A button that can no longer be pressed cannot hold the focus: its action does.
         ;(button?.disabled ? item : button)?.focus()
         onFocused()
-    }, [focus, onFocused])
+    }, [focus, onFocused, actions, many, all, query])
 
     // One button of an environment looks like the main one, and a dangerous one never does.
-    const main = place.actions.find(
+    const main = actions.find(
         (offer) => !offer.blocked && !isDanger(offer) && (offer.recommended || offer.style === 'primary')
     )
+    const folded = many && !all
+    const wanted = query.trim().toLocaleLowerCase()
+    // Never reordered by state; one that may have a run is never folded away.
+    const shown = actions.filter((offer, at) =>
+        folded
+            ? at < SHOWN || unconfirmed?.(offer.id)
+            : !wanted || offer.label.toLocaleLowerCase().includes(wanted)
+    )
+    const rest = actions.filter((offer) => !shown.includes(offer))
+    const waiting = rest.filter((offer) => offer.blocked).length
 
     return (
-        <ul ref={list} className="max-w-md space-y-3">
-            {place.actions.map((offer) => {
-                const why = `why-${place.environment?.id ?? ''}-${offer.id}`
-                const own = offer.blocked && offer.blocked.code !== 'auth.forbidden'
-                const disabled = offer.blocked !== null || held
-                const press = () => onPress(offer)
+        <>
+            {/* It stays for as long as it was opened, whatever the list has come to since: what was searched
+                for is never out of sight while it hides something. */}
+            {all && (
+                <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                        <Field
+                            ref={field}
+                            type="search"
+                            label={`Find one of ${actions.length} actions`}
+                            value={query}
+                            onChange={(event) => setQuery(event.target.value)}
+                        />
+                    </div>
+                    <Button
+                        variant="quiet"
+                        onClick={() => {
+                            setAll(false)
+                            setQuery('')
+                            setOwed('opener')
+                        }}
+                    >
+                        Close
+                    </Button>
+                </div>
+            )}
+            {actions.length === 0 && !place.blocked && (
+                <p className="text-s text-ink-soft">Nothing to press here</p>
+            )}
+            <ul ref={list} className={place.environment ? 'offers' : 'offers offers--cols'}>
+                {shown.map((offer) => {
+                    const why = `why-${place.environment?.id ?? ''}-${offer.id}`
+                    const own = offer.blocked && offer.blocked.code !== 'auth.forbidden'
+                    const reasons: Reason[] = [
+                        ...noteLines(offer),
+                        ...offer.warnings.map((warning) => ({
+                            key: warning.ruleId,
+                            icon: <WarnIcon />,
+                            tone: 'care' as const,
+                            content: `Warning: ${warning.reason}`
+                        }))
+                    ]
+                    if (own) {
+                        const blocked = offer.blocked as Blocked
+                        reasons.push({
+                            key: 'why',
+                            id: why,
+                            icon: <BlockedIcon blocked={blocked} />,
+                            content: <Why blocked={blocked} />
+                        })
+                    }
+                    if (unconfirmed?.(offer.id)) {
+                        reasons.push({
+                            key: 'unconfirmed',
+                            icon: <WarnIcon />,
+                            tone: 'care',
+                            content:
+                                'An earlier press may have started a run. Look at the runs below before you press again.'
+                        })
+                    }
 
-                return (
-                    <li key={offer.id} data-action={offer.id} tabIndex={-1} className="space-y-1">
-                        {offer === main ? (
-                            <Button disabled={disabled} onClick={press}>
-                                {offer.label}
-                            </Button>
-                        ) : (
-                            <button
-                                type="button"
-                                disabled={disabled}
-                                onClick={press}
+                    return (
+                        <Offer key={offer.id} data-action={offer.id} tabIndex={-1} reasons={reasons}>
+                            <Button
+                                variant={offer === main ? 'main' : isDanger(offer) ? 'danger' : 'default'}
+                                wide
+                                disabled={offer.blocked !== null || held}
+                                onClick={() => onPress(offer)}
                                 aria-describedby={own ? why : offer.blocked ? 'actions-forbidden' : undefined}
-                                className={
-                                    isDanger(offer)
-                                        ? DANGER_BUTTON
-                                        : 'w-full rounded-md border px-4 py-2 font-medium disabled:opacity-50'
-                                }
                             >
                                 {offer.label}
-                            </button>
-                        )}
-                        <Notes offer={offer} />
-                        {offer.warnings.map((warning) => (
-                            <p key={warning.ruleId} className="text-sm font-medium">
-                                Warning: {warning.reason}
-                            </p>
-                        ))}
-                        {own && <Why id={why} blocked={offer.blocked as Blocked} />}
-                        {unconfirmed?.(offer.id) && (
-                            <p className="text-sm font-medium">
-                                An earlier press may have started a run. Look at the runs below before you
-                                press again.
-                            </p>
-                        )}
-                    </li>
-                )
-            })}
-        </ul>
+                                {offer.recommended && <StarIcon />}
+                            </Button>
+                        </Offer>
+                    )
+                })}
+            </ul>
+            {folded && rest.length > 0 && (
+                <Button
+                    ref={opener}
+                    variant="quiet"
+                    wide
+                    onClick={() => {
+                        setAll(true)
+                        setOwed('field')
+                    }}
+                >
+                    {rest.length} more{waiting > 0 && `, ${waiting} cannot be run now`}
+                </Button>
+            )}
+            {all && shown.length === 0 && (
+                <p role="status" className="text-s">
+                    No action has that name.
+                </p>
+            )}
+        </>
     )
 }
 
-/** What is to be known of an action before it is pressed. */
+/** What is to be known of an action before it is pressed, one line each. */
+function noteLines(offer: ActionOffer): Reason[] {
+    const lines: Reason[] = []
+    const say = (key: string, icon: ReactNode, content: string, tone?: Reason['tone']) =>
+        lines.push({ key, icon, content, tone })
+
+    if (offer.hidden) {
+        say(
+            'hidden',
+            <InfoIcon />,
+            'Hidden from others: only people who configure the project see this action.'
+        )
+    }
+    if (offer.recommended) {
+        const reason = offer.recommendReason ? `: ${offer.recommendReason}` : ''
+        say('recommended', <StarIcon />, `Recommended${reason}`, 'ink')
+    }
+    if (offer.approvalsRequired > 0) {
+        const many = offer.approvalsRequired === 1 ? '' : 's'
+        say(
+            'approvals',
+            <ApprovalsIcon />,
+            `Needs ${offer.approvalsRequired} approval${many} before it runs.`
+        )
+    }
+    if (offer.stepUp) {
+        say('stepUp', <PasskeyIcon />, 'Needs a passkey confirmation from the last 5 minutes.')
+    }
+
+    return lines
+}
+
 export function Notes({ offer }: { offer: ActionOffer }) {
     return (
         <>
-            {offer.hidden && (
-                <p className="text-sm">
-                    Hidden from others: only people who configure the project see this action.
+            {noteLines(offer).map(({ key, content }) => (
+                <p key={key} className="text-sm">
+                    {content}
                 </p>
-            )}
-            {offer.recommended && (
-                <p className="text-sm">Recommended{offer.recommendReason && `: ${offer.recommendReason}`}</p>
-            )}
-            {offer.approvalsRequired > 0 && (
-                <p className="text-sm">
-                    Needs {offer.approvalsRequired} approval{offer.approvalsRequired === 1 ? '' : 's'} before
-                    it runs.
-                </p>
-            )}
-            {offer.stepUp && <p className="text-sm">Needs a passkey confirmation from the last 5 minutes.</p>}
+            ))}
         </>
     )
+}
+
+function BlockedIcon({ blocked }: { blocked: Blocked }) {
+    if (blocked.code === 'run.lock_conflict') return <LockIcon />
+    if (blocked.code === 'run.freeze_active') return <SnowflakeIcon />
+
+    return <InfoIcon />
 }
 
 /** What is said of the run that stands in the way. */

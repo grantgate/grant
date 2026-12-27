@@ -59,7 +59,12 @@ export function Stamp({ tone, glyph, children, bare }: StampProps) {
 }
 
 export function StatusStamp(props: StatusStampProps) {
-    const [tone, glyph, word] = 'run' in props ? RUN[props.run] : RELEASE[props.release]
+    // A state this page has not heard of, as a newer server may send, is shown by its own word.
+    const [tone, glyph, word]: Mark = ('run' in props ? RUN[props.run] : RELEASE[props.release]) ?? [
+        'quiet',
+        'queue',
+        'run' in props ? props.run : props.release
+    ]
 
     return (
         <Stamp tone={tone} glyph={glyph} bare={props.bare}>

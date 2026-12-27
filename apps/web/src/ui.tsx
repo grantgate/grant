@@ -7,12 +7,26 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
 import { signInWithPasskey } from './passkey.ts'
 
-export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
+export function Page({
+    title,
+    children,
+    wide,
+    broad
+}: {
+    /** Left out where the content writes its own heading. */
+    title?: string
+    children: ReactNode
+    wide?: boolean
+    /** As wide as the design lets a page be, for what stands side by side. */
+    broad?: boolean
+}) {
+    const width = broad ? ' max-w-(--page)' : ''
+
     return (
         // Where the skip link of the frame lands.
-        <main id="main" tabIndex={-1} className={wide ? 'page page--wide' : 'page'}>
-            <h1 className="title">{title}</h1>
-            <div className="mt-6 space-y-4">{children}</div>
+        <main id="main" tabIndex={-1} className={`${wide ? 'page page--wide' : 'page'}${width}`}>
+            {title !== undefined && <h1 className="title">{title}</h1>}
+            <div className={title === undefined ? 'space-y-4' : 'mt-6 space-y-4'}>{children}</div>
         </main>
     )
 }
