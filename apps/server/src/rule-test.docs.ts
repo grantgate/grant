@@ -4,6 +4,7 @@ import { LIMITS, RELEASE_STATUSES, slug } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 import { SAMPLE_REFUSALS, sample } from './dry-run.docs.ts'
+import { issue } from './project-config.docs.ts'
 
 export const testRulesBody = z.strictObject({
     document: z
@@ -70,9 +71,26 @@ const testedRelease = z.strictObject({
 
 export type TestedRelease = z.infer<typeof testedRelease>
 
+const written = z.strictObject({
+    ruleId: z.string(),
+    problems: z.array(
+        issue.extend({
+            range: z
+                .strictObject({ start: z.int(), end: z.int() })
+                .optional()
+                .describe('Where in the text of that field, where the compiler says.')
+        })
+    )
+})
+
 export const rulesTested = z.strictObject({
     revisionId: z.string().nullable().describe('The open draft that was judged; null where one was sent.'),
     releases: z.array(testedRelease).describe('The sample first, then the latest releases, newest first.'),
+    rules: z
+        .array(written)
+        .describe(
+            'Every rule of the document, in its order: what publishing would find in its condition and its reason, releases to try or not. What regexes come to (CFG-409) is judged here for the rules alone, so publishing, which counts those of the whole document, may refuse one that passes here.'
+        ),
     warnings: z
         .array(z.string())
         .describe('What announcing the sample would warn of, and that the project is archived.')
@@ -81,7 +99,7 @@ export const rulesTested = z.strictObject({
 export const testRules: RouteDoc = {
     id: 'testRules',
     summary:
-        'What each rule of a draft says of the latest 10 releases, and of one typed by hand, in each environment, and what each release would then recommend, judged as release pages judge. Nothing is written. A server process runs one test at a time, and takes 30 a minute from a person.',
+        'What each rule of a draft says of the latest 10 releases, and of one typed by hand, in each environment, and what each release would then recommend, judged as release pages judge; and what publishing would find wrong in the condition and reason of each rule. A sample that is refused is answered with 422 and no rule problems: for the problems alone, send `releaseTypes: []` and no sample. Nothing is written. A server process runs one test at a time, and takes 30 a minute from a person.',
     caller: 'member',
     answers: { 200: rulesTested },
     answerHeaders: ['cache-control'],

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { jsonByteLength, LIMITS, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
+import { checkConfig, checkRules, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
 const context = {
@@ -442,5 +442,87 @@ describe('preparePublish', () => {
             ok: false,
             errors: [expect.objectContaining({ path: 'rules[hotfix].when' })]
         })
+    })
+})
+
+describe('checkRules', () => {
+    const rules = (...list: { id: string; when: string; reason?: string }[]) =>
+        documentOf((document) => {
+            document.rules = list.map(({ reason = 'Because', ...rule }) => ({
+                ...rule,
+                name: rule.id,
+                // biome-ignore lint/suspicious/noThenProperty: a rule's outcome is named `then` (03 §9)
+                then: { warn: ['deploy'] },
+                reason
+            }))
+        })
+    const checked = (document: unknown) => {
+        const { config } = parseConfig(document)
+        if (!config) throw new Error('the test document does not parse')
+        return checkRules(config)
+    }
+
+    it('says of each condition and reason what publishing would say, and where in the text', () => {
+        const document = rules(
+            { id: 'fine', when: "release.tag.startsWith('v')" },
+            { id: 'broken', when: 'release.tag ==' },
+            { id: 'unknown', when: 'release.nothing == 1', reason: '{{ nothing.here }}' },
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: placeholders still to be bound
+            { id: 'unbound', when: '${CONDITION}', reason: '${REASON}' }
+        )
+
+        const found = checked(document)
+        const published = checkConfig(document, context)
+        const said = ({ code, pointer, message, severity }: (typeof found)[number]) =>
+            [severity, code, pointer.join('.'), message].join(' ')
+
+        expect(found.map(said).sort()).toEqual(
+            [...published.errors, ...published.warnings]
+                .filter(({ pointer }) => pointer[0] === 'rules')
+                .map(said)
+                .sort()
+        )
+        expect(new Set(found.map(({ pointer }) => pointer.join('.')))).toEqual(
+            new Set(['rules.1.when', 'rules.2.when', 'rules.2.reason', 'rules.3.when', 'rules.3.reason'])
+        )
+        expect(found.filter(({ code }) => code === 'CFG-604').map(({ path }) => path)).toEqual([
+            'rules[unbound].when',
+            'rules[unbound].reason'
+        ])
+        expect(found.find(({ pointer }) => pointer[1] === 1)).toMatchObject({
+            path: 'rules[broken].when',
+            range: { start: expect.any(Number), end: expect.any(Number) }
+        })
+    })
+
+    it('says nothing of what else is wrong with the document', () => {
+        const document = rules({ id: 'fine', when: 'true' })
+        document.actions[0].availability.visibleWhen = 'release.tag =='
+
+        expect(checkConfig(document, context).errors).not.toEqual([])
+        expect(checked(document)).toEqual([])
+    })
+
+    it('has a regex cap of its own, and says of every rule with one left out that it was', () => {
+        // Some 4 million units each, so that there is room for 14.
+        const dear = (n: number) => `release.tag.matches("(?i)${'a'.repeat(490)}-${n}")`
+        const document = rules(
+            ...Array.from({ length: 16 }, (_, n) => ({ id: `dear-${n}`, when: dear(n) })),
+            { id: 'plain', when: "release.tag == 'v1'" },
+            // Written as one that was left out: read once in a check, and left out here as well.
+            { id: 'again', when: dear(15) }
+        )
+
+        const found = checked(document)
+        const published = checkConfig(document, context).errors.filter(({ code }) => code === 'CFG-409')
+
+        expect(found.map(({ code, path }) => `${code} ${path}`)).toEqual([
+            'CFG-409 rules[dear-14].when',
+            'CFG-409 rules[dear-15].when',
+            'CFG-409 rules[again].when'
+        ])
+        expect([found[0]]).toEqual(published)
+        // The same again: nothing is kept from one check to the next.
+        expect(checked(document)).toEqual(found)
     })
 })

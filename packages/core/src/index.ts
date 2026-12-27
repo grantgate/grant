@@ -61,9 +61,11 @@ export {
     type ConfigCheck,
     type ConfigCheckContext,
     checkConfig,
+    checkRules,
     DEFAULT_GUARDRAILS,
     type PreparedPublish,
-    preparePublish
+    preparePublish,
+    type RuleProblem
 } from './config-check.ts'
 export {
     CORRELATION_INTERVAL_MS,

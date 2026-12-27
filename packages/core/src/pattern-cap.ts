@@ -42,6 +42,13 @@ export function patternCap(units = PATTERN_UNITS) {
             }
         },
         checked,
+        /** Runs `check` and says whether a pattern was left out of what it compiled. */
+        leaves(check: () => void) {
+            const before = cap.refused
+            check()
+
+            return cap.refused > before
+        },
         /** The first field that was not judged in full. */
         unchecked: () => first
     }

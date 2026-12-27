@@ -82,8 +82,7 @@ export interface ConfigCheck {
 const cardPointer = (path: string | undefined): Segment[] =>
     (path ?? '').match(/[^.[\]]+/g)?.map((part) => (/^\d+$/.test(part) ? Number(part) : part)) ?? []
 
-/** Every CEL condition and template of a config, with where it is and the context it is evaluated in. */
-function* expressionsOf(config: ProjectConfig): Generator<{
+interface Expression {
     pointer: Segment[]
     source: string
     context: ContextId
@@ -97,7 +96,20 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     run?: { action: Action; item: boolean }
     /** Of a condition that is evaluated: which one, as it decides the names there are. */
     place?: ConditionPlace
-}> {
+}
+
+/** The condition and the reason of each rule. */
+function* ruleExpressions({ rules }: ProjectConfig): Generator<Expression> {
+    for (const [r, rule] of rules.entries()) {
+        const place: ConditionPlace = { context: 'rule.when', rule }
+
+        yield { pointer: ['rules', r, 'when'], source: rule.when, context: 'rule.when', place }
+        yield { pointer: ['rules', r, 'reason'], source: rule.reason, context: 'rule.reason', target: 'text' }
+    }
+}
+
+/** Every CEL condition and template of a config, with where it is and the context it is evaluated in. */
+function* expressionsOf(config: ProjectConfig): Generator<Expression> {
     for (const [t, type] of config.releaseTypes.entries()) {
         for (const [f, field] of type.fields.entries()) {
             if (field.default !== null) {
@@ -199,12 +211,7 @@ function* expressionsOf(config: ProjectConfig): Generator<{
         }
     }
 
-    for (const [r, rule] of config.rules.entries()) {
-        const place: ConditionPlace = { context: 'rule.when', rule }
-
-        yield { pointer: ['rules', r, 'when'], source: rule.when, context: 'rule.when', place }
-        yield { pointer: ['rules', r, 'reason'], source: rule.reason, context: 'rule.reason', target: 'text' }
-    }
+    yield* ruleExpressions(config)
 
     for (const [r, route] of config.routing.entries()) {
         const place: ConditionPlace = { context: 'routing.when', route }
@@ -244,6 +251,117 @@ function* mappingTemplates(
     for (const leaf of stringLeaves(node, pointer)) {
         yield { ...leaf, context: 'mapping', target: 'inputs' }
     }
+}
+
+/** Reads one expression of `config` as publishing does; `forDraft` marks what only a new draft must repair. */
+function expressionJudge(config: ProjectConfig, requireBound: boolean) {
+    const names = runNameCheck(config)
+    const conditionNames = conditionNameCheck(config)
+    const conditionNulls = conditionNullCheck(config)
+    const conditionTypes = conditionTypeCheck(config)
+    const conditionResults = conditionResultCheck(config)
+    const conditionLists = conditionListCheck(config)
+
+    return (expression: Expression, report: (found: Issue, forDraft?: boolean) => void) => {
+        if (expression.target === undefined) {
+            // What a condition means is checked more closely than when some were published, so the new draft
+            // is to repair those. One that does not parse was never taken; nor was what is not allowed
+            // (EXP-130), except where the engine says that it was.
+            for (const found of compileCel(expression.source, expression.context).issues) {
+                report(found, found.wasAllowed || ['EXP-120', 'EXP-121', 'EXP-122'].includes(found.code))
+            }
+            const { place, source } = expression
+
+            // A name a published document may hold from before, so the new draft is to repair it.
+            for (const found of place ? conditionNames(place, source) : []) {
+                report(found, true)
+            }
+            // Taken before Grant said so, so a transfer only warns of it.
+            for (const found of place ? conditionResults(place, source) : []) {
+                report(found, true)
+            }
+            // Advice only, which stops nothing.
+            for (const check of place ? [conditionNulls, conditionTypes, conditionLists] : []) {
+                for (const found of check(place as ConditionPlace, source)) report(found)
+            }
+            return
+        }
+
+        const template = parseTemplate(expression.source)
+
+        for (const found of template.issues) {
+            report(found)
+        }
+
+        // Read as text, a value still to be bound would be judged for what it is not.
+        if (template.ast && (requireBound || !isUnbound(expression.source))) {
+            for (const found of checkTemplate(template.ast, expression.context, expression.target, {
+                secrets: expression.secrets ?? false
+            })) {
+                const said = expression.run
+                    ? withNamespaceHint(
+                          found,
+                          template.ast,
+                          expression.run.action,
+                          expression.secrets ?? false
+                      )
+                    : found
+
+                report(said, expression.held?.includes(said.code))
+            }
+            // A name a published document may hold from before, so the new draft is to repair it.
+            for (const found of expression.run
+                ? names(
+                      expression.run.action,
+                      template.ast,
+                      expression.run.item ? expression.source : undefined
+                  )
+                : []) {
+                report(found, true)
+            }
+        }
+    }
+}
+
+/** A problem of a condition or a reason, and where in its text it is, when the compiler says. */
+export type RuleProblem = ConfigIssue & { range?: { start: number; end: number } }
+
+/**
+ * What publishing would find in the condition and the reason of each rule, and nothing else of the document,
+ * read as `checkConfig` reads them. Their regexes have as many units as a whole document's have there, and
+ * every rule with one that did not fit says so (CFG-409).
+ */
+export function checkRules(config: ProjectConfig): RuleProblem[] {
+    // A value still to be bound, told of by what tells publish of it.
+    const found: RuleProblem[] = validateReferences(config, { requireBound: true }).filter(
+        ({ code, pointer: [list, , key] }) =>
+            code === 'CFG-604' && list === 'rules' && (key === 'when' || key === 'reason')
+    )
+    const cap = patternCap()
+
+    cap.limit(() => {
+        const judge = expressionJudge(config, true)
+        // Written twice, a condition is read once in a check, so the second time leaves nothing out anew.
+        const short = new Set<string>()
+
+        for (const expression of ruleExpressions(config)) {
+            const written = `${expression.context} ${expression.source}`
+            const left = cap.leaves(() =>
+                judge(expression, ({ code, message, severity, range }) => {
+                    const { pointer } = expression
+                    const issue = configIssue(config, code, pointer, message, undefined, severity)
+                    found.push({ ...issue, ...(range && { range }) })
+                })
+            )
+
+            if (left) short.add(written)
+            if (short.has(written)) {
+                found.push(configIssue(config, 'CFG-409', expression.pointer, PATTERNS_TOO_LARGE))
+            }
+        }
+    })
+
+    return found
 }
 
 /**
@@ -289,77 +407,11 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     const add = (pointer: Segment[], found: Issue, forDraft = false) =>
         report(configIssue(config, found.code, pointer, found.message, undefined, found.severity), forDraft)
 
-    const names = runNameCheck(config)
-    const conditionNames = conditionNameCheck(config)
-    const conditionNulls = conditionNullCheck(config)
-    const conditionTypes = conditionTypeCheck(config)
-    const conditionResults = conditionResultCheck(config)
-    const conditionLists = conditionListCheck(config)
+    const judge = expressionJudge(config, requireBound)
 
     for (const expression of expressionsOf(config)) {
-        if (expression.target === undefined) {
-            // What a condition means is checked more closely than when some were published, so the new draft
-            // is to repair those. One that does not parse was never taken; nor was what is not allowed
-            // (EXP-130), except where the engine says that it was.
-            for (const found of compileCel(expression.source, expression.context).issues) {
-                add(
-                    expression.pointer,
-                    found,
-                    found.wasAllowed || ['EXP-120', 'EXP-121', 'EXP-122'].includes(found.code)
-                )
-            }
-            const { place, source } = expression
-
-            // A name a published document may hold from before, so the new draft is to repair it.
-            for (const found of place ? conditionNames(place, source) : []) {
-                add(expression.pointer, found, true)
-            }
-            // Taken before Grant said so, so a transfer only warns of it.
-            for (const found of place ? conditionResults(place, source) : []) {
-                add(expression.pointer, found, true)
-            }
-            // Advice only, which stops nothing.
-            for (const check of place ? [conditionNulls, conditionTypes, conditionLists] : []) {
-                for (const found of check(place as ConditionPlace, source)) add(expression.pointer, found)
-            }
-            cap.checked(expression.pointer)
-
-            continue
-        }
-
-        const template = parseTemplate(expression.source)
-
-        for (const found of template.issues) {
-            add(expression.pointer, found)
-        }
-
-        // Read as text, a value still to be bound would be judged for what it is not.
-        if (template.ast && (requireBound || !isUnbound(expression.source))) {
-            for (const found of checkTemplate(template.ast, expression.context, expression.target, {
-                secrets: expression.secrets ?? false
-            })) {
-                const said = expression.run
-                    ? withNamespaceHint(
-                          found,
-                          template.ast,
-                          expression.run.action,
-                          expression.secrets ?? false
-                      )
-                    : found
-
-                add(expression.pointer, said, expression.held?.includes(said.code))
-            }
-            // A name a published document may hold from before, so the new draft is to repair it.
-            for (const found of expression.run
-                ? names(
-                      expression.run.action,
-                      template.ast,
-                      expression.run.item ? expression.source : undefined
-                  )
-                : []) {
-                add(expression.pointer, found, true)
-            }
-        }
+        judge(expression, (found, forDraft) => add(expression.pointer, found, forDraft))
+        if (expression.target === undefined) cap.checked(expression.pointer)
     }
 
     const patterns = readPatterns(config, requireBound, cap)

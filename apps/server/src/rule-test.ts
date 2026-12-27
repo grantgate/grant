@@ -5,6 +5,7 @@
 
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import {
+    checkRules,
     matchingPatternsIssue,
     newWorkBudget,
     type ReleaseRecord,
@@ -169,6 +170,12 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
         const at = { now: clock.now(), calendarNow: await store.databaseTime() }
         // What one release may take, for all of them together: those after it has gone are left unjudged.
         const total = newWorkBudget()
+        await pause()
+        const written = checkRules(config)
+        const rules = config.rules.map(({ id }, at) => ({
+            ruleId: id,
+            problems: written.filter(({ pointer }) => pointer[1] === at)
+        }))
         const tested: api.TestedRelease[] = []
 
         for (const release of releases) {
@@ -185,7 +192,12 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             tested.push({ ...of, ...judged.tested })
         }
 
-        return c.json({ revisionId, releases: tested, warnings } satisfies z.infer<typeof api.rulesTested>)
+        return c.json({
+            revisionId,
+            releases: tested,
+            rules,
+            warnings
+        } satisfies z.infer<typeof api.rulesTested>)
     }
 
     app.post('/:project/rules/test', describe(api.testRules, api.testRulesBody))
