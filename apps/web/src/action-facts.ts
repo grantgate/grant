@@ -23,6 +23,10 @@ export const actionsOf = (document: unknown) => itemsAt(document, 'actions')
 export const listed = (names: readonly string[]) =>
     names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('')
 
+/** "a confirm on A, and after a passkey on B": what runs start after, for a sentence to hold. */
+export const afterSaid = (before: ReadonlyArray<{ what: string; on: readonly string[] | null }>) =>
+    before.map(({ what, on }) => (on ? `${what} on ${listed(on)}` : what)).join(', and after ')
+
 /** As publishing orders them: by `order`, and by the place in the list where that says nothing (03). */
 export function inShownOrder(actions: readonly Item[]) {
     const at = new Map(

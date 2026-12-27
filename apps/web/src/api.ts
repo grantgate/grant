@@ -293,6 +293,27 @@ export interface ConnectionSecretSpec {
     multiline?: boolean
 }
 
+/** A setting of an action of one kind of executor, as its connector declares it (11 §17.4). */
+export interface ExecutorSettingView {
+    key: string
+    label: string
+    help: string
+    type: 'text' | 'number' | 'boolean' | 'choice' | 'map' | 'group' | 'list'
+    required?: boolean
+    multiline?: boolean
+    /** The project's sources give it where it is left out. */
+    fromSource?: { kind: string; field: string }
+    /** Of use only while the choice `key` beside it is one of `is`. */
+    when?: { key: string; is: string[] }
+}
+
+/** A kind of executor an action may use. */
+export interface ExecutorKindView {
+    kind: string
+    name: string
+    settings?: ExecutorSettingView[]
+}
+
 /** A kind of connection this server offers, and what its form asks for (null: none from here). */
 export interface ConnectorKindView {
     kind: string
@@ -300,6 +321,7 @@ export interface ConnectorKindView {
     version: string
     capabilities: string[]
     executorKinds: string[]
+    executors?: ExecutorKindView[]
     connection: {
         fields: ConnectionFieldSpec[]
         secrets: ConnectionSecretSpec[]
@@ -945,6 +967,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The kinds of connection this server offers. */
         connectorKinds: async () =>
             (await call<{ items: ConnectorKindView[] }>(`${API_BASE_PATH}/connections/kinds`)).items,
+        /** The kinds of executor an action can use: each connection's, and those that need none. */
+        executorKinds: () =>
+            call<{ items: ConnectorKindView[]; localExecutors?: ExecutorKindView[] }>(
+                `${API_BASE_PATH}/connections/kinds`
+            ),
         connection: (id: string) =>
             call<ConnectionView>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`),
         createConnection: (write: ConnectionWrite & { kind: string; name: string }) =>

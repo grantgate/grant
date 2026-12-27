@@ -4,6 +4,8 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
+import { ProjectActions } from './pages/actions.tsx'
+import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { ImportProject } from './pages/import.tsx'
@@ -75,6 +77,21 @@ const projectRoute = createRoute({
     path: '/projects/$project',
     component: ProjectConfig
 })
+const configureRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/configure',
+    component: ConfigureLayout
+})
+const configureIndexRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: '/',
+    component: ConfigureIndex
+})
+const actionsRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'actions',
+    component: ProjectActions
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -131,6 +148,7 @@ const router = createRouter({
         projectsRoute,
         importRoute,
         projectRoute,
+        configureRoute.addChildren([configureIndexRoute, actionsRoute]),
         releasesRoute,
         createReleaseRoute,
         releaseRoute,

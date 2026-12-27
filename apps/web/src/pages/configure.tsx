@@ -3,7 +3,7 @@
 // stands. The pages under /projects/$project/configure read and change it through `useBuilder`.
 
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, Outlet, useBlocker, useNavigate, useParams } from '@tanstack/react-router'
+import { Link, Navigate, Outlet, useBlocker, useNavigate, useParams } from '@tanstack/react-router'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, type ConfigCheck, type Me } from '../api.ts'
 import { startingDocument, useProjectDraft } from '../draft-data.ts'
@@ -25,6 +25,10 @@ const NOT_THAT_DRAFT = [
 const versionOf = (stored: Stored) => (stored.draft ? stored.etag : stored.revisionId)
 
 export interface Builder {
+    project: string
+    /** Who asks, for what a page of the builder reads besides the draft. */
+    organization: string
+    client: ReturnType<typeof useProjectDraft>['client']
     /** The configuration as the person sees it: the draft with what is not saved yet. */
     document: unknown
     /** What is published, to mark what differs; undefined before the first publish. */
@@ -41,6 +45,12 @@ export function useBuilder() {
     const builder = useContext(BuilderContext)
     if (!builder) throw new Error('useBuilder is for the pages under /projects/$project/configure')
     return builder
+}
+
+/** The builder's address by itself holds no page: it goes on to the first of them. */
+export function ConfigureIndex() {
+    const { project } = useBuilder()
+    return <Navigate to="/projects/$project/configure/actions" params={{ project }} replace />
 }
 
 export function ConfigureLayout() {
@@ -261,6 +271,9 @@ function Live({
         held !== 'pending_approval' &&
         held !== 'forbidden'
     const builder: Builder = {
+        project,
+        organization: organization.id,
+        client,
         document: state.document,
         published: published.data?.document,
         canEdit,

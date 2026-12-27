@@ -79,3 +79,154 @@
         }
     }
 }
+
+@layer components {
+    /* The list of actions: ink above, a line under each. */
+    .actrows {
+        border-top: 1px solid var(--ink);
+    }
+
+    .actrow {
+        display: flex;
+        gap: var(--s-4);
+        padding-block: var(--s-5);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .orderbtns {
+        display: grid;
+        align-content: start;
+    }
+
+    .orderbtns .iconbtn {
+        height: 1.375rem;
+    }
+
+    .orderbtns .iconbtn:disabled {
+        color: var(--line);
+        background: none;
+        cursor: not-allowed;
+    }
+
+    .actrow__what {
+        display: grid;
+        flex: 1;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    .actrow__name {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+    }
+
+    /* How the button looks on a release; it is not one here. */
+    .actrow__face {
+        pointer-events: none;
+        overflow-wrap: anywhere;
+    }
+
+    .actrow__care {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        color: var(--ink-soft);
+        font-size: var(--text-s);
+    }
+
+    .actrow__says {
+        color: var(--ink-soft);
+        line-height: 1.75;
+        overflow-wrap: anywhere;
+    }
+
+    /* By their middles: one with the shield of a protected place would else stand lower. */
+    .actrow__says .flag {
+        padding-inline: var(--s-2);
+        vertical-align: middle;
+    }
+
+    /* A place that is missing, as tall as the flags beside it. */
+    .actrow__says .chip {
+        min-height: 0;
+        padding-block: calc(0.1rem - 1px);
+        line-height: var(--lead-body);
+        vertical-align: middle;
+    }
+
+    .actrow__do {
+        display: flex;
+        align-items: center;
+        align-self: start;
+        gap: var(--s-1);
+    }
+
+    .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        min-height: 1.75rem;
+        padding: 0 var(--s-2);
+        border: 1px solid var(--line-control);
+        border-radius: var(--r-control);
+        font-size: var(--text-s);
+        white-space: nowrap;
+    }
+
+    .chip--off {
+        border-style: dashed;
+        color: var(--ink-soft);
+    }
+
+    /* A modal dialog, in the middle of the window. */
+    .dialog {
+        width: min(35rem, 100% - 2 * var(--s-4));
+        margin: auto;
+        padding: 0;
+        border: 0;
+        border-radius: var(--r-control);
+        background: var(--ground-raised);
+        color: var(--ink);
+        box-shadow: var(--lift);
+    }
+
+    .dialog::backdrop {
+        background: var(--scrim);
+    }
+
+    .dialog__head {
+        padding: var(--s-5) var(--s-6) 0;
+    }
+
+    .dialog__body {
+        display: grid;
+        gap: var(--s-4);
+        padding: var(--s-4) var(--s-6) var(--s-6);
+    }
+
+    .dialog__foot {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: var(--s-2);
+        padding: var(--s-4) var(--s-6);
+        border-top: 1px solid var(--line);
+    }
+
+    /* A phone only looks (D-04.3): what changes the list is left out, and said to be. */
+    .phone-only {
+        display: none;
+    }
+
+    @media (max-width: 47.99rem) {
+        .edits {
+            display: none;
+        }
+
+        .phone-only {
+            display: block;
+        }
+    }
+}
