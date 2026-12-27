@@ -182,7 +182,34 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
             return rows.map(toListed)
         },
 
-        async listActiveRuns({ orgId }, limit) {
+        async listFailedRunsBy({ orgId }, actorId, { since, createdSince, limit }) {
+            if (!isUuid(orgId) || actorId.includes('\u0000')) return []
+            const rows = await db
+                .select(listed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        eq(run.actorId, actorId),
+                        isNull(project.archivedAt),
+                        // Written out, so that the partial index `run_failed_by` serves it.
+                        sql`run.status IN ('failed', 'timed_out', 'dispatch_failed')`,
+                        // It finished after it was asked for: this is what bounds the read of the index.
+                        sql`run.finished_at >= ${createdSince.toISOString()}`,
+                        sql`run.created_at >= ${createdSince.toISOString()}`,
+                        // The write that recorded the failure: a provider's own time may be long before it.
+                        sql`run.updated_at >= ${since.toISOString()}`
+                    )
+                )
+                .orderBy(asc(run.updatedAt), asc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listWaitingRuns({ orgId }, limit) {
             if (!isUuid(orgId)) return []
             const rows = await db
                 .select(listed)
@@ -193,11 +220,35 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                     and(
                         eq(run.orgId, orgId),
                         isNull(project.archivedAt),
-                        // Written out, so that the partial index `run_reconcile` serves it.
-                        sql`run.status IN ('queued', 'running')`
+                        // Written out, so that the partial index `run_waiting` serves it.
+                        sql`run.status = 'awaiting_approval' AND run.expires_at IS NOT NULL`
                     )
                 )
-                .orderBy(newestFirst, desc(run.id))
+                // `run_waiting` read from its end.
+                .orderBy(sql`run.created_at ASC NULLS FIRST`, asc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listActiveRuns({ orgId }, limit, { actorId, oldestFirst = false } = {}) {
+            if (!isUuid(orgId) || actorId?.includes('\u0000')) return []
+            const order = oldestFirst ? [asc(run.createdAt), asc(run.id)] : [newestFirst, desc(run.id)]
+            const rows = await db
+                .select(listed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // Written out, so that the partial index `run_reconcile` serves it.
+                        sql`run.status IN ('queued', 'running')`,
+                        actorId === undefined ? undefined : eq(run.actorId, actorId)
+                    )
+                )
+                .orderBy(...order)
                 .limit(limit)
 
             return rows.map(toListed)

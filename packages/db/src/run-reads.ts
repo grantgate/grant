@@ -185,6 +185,23 @@ export interface ReportableRunRow {
     createdAt: Date
 }
 
+/** Which of a person's failed runs are read. */
+export interface FailedBounds {
+    /** Recorded as failed at this time or later, whenever the provider says it happened. */
+    since: Date
+    /** Asked for at this time or later: what bounds the read where no index is by the finish. */
+    createdSince: Date
+    limit: number
+}
+
+/** Which unfinished runs are read, and from which end. */
+export interface ActiveRuns {
+    /** Only those this actor asked for. */
+    actorId?: string
+    /** The longest asked for first. */
+    oldestFirst?: boolean
+}
+
 /** A project's environment. */
 export interface Place {
     projectId: string
@@ -202,10 +219,20 @@ export interface PlaceRuns extends Place {
 export interface RunReadStore extends RunHistoryRepository {
     listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
     /**
+     * The runs `actorId` asked for, in projects not archived, that failed, timed out or could not be sent,
+     * the longest recorded first. It reads those of the person, not the history of the organization.
+     */
+    listFailedRunsBy(scope: OrgScope, actorId: string, bounds: FailedBounds): Promise<ListedRun[]>
+    /**
      * The queued and running runs of the organization's projects that are not archived, newest first, at
      * most `limit`. It reads the unfinished runs off their own index, never the history.
      */
-    listActiveRuns(scope: OrgScope, limit: number): Promise<ListedRun[]>
+    listActiveRuns(scope: OrgScope, limit: number, which?: ActiveRuns): Promise<ListedRun[]>
+    /**
+     * The runs that wait for approval in projects not archived, the longest waiting first, at most `limit`.
+     * It reads the waiting runs off their own index, never the history.
+     */
+    listWaitingRuns(scope: OrgScope, limit: number): Promise<ListedRun[]>
     /**
      * Of each place that has had a run, in no order. On Postgres it reads two runs of a place off its
      * indexes; SQLite has none that leads with the environment, and reads each named project's runs once.

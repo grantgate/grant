@@ -280,6 +280,52 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .limit(limit)
         },
 
+        async listPendingRevisions({ orgId }) {
+            const rows = await db
+                .select({
+                    revision: {
+                        id: configRevision.id,
+                        status: configRevision.status,
+                        editors: configRevision.editors,
+                        rejection: configRevision.rejection,
+                        updatedAt: configRevision.updatedAt,
+                        opToken: configRevision.opToken,
+                        draftVersion: configRevision.draftVersion
+                    },
+                    project: { id: project.id, slug: project.slug, name: project.name }
+                })
+                .from(project)
+                .innerJoin(configRevision, eq(configRevision.projectId, project.id))
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // As the partial index of open revisions says it, so that it serves this.
+                        sql`config_revision.status IN ('draft', 'pending_approval')`,
+                        eq(configRevision.status, 'pending_approval')
+                    )
+                )
+                .orderBy(configRevision.updatedAt, configRevision.id)
+
+            return rows.map(({ revision, project }) => {
+                const submittedAt = new Date(revision.updatedAt)
+                const of = { id: revision.id, project, submittedAt }
+                try {
+                    const editors = JSON.parse(revision.editors) as unknown
+                    if (!Array.isArray(editors)) return { ...of, editors: null, submittedBy: null }
+                    const rejection = revision.rejection ? rejectionOf(JSON.parse(revision.rejection)) : null
+                    const written = writesOf({ ...revision, editors, rejection, updatedAt: submittedAt })
+
+                    return { ...of, editors: editors as string[], submittedBy: written.submittedBy }
+                } catch (error) {
+                    // A damaged row, told of so that one does not take the others with it.
+                    if (!(error instanceof SyntaxError) && !(error instanceof TypeError)) throw error
+
+                    return { ...of, editors: null, submittedBy: null }
+                }
+            })
+        },
+
         async listEnvironments({ orgId }, projectIds) {
             const rows: ProjectEnvironmentRow[] = []
 

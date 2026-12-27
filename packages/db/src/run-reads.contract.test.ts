@@ -5,7 +5,7 @@ import { type SQL, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { PgDb } from './pg-store.ts'
-import type { RunListQuery } from './run-reads.ts'
+import type { ActiveRuns, RunListQuery } from './run-reads.ts'
 import type { SqliteDb } from './sqlite-store.ts'
 import type { NewRun, Store } from './store.ts'
 
@@ -184,6 +184,75 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
 
         expect(await found()).toEqual([elsewhere, queued])
         expect(await found(scope(), 1)).toEqual([elsewhere])
+        expect(await found({ orgId: await organization() })).toEqual([])
+    })
+
+    it('reads what goes on from the oldest, and one actor’s alone', async () => {
+        const mine = `user:${ids.next()}`
+        const first = await run({ status: 'queued', actorId: mine })
+        const second = await run({ status: 'queued' })
+        const third = await run({ status: 'queued', actorId: mine })
+        const found = async (which: ActiveRuns, limit = 10) =>
+            (await store.listActiveRuns(scope(), limit, which)).map(({ id }) => id)
+
+        expect(await found({ oldestFirst: true })).toEqual([first, second, third])
+        expect(await found({ oldestFirst: true }, 1)).toEqual([first])
+        expect(await found({ actorId: mine })).toEqual([third, first])
+        expect(await found({ actorId: mine, oldestFirst: true }, 1)).toEqual([first])
+        expect(await found({ actorId: 'user:nobody' })).toEqual([])
+    })
+
+    it('lists the runs that wait for approval from the longest waiting, none of an archived project', async () => {
+        const away = await project('old')
+        // The longest waiting of all: left out before the limit, not after it.
+        await run({ projectId: away, releaseId: await release(away) })
+        await store.setProjectArchived(orgId, away, true, clock.now())
+        const here = await run()
+        await run({ status: 'queued' })
+        const other = await project('api')
+        const there = await run({ projectId: other, releaseId: await release(other) })
+        const found = async (org = scope(), limit = 10) =>
+            (await store.listWaitingRuns(org, limit)).map(({ id }) => id)
+
+        expect(await found()).toEqual([here, there])
+        expect(await found(scope(), 1)).toEqual([here])
+        expect(await found({ orgId: await organization() })).toEqual([])
+    })
+
+    it('gives a person their runs that did not succeed, the longest recorded first', async () => {
+        const me = `user:${ids.next()}`
+        const before = (minutes: number) => new Date(clock.now().getTime() - minutes * 60_000)
+        /** Recorded `minutes` ago, as the provider said it ended `finished` ago. */
+        const ended = async (
+            status: string,
+            minutes: number,
+            over: Partial<NewRun> = {},
+            finished = minutes
+        ) => {
+            const id = await run({ actorId: me, status: 'queued', ...over })
+            await execute(sql`UPDATE run SET status = ${status}, finished_at = ${before(finished).toISOString()},
+                updated_at = ${before(minutes).toISOString()} WHERE id = ${id}`)
+            return id
+        }
+        const refused = await ended('dispatch_failed', 10)
+        const failed = await ended('failed', 5)
+        const late = await ended('timed_out', 1)
+        // Learnt of now, though the provider ended it more than a day ago.
+        const heard = await ended('failed', 0, {}, 30 * 60)
+        await ended('succeeded', 2)
+        await ended('cancelled', 2)
+        await ended('failed', 2, { actorId: `user:${ids.next()}` })
+        await ended('failed', 25 * 60)
+        const away = await project('old')
+        await ended('failed', 3, { projectId: away, releaseId: await release(away) })
+        await store.setProjectArchived(orgId, away, true, clock.now())
+        const since = before(24 * 60)
+        const found = async (org = scope(), limit = 10, createdSince = before(38 * 24 * 60)) =>
+            (await store.listFailedRunsBy(org, me, { since, createdSince, limit })).map(({ id }) => id)
+
+        expect(await found()).toEqual([refused, failed, late, heard])
+        expect(await found(scope(), 2)).toEqual([refused, failed])
+        expect(await found(scope(), 10, new Date(clock.now().getTime() + 1))).toEqual([])
         expect(await found({ orgId: await organization() })).toEqual([])
     })
 

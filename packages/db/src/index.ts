@@ -16,6 +16,7 @@ export {
     type NewProject,
     type OpenDraft,
     type OpenDraftResult,
+    type PendingRevision,
     PROJECTION_TABLES,
     type ProjectEnvironmentRow,
     type ProjectRow,
@@ -61,6 +62,8 @@ export {
     usableAccountId
 } from './run-decision.ts'
 export type {
+    ActiveRuns,
+    FailedBounds,
     ListedRun,
     NewestRun,
     Place,

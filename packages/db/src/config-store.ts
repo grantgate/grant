@@ -370,6 +370,17 @@ export const PROJECTION_TABLES = [
  */
 export const CLOCK_SKEW_SECONDS = 15
 
+/** A revision that waits for someone to approve it. */
+export interface PendingRevision {
+    id: string
+    project: { id: string; slug: string; name: string }
+    /** Everyone who opened, saved or submitted it: none of them may approve it. Null: the row cannot be read. */
+    editors: string[] | null
+    submittedAt: Date
+    /** Null where the row does not say. */
+    submittedBy: string | null
+}
+
 export interface ProjectEnvironmentRow {
     projectId: string
     id: string
@@ -399,6 +410,8 @@ export interface ConfigStore {
         channel: { connectionId: string; target: string },
         limit: number
     ): Promise<ProjectRow[]>
+    /** Those of the organization's projects that are not archived, the longest waiting first. */
+    listPendingRevisions(scope: OrgScope): Promise<PendingRevision[]>
     /** The published environments of these projects of the organization, each project's in its order. */
     listEnvironments(scope: OrgScope, projectIds: readonly string[]): Promise<ProjectEnvironmentRow[]>
     /** A project of the organization, by id or slug (09 D-09.7). */

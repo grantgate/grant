@@ -234,6 +234,17 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         ])
     })
 
+    it('a person’s failed runs come off `run_failed_by`, not out of the history', async () => {
+        await execute(sql`UPDATE run SET status = 'failed', finished_at = created_at, actor_id = 'user:failing'
+            WHERE id IN (SELECT id FROM run WHERE project_id = ${projectId} ORDER BY created_at DESC LIMIT 3)`)
+        await execute(sql`ANALYZE run`)
+        const bounds = { since: new Date(0), createdSince: new Date(0), limit: PAGE }
+
+        expect(
+            await readsOf('run', () => store.listFailedRunsBy({ orgId }, 'user:failing', bounds), 3)
+        ).toEqual(onePage('run_failed_by'))
+    })
+
     it('what is in an environment: its last success and its newest run come off their indexes', async () => {
         await execute(sql`UPDATE run SET finished_at = created_at WHERE status = 'succeeded'`)
         await execute(sql`ANALYZE run`)

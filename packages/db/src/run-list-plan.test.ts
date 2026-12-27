@@ -47,7 +47,9 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
     async function plansOf(read: () => Promise<unknown>) {
         const prepare = vi.spyOn(Database.prototype, 'prepare')
         await read()
-        const statements = prepare.mock.calls.map(([sql]) => sql).filter((sql) => /from\s+"?run\b/i.test(sql))
+        const statements = prepare.mock.calls
+            .map(([sql]) => sql)
+            .filter((sql) => /(from|cross join)\s+"?run\b/i.test(sql))
         prepare.mockRestore()
         if (statements.length === 0) throw new Error('no run was read')
         const db = new Database(join(dir, 'grant.db'), { readonly: true })
@@ -69,6 +71,22 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
         const [plan] = await plansOf(() => store.listActiveRuns({ orgId: ID }, 50))
 
         expect(plan).toContain('run_reconcile')
+    })
+
+    it('reads the waiting runs off their own index, and one actor’s unfinished off that of the unfinished', async () => {
+        const [waiting] = await plansOf(() => store.listWaitingRuns({ orgId: ID }, 50))
+        const which = { actorId: 'user:x', oldestFirst: true }
+        const [own] = await plansOf(() => store.listActiveRuns({ orgId: ID }, 50, which))
+
+        expect(waiting).toContain('SEARCH run USING INDEX run_approval_deadline')
+        expect(own).toContain('SCAN run USING INDEX run_reconcile')
+    })
+
+    it('reads only each project’s recent runs for a person’s failed ones', async () => {
+        const bounds = { since: new Date(0), createdSince: new Date(0), limit: 50 }
+        const [plan] = await plansOf(() => store.listFailedRunsBy({ orgId: ID }, 'user:x', bounds))
+
+        expect(plan).toContain('SEARCH run USING INDEX run_project_recent (project_id=? AND created_at>?)')
     })
 
     it('reads a project’s runs once for the matrix, however many of its places never had one', async () => {

@@ -13,7 +13,6 @@ import {
 import {
     CANCELLABLE_RUN_STATUSES,
     type Environment,
-    parseConfig,
     type ReleaseStatus,
     type RunStatus,
     resultModeOf
@@ -41,7 +40,7 @@ import type {
 } from '@grantgate/db'
 import { type OrgAccess, stepUpRequired } from './org-access.ts'
 import type { Problem } from './problem.ts'
-import { matchesRevisionHash } from './revision-hash.ts'
+import { revisionConfig } from './revision-hash.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import {
     calendarHold,
@@ -305,16 +304,8 @@ export async function evaluateRunDecision(
     const verified = async (revisionId: string) => {
         const stored = await store.getRunDecisionRevision({ orgId, projectId: project.id }, revisionId)
         if (!stored) return undefined
-        let document: unknown
-        try {
-            document = JSON.parse(stored.document)
-        } catch {
-            return undefined
-        }
-        const { config } = parseConfig(document)
-        return config && matchesRevisionHash({ document, documentHash: stored.documentHash })
-            ? { ...stored, config }
-            : undefined
+        const config = revisionConfig(stored, () => JSON.parse(stored.document))
+        return config && { ...stored, config }
     }
     const admitted = await verified(admission.configRevisionId)
     const policy = policyId === admission.configRevisionId ? admitted : await verified(policyId)

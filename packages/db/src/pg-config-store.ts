@@ -187,6 +187,47 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .limit(limit)
         },
 
+        async listPendingRevisions({ orgId }) {
+            if (!isUuid(orgId)) return []
+            const rows = await db
+                .select({
+                    revision: {
+                        id: configRevision.id,
+                        status: configRevision.status,
+                        editors: configRevision.editors,
+                        rejection: configRevision.rejection,
+                        updatedAt: configRevision.updatedAt,
+                        opToken: configRevision.opToken,
+                        draftVersion: configRevision.draftVersion
+                    },
+                    project: { id: project.id, slug: project.slug, name: project.name }
+                })
+                .from(project)
+                .innerJoin(configRevision, eq(configRevision.projectId, project.id))
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // As the partial index of open revisions says it, so that it serves this.
+                        sql`config_revision.status IN ('draft', 'pending_approval')`,
+                        eq(configRevision.status, 'pending_approval')
+                    )
+                )
+                .orderBy(configRevision.updatedAt, configRevision.id)
+
+            return rows.map(({ revision, project }) => {
+                const { id, editors, updatedAt: submittedAt } = revision
+                // A damaged row, told of so that one does not take the others with it.
+                if (!Array.isArray(editors)) {
+                    return { id, project, editors: null, submittedAt, submittedBy: null }
+                }
+                const rejection = revision.rejection && { at: new Date(revision.rejection.at) }
+                const { submittedBy } = writesOf({ ...revision, rejection })
+
+                return { id, project, editors, submittedAt, submittedBy }
+            })
+        },
+
         async listEnvironments({ orgId }, projectIds) {
             const ids = projectIds.filter(isUuid)
             if (!isUuid(orgId) || !ids.length) return []
