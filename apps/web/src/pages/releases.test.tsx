@@ -82,7 +82,7 @@ describe('the releases list', () => {
             expect.stringMatching(/^v1\.1\.0Web app/)
         ])
         // Several types: no field columns, since each would hold one type's field only.
-        expect(container.querySelector('thead')?.textContent).toBe('ReleaseTypeCommitAnnounced')
+        expect(container.querySelector('thead')?.textContent).toBe('ReleaseTypeCommitAuthorsAnnounced')
 
         const link = container.querySelector('tbody a') as HTMLAnchorElement
         expect(link.getAttribute('href')).toBe('/projects/web/releases/rel-v1.3.0')
@@ -171,7 +171,9 @@ describe('the releases list', () => {
         ]
         await render('/projects/web/releases?type=web')
 
-        expect(container.querySelector('thead')?.textContent).toBe('ReleaseChannelPreviewCommitAnnounced')
+        expect(container.querySelector('thead')?.textContent).toBe(
+            'ReleaseChannelPreviewCommitAuthorsAnnounced'
+        )
         expect(rows()[0]).toContain('betahttps://preview.acme.test/1')
         expect(rows()[0]).not.toContain('Hidden')
         expect(container.querySelectorAll('tbody a[target="_blank"]')).toHaveLength(1)
@@ -185,7 +187,7 @@ describe('the releases list', () => {
         server.releases = [releaseAt('v2.0.0'), releaseAt('l1.0.0', { type: 'legacy' })]
         await render('/projects/web/releases')
 
-        expect(container.querySelector('thead')?.textContent).toBe('ReleaseTypeCommitAnnounced')
+        expect(container.querySelector('thead')?.textContent).toBe('ReleaseTypeCommitAuthorsAnnounced')
         expect(rows()).toEqual([
             expect.stringMatching(/^v2\.0\.0Web app/),
             expect.stringMatching(/^l1\.0\.0legacy/)

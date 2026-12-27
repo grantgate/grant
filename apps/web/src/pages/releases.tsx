@@ -3,12 +3,20 @@
 // shared, and one release with what may be run on it, its runs, its fields and what happened to it.
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
-import { StatusStamp } from '@grantgate/ui'
+import { GateIcon, SearchIcon, StatusStamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import type { Me, PublishedConfig, ReleaseEventView, ReleaseFilter, ReleaseView } from '../api.ts'
-import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import {
+    isNotFound,
+    isRefused,
+    type Me,
+    type PublishedConfig,
+    type ReleaseEventView,
+    type ReleaseFilter,
+    type ReleaseView
+} from '../api.ts'
+import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
@@ -16,6 +24,7 @@ import { ActionPanel } from './release-actions.tsx'
 import { Changes } from './release-changes.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
+import { Authors, Commit } from './release-row.tsx'
 import { ReleaseRuns, useNow } from './release-runs.tsx'
 import { ageText, isWebUrl, timeText } from './shown.ts'
 
@@ -241,10 +250,19 @@ export function Releases() {
     // The list reads the name, since the URL may hold the project's id, as a link from chat does.
     const [named, setNamed] = useState<Named>()
 
+    const title = named?.project === project ? `Releases of ${named.name}` : 'Releases'
+
     return (
-        <OrgGate title={named?.project === project ? `Releases of ${named.name}` : 'Releases'} wide>
-            {(_me, organization) => (
-                <ReleaseList key={project} project={project} organization={organization} onName={setNamed} />
+        <OrgGate title={title} wide ownHeading>
+            {(me, organization) => (
+                <ReleaseList
+                    key={project}
+                    project={project}
+                    title={title}
+                    mayMakeTokens={me.permissions.includes('token.manage')}
+                    organization={organization}
+                    onName={setNamed}
+                />
             )}
         </OrgGate>
     )
@@ -252,10 +270,14 @@ export function Releases() {
 
 function ReleaseList({
     project,
+    title,
+    mayMakeTokens,
     organization,
     onName
 }: {
     project: string
+    title: string
+    mayMakeTokens: boolean
     organization: PinnedOrganization
     onName: (named: Named) => void
 }) {
@@ -275,6 +297,7 @@ function ReleaseList({
         getNextPageParam: (page) => page.nextCursor,
         enabled: !stopped
     })
+    useAskAgainOnError(releases.error)
     const [typed, setTyped] = useState(search.q ?? '')
     const archived = useListedProject(project, organization).found?.archived === true
     const creating = useCreating(project, organization)
@@ -298,9 +321,14 @@ function ReleaseList({
         !search.type &&
         (types.size !== 1 || listedTypes.size > 1 || [...listedTypes].some((id) => !types.has(id)))
     const columns = items.length > 0 ? listColumns(types, items) : []
+    const now = useNow()
 
     const set = (change: Partial<ReleaseSearch>) =>
         navigate({ search: (before) => readReleaseSearch({ ...before, ...change }), replace: true })
+    const reset = () => void set({ type: '', status: '', q: '' })
+    // Asking the same again changes nothing about a refusal: the filters are what can be changed.
+    const refused = isRefused(releases.error)
+    const narrowed = Boolean(search.type || search.status || search.q)
     const find = (event: FormEvent) => {
         event.preventDefault()
         void set({ q: typed.trim() })
@@ -308,30 +336,31 @@ function ReleaseList({
 
     return (
         <>
-            <ProjectNotes project={project} organization={organization} saysAccess={false} />
-            {creating.ready && creating.blocked === null && (
-                <p>
+            <div className="toolbar">
+                <h1 className="title">{title}</h1>
+                {creating.ready && creating.blocked === null && (
                     <Link to="/projects/$project/releases/new" params={{ project }} className="btn btn--main">
                         Create release
                     </Link>
-                </p>
-            )}
-            <form onSubmit={find} className="flex flex-wrap items-end gap-3" aria-label="Filter releases">
-                <label className="block">
-                    <span className="text-sm font-medium">Tag</span>
+                )}
+            </div>
+            <ProjectNotes project={project} organization={organization} saysAccess={false} />
+            <form onSubmit={find} className="bar" aria-label="Filter releases">
+                <label className="search">
+                    <SearchIcon />
+                    <span className="sr">Find a tag</span>
                     <input
                         type="search"
-                        className="mt-1 block rounded-md border px-3 py-2"
+                        className="input"
                         value={typed}
                         onChange={(event) => setTyped(event.target.value)}
-                        placeholder="v1.4"
+                        placeholder="Find a tag, such as v1.4"
                         maxLength={MAX_SEARCH}
                     />
                 </label>
-                <label className="block">
-                    <span className="text-sm font-medium">Type</span>
+                <label className="pick">
+                    <span className="text-ink-soft">Type</span>
                     <select
-                        className="mt-1 block rounded-md border px-3 py-2"
                         value={search.type ?? ''}
                         onChange={(event) => void set({ type: event.target.value })}
                     >
@@ -346,10 +375,9 @@ function ReleaseList({
                         )}
                     </select>
                 </label>
-                <label className="block">
-                    <span className="text-sm font-medium">Status</span>
+                <label className="pick">
+                    <span className="text-ink-soft">Status</span>
                     <select
-                        className="mt-1 block rounded-md border px-3 py-2"
                         value={search.status ?? ''}
                         onChange={(event) => void set({ status: event.target.value })}
                     >
@@ -368,12 +396,23 @@ function ReleaseList({
                             )}
                     </select>
                 </label>
-                <button type="submit" className="rounded-md border px-3 py-2">
+                <button type="submit" className="btn btn--quiet">
                     Find
                 </button>
             </form>
-            {releases.isPending && <p>Loading releases…</p>}
+            {releases.isPending && <Waiting />}
             <ErrorNote error={releases.error} />
+            {releases.error && !isNotFound(releases.error) && (!refused || narrowed) && (
+                <p>
+                    <button
+                        type="button"
+                        className="btn btn--s"
+                        onClick={refused ? reset : () => void releases.refetch()}
+                    >
+                        {refused ? 'Reset filters' : 'Read again'}
+                    </button>
+                </p>
+            )}
             {/* A project that is not there fails both: say it once. */}
             {!releases.error && <ErrorNote error={config.error} />}
             {/* Why there is no button to create one, where the roles could not be read. */}
@@ -383,58 +422,81 @@ function ReleaseList({
                 besides={releases.error ?? config.error}
             />
             {releases.data && items.length === 0 && (
-                <p>
-                    {search.q || search.type || (search.status && search.status !== 'all')
-                        ? 'No release matches these filters.'
-                        : search.status === 'all'
-                          ? // An archived project takes no announcement, so none is suggested.
-                            `This project has no release${archived ? '.' : ' yet. Announce one from CI: it appears here.'}`
-                          : `No release is ready or building. ${archived ? 'Show' : 'Announce one from CI, or show'} releases of any status.`}
-                </p>
+                <NothingListed
+                    search={search}
+                    archived={archived}
+                    mayMakeTokens={mayMakeTokens}
+                    set={(change) => void set(change)}
+                    reset={reset}
+                />
             )}
             {items.length > 0 && (
-                <table className="w-full text-left text-sm">
+                <table className="ledger ledger--go">
                     <thead>
                         <tr>
-                            <th className="py-1">Release</th>
-                            {showType && <th>Type</th>}
+                            <th scope="col">Release</th>
+                            {showType && <th scope="col">Type</th>}
                             {columns.map((column) => (
-                                <th key={column.key}>{column.label}</th>
+                                <th scope="col" key={column.key}>
+                                    {column.label}
+                                </th>
                             ))}
-                            <th>Commit</th>
-                            <th>Announced</th>
+                            <th scope="col">Commit</th>
+                            <th scope="col">Authors</th>
+                            <th scope="col">Announced</th>
                         </tr>
                     </thead>
                     <tbody>
                         {items.map((release) => (
-                            <tr key={release.id} className="border-t">
-                                <td className="py-1">
+                            <tr key={release.id}>
+                                <th scope="row" className="tagcell">
                                     <Link
                                         to="/projects/$project/releases/$releaseId"
                                         params={{ project, releaseId: release.id }}
-                                        className="font-mono underline"
+                                        className="ledger__free cover font-mono"
                                     >
                                         {release.tag}
                                     </Link>
                                     {release.status !== 'ready' && (
-                                        <span className="ml-2 text-xs">{STATUS_TEXT[release.status]}</span>
+                                        <span className="ledger__under">
+                                            <StatusStamp release={release.status} />
+                                        </span>
                                     )}
-                                </td>
-                                {showType && <td>{types.get(release.type)?.name ?? release.type}</td>}
-                                {columns.map((column) => (
-                                    <td key={column.key}>
-                                        {release.type === column.typeId &&
-                                            Object.hasOwn(release.fields, column.key) && (
-                                                <FieldValue
-                                                    value={release.fields[column.key]}
-                                                    type={column.type}
-                                                />
+                                </th>
+                                {showType && (
+                                    <td data-label="Type">{types.get(release.type)?.name ?? release.type}</td>
+                                )}
+                                {columns.map((column) => {
+                                    const has =
+                                        release.type === column.typeId &&
+                                        Object.hasOwn(release.fields, column.key)
+
+                                    return (
+                                        <td key={column.key} data-label={has ? column.label : undefined}>
+                                            {has && (
+                                                <span className="ledger__free over">
+                                                    <FieldValue
+                                                        value={release.fields[column.key]}
+                                                        type={column.type}
+                                                    />
+                                                </span>
                                             )}
-                                    </td>
-                                ))}
-                                <td className="font-mono">{release.commitSha?.slice(0, 9) ?? '—'}</td>
-                                <td>
-                                    <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
+                                        </td>
+                                    )
+                                })}
+                                <td data-label="Commit" className="ledger__fit">
+                                    {release.commitSha ? <Commit sha={release.commitSha} /> : '—'}
+                                </td>
+                                <td
+                                    data-label={release.authors.length > 0 ? 'Authors' : undefined}
+                                    className="ledger__fit"
+                                >
+                                    <Authors authors={release.authors} />
+                                </td>
+                                <td data-label="Announced" className="text-ink-soft">
+                                    <time dateTime={release.createdAt} title={timeText(release.createdAt)}>
+                                        {ageText(release.createdAt, now)}
+                                    </time>
                                 </td>
                             </tr>
                         ))}
@@ -442,16 +504,97 @@ function ReleaseList({
                 </table>
             )}
             {releases.hasNextPage && (
-                <button
-                    type="button"
-                    className="rounded-md border px-3 py-2"
-                    disabled={releases.isFetchingNextPage}
-                    onClick={() => void releases.fetchNextPage()}
-                >
-                    {releases.isFetchingNextPage ? 'Loading…' : 'Load more'}
-                </button>
+                <p>
+                    <button
+                        type="button"
+                        className="btn"
+                        disabled={releases.isFetchingNextPage}
+                        onClick={() => void releases.fetchNextPage()}
+                    >
+                        {releases.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                    </button>
+                </p>
             )}
         </>
+    )
+}
+
+/** Rows that stand for the releases while they are read. */
+function Waiting() {
+    return (
+        <div className="waits" aria-busy="true">
+            <span className="sr">Loading releases…</span>
+            {[0, 1, 2, 3, 4].map((row) => (
+                <div key={row} className="waits__row" aria-hidden="true">
+                    <span className="wait" />
+                    <span className="wait" />
+                    <span className="wait" />
+                    <span className="wait" />
+                </div>
+            ))}
+        </div>
+    )
+}
+
+/** What to do when the list is empty: undo what hides the releases, or announce the first. */
+function NothingListed({
+    search,
+    archived,
+    mayMakeTokens,
+    set,
+    reset
+}: {
+    search: ReleaseSearch
+    archived: boolean
+    mayMakeTokens: boolean
+    set: (change: Partial<ReleaseSearch>) => void
+    reset: () => void
+}) {
+    const any = () => set({ status: 'all' })
+    const filtered = Boolean(search.q || search.type || (search.status && search.status !== 'all'))
+    const [heading, words] = filtered
+        ? [
+              'No release matches these filters.',
+              search.status === 'all'
+                  ? 'Try other filters, or reset them.'
+                  : 'Show those of any status, or clear the filters.'
+          ]
+        : search.status === 'all'
+          ? // An archived project takes no announcement, so none is suggested.
+            [
+                'No release yet',
+                `This project has no release${archived ? '.' : ' yet. Announce one from CI: it appears here.'}`
+            ]
+          : [
+                'No release is ready or building.',
+                `${archived ? 'Show' : 'Announce one from CI, or show'} releases of any status.`
+            ]
+
+    return (
+        <div className="empty">
+            <span className="empty__line" aria-hidden="true">
+                {filtered ? <SearchIcon /> : <GateIcon state="open" />}
+            </span>
+            <h2 className="h">{heading}</h2>
+            <p className="text-ink-soft">{words}</p>
+            <p className="flex flex-wrap gap-2">
+                {search.status !== 'all' && (
+                    <button type="button" className="btn" onClick={any}>
+                        Any status
+                    </button>
+                )}
+                {filtered && (
+                    <button type="button" className="btn btn--quiet" onClick={reset}>
+                        Reset filters
+                    </button>
+                )}
+                {!filtered && search.status === 'all' && !archived && mayMakeTokens && (
+                    <Link to="/tokens" className="btn btn--main">
+                        Create a CI token
+                    </Link>
+                )}
+            </p>
+        </div>
     )
 }
 

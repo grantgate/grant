@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// The cells of a row of the releases list that are more than a word.
+
+import { CopyIcon } from '@grantgate/ui'
+import { useEffect, useState } from 'react'
+import type { ReleaseView } from '../api.ts'
+
+/** How many faces stand before the rest are counted. */
+const FACES = 3
+
+/** How long a row says that its commit was copied. */
+const SAID_FOR = 4000
+
+/** The first letters of the first two words. A Thai vowel written before its consonant is passed over. */
+const initials = (name: string) =>
+    name
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((word) => Array.from(word.replace(/^[\u0E40-\u0E44]+/, ''))[0] ?? '')
+        .join('')
+        .toUpperCase() || '?'
+
+export function Authors({ authors }: { authors: ReleaseView['authors'] }) {
+    if (authors.length === 0) return null
+    const names = authors.map((author) => author.name).join(', ')
+
+    return (
+        <span className="faces" title={names}>
+            {authors.slice(0, FACES).map((author, at) => (
+                // Two authors may share a name, and the list does not change under the row.
+                // biome-ignore lint/suspicious/noArrayIndexKey: the order is the server's and is not edited
+                <span key={at} className="face" aria-hidden="true">
+                    {initials(author.name)}
+                </span>
+            ))}
+            {authors.length > FACES && (
+                <span className="face" aria-hidden="true">
+                    +{authors.length - FACES}
+                </span>
+            )}
+            <span className="sr">{names}</span>
+        </span>
+    )
+}
+
+export function Commit({ sha }: { sha: string }) {
+    const [said, setSaid] = useState<'copied' | 'refused'>()
+    const short = sha.slice(0, 9)
+
+    // What to do after a refusal stays; that it worked has been heard by then.
+    useEffect(() => {
+        if (said !== 'copied') return
+        const timer = setTimeout(() => setSaid(undefined), SAID_FOR)
+
+        return () => clearTimeout(timer)
+    }, [said])
+
+    async function copy() {
+        // Emptied first, so that the same words are said again.
+        setSaid(undefined)
+        try {
+            await navigator.clipboard.writeText(sha)
+            setSaid('copied')
+        } catch {
+            setSaid('refused')
+        }
+    }
+
+    return (
+        <>
+            <span className="sha" title={sha}>
+                {short}
+                {/* No clipboard outside https and localhost. */}
+                {navigator.clipboard && (
+                    <button
+                        type="button"
+                        className="iconbtn over"
+                        aria-label={`Copy ${short}`}
+                        onClick={() => void copy()}
+                    >
+                        <CopyIcon />
+                    </button>
+                )}
+            </span>
+            <span role="status" className={`ledger__under${said === 'refused' ? ' sha__refused' : ''}`}>
+                {said === 'copied' && 'Copied'}
+                {said === 'refused' &&
+                    'Your browser did not allow copying. Open the release to copy it from there.'}
+            </span>
+        </>
+    )
+}
