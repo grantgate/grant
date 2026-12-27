@@ -126,6 +126,18 @@ describe('the basics of an action', () => {
         expect(sent('PUT', '/draft')).toEqual([])
     })
 
+    it('says what is wrong with a field at it, and not in the list of the section too', async () => {
+        await open({ ...base, actions: [{ ...deploy, label: '' }] })
+        const label = labelled('What the button says')
+
+        expect(label.closest('.control')?.textContent).toContain('Cannot be empty')
+        expect(label.getAttribute('aria-invalid')).toBe('true')
+        const messages = [...fold('basics').querySelectorAll('.fold__body p.fault')].filter(
+            (each) => !each.closest('.control') && !each.closest('.phone-only')
+        )
+        expect(messages).toEqual([])
+    })
+
     it('keeps the id of a published action, and says why', async () => {
         published({ ...base, actions: [deploy] })
         await open()

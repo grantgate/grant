@@ -86,6 +86,7 @@ export {
     compileCron,
     FORBIDDEN_KEYS,
     GRANT_CONTEXT,
+    inputKey,
     isCron,
     isTimeZone,
     label,
