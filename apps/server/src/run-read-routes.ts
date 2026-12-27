@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reading runs with the session (.plan/09 §13.4), for anyone in the organization, as releases are: a
-// project's runs, or those of every project that wait for approval, a page at a time and newest first, and
-// one run by its id or by its number in a project.
+// project's runs, or those of every project that wait for approval, a page at a time and newest first, one
+// run by its id or by its number in a project, and what a project's runs can be filtered by.
 
-import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
+import { RUN_SOURCES, RUN_STATUSES, type RunSource, type RunStatus, rfc3339 } from '@grantgate/config-model'
 import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
@@ -16,11 +16,13 @@ import { ATTEMPTS, type DecisionPorts, openApproval, openWork } from './run-mine
 import * as api from './run-read-routes.docs.ts'
 import {
     accountOf,
+    actorOf,
     admittedConfigs,
     approvalView,
     approversView,
     checklistOf,
     checklistView,
+    personView,
     type RunViewPorts,
     runDetail,
     runEventView,
@@ -33,7 +35,7 @@ export interface RunReadOptions {
     auth: OrgAuth
     store: Pick<
         RunReadStore,
-        'listRuns' | 'viewRun' | 'readRunEvents' | 'listRunDecisions' | 'listUserNames'
+        'listRuns' | 'listRequesters' | 'viewRun' | 'readRunEvents' | 'listRunDecisions' | 'listUserNames'
     > &
         Pick<ConfigStore, 'findProject'> &
         RunDecisionReads &
@@ -46,6 +48,10 @@ export interface RunReadOptions {
 /** Events a run's page shows: the latest; it says when there are more. */
 export const RUN_EVENTS_SHOWN = 50
 
+/** How many of a project's newest runs are looked at for who asked, and how many of those are given. */
+export const RUNS_READ_FOR_REQUESTERS = 1_000
+export const REQUESTERS_SHOWN = 50
+
 /** Longest id a filter takes. */
 const MAX_ID = 200
 
@@ -53,6 +59,10 @@ type FilterError = { pointer: string; code: string; message: string }
 
 /** What the dashboard calls each filter, so the person reads which one to change. */
 const FILTER_NAMES: Record<string, string> = {
+    '/source': 'Source',
+    '/requester': 'Requester',
+    '/since': 'Since',
+    '/until': 'Until',
     '/projectId': 'Project',
     '/status': 'Status',
     '/actionId': 'Action',
@@ -64,9 +74,26 @@ const FILTER_NAMES: Record<string, string> = {
 
 const WAITING = 'awaiting_approval'
 
+/** The filters of the list, each taken once. `limit` and `cursor` are the page's, read as on every list. */
+const FILTERS = [
+    'projectId',
+    'status',
+    'actionId',
+    'environmentId',
+    'releaseId',
+    'source',
+    'requester',
+    'since',
+    'until'
+]
+
+/** An ISO 8601 time with its zone, of a year both databases compare; null for anything else. */
+const readTime = (value: string) =>
+    rfc3339.safeParse(value).success ? cursorTime(new Date(value).toISOString()) : null
+
 /**
- * `?projectId=`, `?status=failed,timed_out`, `?actionId=`, `?environmentId=` and `?releaseId=`, and what is
- * wrong with them.
+ * `?projectId=`, `?status=failed,timed_out`, `?actionId=`, `?environmentId=`, `?releaseId=`,
+ * `?source=web,api`, `?requester=`, `?since=` and `?until=`, and what is wrong with them.
  */
 function readFilter(c: Context) {
     const projectId = c.req.query('projectId')
@@ -74,21 +101,49 @@ function readFilter(c: Context) {
     const actionId = c.req.query('actionId')
     const environmentId = c.req.query('environmentId')
     const releaseId = c.req.query('releaseId')
+    const source = c.req.query('source')
+    const requester = c.req.query('requester')
     const statuses = status === undefined ? undefined : (status.split(',') as RunStatus[])
+    const sources = source === undefined ? undefined : (source.split(',') as RunSource[])
     const errors: FilterError[] = []
     const refuse = (pointer: string, message: string) => errors.push({ pointer, code: 'invalid', message })
 
+    // Each is read by its name below, which takes the first and drops the rest without a word.
+    for (const name of FILTERS) {
+        if ((c.req.queries(name)?.length ?? 0) < 2) continue
+        const list = name === 'status' || name === 'source'
+        const how = list ? ', its values separated by commas' : ''
+        refuse(`/${name}`, `Given more than once: send it once${how}.`)
+    }
     if (statuses?.some((value) => !RUN_STATUSES.includes(value)))
         refuse('/status', `One or more of ${RUN_STATUSES.join(', ')}, separated by commas.`)
+    if (sources?.some((value) => !RUN_SOURCES.includes(value)))
+        refuse('/source', `One or more of ${RUN_SOURCES.join(', ')}, separated by commas.`)
     for (const [pointer, value] of [
         ['/projectId', projectId],
         ['/actionId', actionId],
         ['/environmentId', environmentId],
-        ['/releaseId', releaseId]
+        ['/releaseId', releaseId],
+        ['/requester', requester]
     ] as const) {
         if (value !== undefined && (!value || value.length > MAX_ID || UNSTORABLE.test(value)))
             refuse(pointer, `An id of 1 to ${MAX_ID} characters.`)
     }
+    const time = (name: 'since' | 'until') => {
+        const value = c.req.query(name)
+        if (value === undefined) return undefined
+        const at = readTime(value)
+        if (!at) {
+            refuse(
+                `/${name}`,
+                'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z. Write an offset as +07:00, its + as %2B in a URL.'
+            )
+        }
+        return at ?? undefined
+    }
+    const since = time('since')
+    const until = time('until')
+    if (since && until && since > until) refuse('/since', 'Must not be later than until.')
     if (projectId === undefined) {
         // The one list across projects there is an index for (.plan/10).
         if (!statuses?.every((value) => value === WAITING))
@@ -97,9 +152,15 @@ function readFilter(c: Context) {
         if (environmentId !== undefined)
             refuse('/environmentId', 'Needs projectId: an environment belongs to a project.')
         if (releaseId !== undefined) refuse('/releaseId', 'Needs projectId: a release belongs to a project.')
+        for (const name of ['source', 'requester', 'since', 'until']) {
+            if (c.req.query(name) !== undefined)
+                refuse(`/${name}`, 'Needs projectId: it filters the runs of one project.')
+        }
     }
 
-    return { errors, projectId, statuses, actionId, environmentId, releaseId }
+    const filters = { statuses, actionId, environmentId, releaseId, sources, requester, since, until }
+
+    return { errors, projectId, ...filters }
 }
 
 const notFound = (c: Context, detail: string) =>
@@ -250,6 +311,25 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         })
     })
 
+    // Before the route of a run by its number, which would take the word for one.
+    app.get('/projects/:project/runs/filters', describe(api.getRunFilters))
+    app.get('/projects/:project/runs/filters', async (c) => {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+
+        const { orgId } = allowed.access
+        const ref = c.req.param('project')
+        const project = await store.findProject(orgId, ref)
+        if (!project) return notFound(c, `There is no project ${ref} in this organization.`)
+
+        const bounds = { look: RUNS_READ_FOR_REQUESTERS, limit: REQUESTERS_SHOWN }
+        const { actorIds, more } = await store.listRequesters({ orgId }, project.id, bounds)
+        const names = await namesOf(actorIds)
+        const items = actorIds.map((actor) => personView(accountOf(actor) ?? actor, names))
+
+        return c.json({ requesters: { items, more } } satisfies z.infer<typeof api.runFilters>)
+    })
+
     app.get('/projects/:project/runs/:number', describe(api.getProjectRun))
     app.get('/projects/:project/runs/:number', async (c) => {
         const allowed = await orgAccess(c, auth)
@@ -289,7 +369,8 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         }
 
         const orgId = allowed.access.orgId
-        const { projectId, statuses, actionId, environmentId, releaseId } = filter
+        const { projectId, statuses, actionId, environmentId, releaseId, sources, requester, since, until } =
+            filter
         const paged = { limit: page.limit + 1, ...(page.after && { after: page.after }) }
         let query: RunListQuery = { ...paged, statuses: [WAITING] as const }
         if (projectId !== undefined) {
@@ -301,7 +382,11 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
                 ...(statuses && { statuses }),
                 ...(actionId !== undefined && { actionId }),
                 ...(environmentId !== undefined && { environmentId }),
-                ...(releaseId !== undefined && { releaseId })
+                ...(releaseId !== undefined && { releaseId }),
+                ...(sources && { sources }),
+                ...(requester !== undefined && { actorId: actorOf(requester) }),
+                ...(since && { since }),
+                ...(until && { until })
             }
         }
 

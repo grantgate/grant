@@ -99,6 +99,19 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             ({ id }) => id
         )
 
+    /** Every run of the query, a page of one at a time, as a client follows a list. */
+    const paged = async (query: Partial<RunListQuery>) => {
+        const seen: string[] = []
+        let after: { createdAt: Date; id: string } | undefined
+        do {
+            const page = { projectId, ...query, limit: 1, ...(after && { after }) } as RunListQuery
+            const [row] = await store.listRuns(scope(), page)
+            if (row) seen.push(row.id)
+            after = row
+        } while (after && seen.length < 10)
+        return seen
+    }
+
     beforeAll(async () => {
         harness = make()
         store = await harness.open()
@@ -245,6 +258,68 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         expect(await listed({ releaseId, limit: 1 })).toEqual([last])
         const [newest] = await store.listRuns(scope(), { projectId, releaseId, limit: 1 })
         expect(await listed({ releaseId, after: newest as { createdAt: Date; id: string } })).toEqual([first])
+    })
+
+    it('keeps the runs of the sources asked for and of who asked, a page at a time', async () => {
+        const web = await run({ actorId: 'user:alex', source: 'web' })
+        const token = await run({ actorId: 'token:ci', source: 'api', status: 'queued' })
+        const chat = await run({ actorId: 'user:alex', source: 'chat' })
+        const agent = await run({ actorId: 'user:alex', source: 'agent' })
+
+        expect(await listed({ sources: ['api'] })).toEqual([token])
+        expect(await listed({ sources: ['web', 'chat'] })).toEqual([chat, web])
+        expect(await listed({ actorId: 'token:ci' })).toEqual([token])
+        expect(await listed({ actorId: 'user:alex', sources: ['agent', 'api'] })).toEqual([agent])
+        expect(await listed({ actorId: 'user:alex', releaseId })).toEqual([agent, chat, web])
+        expect(await listed({ actorId: 'user:alex', statuses: ['queued'] })).toEqual([])
+        expect(await listed({ actorId: 'user:nobody' })).toEqual([])
+        // Text no dialect can be asked for, as of the other ids.
+        expect(await listed({ actorId: 'user:alex\u0000' })).toEqual([])
+        expect(await paged({ actorId: 'user:alex' })).toEqual([agent, chat, web])
+        expect(await paged({ sources: ['web', 'api', 'agent'] })).toEqual([agent, token, web])
+    })
+
+    it('keeps the runs created from a time and before another, a page at a time', async () => {
+        const made = async () => ({ id: await run(), createdAt: clock.now() })
+        const first = await made()
+        const second = await made()
+        const third = await made()
+        const fourth = await made()
+        const [since, until] = [second.createdAt, fourth.createdAt]
+
+        // From `since`, that time too, and before `until`, that time not.
+        expect(await listed({ since })).toEqual([fourth.id, third.id, second.id])
+        expect(await listed({ until })).toEqual([third.id, second.id, first.id])
+        expect(await listed({ since, until })).toEqual([third.id, second.id])
+        expect(await listed({ since: new Date(since.getTime() + 1) })).toEqual([fourth.id, third.id])
+        expect(await listed({ since, until: since })).toEqual([])
+        expect(await paged({ since, until })).toEqual([third.id, second.id])
+        // A cursor of a wider list, at `until` or above it, starts at `until`.
+        for (const after of [fourth, third]) {
+            expect(await listed({ until: third.createdAt, after })).toEqual([second.id, first.id])
+        }
+        expect(await listed({ until, after: second })).toEqual([first.id])
+
+        const at = new Date(clock.now().getTime() + 60_000)
+        const together = [await run({ now: at }), await run({ now: at })]
+        expect(await paged({ since: at, until: new Date(at.getTime() + 1) })).toEqual(together.toReversed())
+    })
+
+    it('lists who asked for a project’s newest runs, the last to ask first, reading only so far', async () => {
+        for (const actorId of ['user:alex', 'user:sam', 'token:ci', 'user:sam']) await run({ actorId })
+        const of = (bounds: { look?: number; limit?: number } = {}, inProject = projectId, org = orgId) =>
+            store.listRequesters({ orgId: org }, inProject, { look: 100, limit: 50, ...bounds })
+        const all = ['user:sam', 'token:ci', 'user:alex']
+
+        expect(await of()).toEqual({ actorIds: all, more: false })
+        expect(await of({ look: 4, limit: 3 })).toEqual({ actorIds: all, more: false })
+        expect(await of({ limit: 2 })).toEqual({ actorIds: all.slice(0, 2), more: true })
+        // Who asked before the runs that are read is not seen, and `more` says so.
+        expect(await of({ look: 3 })).toEqual({ actorIds: all.slice(0, 2), more: true })
+        const none = { actorIds: [], more: false }
+        expect(await of({}, await project('api'))).toEqual(none)
+        expect(await of({}, projectId, await organization())).toEqual(none)
+        expect(await of({}, 'no-project')).toEqual(none)
     })
 
     it('finds no run by a release of another project or organization, or by text that names none', async () => {

@@ -64,6 +64,8 @@ export type {
     NewestRun,
     ReleaseNewestRuns,
     ReportableRunRow,
+    RequesterBounds,
+    Requesters,
     RunDecisionRow,
     RunEventPage,
     RunListQuery,

@@ -14,10 +14,12 @@ import {
     isRunNumber,
     type ListedRun,
     namesNothing,
+    pageStart,
     type RunDecisionRow,
     type RunListQuery,
     type RunReadStore,
     type RunRef,
+    requestersIn,
     unfinishedOf
 } from './run-reads.ts'
 import { approval, project, release, run, runEvent } from './schema/pg.ts'
@@ -110,7 +112,8 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
 
 /** What the list asks of a run's row. */
 function matching(orgId: string, query: RunListQuery): SQL | undefined {
-    const { after } = query
+    const { since } = query
+    const { after, until } = pageStart(query)
 
     return and(
         eq(run.orgId, orgId),
@@ -122,8 +125,13 @@ function matching(orgId: string, query: RunListQuery): SQL | undefined {
                   query.statuses && inArray(run.status, [...query.statuses]),
                   query.actionId === undefined ? undefined : eq(run.actionId, query.actionId),
                   query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId),
-                  query.releaseId === undefined ? undefined : eq(run.releaseId, query.releaseId)
+                  query.releaseId === undefined ? undefined : eq(run.releaseId, query.releaseId),
+                  query.sources && inArray(run.source, [...query.sources]),
+                  query.actorId === undefined ? undefined : eq(run.actorId, query.actorId)
               ]),
+        // As the cursor below: bounds of the index the runs are read off, not tests of each row.
+        since && sql`run.created_at >= ${since.toISOString()}`,
+        until && sql`run.created_at < ${until.toISOString()}`,
         ...(after
             ? [
                   // The first line is what lets the index start at the cursor.
@@ -162,6 +170,18 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .limit(query.limit)
 
             return rows.map(toListed)
+        },
+
+        async listRequesters({ orgId }, projectId, bounds) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return requestersIn([], bounds)
+            const rows = await db
+                .select({ actorId: run.actorId })
+                .from(run)
+                .where(and(eq(run.orgId, orgId), eq(run.projectId, projectId)))
+                .orderBy(newestFirst, desc(run.id))
+                .limit(bounds.look + 1)
+
+            return requestersIn(rows, bounds)
         },
 
         async findLastSucceeded({ orgId }, projectId, environmentIds) {

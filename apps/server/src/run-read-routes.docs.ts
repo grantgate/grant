@@ -5,13 +5,14 @@ import {
     PROJECT_ROLES,
     RESULT_MODES,
     RUN_EVENT_TYPES,
+    RUN_SOURCES,
     RUN_STATUSES
 } from '@grantgate/config-model'
 import { z } from 'zod'
 import { paging, type RouteDoc } from './api-docs.ts'
 import { MAX_LIMIT } from './paging.ts'
 
-const source = z.enum(['web', 'chat', 'api', 'agent'])
+const source = z.enum(RUN_SOURCES)
 const decision = z.enum(['approved', 'rejected'])
 
 /** Who did something: `name` is null when Grant has none it may show. */
@@ -160,7 +161,7 @@ export const eventPage = z.union([
 export const listRuns: RouteDoc = {
     id: 'listRuns',
     summary:
-        "A project's runs, or those of every project that wait for approval, newest first. `external` is where a run is at its provider, as its own page gives it.",
+        "A project's runs, or those of every project that wait for approval, newest first. A filter given more than once is refused. `external` is where a run is at its provider, as its own page gives it.",
     caller: 'member',
     answers: { 200: runPage },
     query: [
@@ -173,8 +174,47 @@ export const listRuns: RouteDoc = {
         { name: 'actionId', description: 'The id of an action of the project. Needs projectId.' },
         { name: 'environmentId', description: 'The id of an environment of the project. Needs projectId.' },
         { name: 'releaseId', description: 'The id of a release of the project. Needs projectId.' },
+        {
+            name: 'source',
+            description: `Where the runs were asked from: one or more of ${RUN_SOURCES.join(', ')}, separated by commas. Needs projectId.`
+        },
+        {
+            name: 'requester',
+            description:
+                'Who asked: the `requester.id` of a run. An id that asked for none answers with no runs. Needs projectId.'
+        },
+        {
+            name: 'since',
+            description:
+                'An ISO 8601 time with seconds and a zone, such as 2026-12-01T10:00:00Z: only runs created at it or later, to the millisecond. Seconds are needed, and an offset is written +07:00, its + as %2B in a URL. Needs projectId.'
+        },
+        {
+            name: 'until',
+            description:
+                'As `since`: only runs created before it, and not at it. It must not be earlier than `since`. Needs projectId.'
+        },
         ...paging
     ],
+    errors: { 404: ['not_found'] }
+}
+
+export const runFilters = z.strictObject({
+    requesters: z.strictObject({
+        items: z.array(person),
+        more: z
+            .boolean()
+            .describe(
+                'Some who asked may be missing: there are more than are given, or the project has runs older than those read.'
+            )
+    })
+})
+
+export const getRunFilters: RouteDoc = {
+    id: 'getRunFilters',
+    summary:
+        "What a project's list of runs can be filtered by: who asked for its newest 1,000 runs, at most 50 of them, the one who asked last first. `id` is what `requester=` takes. Actions and environments are in the published configuration.",
+    caller: 'member',
+    answers: { 200: runFilters },
     errors: { 404: ['not_found'] }
 }
 

@@ -8,7 +8,12 @@ import type { ExternalRunRef, OrgScope, RunHistoryRepository, RunResult } from '
 import { type AnyColumn, type SQL, sql } from 'drizzle-orm'
 import type { RunEventRow, RunSource } from './store.ts'
 
-/** Which runs to list, newest first by creation then id. Only what an index serves can be asked. */
+/**
+ * Which runs to list, newest first by creation then id. An index bounds what is read: a project's runs, from
+ * the cursor or `until` down to `since`; one release's, where `releaseId` is given; or, with no project, the
+ * runs that wait. `statuses`, `actionId`, `environmentId`, `sources` and `actorId` are tested on each of
+ * those, so a value that few runs have walks all of them.
+ */
 export type RunListQuery = {
     limit: number
     /** The last run of the page before. */
@@ -21,6 +26,14 @@ export type RunListQuery = {
           actionId?: string
           environmentId?: string
           releaseId?: string
+          /** Any of these; all when absent. */
+          sources?: readonly RunSource[]
+          /** Who asked, as the row holds it: `user:<id>`, or another actor. */
+          actorId?: string
+          /** Created at this time or later. */
+          since?: Date
+          /** Created before this time. */
+          until?: Date
       }
     /** The runs of every project that wait for approval. */
     | {
@@ -29,8 +42,43 @@ export type RunListQuery = {
           actionId?: undefined
           environmentId?: undefined
           releaseId?: undefined
+          sources?: undefined
+          actorId?: undefined
+          since?: undefined
+          until?: undefined
       }
 )
+
+/**
+ * Where the scan of a page starts from above: after the last run of the page before, or before `until` where
+ * that is lower. Only one of the two is asked: SQLite starts its index at the one it meets first and tests
+ * the other row by row, through every page already given.
+ */
+export const pageStart = ({ after, until }: RunListQuery) =>
+    after && (!until || after.createdAt < until) ? { after } : { until }
+
+/** How far back to look for who asked, and how many of them to give. */
+export interface RequesterBounds {
+    look: number
+    limit: number
+}
+
+export interface Requesters {
+    /** `user:<id>`, or another actor: the one who asked last first. */
+    actorIds: string[]
+    /** Some may be left out: there are more than asked for, or the project has runs older than looked at. */
+    more: boolean
+}
+
+/** The requesters of the runs read, newest first: up to `look` + 1 of them, the last to tell of older ones. */
+export function requestersIn(
+    rows: readonly { actorId: string }[],
+    { look, limit }: RequesterBounds
+): Requesters {
+    const actorIds = [...new Set(rows.slice(0, look).map(({ actorId }) => actorId))]
+
+    return { actorIds: actorIds.slice(0, limit), more: actorIds.length > limit || rows.length > look }
+}
 
 /** A run of a project that is in the organization, as a list shows it. */
 export interface ListedRun {
@@ -127,6 +175,11 @@ export interface ReportableRunRow {
 export interface RunReadStore extends RunHistoryRepository {
     listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
     /**
+     * Who asked for the project's newest `look` runs, each once. It reads those runs off their index, however
+     * many the project has.
+     */
+    listRequesters(scope: OrgScope, projectId: string, bounds: RequesterBounds): Promise<Requesters>
+    /**
      * A release's runs that a report from outside can be about: those that were, or may have been, sent, which
      * keep a run token, and those running that nothing was sent for, as a checklist. Newest first, at most
      * `limit`.
@@ -163,8 +216,8 @@ export interface RunReadStore extends RunHistoryRepository {
 }
 
 /** Postgres cannot compare text with U+0000, so no run is asked for by it, on any dialect. */
-export const namesNothing = ({ actionId, environmentId, releaseId }: RunListQuery) =>
-    [actionId, environmentId, releaseId].some((value) => value?.includes('\u0000'))
+export const namesNothing = ({ actionId, environmentId, releaseId, actorId }: RunListQuery) =>
+    [actionId, environmentId, releaseId, actorId].some((value) => value?.includes('\u0000'))
 
 /** The number a run has within its project: what the column holds on every dialect. */
 export const isRunNumber = (value: number) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647

@@ -8,6 +8,7 @@ import type {
     ReleaseStatus,
     RerunPolicy,
     RunEventType,
+    RunSource,
     RunStatus
 } from '@grantgate/config-model'
 import type {
@@ -44,7 +45,7 @@ import type { RunCardScanStore } from './run-card-store.ts'
 import type { RunReadStore } from './run-reads.ts'
 import type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 
-export type RunSource = 'web' | 'chat' | 'api' | 'agent'
+export type { RunSource }
 
 export interface NewRun {
     id: string

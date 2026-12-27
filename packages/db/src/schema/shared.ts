@@ -11,6 +11,7 @@ import {
     RELEASE_SOURCE_KINDS,
     RELEASE_STATUSES,
     RUN_EVENT_TYPES,
+    RUN_SOURCES,
     RUN_STATUSES,
     UNSTARTED_RUN_STATUSES
 } from '@grantgate/config-model'
@@ -20,7 +21,7 @@ import { sql } from 'drizzle-orm'
 const list = (values: readonly string[]) => sql.raw(values.map((value) => `'${value}'`).join(', '))
 
 export const runStatusCheck = sql`status IN (${list(RUN_STATUSES)})`
-export const runSourceCheck = sql`source IN (${list(['web', 'chat', 'api', 'agent'])})`
+export const runSourceCheck = sql`source IN (${list(RUN_SOURCES)})`
 export const runEventTypeCheck = sql`type IN (${list(RUN_EVENT_TYPES)})`
 export const jobStatusCheck = sql`status IN (${list(['pending', 'running', 'succeeded', 'dead'])})`
 

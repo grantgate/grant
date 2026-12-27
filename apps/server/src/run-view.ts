@@ -68,6 +68,9 @@ export function admittedConfigs({ store, log }: RunViewPorts, orgId: string) {
 export const accountOf = (actor: string) =>
     actor.startsWith('user:') ? actor.slice('user:'.length) : undefined
 
+/** The actor behind a requester as an answer gives it: an account by its id alone, another actor whole. */
+export const actorOf = (requester: string) => (requester.includes(':') ? requester : `user:${requester}`)
+
 export type Names = ReadonlyMap<string, string>
 
 /** Something at something. Every e-mail address holds one, and some accounts have theirs as their name. */
