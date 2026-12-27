@@ -414,6 +414,66 @@ describe('pressing an action', () => {
         expect(alerts()).toContain('That action is not available for this release any more.')
         expect(button('Run Ship')).toBeUndefined()
     })
+
+    const unmet = () => problem(409, 'run.unavailable', 'Unavailable', 'The condition is not met.')
+    const unjudged = { code: 'run.policy_unavailable' as const, title: 'Cannot judge', detail: 'Try later.' }
+
+    it.each([
+        ['the environment cannot be judged', () => offered([{ ...place(production), blocked: unjudged }])],
+        [
+            'the list does not have everything',
+            () => offered([place(production)], { incomplete: 'Some actions are not shown.' })
+        ]
+    ])('keeps the words of a refusal where %s, and says that nothing passed', async (_, without) => {
+        api.actions = ship()
+        api.posts = [unmet()]
+        await open()
+        await press('Ship')
+        api.actions = without()
+        await press('Run Ship')
+        expect(alerts()).toContain('Unavailable. The condition is not met.')
+        api.actions = ship()
+
+        await press('Read again')
+
+        expect(alerts()).toEqual(['Unavailable. The condition is not met.'])
+    })
+
+    it('waits where the open action is left out of a list that does not have everything', async () => {
+        api.actions = ship()
+        await open()
+        await press('Ship')
+        await type(reasonBox(), 'the hotfix')
+        api.actions = offered([place(production)], { incomplete: 'Some actions are not shown.' })
+
+        await press('Read again')
+
+        const untold = 'Grant could not say this time whether this action can still be run. Press Read again.'
+        expect(text('Production')).toContain(untold)
+        expect(alerts()).toEqual(['Some actions are not shown.'])
+        expect(reasonBox().value).toBe('the hotfix')
+        expect(button('Run Ship')?.disabled).toBe(true)
+
+        api.actions = ship()
+        await press('Read again')
+
+        expect(text('Production')).not.toContain(untold)
+        expect(reasonBox().value).toBe('the hotfix')
+        expect(button('Run Ship')?.disabled).toBe(false)
+    })
+
+    it('says only that nothing was run where the action a refusal was of is gone', async () => {
+        api.actions = ship()
+        api.posts = [unmet()]
+        await open()
+        await press('Ship')
+        api.actions = offered([])
+
+        await press('Run Ship')
+
+        const gone = 'That action is not available for this release any more.'
+        expect(alerts()).toEqual([gone, 'Nothing was run.'])
+    })
 })
 
 describe('the actions and the runs together', () => {
@@ -957,6 +1017,19 @@ describe('a press whose answer was lost, on the release page', () => {
         Reflect.deleteProperty(document, 'visibilityState')
     })
 
+    it('names who pressed where someone else is signed in when it is checked', async () => {
+        api.actions = both()
+        api.posts = [unconfirmed(), problem(409, 'auth.session_changed', 'Changed', 'Sign in again.')]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+
+        await press(check)
+
+        const who = `This press was made as ${server.userId}@acme.test.`
+        expect(alerts().join()).toContain(who)
+    })
+
     it('leaves a line at that action until a run of it is created', async () => {
         api.actions = both()
         api.posts = [unconfirmed(), created, refused(), created]
@@ -1066,6 +1139,25 @@ describe('a press whose answer was lost, on the release page', () => {
         read = runReads().length
         await press('Close')
 
+        expect(runReads()).toHaveLength(read)
+    })
+
+    it.each([
+        ['inside a wait the server asked for', slowDown()],
+        ['once the read was refused', problem(403, 'auth.forbidden', 'Forbidden', 'Not for you.')]
+    ])('does not read the runs for a press that is lost, or checked in vain, %s', async (_, answer) => {
+        api.actions = both()
+        api.posts = [unconfirmed()]
+        await open()
+        await press('Publish')
+        api.runs = answer
+        await press('Read again')
+        const read = runReads().length
+
+        await press('Run Publish')
+        await press(check)
+
+        expect(posts()).toHaveLength(2)
         expect(runReads()).toHaveLength(read)
     })
 

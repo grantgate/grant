@@ -142,18 +142,20 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
     // became of it, or a run of its action is created. Kept while the page is.
     const [lost, setLost] = useState<Array<{ key: string; action: string }>>([])
     const isLost = (key: string) => lost.some((mark) => mark.key === key)
-    // Such a run may be committed after the page has read, so the runs are read on while one is open.
+    // Such a run may be committed after the page has read, so the runs are read on while one is open. The
+    // observer is on before that: one switched on then would read at once, inside a wait too.
+    const looking = lost.length > 0
     const runsKey = ['release-runs', org, release.id]
     useQuery({
         queryKey: runsKey,
         queryFn: () => organization.client.releaseRuns(project.id, release.id),
-        enabled: !stopped && lost.length > 0,
+        enabled: !stopped,
         staleTime: Number.POSITIVE_INFINITY,
         retry: tryAgain,
-        refetchOnWindowFocus: (query) => !isWaiting(query.state),
-        refetchOnReconnect: (query) => !isWaiting(query.state),
+        refetchOnWindowFocus: (query) => looking && !isWaiting(query.state),
+        refetchOnReconnect: (query) => looking && !isWaiting(query.state),
         refetchInterval: (query) =>
-            !isRefused(query.state.error) && (waitAsAsked(query.state.error) || READ_WAITING)
+            looking && !isRefused(query.state.error) && (waitAsAsked(query.state.error) || READ_WAITING)
     })
     const queryClient = useQueryClient()
     const askAgain = useAskAgainWhenRefused()
@@ -216,6 +218,8 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
         const offer = place.actions.find((each) => each.id === pressed.id)
         const now = offer ?? pressed
         const current = data as NonNullable<typeof data>
+        // Not listed where the list does not have everything: it may only have been left out.
+        const untold = !offer && !place.blocked && current.incomplete !== null
         const changed =
             !started &&
             (current.releaseRevision !== then.releaseRevision ||
@@ -255,13 +259,14 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                         titled: true,
                         organizationId: organization.id,
                         viewerId: organization.viewer,
+                        viewerEmail: user.email,
                         fields: now.inputs,
                         label: now.label,
                         tag: release.tag,
                         environment: environment?.name
                     }}
                     unavailable={
-                        offer
+                        offer || untold
                             ? undefined
                             : place.blocked
                               ? `${place.blocked.title}. ${place.blocked.detail}`
@@ -272,12 +277,25 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                             <p className="text-sm">This page stopped, so nothing can be sent from it.</p>
                         ) : behind ? (
                             <p className="text-sm">Waiting until the release is read again.</p>
+                        ) : untold ? (
+                            <p className="text-sm">
+                                Grant could not say this time whether this action can still be run. Press Read
+                                again.
+                            </p>
                         ) : (
                             now.blocked && <Why blocked={now.blocked} />
                         )
                     }
                     mismatch="This form already asked for a run with what it held then. Look at the runs below, or close it and press the button again to ask for another."
-                    blockedCode={organization.stopped || behind ? undefined : now.blocked?.code}
+                    blockedCode={
+                        organization.stopped || behind
+                            ? undefined
+                            : offer
+                              ? offer.blocked?.code
+                              : place.blocked || untold
+                                ? undefined
+                                : 'run.unavailable'
+                    }
                     readAt={dataUpdatedAt}
                     onUnsure={(unsure) => {
                         const action = actionAt(environment, pressed.id)
@@ -293,7 +311,8 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                         if (refusal instanceof ApiError && refusal.status === 429) {
                             readActions()
                         } else {
-                            onChanged()
+                            readActions()
+                            lookForRun()
                             readRelease()
                         }
                     }}

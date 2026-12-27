@@ -19,6 +19,7 @@ const asking = (patch: Partial<Asking> = {}): Asking => ({
     confirm: undefined,
     organizationId: 'o-1',
     viewerId: 'u-1',
+    viewerEmail: 'alice@acme.test',
     fields: [],
     label: 'Ship',
     tag: 'v1.2.0',
@@ -27,7 +28,8 @@ const asking = (patch: Partial<Asking> = {}): Asking => ({
 })
 
 const created = { status: 201, body: { run: { id: 'run-1', number: 7, status: 'queued' } } }
-let answers: Array<{ status: number; body: unknown } | Promise<{ status: number; body: unknown }>>
+type Answer = { status: number; body: unknown; headers?: Record<string, string> | undefined }
+let answers: Array<Answer | Promise<Answer>>
 /** As the browser has it then: nothing leaves, and the request fails. */
 let offline: boolean
 let sent: Array<Record<string, string>>
@@ -52,9 +54,10 @@ beforeEach(() => {
 
             sent.push(init?.headers as Record<string, string>)
             bodies.push(init?.body)
-            const { status, body } = await ((answers.length > 1 ? answers.shift() : answers[0]) ?? created)
+            const next = (answers.length > 1 ? answers.shift() : answers[0]) ?? created
+            const { status, body, headers } = (await next) as Answer
 
-            return new Response(JSON.stringify(body), { status })
+            return new Response(JSON.stringify(body), { status, headers })
         })
     )
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -300,6 +303,20 @@ describe('the run form, told before a press', () => {
         }
     })
 
+    it('takes the action for gone where the page says so, not for any reason it cannot be run', async () => {
+        answers = [{ status: 409, body: { code: 'run.unavailable', detail: 'Held.' } }]
+        await show({ readAt: 1 })
+        await press('Run Ship')
+        const unavailable = 'The environment cannot be judged.'
+
+        await show({ readAt: 2, unavailable })
+        expect(alerts()).toEqual([unavailable, 'Held.'])
+        // Nor has anything passed once it can be run again.
+        await show({ readAt: 3 })
+
+        expect(alerts()).toEqual(['Held.'])
+    })
+
     it('takes the action being gone for why it is unavailable, and not for what a rule said', async () => {
         for (const [code, kept] of [
             ['run.unavailable', 'Nothing was run.'],
@@ -309,7 +326,8 @@ describe('the run form, told before a press', () => {
             await show({ readAt: 1 })
             await press('Run Ship')
 
-            await show({ readAt: 2, unavailable: 'That action is gone.' })
+            const gone = { unavailable: 'That action is gone.', blockedCode: 'run.unavailable' }
+            await show({ readAt: 2, ...gone })
 
             expect(alerts(), code).toEqual(['That action is gone.', kept])
             await show({ readAt: 2 })
@@ -369,7 +387,9 @@ describe('the run form, told before a press', () => {
             { warnings: warned('New.') },
             { words: { expected: 'v1.2.0', headerValue: 'h' } },
             { confirm: 'yes' },
-            { reasonRequired: true }
+            { reasonRequired: true },
+            { viewerId: 'u-2' },
+            { organizationId: 'o-2' }
         ]) {
             await show({ asking: asking(changed) })
             expect(button('Confirm with your passkey'), Object.keys(changed)[0]).toBeUndefined()
@@ -486,25 +506,41 @@ describe('a press whose answer was lost', () => {
         expect(button('Run Ship')).toBeDefined()
     })
 
+    const connect = 'Grant could not be reached. Check your connection, then check again.'
+    const notYet = 'Grant could not say yet. Check again in a moment.'
+    const signIn = 'Sign in again in another tab, keep this page open, then check again.'
+    const choose =
+        'Choose the organization this press was made for on the home page again, in another tab, keep this page open, then check again.'
+    const asWho =
+        'This press was made as alice@acme.test. Make sure that you are signed in as alice@acme.test in another tab, keep this page open, then check again.'
+
     it.each([
-        [401, 'auth.unauthenticated'],
-        [403, 'auth.forbidden'],
-        [403, 'run.access_changed'],
-        [403, 'http.403'],
-        [404, 'http.404'],
-        [409, 'auth.session_changed'],
-        [409, 'auth.organization_changed'],
-        [422, 'validation.failed'],
-        [429, 'rate_limited'],
-        [503, 'run.snapshot_unavailable']
-    ])('stays unsure where the check is answered %i %s, and says that beside it', async (status, code) => {
-        answers = [lost(), refusal(status, code)]
-        await show()
+        [401, 'auth.unauthenticated', signIn],
+        [409, 'auth.session_changed', asWho],
+        [409, 'auth.organization_changed', choose],
+        [429, 'rate_limited', 'Too many requests. Wait 30 seconds, then check again.'],
+        [500, 'internal', notYet],
+        [503, 'run.write_unconfirmed', notYet],
+        [503, 'run.replay_unavailable', notYet],
+        [503, 'run.snapshot_unavailable', notYet],
+        [504, 'http.504', notYet],
+        [403, 'auth.forbidden', 'Held.'],
+        [403, 'run.access_changed', 'Held.'],
+        [403, 'http.403', 'Held.'],
+        [404, 'http.404', 'Held.'],
+        [422, 'validation.failed', 'Held.']
+    ])('stays unsure where the check is answered %i %s, and says what to do', async (status, code, words) => {
+        const headers = status === 429 ? { 'retry-after': '30' } : undefined
+        answers = [lost(), { ...refusal(status, code), headers }]
+        await show({ asking: asking({ titled: true }) })
         await press('Run Ship')
+        // Whoever the page shows by then, the words are of the press.
+        const other = { viewerId: 'u-2', viewerEmail: 'bo@acme.test' }
+        await show({ asking: asking({ titled: true, ...other }) })
 
         await press(check)
 
-        expect(alerts()).toEqual([maybe, 'Held.'])
+        expect(alerts()).toEqual([maybe, words])
         expect(button(check)?.disabled).toBe(false)
         expect(button('Run Ship')).toBeUndefined()
     })
@@ -515,7 +551,7 @@ describe('a press whose answer was lost', () => {
         await press('Run Ship')
 
         await press(check)
-        expect(alerts()).toEqual([maybe, 'Failed to fetch'])
+        expect(alerts()).toEqual([maybe, connect])
         await press(check)
 
         expect(bodies[2]).toBe(bodies[0])
@@ -548,6 +584,19 @@ describe('a press whose answer was lost', () => {
         await press(check)
 
         expect(onUnsure.mock.calls.flat()).toEqual([true, false])
+    })
+
+    it('tells the page of each press that is sent anew, and of no check', async () => {
+        answers = [lost(), refusal(403, 'auth.step_up_required'), created]
+        const onPress = vi.fn()
+        await show({ onPress })
+        await press('Run Ship')
+        await press(check)
+        expect(onPress).toHaveBeenCalledOnce()
+
+        await press('Confirm with your passkey')
+
+        expect(onPress).toHaveBeenCalledTimes(2)
     })
 
     it('gives a dangerous action a check that does not look like the main button either', async () => {
