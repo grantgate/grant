@@ -2444,6 +2444,103 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('who wrote the draft', () => {
+        /** The app, reading these names for these people. */
+        const accounts = (names: Map<string, string>) =>
+            build({
+                listUserNames: async (wanted) =>
+                    wanted.flatMap((id) => {
+                        const name = names.get(id)
+                        return name ? [{ id, name }] : []
+                    })
+            })
+        const read = async (who: Who) =>
+            (await (await call(who, 'GET', '/web/config/draft')).json()) as Record<string, unknown>
+        const at = (hour: number) => {
+            now = new Date(`2026-12-09T${hour}:00:00Z`)
+            return now.toISOString()
+        }
+        const unsaved = { savedAt: null, savedBy: null }
+        const unsubmitted = { submittedAt: null, submittedBy: null }
+
+        it('says who saved it last and when, then who submitted it, by id and name', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            const olive = { id: owner.id, name: 'Olive' }
+            const ada = { id: admin.id, name: 'Ada' }
+            app = accounts(new Map([olive, ada].map(({ id, name }) => [id, name])))
+            await create(owner)
+
+            const first = at(11)
+            const opened = await write(owner, documentOf())
+            expect(await opened.json()).toMatchObject({ savedAt: first, savedBy: olive, ...unsubmitted })
+
+            const second = at(12)
+            const saved = await write(admin, withProduction(), opened.headers.get('etag'))
+            expect(await saved.json()).toMatchObject({
+                savedAt: second,
+                savedBy: ada,
+                ...unsubmitted,
+                editors: [owner.id, admin.id]
+            })
+
+            const third = at(13)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(202)
+            expect(await read(admin)).toMatchObject({
+                status: 'pending_approval',
+                ...unsaved,
+                submittedAt: third,
+                submittedBy: olive,
+                editors: [admin.id, owner.id]
+            })
+        })
+
+        it('says nothing of either once it is sent back or withdrawn, until it is saved again', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            const olive = { id: owner.id, name: 'Olive' }
+            app = accounts(new Map([[owner.id, 'Olive']]))
+            await create(owner)
+
+            const rejected = await submit(owner, withProduction())
+            const reason = { reason: 'Not yet.' }
+            expect((await decide(admin, rejected.revisionId, 'reject', rejected.etag, reason)).status).toBe(
+                200
+            )
+            expect(await read(owner)).toMatchObject({ status: 'draft', ...unsaved, ...unsubmitted })
+
+            const again = at(14)
+            const saved = await write(owner, withProduction(), await tagOf(owner))
+            expect(await saved.json()).toMatchObject({ savedAt: again, savedBy: olive, ...unsubmitted })
+
+            const withdrawn = await submit(owner, withProduction())
+            expect((await decide(owner, withdrawn.revisionId, 'reject', withdrawn.etag)).status).toBe(200)
+            expect(await read(owner)).toMatchObject({ rejection: null, ...unsaved, ...unsubmitted })
+        })
+
+        it('answers the draft with ids and no names when the accounts cannot be read', async () => {
+            const owner = person('owner')
+            const logged: Array<[object, string]> = []
+            app = build(
+                {
+                    listUserNames: async () => {
+                        throw new Error('the-test')
+                    }
+                },
+                undefined,
+                { error: (fields, message) => logged.push([fields, message]) }
+            )
+            await create(owner)
+
+            const opened = await write(owner, documentOf())
+
+            expect(opened.status).toBe(201)
+            expect(await opened.json()).toMatchObject({ savedBy: { id: owner.id, name: null } })
+            expect(logged).toEqual([[expect.any(Object), 'could not read the names of who wrote a draft']])
+            expect(JSON.stringify(logged)).not.toContain('the-test')
+        })
+    })
+
     describe('approval of protected changes', () => {
         it('holds a protected change for someone else who can publish', async () => {
             const owner = person('owner')

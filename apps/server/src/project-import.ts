@@ -376,13 +376,15 @@ export function importRoutes(options: ImportRouteOptions) {
         const projectId = ids.next()
         const draftId = ids.next()
 
+        const now = clock.now()
+
         // The project and its draft in one atomic write: never a project left without the draft it came for.
         try {
             await store.createProject({
                 id: projectId,
                 orgId,
                 ...body.value.project,
-                now: clock.now(),
+                now,
                 draft: {
                     id: draftId,
                     document,
@@ -418,6 +420,10 @@ export function importRoutes(options: ImportRouteOptions) {
                     status: 'draft',
                     baseRevisionId: null,
                     editors: [session.user.id],
+                    savedAt: now.toISOString(),
+                    savedBy: { id: session.user.id, name: session.user.name },
+                    submittedAt: null,
+                    submittedBy: null,
                     changeSummary: null,
                     rejection: null,
                     document

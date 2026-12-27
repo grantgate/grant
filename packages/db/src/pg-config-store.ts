@@ -7,6 +7,7 @@ import {
     CLOCK_SKEW_SECONDS,
     type ConfigStore,
     changedRunTargets,
+    draftMark,
     isMissingConnection,
     isSlugClash,
     isUuid,
@@ -19,7 +20,8 @@ import {
     type RevisionRow,
     type SaveDraft,
     type StoredProjections,
-    sameId
+    sameId,
+    writesOf
 } from './config-store.ts'
 import { pgRedraws } from './pg-card-message-store.ts'
 import { expireApprovals, type PgDb } from './pg-store.ts'
@@ -35,30 +37,34 @@ import {
 
 type RevisionRecord = typeof configRevision.$inferSelect
 
-const toRevision = (row: RevisionRecord): RevisionRow => ({
-    id: row.id,
-    projectId: row.projectId,
-    number: row.number,
-    status: row.status as RevisionRow['status'],
-    schemaVersion: row.schemaVersion,
-    document: row.document,
-    documentHash: row.documentHash,
-    baseRevisionId: row.baseRevisionId,
-    draftVersion: row.draftVersion,
-    changeSummary: (row.changeSummary as RevisionRow['changeSummary']) ?? null,
-    requiresApproval: row.requiresApproval,
-    authorId: row.authorId,
-    editors: row.editors,
-    rejection: row.rejection ? { ...row.rejection, at: new Date(row.rejection.at) } : null,
-    publishedBy: row.publishedBy,
-    publishedAt: row.publishedAt
-})
+const toRevision = (row: RevisionRecord): RevisionRow => {
+    const rejection = row.rejection ? { ...row.rejection, at: new Date(row.rejection.at) } : null
+
+    return {
+        id: row.id,
+        projectId: row.projectId,
+        number: row.number,
+        status: row.status as RevisionRow['status'],
+        schemaVersion: row.schemaVersion,
+        document: row.document,
+        documentHash: row.documentHash,
+        baseRevisionId: row.baseRevisionId,
+        draftVersion: row.draftVersion,
+        changeSummary: (row.changeSummary as RevisionRow['changeSummary']) ?? null,
+        requiresApproval: row.requiresApproval,
+        authorId: row.authorId,
+        editors: row.editors,
+        ...writesOf({ ...row, rejection }),
+        rejection,
+        publishedBy: row.publishedBy,
+        publishedAt: row.publishedAt
+    }
+}
 
 const OPEN = ['draft', 'pending_approval']
 
-/** The revision's editors with `id` added once. */
-const withEditor = (id: string) =>
-    sql`CASE WHEN editors @> jsonb_build_array(${id}::text) THEN editors ELSE editors || jsonb_build_array(${id}::text) END`
+/** The revision's editors with `id` once, at the end. */
+const withEditor = (id: string) => sql`(editors - ${id}::text) || jsonb_build_array(${id}::text)`
 
 export function createPgConfigStore(db: PgDb): ConfigStore {
     const getRevision = async (id: string, scope?: Parameters<ConfigStore['getRevision']>[1]) => {
@@ -308,7 +314,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             )
 
             const [written] = inserted.rows
-            if (written) return { created: true, draft: openedDraftView(written) }
+            if (written) return { created: true, draft: openedDraftView(written, input.now) }
 
             const current = await getProject(input.projectId)
             if (!current || sameId(current.orgId) !== sameId(input.orgId)) {
@@ -338,6 +344,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     schemaVersion,
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
                     editors: withEditor(editorId),
+                    opToken: draftMark('written', now),
                     updatedAt: now
                 })
                 .where(
@@ -382,6 +389,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     requiresApproval: true,
                     changeSummary: summary,
                     editors: withEditor(submittedBy),
+                    opToken: draftMark('written', now),
                     rejection: null,
                     updatedAt: now
                 })
@@ -407,6 +415,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     status: 'draft',
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
                     rejection: rejection && { ...rejection, at: now.toISOString() },
+                    opToken: draftMark('sent_back', now),
                     changeSummary: null,
                     requiresApproval: false,
                     updatedAt: now

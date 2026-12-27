@@ -9,6 +9,7 @@ import {
     CLOCK_SKEW_SECONDS,
     type ConfigStore,
     changedRunTargets,
+    draftMark,
     isMissingConnection,
     isSlugClash,
     isUuid,
@@ -21,7 +22,8 @@ import {
     type RevisionRow,
     type SaveDraft,
     type StoredProjections,
-    sameId
+    sameId,
+    writesOf
 } from './config-store.ts'
 import {
     configRevision,
@@ -43,31 +45,39 @@ const rejectionOf = ({ reason, by, at }: { reason: string; by: string; at: strin
     at: new Date(at)
 })
 
-/** The revision's editors with `id` added once. */
+/** The revision's editors with `id` once, at the end. */
 const withEditor = (id: string) =>
-    sql`CASE WHEN EXISTS (SELECT 1 FROM json_each(editors) WHERE value = ${id}) THEN editors ELSE json_insert(editors, '$[#]', ${id}) END`
+    sql`json_insert((SELECT json_group_array(value) FROM
+        (SELECT value FROM json_each(editors) WHERE value <> ${id} ORDER BY key)), '$[#]', ${id})`
 const json = (value: unknown) => JSON.stringify(value)
 
 type RevisionRecord = typeof configRevision.$inferSelect
 
-const toRevision = (row: RevisionRecord): RevisionRow => ({
-    id: row.id,
-    projectId: row.projectId,
-    number: row.number,
-    status: row.status as RevisionRow['status'],
-    schemaVersion: row.schemaVersion,
-    document: JSON.parse(row.document),
-    documentHash: row.documentHash,
-    baseRevisionId: row.baseRevisionId,
-    draftVersion: row.draftVersion,
-    changeSummary: row.changeSummary ? JSON.parse(row.changeSummary) : null,
-    requiresApproval: row.requiresApproval,
-    authorId: row.authorId,
-    editors: JSON.parse(row.editors) as string[],
-    rejection: row.rejection ? rejectionOf(JSON.parse(row.rejection)) : null,
-    publishedBy: row.publishedBy,
-    publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
-})
+const toRevision = (row: RevisionRecord): RevisionRow => {
+    const editors = JSON.parse(row.editors) as string[]
+    const rejection = row.rejection ? rejectionOf(JSON.parse(row.rejection)) : null
+    const updatedAt = new Date(row.updatedAt)
+
+    return {
+        id: row.id,
+        projectId: row.projectId,
+        number: row.number,
+        status: row.status as RevisionRow['status'],
+        schemaVersion: row.schemaVersion,
+        document: JSON.parse(row.document),
+        documentHash: row.documentHash,
+        baseRevisionId: row.baseRevisionId,
+        draftVersion: row.draftVersion,
+        changeSummary: row.changeSummary ? JSON.parse(row.changeSummary) : null,
+        requiresApproval: row.requiresApproval,
+        authorId: row.authorId,
+        editors,
+        ...writesOf({ ...row, editors, rejection, updatedAt }),
+        rejection,
+        publishedBy: row.publishedBy,
+        publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
+    }
+}
 
 /** Projection tables and the JSON field each column comes from. */
 const PROJECTIONS = [
@@ -370,7 +380,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             if (written)
                 return {
                     created: true,
-                    draft: openedDraftView({ ...written, document: JSON.parse(written.document) })
+                    draft: openedDraftView({ ...written, document: JSON.parse(written.document) }, input.now)
                 }
 
             const current = await getProject(input.projectId)
@@ -387,37 +397,27 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         },
 
         async saveDraft({ id: given, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
-            const id = sameId(given)
-            const [changes] = await driver.atomic([
-                (db) =>
-                    db
-                        .update(configRevision)
-                        .set({
-                            document: json(document),
-                            schemaVersion,
-                            draftVersion: sql`${configRevision.draftVersion} + 1`,
-                            editors: withEditor(editorId),
-                            updatedAt: iso(now)
-                        })
-                        .where(
-                            and(
-                                eq(configRevision.id, id),
-                                eq(configRevision.status, 'draft'),
-                                eq(configRevision.draftVersion, expectedVersion)
-                            )
-                        )
-            ])
+            // The row as this write left it, taken from the write itself: a later one must not pass for it.
+            const [row] = await db
+                .update(configRevision)
+                .set({
+                    document: json(document),
+                    schemaVersion,
+                    draftVersion: sql`${configRevision.draftVersion} + 1`,
+                    editors: withEditor(editorId),
+                    opToken: draftMark('written', now),
+                    updatedAt: iso(now)
+                })
+                .where(
+                    and(
+                        eq(configRevision.id, sameId(given)),
+                        eq(configRevision.status, 'draft'),
+                        eq(configRevision.draftVersion, expectedVersion)
+                    )
+                )
+                .returning()
 
-            if (changes !== 1) {
-                return undefined
-            }
-
-            // Read after the write, not in it: a save that lands in between must not pass for this one.
-            const saved = (await getRevision(id)) as RevisionRow
-
-            return saved.draftVersion === expectedVersion + 1
-                ? saved
-                : { ...saved, document, schemaVersion, draftVersion: expectedVersion + 1 }
+            return row ? toRevision(row) : undefined
         },
 
         async discardDraft(given, expectedVersion, now) {
@@ -449,6 +449,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             requiresApproval: true,
                             changeSummary: json(summary),
                             editors: withEditor(submittedBy),
+                            opToken: draftMark('written', now),
                             rejection: null,
                             updatedAt: iso(now)
                         })
@@ -473,6 +474,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             status: 'draft',
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
                             rejection: rejection && json({ ...rejection, at: iso(now) }),
+                            opToken: draftMark('sent_back', now),
                             changeSummary: null,
                             requiresApproval: false,
                             updatedAt: iso(now)

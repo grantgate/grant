@@ -27,12 +27,34 @@ export const summary = z.strictObject({
     touchesProtected: z.boolean()
 })
 
+/** Someone who wrote a draft: the name is null where Grant could not read one. */
+const writer = z.strictObject({ id: z.string(), name: z.string().nullable() })
+
 export const draftState = z.strictObject({
     id: z.string(),
     status: z.enum(REVISION_STATUSES),
     draftVersion: z.int(),
     baseRevisionId: z.string().nullable(),
-    editors: z.array(z.string()),
+    editors: z
+        .array(z.string())
+        .describe('Who may not approve it: everyone who opened, saved or submitted it.'),
+    savedAt: z.iso
+        .datetime()
+        .nullable()
+        .describe(
+            'When the draft was opened or its document last saved. Null while it waits for approval, and after it is sent back or withdrawn until it is saved again.'
+        ),
+    savedBy: writer
+        .nullable()
+        .describe(
+            'Who did that. Also null where Grant cannot tell: a draft saved before it kept who wrote last, or saved since by a server not yet upgraded.'
+        ),
+    submittedAt: z.iso.datetime().nullable().describe('While it waits for approval, when it was submitted.'),
+    submittedBy: writer
+        .nullable()
+        .describe(
+            'Who submitted it. Null unless it waits for approval, and where it was submitted before Grant kept who did, or by a server not yet upgraded.'
+        ),
     changeSummary: summary.nullable(),
     // Why it came back from approval, until it is submitted again.
     rejection: z.strictObject({ reason: z.string(), by: z.string(), at: z.iso.datetime() }).nullable(),

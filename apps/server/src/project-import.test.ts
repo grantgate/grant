@@ -248,13 +248,26 @@ describe('importing a project over HTTP', () => {
         })
         expect(body.draft.document.actions[0].guards.run.users).toEqual(['a@acme.test', 'b@acme.test'])
         expect(created).toEqual([body.project.id])
+        const writtenBy = {
+            editors: [owner.id],
+            savedAt: '2026-12-10T10:00:00.000Z',
+            savedBy: { id: owner.id, name: 'A' },
+            submittedAt: null,
+            submittedBy: null
+        }
+        expect(body.draft).toMatchObject(writtenBy)
 
         // It is a draft like any other: never published by importing it.
         const draft = await app.request(`${BASE}/api/v1/projects/shop/config/draft`, {
             headers: owner.headers
         })
         expect(draft.status).toBe(200)
-        expect((await json(draft)).status).toBe('draft')
+        // Read back, it says the same as the import did. This test keeps no account row to name them by.
+        expect(await json(draft)).toMatchObject({
+            ...writtenBy,
+            status: 'draft',
+            savedBy: { id: owner.id, name: null }
+        })
         expect(
             (await app.request(`${BASE}/api/v1/projects/shop/config`, { headers: owner.headers })).status
         ).toBe(404)
