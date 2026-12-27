@@ -77,6 +77,7 @@ const listed = (number: number, status: ListedRun['status'], patch: Partial<List
     status,
     action: { id: 'ship', label: 'Ship' },
     environment: { id: 'production', name: 'Production' },
+    releaseRevision: 1,
     requester: { id: 'u-1', name: 'Alice' },
     createdAt: '2026-12-10T09:00:00.000Z',
     external: null,

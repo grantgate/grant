@@ -100,6 +100,7 @@ export function runView(run: ListedRun, config: ProjectConfig | undefined, names
                 ? null
                 : { id: run.environmentId, name: environment?.name ?? run.environmentId },
         release: { id: run.release.id, tag: run.release.tag, version: run.release.version },
+        releaseRevision: run.releaseRevision,
         requester: personView(accountOf(run.actorId) ?? run.actorId, names),
         source: run.source,
         createdAt: run.createdAt.toISOString(),
@@ -223,7 +224,6 @@ export function runDetail(run: ViewedRun, config: ProjectConfig | undefined, nam
         reason: run.reason === null ? null : redactSecrets(run.reason),
         // Null, and not empty, when nothing says which were secret.
         inputs: action ? inputsView(action, run.inputs) : null,
-        releaseRevision: run.releaseRevision,
         // Approving is then refused.
         releaseChanged: run.releaseRevision !== null && run.releaseRevision !== run.currentReleaseRevision,
         executor: action?.executor.kind ?? null,

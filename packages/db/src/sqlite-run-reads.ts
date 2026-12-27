@@ -37,6 +37,7 @@ const listed = {
     releaseId: run.releaseId,
     releaseTag: release.tag,
     releaseVersion: release.version,
+    releaseRevision: run.releaseRevision,
     actorId: run.actorId,
     source: run.source,
     configRevisionId: run.configRevisionId,
@@ -52,7 +53,6 @@ const listed = {
 }
 const viewed = {
     ...listed,
-    releaseRevision: run.releaseRevision,
     currentReleaseRevision: release.revision,
     commitSha: release.commitSha,
     inputs: run.inputs,
@@ -103,6 +103,7 @@ function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
             tag: optional('releaseTag'),
             version: json<{ raw: string }>(optional('releaseVersion'))?.raw ?? null
         },
+        releaseRevision: row.releaseRevision as number | null,
         actorId: text('actorId'),
         source: text('source') as RunSource,
         configRevisionId: optional('configRevisionId'),
@@ -190,6 +191,7 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                     number: run.number,
                     finishedAt: run.finishedAt,
                     releaseId: run.releaseId,
+                    releaseRevision: run.releaseRevision,
                     projectId: run.projectId,
                     orgId: run.orgId,
                     place: sql<number>`row_number() OVER (PARTITION BY ${run.environmentId}
@@ -213,6 +215,7 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                     number: newest.number,
                     finishedAt: newest.finishedAt,
                     releaseId: newest.releaseId,
+                    releaseRevision: newest.releaseRevision,
                     tag: release.tag,
                     version: release.version
                 })
@@ -229,7 +232,12 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
 
             return rows.map((row) => ({
                 environmentId: row.environmentId as string,
-                run: { id: row.id, number: row.number, finishedAt: new Date(row.finishedAt as string) },
+                run: {
+                    id: row.id,
+                    number: row.number,
+                    finishedAt: new Date(row.finishedAt as string),
+                    releaseRevision: row.releaseRevision
+                },
                 release: {
                     id: row.releaseId,
                     tag: row.tag,
@@ -269,7 +277,6 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
             return (
                 row && {
                     ...toListed(row),
-                    releaseRevision: row.releaseRevision,
                     currentReleaseRevision: row.currentReleaseRevision,
                     commitSha: row.commitSha,
                     inputs: json(row.inputs),

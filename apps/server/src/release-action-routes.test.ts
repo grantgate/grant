@@ -319,7 +319,7 @@ describe('what a place says of its environment', () => {
             earlier,
             runId
         )
-        const run = { id: runId, number: 1, finishedAt }
+        const run = { id: runId, number: 1, finishedAt, releaseRevision: 1 }
         const last = { run, release: { id: earlier, tag: 'v1.1.0', version: '1.1.0' } }
 
         // Whoever can read the project's releases and runs is told, whether or not they may run anything.
@@ -627,10 +627,14 @@ describe('what is kept of a release for the next read', () => {
         exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", finishedAt, runId)
 
         expect(await last()).toEqual({
-            run: { id: runId, number: 1, finishedAt },
+            run: { id: runId, number: 1, finishedAt, releaseRevision: 1 },
             release: { id: releaseId, tag: 'v1.2.0', version: '1.2.0' }
         })
         expect(judged.times).toBe(1)
+        // A rebuild changes the release's build, not the one the run was of.
+        exec('UPDATE release SET revision = 2, row_version = row_version + 1')
+        expect((await read(requester, { app })).body.releaseRevision).toBe(2)
+        expect((await last())?.run.releaseRevision).toBe(1)
     })
 
     it('judges again after ten seconds, a write to the release or a publish', async () => {

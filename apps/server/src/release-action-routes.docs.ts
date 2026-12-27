@@ -69,7 +69,12 @@ const environment = z.strictObject({
 
 const lastSucceeded = z
     .strictObject({
-        run: z.strictObject({ id: z.string(), number: z.int(), finishedAt: z.iso.datetime() }),
+        run: z.strictObject({
+            id: z.string(),
+            number: z.int(),
+            finishedAt: z.iso.datetime(),
+            releaseRevision: z.int().nullable()
+        }),
         release: z.strictObject({
             id: z.string(),
             tag: z.string().nullable(),
@@ -78,7 +83,7 @@ const lastSucceeded = z
     })
     .nullable()
     .describe(
-        'Of the runs that succeeded in this environment of the project, the one that ended last, of any release and any action; null where there is none, and for the place with no environment. It is not what is deployed there: the configuration does not say which action deploys. `tag` and `version` are null where Grant does not have the release.'
+        'Of the runs that succeeded in this environment of the project, the one that ended last, of any release and any action; null where there is none, and for the place with no environment. It is not what is deployed there: the configuration does not say which action deploys. `tag` and `version` are null where Grant does not have the release. `run.releaseRevision` is the build of the release the run was of, null for a run that kept none.'
     )
 
 export const releaseActionsAnswer = z.strictObject({

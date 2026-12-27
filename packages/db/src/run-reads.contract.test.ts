@@ -174,6 +174,7 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             actionId: 'ship',
             environmentId: 'prod',
             release: { id: releaseId, tag: 'v1.4.0', version: '1.4.0' },
+            releaseRevision: null,
             actorId: 'user:alex',
             source: 'web',
             configRevisionId: null,
@@ -339,6 +340,8 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         // A list gives the reference with its row, the connector's own data and all.
         const [row] = await store.listRuns(scope(), { projectId, limit: 1 })
         expect(row?.externalRef).toEqual(view?.externalRef)
+        // The build it was admitted for, which is not the release's build now.
+        expect(row?.releaseRevision).toBe(1)
     })
 
     it('finds no run for what cannot name one', async () => {
@@ -473,6 +476,7 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         it('is the run that ended last there, of any release, one for each environment asked about', async () => {
             const second = await release(projectId, 'v2.0.0')
             const later = await ended('production', at(2), { releaseId: second })
+            await execute(sql`UPDATE run SET release_revision = 3 WHERE id = ${later}`)
             // Made after it and ended before it, and one that ended after it and failed.
             await ended('production', at(1))
             await ended('production', at(3), {}, 'failed')
@@ -483,12 +487,13 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             expect(await succeeded(['production', 'staging', 'never'])).toEqual([
                 {
                     environmentId: 'production',
-                    run: { id: later, number: 1, finishedAt: new Date(at(2)) },
+                    run: { id: later, number: 1, finishedAt: new Date(at(2)), releaseRevision: 3 },
                     release: { id: second, tag: 'v2.0.0', version: '2.0.0' }
                 },
                 {
                     environmentId: 'staging',
-                    run: { id: staging, number: 4, finishedAt: new Date(at(1)) },
+                    // A run that was admitted without one kept none.
+                    run: { id: staging, number: 4, finishedAt: new Date(at(1)), releaseRevision: null },
                     release: { id: releaseId, tag: 'v1.4.0', version: '1.4.0' }
                 }
             ])
@@ -504,7 +509,7 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             expect(await succeeded(['production', 'staging'])).toEqual([
                 {
                     environmentId: 'production',
-                    run: { id: second, number: 2, finishedAt: new Date(at(1)) },
+                    run: { id: second, number: 2, finishedAt: new Date(at(1)), releaseRevision: null },
                     release: { id: gone, tag: null, version: null }
                 }
             ])
