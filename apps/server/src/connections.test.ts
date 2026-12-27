@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
-import type { ConnectorModule } from '@grantgate/connector-sdk'
+import type { ConnectorManifest, ConnectorModule } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
 import { connectorLogger, memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
-import { MODULES } from './connectors.ts'
+import { CONNECTORS, type ConnectorRegistry, MODULES, registryOf } from './connectors.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
@@ -87,6 +87,7 @@ describe('connections over HTTP', () => {
             vault?: SecretVault
             projects?: Store
             test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
+            registry?: ConnectorRegistry
         } = {},
         baseUrl = BASE
     ) =>
@@ -115,6 +116,7 @@ describe('connections over HTTP', () => {
                     clock,
                     ids,
                     ...(connections.test && { test: connections.test }),
+                    ...(connections.registry && { registry: connections.registry }),
                     onEvent: (event) => events.push(event)
                 }
             }
@@ -230,6 +232,34 @@ describe('connections over HTTP', () => {
                     version: '0.0.0',
                     capabilities: ['scm', 'executor', 'inbound', 'release_source'],
                     executorKinds: ['github.workflow_dispatch'],
+                    // What a builder is told of each, from the same manifest.
+                    executors: [
+                        {
+                            kind: 'github.workflow_dispatch',
+                            name: 'GitHub Actions workflow',
+                            description: expect.any(String),
+                            mapping: {
+                                target: 'inputs',
+                                valueType: 'string',
+                                maxKeys: 25,
+                                secretsAllowed: 'none'
+                            },
+                            resultModes: ['provider_status', 'callback', 'manual', 'fire_and_forget'],
+                            defaultResultMode: 'provider_status',
+                            supportsCancel: true,
+                            supportsStatus: true,
+                            correlation: 'run_details',
+                            snippet: true,
+                            settings: expect.arrayContaining([
+                                expect.objectContaining({
+                                    key: 'workflow',
+                                    type: 'text',
+                                    required: true,
+                                    lookup: { resource: 'workflows', params: { repo: 'repo' } }
+                                })
+                            ])
+                        }
+                    ],
                     // What the dashboard's form asks for, from the connector's manifest.
                     connection: {
                         fields: expect.arrayContaining([
@@ -251,8 +281,31 @@ describe('connections over HTTP', () => {
                     })
                 }),
                 expect.objectContaining({ kind: 'http', executorKinds: ['http.request'] })
+            ],
+            // What the server runs itself is no kind of connection, and is told apart from them.
+            localExecutors: [
+                expect.objectContaining({
+                    kind: 'manual.checklist',
+                    name: 'Manual checklist',
+                    resultModes: ['manual'],
+                    mapping: { target: 'none', valueType: 'json', secretsAllowed: 'none' },
+                    settings: expect.arrayContaining([
+                        expect.objectContaining({ key: 'items', type: 'list' })
+                    ])
+                })
             ]
         })
+    })
+
+    it('tells a builder to edit as JSON what a connector declares no settings for', async () => {
+        const http = CONNECTORS.get('http') as ConnectorManifest
+        const executors = http.executors?.map(({ settings: _, ...executor }) => executor)
+        const app = build({ registry: registryOf([{ ...http, executors }]) })
+        const response = await call(person({ [org]: 'member' }), 'GET', '/kinds', undefined, app)
+        const { items } = (await response.json()) as { items: { executors: object[] }[] }
+
+        expect(items[0]?.executors).toEqual([expect.objectContaining({ kind: 'http.request' })])
+        expect(items[0]?.executors[0]).not.toHaveProperty('settings')
     })
 
     it('lets owners and admins change connections, refusing members before reading the body', async () => {

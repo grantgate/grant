@@ -1,10 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { CONNECTION_STATUSES, EXECUTOR_KINDS } from '@grantgate/config-model'
+import { CONNECTION_STATUSES, EXECUTOR_KINDS, RESULT_MODES, SOURCE_KINDS } from '@grantgate/config-model'
+import type { JsonValue } from '@grantgate/connector-sdk'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 
 const help = { label: z.string(), help: z.string(), required: z.boolean().optional() }
+
+/** Any JSON value: it is the connector's own, and passed on as declared. */
+const declared = z.custom<JsonValue>().optional()
+const setting = { key: z.string(), ...help, default: declared }
+
+const executorField = z.strictObject({
+    ...setting,
+    type: z.enum(['text', 'number', 'boolean', 'choice', 'map']),
+    example: declared,
+    options: z.array(z.string()).optional(),
+    multiline: z.boolean().optional(),
+    template: z.boolean().optional().describe('Takes `{{ … }}` templates; a `map` takes them in its texts.'),
+    secrets: z.enum(['allowed', 'required']).optional(),
+    fromSource: z
+        .strictObject({
+            kind: z.enum(SOURCE_KINDS),
+            field: z.enum(['repo', 'defaultBranch']),
+            matching: z.enum(['repo']).optional()
+        })
+        .optional()
+        .describe(
+            'Left out, the document’s `sources` give it: the `field` of the first source of this `kind`; with `matching`, of the first whose own field of that name is, ignoring case, the setting of that name, written or given. A `required` setting is needed only where no source gives it.'
+        ),
+    lookup: z
+        .strictObject({ resource: z.string(), params: z.record(z.string(), z.string()).optional() })
+        .optional()
+        .describe(
+            'The lookup of the connection that offers values. `params` names, for each of its params, the setting it is: as written, or as that setting’s `fromSource` gives it.'
+        ),
+    when: z.strictObject({ key: z.string(), is: z.array(z.string()) }).optional()
+})
+
+const executor = z.strictObject({
+    kind: z.enum(EXECUTOR_KINDS),
+    name: z.string(),
+    description: z.string(),
+    mapping: z.strictObject({
+        target: z.enum(['inputs', 'body', 'parameters', 'variables', 'none']),
+        valueType: z.enum(['string', 'json']),
+        maxKeys: z
+            .int()
+            .optional()
+            .describe(
+                'The most keys sent, among them `grant_context`, which Grant adds to the mapping where the kind declares an `includeGrantContext` setting and the action does not turn it off.'
+            ),
+        secretsAllowed: z.enum(['none', 'headers_auth'])
+    }),
+    resultModes: z.array(z.enum(RESULT_MODES)),
+    defaultResultMode: z.enum(RESULT_MODES),
+    supportsCancel: z.boolean(),
+    supportsStatus: z.boolean(),
+    correlation: z.enum(['run_details', 'title_marker', 'none']),
+    snippet: z.boolean(),
+    settings: z
+        .array(
+            z.union([
+                executorField,
+                z.strictObject({
+                    ...setting,
+                    type: z.enum(['group', 'list']),
+                    fields: z.array(executorField)
+                })
+            ])
+        )
+        .optional()
+        .describe(
+            'The settings of an action’s `executor.config`, in the order a form asks them; a `group` is an object of `fields` and a `list` a list of such objects. Edit as JSON, and keep, what is not declared: the whole config where this is absent, another key, or a value of another shape.'
+        )
+})
 
 export const kind = z.strictObject({
     kind: z.string(),
@@ -12,6 +82,7 @@ export const kind = z.strictObject({
     version: z.string(),
     capabilities: z.array(z.enum(['scm', 'executor', 'notifier', 'inbound', 'release_source'])),
     executorKinds: z.array(z.enum(EXECUTOR_KINDS)),
+    executors: z.array(executor),
     // What a form to set one up asks for; null when it cannot be set up from the dashboard.
     connection: z
         .strictObject({
@@ -73,12 +144,17 @@ export const tested = z.strictObject({
     connection: connection.optional()
 })
 
-export const kindList = z.strictObject({ items: z.array(kind) })
+export const kindList = z.strictObject({
+    items: z.array(kind),
+    localExecutors: z
+        .array(executor)
+        .describe('Executor kinds that this server runs itself, with no connection.')
+})
 export const connectionList = z.strictObject({ items: z.array(connection) })
 
 export const kinds: RouteDoc = {
     id: 'listConnectionKinds',
-    summary: 'The kinds of connection this server has.',
+    summary: 'The kinds of connection this server has, and what their executors take.',
     caller: 'member',
     answers: { 200: kindList }
 }
