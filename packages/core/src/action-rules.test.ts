@@ -330,13 +330,17 @@ describe('project action rules', () => {
         ).toBe('Built at 17:00')
     })
 
-    it.each(['{{ release.fields.missing }}', '{{ actor.email }}', 'x'.repeat(301)])(
-        'falls back to a useful reason without discarding the matched rule',
-        (reason) => {
-            expect(effects([rule('warn', { warn: ['ship'] }, { reason })])).toMatchObject({
-                visibility: 'warned',
-                reasons: [{ reason: 'Rule "warn" matched' }]
-            })
+    it.each([
+        ['{{ release.fields.missing }}', undefined],
+        ['{{ actor.email }}', expect.stringMatching(/^TPL-\d+$/)],
+        ['x'.repeat(301), 'TPL-132']
+    ])(
+        'falls back to a useful reason without discarding the matched rule, and says what failed',
+        (reason, failed) => {
+            const said = effects([rule('warn', { warn: ['ship'] }, { reason })])
+
+            expect(said).toMatchObject({ visibility: 'warned', reasons: [{ reason: 'Rule "warn" matched' }] })
+            expect(said.reasons[0]?.reasonError).toEqual(failed)
         }
     )
 })

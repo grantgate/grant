@@ -14,6 +14,7 @@ export {
     evaluateActionRules,
     matchesActionTarget,
     offeredEffects,
+    ruleApplies,
     ruleEffectsFor,
     TOO_MUCH_TOGETHER,
     type TooLarge,

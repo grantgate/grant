@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: Apache-2.0
+// POST /api/v1/projects/{project}/rules/test on SQLite: what the rules of a draft say of a project's releases.
+
+import { type ProjectConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { parseVersion, versionSortKey } from '@grantgate/core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { z } from 'zod'
+import { asIfSent } from './rate-limit.fixtures.ts'
+import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
+import type { rulesTested } from './rule-test.docs.ts'
+import type { RuleTestOptions } from './rule-test.ts'
+import {
+    appFor,
+    BASE,
+    clock,
+    grant,
+    ids,
+    orgId,
+    person,
+    projectId,
+    publish,
+    releaseId,
+    requester,
+    requestTime,
+    rev,
+    rows,
+    setUp,
+    store,
+    tearDown
+} from './run-decision.fixtures.ts'
+import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
+
+vi.mock('@grantgate/core', async (original) =>
+    (await import('./work-budget.fixtures.ts')).budgetedCore(original)
+)
+
+type Tested = z.infer<typeof rulesTested>
+type Actions = z.infer<typeof releaseActionsAnswer>
+
+const production = { id: 'production', name: 'Production' }
+const action = (id: string) => ({
+    id,
+    label: id,
+    availability: { releaseTypes: ['web'], environments: ['staging', 'production'] },
+    executor: { kind: 'manual.checklist' }
+})
+const rule = (id: string, outcomes: object, when = 'true', more: object = {}) => ({
+    id,
+    name: id,
+    when,
+    // biome-ignore lint/suspicious/noThenProperty: Canonical config field; a rule is not a promise.
+    then: outcomes,
+    reason: `Reason of ${id}`,
+    ...more
+})
+/** A published configuration with two environments, two actions and these rules. */
+const configured = (rules: object[]) =>
+    publish({ environments: [production], actions: [action('native')], rules })
+
+beforeEach(async () => {
+    await setUp()
+    await configured([])
+})
+afterEach(tearDown)
+
+const build = (overrides: Partial<RuleTestOptions['store']> = {}) =>
+    appFor({
+        ruleTest: { store: { ...store, ...overrides }, roles: store, clock },
+        releaseActions: { store, clock }
+    })
+
+async function tried(
+    body: unknown = {},
+    { by = requester as string | null, app = build(), project = 'web', headers = {} } = {}
+) {
+    const response = await app.request(`${BASE}/api/v1/projects/${project}/rules/test`, {
+        method: 'POST',
+        headers: {
+            origin: BASE,
+            'content-type': 'application/json',
+            ...(by && { cookie: `__Host-grant_session=${by}` }),
+            ...headers
+        },
+        body: typeof body === 'string' ? body : JSON.stringify(body)
+    })
+    const answered = (await response.json()) as Tested & { code?: string; errors?: { code: string }[] }
+    return { http: response.status, headers: response.headers, body: answered }
+}
+
+const published = async () => (await store.getPublished(projectId))?.document as ProjectConfig
+
+/** The published document with these rules, as a builder would send it unsaved. */
+async function withRules(rules: object[]) {
+    return { ...structuredClone(await published()), rules }
+}
+
+/** Opens a draft of the published document with these rules. */
+async function draft(rules: object[]) {
+    const id = ids.next()
+    const document = await withRules(rules)
+    const written = { id, orgId, projectId, baseRevisionId: rev, document, schemaVersion: SCHEMA_VERSION }
+    await store.openDraft({ ...written, authorId: requester, now: requestTime })
+    return id
+}
+
+async function announced(tag: string, after: number, releaseTypeId = 'web') {
+    const id = ids.next()
+    const version = parseVersion(tag, { scheme: 'semver' })
+    if (!version) throw new Error(`${tag} is not valid semver`)
+    const createdAt = new Date(requestTime.getTime() + after * 1000)
+    await store.createRelease(
+        {
+            id,
+            orgId,
+            projectId,
+            releaseTypeId,
+            tag,
+            version,
+            versionSort: versionSortKey(version, createdAt),
+            commitSha: null,
+            ref: null,
+            url: null,
+            status: 'ready',
+            source: 'api',
+            fields: {},
+            revision: 1,
+            configRevisionId: rev,
+            announcedBy: 'token:ci',
+            readyAt: createdAt,
+            createdAt
+        },
+        { events: [], jobs: [] }
+    )
+    return id
+}
+
+const tags = ({ releases }: Tested) => releases.map(({ tag }) => tag)
+/** Of each release, what one rule says, as `result:environment,…` for each group. */
+const saidBy = ({ releases }: Tested, ruleId: string) =>
+    releases.map(({ rules }) =>
+        rules
+            ?.find((each) => each.ruleId === ruleId)
+            ?.judged.map(({ result, environments }) => `${result}:${environments.join(',')}`)
+    )
+
+const patch = rule('patch', { recommend: 'native' }, 'release.version.patch == 0')
+
+describe('testing the rules of a draft', () => {
+    it('says of each rule and release whether it matched, and what would be recommended', async () => {
+        await announced('v1.3.1', 10)
+        const revisionId = await draft([patch, rule('careful', { warn: ['ship'] })])
+
+        const { http, headers, body } = await tried()
+
+        expect(http).toBe(200)
+        expect(headers.get('cache-control')).toBe('no-store')
+        expect(body.revisionId).toBe(revisionId)
+        expect(body.warnings).toEqual([])
+        expect(body.releases[1]).toEqual({
+            id: releaseId,
+            tag: 'v1.2.0',
+            type: 'web',
+            status: 'ready',
+            rules: [
+                {
+                    ruleId: 'patch',
+                    judged: [
+                        {
+                            result: 'matched',
+                            environments: ['staging', 'production'],
+                            reason: 'Reason of patch',
+                            code: null,
+                            failed: null
+                        }
+                    ]
+                },
+                {
+                    ruleId: 'careful',
+                    judged: [
+                        {
+                            result: 'matched',
+                            environments: ['staging', 'production'],
+                            reason: 'Reason of careful',
+                            code: null,
+                            failed: null
+                        }
+                    ]
+                }
+            ],
+            recommended: [
+                { environment: 'staging', actionId: 'native', reason: 'Reason of patch' },
+                { environment: 'production', actionId: 'native', reason: 'Reason of patch' }
+            ],
+            unreadable: []
+        })
+        expect(tags(body)).toEqual(['v1.3.1', 'v1.2.0'])
+        expect(saidBy(body, 'patch')).toEqual([
+            ['not_matched:staging,production'],
+            ['matched:staging,production']
+        ])
+        expect(body.releases[0]?.recommended).toEqual([])
+    })
+
+    it('judges a document that is not saved in place of the draft', async () => {
+        await draft([patch])
+
+        const { body } = await tried({ document: await withRules([rule('unsaved', { warn: ['ship'] })]) })
+
+        expect(body.revisionId).toBeNull()
+        expect(body.releases[0]?.rules?.map(({ ruleId }) => ruleId)).toEqual(['unsaved'])
+    })
+
+    it('tells apart the environments that differ, and leaves out where a rule does not apply', async () => {
+        const document = await withRules([
+            rule('there', { warn: ['ship'] }, 'environment.id == "production"'),
+            rule('only', { warn: ['ship'] }, 'true', { appliesTo: { environments: ['production'] } }),
+            rule('nowhere', { warn: ['ship'] }, 'true', { appliesTo: { releaseTypes: ['other'] } })
+        ])
+
+        const { body } = await tried({ document })
+
+        expect(saidBy(body, 'there')).toEqual([['not_matched:staging', 'matched:production']])
+        expect(saidBy(body, 'only')).toEqual([['matched:production']])
+        expect(saidBy(body, 'nowhere')).toEqual([[]])
+    })
+
+    it('says that a condition could not be judged, and why, and recommends nothing by it', async () => {
+        const broken = rule('broken', { recommend: 'native' }, 'release.authors.size() > 0')
+
+        const { body } = await tried({ document: await withRules([broken]) })
+
+        expect(body.releases[0]?.rules?.[0]?.judged).toEqual([
+            {
+                result: 'not_judged',
+                environments: ['staging', 'production'],
+                reason: 'Rule could not be evaluated: broken',
+                code: expect.stringMatching(/^EXP-\d+$/),
+                failed: 'when'
+            }
+        ])
+        expect(body.releases[0]?.recommended).toEqual([])
+    })
+
+    it('says that a matched rule’s reason could not be written', async () => {
+        const reason = "{{ release.tag | date('time') }}"
+        const mute = rule('mute', { recommend: 'native' }, 'true', { reason })
+
+        const { body } = await tried({ document: await withRules([mute]) })
+
+        expect(body.releases[0]?.rules?.[0]?.judged).toEqual([
+            {
+                result: 'matched',
+                environments: ['staging', 'production'],
+                reason: 'Rule "mute" matched',
+                code: expect.stringMatching(/^TPL-\d+$/),
+                failed: 'reason'
+            }
+        ])
+        expect(body.releases[0]?.recommended).toHaveLength(2)
+    })
+
+    it('recommends nothing of an archived project, and says so', async () => {
+        const document = await withRules([patch])
+        await store.setProjectArchived(orgId, projectId, true, requestTime)
+
+        const { body } = await tried({ document })
+
+        expect(saidBy(body, 'patch')).toEqual([['matched:staging,production']])
+        expect(body.releases[0]?.recommended).toEqual([])
+        expect(body.warnings).toEqual([expect.stringContaining('archived')])
+    })
+
+    it('says which environments have a calendar that cannot be read', async () => {
+        const document = await withRules([patch])
+        const never = { id: 'never', cron: '0 0 31 FEB *', duration: '1h', reason: 'Never' }
+        const [, second] = document.environments as ProjectConfig['environments']
+        Object.assign(second?.policies ?? {}, { freeze: [never] })
+
+        const { body } = await tried({ document })
+
+        expect(body.releases[0]?.unreadable).toEqual(['production'])
+        expect(saidBy(body, 'patch')).toEqual([['matched:staging']])
+        expect(body.releases[0]?.recommended.map(({ environment }) => environment)).toEqual(['staging'])
+    })
+
+    it('tries a release typed by hand first, as an announcement of it would be read', async () => {
+        const document = await withRules([patch])
+
+        const { body } = await tried({ document, sample: { tag: 'v9.0.1' } })
+
+        expect(body.releases.map(({ id, tag }) => [id, tag])).toEqual([
+            [null, 'v9.0.1'],
+            [releaseId, 'v1.2.0']
+        ])
+        expect(saidBy(body, 'patch')[0]).toEqual(['not_matched:staging,production'])
+        expect(rows('SELECT id FROM release')).toHaveLength(1)
+        expect(await tried({ document, sample: { tag: 'nightly' } })).toMatchObject({
+            http: 422,
+            body: { code: 'release.no_matching_type' }
+        })
+    })
+
+    it('tries the latest ten releases of the types the rules apply to, or of those named', async () => {
+        const document = await withRules([patch])
+        document.releaseTypes.push({
+            ...(document.releaseTypes[0] as ProjectConfig['releaseTypes'][number]),
+            id: 'mobile',
+            matching: { tagPattern: { syntax: 'glob', value: 'm*' }, branches: [], paths: [] }
+        })
+        for (let n = 1; n <= 11; n++) await announced(`v2.0.${n}`, n)
+        await announced('v3.0.0', 100, 'mobile')
+
+        const every = await tried({ document })
+        const applied = await tried({
+            document: {
+                ...document,
+                rules: [
+                    rule('patch', { warn: ['ship'] }, 'true', { appliesTo: { releaseTypes: ['mobile'] } })
+                ]
+            }
+        })
+        const named = await tried({ document, releaseTypes: ['mobile'] })
+        const mistyped = await tried({ document, releaseTypes: ['mobile', 'mobil'] })
+        const none = await tried({ document, releaseTypes: [] })
+
+        expect(tags(every.body)).toEqual(['v3.0.0', ...[11, 10, 9, 8, 7, 6, 5, 4, 3].map((n) => `v2.0.${n}`)])
+        expect(tags(applied.body)).toEqual(['v3.0.0'])
+        expect(tags(named.body)).toEqual(['v3.0.0'])
+        expect(none.body.releases).toEqual([])
+        expect(mistyped).toMatchObject({
+            http: 422,
+            body: { code: 'validation.failed', errors: [{ pointer: '/releaseTypes/1' }] }
+        })
+        expect((mistyped.body as { detail?: string }).detail).toContain('no release type mobil. ')
+    })
+
+    it('says of a published configuration what the release’s own page says', async () => {
+        const rules = [
+            patch,
+            rule('there', { warn: ['native'] }, 'environment.id == "production"'),
+            rule('second', { recommend: 'ship' }, 'environment.id == "production"')
+        ]
+        await configured(rules)
+        const app = build()
+
+        const { body } = await tried({ document: await published() }, { app })
+        const response = await app.request(`${BASE}/api/v1/releases/${releaseId}/actions`, {
+            headers: { cookie: `__Host-grant_session=${requester}` }
+        })
+        const page = (await response.json()) as Actions
+
+        const offered = page.places.flatMap(({ environment, actions }) =>
+            actions.flatMap(({ id, recommended, recommendReason }) =>
+                recommended
+                    ? [{ environment: environment?.id ?? null, actionId: id, reason: recommendReason }]
+                    : []
+            )
+        )
+        expect(offered.length).toBe(2)
+        expect(body.releases[0]?.recommended).toEqual(offered)
+        const warned = page.places.flatMap(({ environment, actions }) =>
+            actions.flatMap(({ warnings }) => warnings.map(({ ruleId }) => `${ruleId}:${environment?.id}`))
+        )
+        expect(warned).toEqual(['there:production'])
+        expect(saidBy(body, 'there')).toEqual([['not_matched:staging', 'matched:production']])
+    })
+
+    it('judges no more releases than one request may take, and says which were left', async () => {
+        const document = await withRules([rule('costly', { warn: ['ship'] }, `!(${COSTLY})`)])
+        for (let n = 1; n <= 3; n++) await announced(`v2.0.${n}`, n)
+        budget.units = 1500
+
+        const { body } = await tried({ document })
+
+        expect(body.releases.map(({ rules }) => rules !== null)).toEqual([true, true, false, false])
+        expect(body.releases[2]).toMatchObject({ recommended: [], unreadable: [] })
+    })
+
+    it('answers only who may configure the project', async () => {
+        await draft([patch])
+        const member = person('member')
+        await grant(member, ['deployer'])
+
+        expect(await tried({}, { by: member })).toMatchObject({ http: 403, body: { code: 'auth.forbidden' } })
+        expect((await tried({}, { by: null })).http).toBe(401)
+        expect((await tried({}, { by: person('owner', { org: ids.next() }) })).http).toBe(404)
+        expect((await tried({}, { headers: { origin: 'https://elsewhere.test' } })).http).toBe(403)
+        await grant(member, ['builder'])
+        expect((await tried({}, { by: member })).http).toBe(200)
+    })
+
+    it('says what is wrong with what it was sent', async () => {
+        const none = await tried()
+        expect(none).toMatchObject({ http: 404, body: { code: 'config.no_draft' } })
+        // This route takes no `config`: it says what it does take.
+        expect((none.body as { detail?: string }).detail).toContain('as `document`')
+        expect(await tried('not json')).toMatchObject({ http: 422, body: { code: 'validation.failed' } })
+        expect(await tried({ config: 'published' })).toMatchObject({ http: 422 })
+        expect(await tried({ document: { schemaVersion: SCHEMA_VERSION } })).toMatchObject({
+            http: 422,
+            body: { code: 'config.invalid' }
+        })
+        expect(await tried(`{"document": "${'x'.repeat(520 * 1024)}"}`)).toMatchObject({
+            http: 413,
+            body: { code: 'request.too_large' }
+        })
+        expect((await tried({ document: await published() }, { project: 'other' })).http).toBe(404)
+    })
+
+    it('makes no sample by patterns over their limit', async () => {
+        const document = await withRules([patch])
+        const [type] = document.releaseTypes as [ProjectConfig['releaseTypes'][number]]
+        // Each takes a large share of what a configuration may have, and there is room for three.
+        document.releaseTypes = Array.from({ length: 4 }, (_, t) => ({
+            ...type,
+            id: t === 0 ? 'web' : `web-${t}`,
+            matching: {
+                ...type.matching,
+                tagPattern: { syntax: 'regex' as const, value: `${'.{1000}'.repeat(60)}-${t}` }
+            }
+        }))
+
+        expect(await tried({ document, sample: { tag: 'v1.0.0' } })).toMatchObject({
+            http: 422,
+            body: { code: 'config.invalid', errors: [{ code: 'CFG-409' }] }
+        })
+        // Without one, no tag is matched and there is nothing to compile.
+        expect((await tried({ document })).http).toBe(200)
+    })
+
+    it('takes 30 tests a minute from a person', async () => {
+        const app = build()
+        const document = await published()
+        const mine = () => tried({ document }, { app })
+        expect((await asIfSent(29, mine)).http).toBe(200)
+        expect((await mine()).http).toBe(200)
+
+        const over = await mine()
+
+        expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(over.headers.get('retry-after')).toBe('60')
+    })
+
+    it('runs one test at a time', async () => {
+        let held: () => void = () => {}
+        const waited = new Promise<void>((resolve) => {
+            held = resolve
+        })
+        let reading: () => void = () => {}
+        const begun = new Promise<void>((resolve) => {
+            reading = resolve
+        })
+        const app = build({
+            listLatestReleases: async (scope, query) => {
+                reading()
+                await waited
+                return store.listLatestReleases(scope, query)
+            }
+        })
+        const document = await published()
+
+        const first = tried({ document }, { app })
+        await begun
+        const second = await tried({ document }, { app })
+        held()
+
+        expect(second).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(second.headers.get('retry-after')).toBe('5')
+        expect((await first).http).toBe(200)
+        expect((await tried({ document }, { app })).http).toBe(200)
+    })
+
+    it('writes nothing', async () => {
+        await draft([patch])
+        const kept = () =>
+            JSON.stringify(
+                ['run', 'job', 'release', 'release_event', 'config_revision', 'project'].map((table) =>
+                    rows(`SELECT * FROM ${table}`)
+                )
+            )
+        const before = kept()
+
+        expect((await tried({ sample: { tag: 'v5.0.0' } })).http).toBe(200)
+        expect(kept()).toBe(before)
+    })
+})

@@ -46,7 +46,7 @@ class TooSlow extends Error {}
 const PER_MINUTE = 30
 
 /** Lets other requests run. */
-const pause = () => new Promise<void>((resolve) => setImmediate(resolve))
+export const pause = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 /** Before each run of patterns: lets other requests run, and stops the test once it has had its time. */
 function pacer(clock: Clock) {

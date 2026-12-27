@@ -48,6 +48,7 @@ import { type ReleaseActionOptions, releaseActionRoutes } from './release-action
 import { releaseByHand } from './release-by-hand.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
+import { type RuleTestOptions, ruleTestRoutes } from './rule-test.ts'
 import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
 import { type RunReadOptions, runReadRoutes } from './run-read-routes.ts'
 import { type RunStartOptions, runStartRoutes } from './run-start.ts'
@@ -110,6 +111,8 @@ export interface AppOptions {
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Trying an action against a release, without running it. */
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
+        /** What each rule of a draft says of the latest releases. */
+        ruleTest?: Omit<RuleTestOptions, 'auth'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** What a person can run with a release. */
@@ -385,6 +388,10 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.dryRun) {
             app.route('/api/v1/projects', dryRunRoutes({ auth: identity.auth, ...identity.dryRun, checks }))
+        }
+
+        if (identity.ruleTest) {
+            app.route('/api/v1/projects', ruleTestRoutes({ auth: identity.auth, ...identity.ruleTest }))
         }
 
         if (identity.releaseActions) {

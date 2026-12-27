@@ -1247,6 +1247,16 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
 
             expect(all[0]).toEqual(single)
 
+            // The latest of some types, whole, in one read.
+            const latest = (releaseTypeIds: string[], limit: number) =>
+                store.listLatestReleases(scope, { projectId: project, releaseTypeIds, limit })
+            const whole = await latest(['web'], 3)
+
+            expect(tags(whole)).toEqual(['web-v1.3.0', 'Web-V1.2.0', 'web-v1.1.0'])
+            expect(whole[0]).toEqual(await store.getRelease(scope, b as string))
+            expect(tags(await latest(['api', 'none'], 10))).toEqual(['api-v1.0.0'])
+            expect(await latest([], 10)).toEqual([])
+
             // A release a page: every page boundary, the one between the two of the same time included.
             const walked: ReleaseSummary[] = []
 
@@ -1421,6 +1431,8 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         expect(await store.findRelease(scope, 'nope', 'web', 'web-v1.0.0')).toBeUndefined()
         expect(await store.listReleaseEvents(scope, 'nope')).toEqual([])
         expect(await store.listReleases(scope, { projectId: 'nope', limit: 10 })).toEqual([])
+        const none = { projectId: 'nope', releaseTypeIds: ['web'], limit: 10 }
+        expect(await store.listLatestReleases(scope, none)).toEqual([])
         expect(
             await store.updateRelease(
                 scope,

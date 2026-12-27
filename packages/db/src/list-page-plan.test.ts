@@ -219,6 +219,14 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         expect(await readsOf('run', read, 1)).toEqual(onePage('run_project_recent'))
     })
 
+    it('the latest releases of the rule tester: only those come off `release_recent`', async () => {
+        const query = { projectId, releaseTypeIds: ['app'], limit: PAGE }
+
+        expect(await readsOf('release', () => store.listLatestReleases({ orgId }, query))).toEqual(
+            onePage('release_recent')
+        )
+    })
+
     it('the runs of a release that may report: the newest few come off `run_release`', async () => {
         expect(await readsOf('run', () => store.listReportableRuns({ orgId }, releaseId, PAGE))).toEqual(
             onePage('run_release')

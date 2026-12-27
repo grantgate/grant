@@ -44,6 +44,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   A server process runs one test at a time, and takes 30 a minute from a person. A draft whose tag, branch and
   version patterns are over the limit on patterns (`CFG-409`) gets 422 with that error, and no tag
   is tested; `"config": "published"` still works.
+- Try the draft's rules over the API with `POST /api/v1/projects/{project}/rules/test`, if you can configure
+  the project. `{}` tries the open draft; `{"document": {…}}` tries one as it is written, saved or not. For
+  the latest 10 releases of the types the rules apply to (or of `"releaseTypes"`), and for a `"sample":
+  {"tag": "v1.2.3"}`, each rule says where it `matched`, was `not_matched` or was `not_judged` and why, and
+  `recommended` names the action each environment would recommend. It judges as release pages do and stores
+  nothing. A request judges releases until they have taken what one may: the rest have `"rules": null`. One
+  test runs at a time, and a person may send 30 a minute.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
   the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
   Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where

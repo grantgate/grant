@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { LIMITS, RELEASE_STATUSES, slug } from '@grantgate/config-model'
+import { z } from 'zod'
+import type { RouteDoc } from './api-docs.ts'
+import { SAMPLE_REFUSALS, sample } from './dry-run.docs.ts'
+
+export const testRulesBody = z.strictObject({
+    document: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe('The draft as it is being written, saved or not. Left out: the open draft.'),
+    releaseTypes: z
+        .array(slug)
+        .max(LIMITS.releaseTypes)
+        .optional()
+        .describe('Whose releases to try. Left out: the types the rules apply to.'),
+    sample: sample.optional().describe('A release typed by hand, judged as an announcement of it would be.')
+})
+
+const judged = z.strictObject({
+    result: z.enum(['matched', 'not_matched', 'not_judged']),
+    environments: z
+        .array(z.string().nullable())
+        .describe('Where it was found so. Null stands for the actions that have no environment.'),
+    reason: z
+        .string()
+        .nullable()
+        .describe(
+            'What a release page says of the rule there: why it matched, or that it could not be judged.'
+        ),
+    code: z.string().nullable().describe('The EXP or TPL code of what failed.'),
+    failed: z
+        .enum(['when', 'reason'])
+        .nullable()
+        .describe('`reason`: the rule matched, but its reason could not be written, so other words stand.')
+})
+
+const testedRelease = z.strictObject({
+    id: z.string().nullable().describe('Null: the sample.'),
+    tag: z.string(),
+    type: z.string(),
+    status: z.enum(RELEASE_STATUSES),
+    rules: z
+        .array(
+            z.strictObject({
+                ruleId: z.string(),
+                judged: z
+                    .array(judged)
+                    .describe('One, unless environments differ; none where the rule does not apply.')
+            })
+        )
+        .nullable()
+        .describe('Null: not judged, as the releases before this one took all that a request may.'),
+    recommended: z
+        .array(
+            z.strictObject({
+                environment: z.string().nullable(),
+                actionId: z.string(),
+                reason: z.string().nullable()
+            })
+        )
+        .describe(
+            'The action the release would recommend in each environment that would recommend one. None where the project is archived.'
+        ),
+    unreadable: z
+        .array(z.string())
+        .describe('Environments whose calendar cannot be read: nothing is judged or recommended there.')
+})
+
+export type TestedRelease = z.infer<typeof testedRelease>
+
+export const rulesTested = z.strictObject({
+    revisionId: z.string().nullable().describe('The open draft that was judged; null where one was sent.'),
+    releases: z.array(testedRelease).describe('The sample first, then the latest releases, newest first.'),
+    warnings: z
+        .array(z.string())
+        .describe('What announcing the sample would warn of, and that the project is archived.')
+})
+
+export const testRules: RouteDoc = {
+    id: 'testRules',
+    summary:
+        'What each rule of a draft says of the latest 10 releases, and of one typed by hand, in each environment, and what each release would then recommend, judged as release pages judge. Nothing is written. A server process runs one test at a time, and takes 30 a minute from a person.',
+    caller: 'member',
+    answers: { 200: rulesTested },
+    answerHeaders: ['cache-control'],
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['not_found', 'config.no_draft'],
+        422: ['config.invalid', 'validation.failed', ...SAMPLE_REFUSALS],
+        429: ['rate_limited']
+    },
+    refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]
+}

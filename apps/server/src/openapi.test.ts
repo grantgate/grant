@@ -47,6 +47,7 @@ const identity: Everything = {
         privateAccess: { cidrs: [], hostnames: [] }
     },
     releaseActions: stores,
+    ruleTest: { ...stores, roles: unused },
     runReads: stores,
     runDecisions: stores,
     runWork: stores,

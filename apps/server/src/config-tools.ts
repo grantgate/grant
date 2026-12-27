@@ -73,7 +73,9 @@ export async function triedConfig(
     c: Context,
     store: Pick<ConfigToolPorts['store'], 'getOpenRevision' | 'getPublished'>,
     project: ProjectRow,
-    which: TriedConfig
+    which: TriedConfig,
+    /** What to do where there is no draft, for a route that takes no `config`. */
+    noDraft = 'Ask for the published configuration instead, with config set to published.'
 ): Promise<Read> {
     const no = (response: Response) => ({ ok: false as const, response })
     const revision =
@@ -90,7 +92,7 @@ export async function triedConfig(
                       status: 404,
                       code: 'config.no_draft',
                       title: 'No draft',
-                      detail: `Project ${project.slug} has no open draft. Ask for the published configuration instead, with config set to published.`
+                      detail: `Project ${project.slug} has no open draft. ${noDraft}`
                   })
                 : problem(c, {
                       status: 404,

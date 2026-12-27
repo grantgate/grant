@@ -458,6 +458,27 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             return rows.map(toSummary)
         },
 
+        async listLatestReleases(scope, { projectId, releaseTypeIds, limit }) {
+            if (!isUuid(scope.orgId) || !isUuid(projectId)) {
+                return []
+            }
+            const rows = await db
+                .select(withChanges)
+                .from(release)
+                .where(
+                    and(
+                        eq(release.orgId, scope.orgId),
+                        eq(release.projectId, projectId),
+                        inArray(release.releaseTypeId, [...releaseTypeIds])
+                    )
+                )
+                // As release_recent is ordered: with nulls first, every release is read and sorted.
+                .orderBy(sql`${release.createdAt} DESC NULLS LAST`, desc(release.id))
+                .limit(limit)
+
+            return rows.map(toRecord)
+        },
+
         async getReleaseNewsAt(scope: OrgScope, id: string) {
             if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return undefined

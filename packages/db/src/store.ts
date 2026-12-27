@@ -609,6 +609,11 @@ export interface ReleaseStore extends ReleaseRepository {
     getReleaseNewsAt(scope: OrgScope, id: string): Promise<Date | undefined>
     /** A project's releases, newest first (09 §13.4, 05 §5). */
     listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]>
+    /** The latest releases of the project of these types, newest first, each with its changes, in one read. */
+    listLatestReleases(
+        scope: OrgScope,
+        query: { projectId: string; releaseTypeIds: readonly string[]; limit: number }
+    ): Promise<ReleaseRecord[]>
     /** Oldest first; with `last`, only the latest that many, still oldest first. */
     listReleaseEvents(scope: OrgScope, releaseId: string, page?: { last: number }): Promise<ReleaseEventRow[]>
     /**
