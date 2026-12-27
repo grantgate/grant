@@ -68,6 +68,7 @@ export {
     configIssue,
     formatPath,
     headerNameHider,
+    identityOf,
     type Segment,
     type Severity
 } from './issues.ts'
