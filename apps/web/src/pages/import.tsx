@@ -624,7 +624,7 @@ function ConnectionField({
             <label htmlFor={id} className="font-medium">
                 {placeholder.name}
             </label>
-            {placeholder.description && <p className="text-gray-600">{placeholder.description}</p>}
+            {placeholder.description && <p className="text-ink-soft">{placeholder.description}</p>}
             <select
                 id={id}
                 className="mt-1 w-full rounded-md border px-3 py-2"
@@ -639,7 +639,7 @@ function ConnectionField({
                 ))}
             </select>
             {fitting.length === 0 && (
-                <p className="text-gray-600">
+                <p className="text-ink-soft">
                     This organization has no{' '}
                     {placeholder.connectorKind ? `${placeholder.connectorKind} ` : ''}
                     connection yet: leave it for later.

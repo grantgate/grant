@@ -1,0 +1,316 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Grant design tokens: the only place a colour, a size, a duration or a typeface is written. Every colour is
+   written once as light-dark(day, night), so the two themes are designed side by side. tokens.test.ts works
+   out the contrast of the pairs that are read together. */
+
+/* ---------------------------------------------------------------- Typefaces (all SIL OFL 1.1, self-hosted) */
+
+@font-face {
+    font-family: "Archivo";
+    src: url("fonts/archivo-latin-standard-normal.woff2") format("woff2");
+    font-weight: 100 900;
+    font-stretch: 62% 125%;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Archivo";
+    src: url("fonts/archivo-latin-ext-standard-normal.woff2") format("woff2");
+    font-weight: 100 900;
+    font-stretch: 62% 125%;
+    font-display: swap;
+    unicode-range: U+100-2AF, U+1E00-1EFF, U+20A0-20AB, U+20AD-20CF, U+2113;
+}
+
+@font-face {
+    font-family: "Anuphan";
+    src: url("fonts/anuphan-thai-wght-normal.woff2") format("woff2");
+    font-weight: 100 700;
+    font-display: swap;
+    /* Thai only: Latin inside a Thai sentence stays Archivo. */
+    unicode-range: U+E01-E3A, U+E3F-E5B, U+200C-200D, U+25CC;
+    size-adjust: 104%;
+}
+
+@font-face {
+    font-family: "Commit Mono";
+    src: url("fonts/commit-mono-latin-400-normal.woff2") format("woff2");
+    font-weight: 400;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Commit Mono";
+    src: url("fonts/commit-mono-latin-700-normal.woff2") format("woff2");
+    font-weight: 700;
+    font-display: swap;
+}
+
+:root {
+    color-scheme: light dark;
+
+    /* ------------------------------------------------------------------------------------ Ground and ink */
+    --ground: light-dark(oklch(1 0 0), oklch(0.168 0.004 130));
+    --ground-sunken: light-dark(oklch(0.974 0.002 120), oklch(0.205 0.004 130));
+    --ground-pressed: light-dark(oklch(0.938 0.003 120), oklch(0.258 0.005 130));
+    --ground-raised: light-dark(oklch(1 0 0), oklch(0.225 0.005 130));
+    --ink: light-dark(oklch(0.185 0.006 130), oklch(0.955 0.004 110));
+    --ink-soft: light-dark(oklch(0.455 0.007 125), oklch(0.755 0.006 120));
+    --ink-faint: light-dark(oklch(0.585 0.006 125), oklch(0.6 0.006 120));
+    --line: light-dark(oklch(0.892 0.003 120), oklch(0.315 0.005 130));
+    --line-control: light-dark(oklch(0.6 0.006 125), oklch(0.55 0.006 125));
+
+    /* Ink means press: the main button is ink on day ground and paper on night ground. */
+    --press: var(--ink);
+    --press-hover: light-dark(oklch(0.33 0.008 130), oklch(0.86 0.005 110));
+    --on-press: light-dark(oklch(1 0 0), oklch(0.168 0.004 130));
+    --focus: var(--ink);
+    --scrim: light-dark(oklch(0.185 0.006 130 / 0.42), oklch(0.08 0.004 130 / 0.68));
+
+    /* ------------------------------------------------------- State: only ever a glyph and its word, no fills */
+    --pass: light-dark(oklch(0.5 0.125 152), oklch(0.8 0.155 152));
+    --fail: light-dark(oklch(0.52 0.2 24), oklch(0.735 0.16 22));
+    --move: light-dark(oklch(0.5 0.185 260), oklch(0.765 0.115 250));
+    --care: light-dark(oklch(0.52 0.108 70), oklch(0.835 0.13 82));
+    --fail-hover: light-dark(oklch(0.45 0.18 24), oklch(0.8 0.114 22));
+    --pass-wash: light-dark(oklch(0.965 0.03 152), oklch(0.255 0.045 152));
+    --fail-wash: light-dark(oklch(0.965 0.017 24), oklch(0.26 0.055 24));
+    --move-wash: light-dark(oklch(0.965 0.016 260), oklch(0.26 0.05 260));
+    --care-wash: light-dark(oklch(0.968 0.033 85), oklch(0.265 0.042 75));
+
+    /* ------------------------------------------------- Over a colour field: hatching for frozen, the drawn line */
+    --hatch: light-dark(oklch(1 0 0 / 0.32), oklch(0 0 0 / 0.24));
+    --on-field: light-dark(oklch(0.185 0.006 130), oklch(0.97 0.012 90));
+
+    /* ------------------------------------------- Not ours: a chat card is shown with the colours of the chat */
+    --chat-line: light-dark(oklch(0.89 0.004 260), oklch(0.36 0.006 260));
+    --chat-act: light-dark(oklch(0.48 0.19 260), oklch(0.8 0.1 255));
+    --chat-on-act: light-dark(oklch(1 0 0), oklch(0.25 0.09 260));
+
+    /* -------------------------------------------------------------------------------------------------- Type */
+    --font: "Archivo", "Anuphan", "Helvetica Neue", Arial, "Noto Sans Thai", sans-serif;
+    --font-code: "Commit Mono", "Anuphan", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+    /* Two widths of one family: names and headlines are set wide, like a sign; the interface is normal. */
+    --wide: 112%;
+    --normal: 100%;
+
+    /* Not --text-*: Tailwind uses those names, and a variable cannot point at itself. */
+    --size-xs: 0.75rem;
+    --size-s: 0.8125rem;
+    --size-m: 0.875rem;
+    --size-l: 1rem;
+    --size-xl: 1.25rem;
+    --size-2xl: 1.75rem;
+    --size-3xl: 2.5rem;
+    --size-4xl: 4rem;
+
+    --lead-tight: 1.08;
+    --lead-snug: 1.3;
+    --lead-body: 1.5;
+    --track-tight: -0.03em;
+    --track-snug: -0.015em;
+    --track-none: 0em;
+    /* Archivo's space is narrow, more so when letters are tracked in. */
+    --gap-word: 0.04em;
+    --gap-word-wide: 0.07em;
+
+    --weight-text: 400;
+    --weight-name: 520;
+    --weight-strong: 600;
+
+    /* ------------------------------------------------------------------------------------------ Space (4 px) */
+    --s-1: 0.25rem;
+    --s-2: 0.5rem;
+    --s-3: 0.75rem;
+    --s-4: 1rem;
+    --s-5: 1.25rem;
+    --s-6: 1.5rem;
+    --s-8: 2rem;
+    --s-10: 2.5rem;
+    --s-14: 3.5rem;
+    --s-20: 5rem;
+
+    /* ---------------------------------------------------------------------- Shape: people are round, things square */
+    --r-field: 0;
+    --r-control: 3px;
+    --r-person: 50%;
+    --hair: 1px;
+    --rail: 2px;
+
+    /* ------------------------------------------------------------------------------- Size of things you press */
+    --control-s: 1.75rem;
+    --control: 2.25rem;
+    --control-l: 2.75rem;
+    --row: 2.75rem;
+    --icon: 1rem;
+    --stamp: 1rem;
+
+    --side: 14.5rem;
+    --top: 3.5rem;
+    --page: 84rem;
+    --read: 40rem;
+
+    /* ------------------------------------------------------- Lift: only what floats over the page has a shadow */
+    --lift:
+        0 1px 2px light-dark(oklch(0.185 0.006 130 / 0.08), oklch(0 0 0 / 0.4)),
+        0 18px 48px -12px light-dark(oklch(0.185 0.006 130 / 0.28), oklch(0 0 0 / 0.75));
+
+    /* ------------------------------------------------------------------------------------------------ Motion */
+    --quick: 90ms;
+    --plain: 180ms;
+    --slow: 320ms;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+
+    /* --------------------------------------------------------- Default place, until an element names its own */
+    --place: var(--ground-pressed);
+    --place-on: var(--ink);
+    --place-flag: var(--ground-pressed);
+    --place-on-flag: var(--ink);
+    --place-line: var(--line-control);
+    --place-wash: var(--ground-sunken);
+}
+
+:root[data-theme="light"] {
+    color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+}
+
+/* Thai sets taller marks above and below the line, and its letters must not be tracked together. */
+:lang(th) {
+    --lead-tight: 1.36;
+    --lead-snug: 1.45;
+    --lead-body: 1.65;
+    --track-tight: 0em;
+    --track-snug: 0em;
+    --gap-word: 0em;
+    --gap-word-wide: 0em;
+}
+
+/* ------------------------------------------------------------------------------------------------ Places
+   Fill means place. The 12 names are the ColorToken values of the project configuration. A place has a field (the
+   large area), a flag (the small label), a line, and a wash. By day the field is bright with ink on it. By night the
+   field goes deep, and only the flag stays lit.
+   The twelve differ in lightness as well as in hue, so that neighbours stay apart for people who do not see red and
+   green, or blue and yellow, well. Ten of the 66 pairs are too close to stand next to each other; the editor warns:
+   red-orange, red-pink, orange-amber, orange-green, green-teal, green-blue, teal-cyan, blue-violet, indigo-violet,
+   violet-pink. */
+
+[data-place] {
+    --place-on: var(--on-field);
+    --place-on-flag: oklch(0.185 0.006 130);
+}
+
+[data-place="gray"] {
+    --place: light-dark(oklch(0.773 0.006 114), oklch(0.399 0.007 126));
+    --place-flag: oklch(0.773 0.006 114);
+    --place-line: light-dark(oklch(0.55 0.006 120), oklch(0.773 0.006 114));
+    --place-wash: light-dark(oklch(0.974 0.002 120), oklch(0.215 0.005 120));
+}
+
+[data-place="red"] {
+    --place: light-dark(oklch(0.69 0.152 24), oklch(0.33 0.134 24));
+    --place-flag: oklch(0.69 0.152 24);
+    --place-line: light-dark(oklch(0.58 0.19 18), oklch(0.69 0.152 24));
+    --place-wash: light-dark(oklch(0.97 0.014 18), oklch(0.215 0.024 18));
+}
+
+[data-place="orange"] {
+    --place: light-dark(oklch(0.745 0.166 47), oklch(0.425 0.116 48));
+    --place-flag: oklch(0.745 0.166 47);
+    --place-line: light-dark(oklch(0.62 0.18 43), oklch(0.745 0.166 47));
+    --place-wash: light-dark(oklch(0.972 0.016 55), oklch(0.215 0.022 48));
+}
+
+[data-place="amber"] {
+    --place: light-dark(oklch(0.813 0.161 76), oklch(0.465 0.109 60));
+    --place-flag: oklch(0.813 0.161 76);
+    --place-line: light-dark(oklch(0.6 0.13 65), oklch(0.813 0.161 76));
+    --place-wash: light-dark(oklch(0.974 0.022 78), oklch(0.215 0.02 70));
+}
+
+[data-place="yellow"] {
+    --place: light-dark(oklch(0.89 0.172 97), oklch(0.543 0.111 90));
+    --place-flag: oklch(0.89 0.172 97);
+    --place-line: light-dark(oklch(0.6 0.12 92), oklch(0.89 0.172 97));
+    --place-wash: light-dark(oklch(0.98 0.034 100), oklch(0.215 0.02 95));
+}
+
+[data-place="green"] {
+    --place: light-dark(oklch(0.798 0.158 154), oklch(0.453 0.109 156));
+    --place-flag: oklch(0.798 0.158 154);
+    --place-line: light-dark(oklch(0.56 0.14 150), oklch(0.798 0.158 154));
+    --place-wash: light-dark(oklch(0.974 0.024 150), oklch(0.215 0.02 150));
+}
+
+[data-place="teal"] {
+    --place: light-dark(oklch(0.9 0.11 188), oklch(0.501 0.083 184));
+    --place-flag: oklch(0.9 0.11 188);
+    --place-line: light-dark(oklch(0.55 0.09 190), oklch(0.9 0.11 188));
+    --place-wash: light-dark(oklch(0.975 0.018 188), oklch(0.215 0.016 190));
+}
+
+[data-place="cyan"] {
+    --place: light-dark(oklch(0.865 0.082 218), oklch(0.535 0.09 220));
+    --place-flag: oklch(0.865 0.082 218);
+    --place-line: light-dark(oklch(0.56 0.095 226), oklch(0.865 0.082 218));
+    --place-wash: light-dark(oklch(0.976 0.014 218), oklch(0.215 0.016 226));
+}
+
+[data-place="blue"] {
+    --place: light-dark(oklch(0.691 0.113 256), oklch(0.406 0.121 261));
+    --place-flag: oklch(0.691 0.113 256);
+    --place-line: light-dark(oklch(0.55 0.15 255), oklch(0.691 0.113 256));
+    --place-wash: light-dark(oklch(0.972 0.013 250), oklch(0.215 0.02 255));
+}
+
+[data-place="indigo"] {
+    --place: light-dark(oklch(0.792 0.105 274), oklch(0.33 0.132 274));
+    --place-flag: oklch(0.792 0.105 274);
+    --place-line: light-dark(oklch(0.54 0.16 280), oklch(0.792 0.105 274));
+    --place-wash: light-dark(oklch(0.971 0.013 280), oklch(0.215 0.022 280));
+}
+
+[data-place="violet"] {
+    --place: light-dark(oklch(0.698 0.121 314), oklch(0.33 0.132 311));
+    --place-flag: oklch(0.698 0.121 314);
+    --place-line: light-dark(oklch(0.56 0.17 305), oklch(0.698 0.121 314));
+    --place-wash: light-dark(oklch(0.972 0.016 308), oklch(0.215 0.022 305));
+}
+
+[data-place="pink"] {
+    --place: light-dark(oklch(0.69 0.131 344), oklch(0.33 0.132 344));
+    --place-flag: oklch(0.69 0.131 344);
+    --place-line: light-dark(oklch(0.59 0.18 352), oklch(0.69 0.131 344));
+    --place-wash: light-dark(oklch(0.973 0.015 350), oklch(0.215 0.022 350));
+}
+
+/* ----------------------------------------------------------------------------- Fingers need bigger targets */
+
+@media (pointer: coarse) {
+    :root {
+        --control-s: 2.25rem;
+        --control: 2.75rem;
+        --control-l: 3.25rem;
+        --row: 3.25rem;
+    }
+}
+
+@media (max-width: 47.99rem) {
+    :root {
+        --size-3xl: 2rem;
+        --size-4xl: 2.75rem;
+        --size-2xl: 1.5rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --quick: 0ms;
+        --plain: 0ms;
+        --slow: 0ms;
+    }
+}

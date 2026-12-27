@@ -1,7 +1,53 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 @import "tailwindcss";
+@import "@grantgate/ui/tokens.css";
+@import "@grantgate/ui/theme.css";
 
-/* Design tokens are generated from packages/ui tokens in Phase 2 (D-06.2). */
-@theme {
-    --color-brand: oklch(0.51 0.235 267);
+/* The old name of the main button's colour, for the pages that still use it. */
+@theme inline {
+    --color-brand: var(--ink);
+}
+
+@layer base {
+    /* A plain `border` is the edge of a control, not the colour of the text. */
+    *,
+    ::before,
+    ::after {
+        border-color: var(--line-control);
+    }
+
+    html {
+        background: var(--ground);
+        -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+        background: var(--ground);
+        color: var(--ink);
+        font: var(--weight-text) var(--size-m) / var(--lead-body) var(--font);
+        font-variant-numeric: tabular-nums;
+        word-spacing: var(--gap-word);
+        -webkit-font-smoothing: antialiased;
+    }
+
+    :lang(th) {
+        line-height: var(--lead-body);
+        letter-spacing: var(--track-none);
+        word-spacing: var(--gap-word);
+    }
+
+    :focus-visible {
+        outline: var(--rail) solid var(--focus);
+        outline-offset: 2px;
+    }
+}
+
+/* A phone or a tablet zooms into a field whose text is under 16 px. Outside the layers, so that no utility
+   makes one smaller. */
+@media (max-width: 47.99rem), (pointer: coarse) {
+    input,
+    select,
+    textarea {
+        font-size: var(--size-l);
+    }
 }

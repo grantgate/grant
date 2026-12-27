@@ -31,7 +31,7 @@ export function Button({
             type={type}
             onClick={onClick}
             disabled={disabled}
-            className="w-full rounded-md bg-brand px-4 py-2 font-medium text-white disabled:opacity-50"
+            className="w-full rounded-md bg-brand px-4 py-2 font-medium text-on-press disabled:opacity-50"
         >
             {children}
         </button>
@@ -136,10 +136,7 @@ export function ErrorNote({
     const { message, hint, code } = error as Partial<ApiError> & { message?: string }
 
     return (
-        <div
-            role="alert"
-            className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900 wrap-anywhere"
-        >
+        <div role="alert" className="rounded-md border border-fail bg-fail-wash p-3 text-sm wrap-anywhere">
             <p>{message ?? 'Something went wrong. Try again.'}</p>
             {hint && <p className="mt-1">{hint}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}

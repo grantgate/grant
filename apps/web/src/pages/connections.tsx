@@ -182,7 +182,7 @@ function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<str
     }
 
     return (
-        <ul className="list-disc pl-6 text-sm text-red-700">
+        <ul className="list-disc pl-6 text-sm text-fail">
             {rest.map((issue) => (
                 <li key={`${issue.pointer} ${issue.message}`}>
                     {issue.pointer ? <code>{issue.pointer}</code> : null} {issue.message}
@@ -521,7 +521,7 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
             <label htmlFor={id} className="font-medium">
                 Endpoint URL
             </label>
-            <p className="text-gray-600">
+            <p className="text-ink-soft">
                 Give this to the {service} app as its endpoint URL: what people do there, such as a button
                 press, arrives here. It starts with GRANT_BASE_URL, which has to be an https address that{' '}
                 {service} can reach. {help}
@@ -718,7 +718,7 @@ function Changes({
                             </p>
                             {removable(secret.name)}
                             {issueAt(error, `/secrets/${secret.name}`) && (
-                                <p className="text-red-700">{issueAt(error, `/secrets/${secret.name}`)}</p>
+                                <p className="text-fail">{issueAt(error, `/secrets/${secret.name}`)}</p>
                             )}
                         </div>
                     ))}
@@ -940,7 +940,7 @@ function Settings({
                                 Stored as something this form cannot show, so it is kept as it is. Change it
                                 through the API.
                             </p>
-                            {problem && <p className="text-red-700">{problem}</p>}
+                            {problem && <p className="text-fail">{problem}</p>}
                         </div>
                     )
                 }
@@ -1018,7 +1018,7 @@ function OtherSecrets({
                             onValue={(value) => set(index, { value })}
                         />
                     </div>
-                    {problems[index] && <p className="text-red-700">{problems[index]}</p>}
+                    {problems[index] && <p className="text-fail">{problems[index]}</p>}
                     <button
                         type="button"
                         className="underline"
@@ -1063,7 +1063,7 @@ function TextField({
             <label htmlFor={id} className="font-medium">
                 {label}
             </label>
-            {help && <p className="text-gray-600">{help}</p>}
+            {help && <p className="text-ink-soft">{help}</p>}
             {multiline ? (
                 <textarea
                     id={id}
@@ -1081,7 +1081,7 @@ function TextField({
                     onChange={(event) => onValue(event.target.value)}
                 />
             )}
-            {problem && <p className="text-red-700">{problem}</p>}
+            {problem && <p className="text-fail">{problem}</p>}
         </div>
     )
 }
@@ -1112,7 +1112,7 @@ function SecretField({
             <label htmlFor={id} className="font-medium">
                 {label}
             </label>
-            {help && <p className="text-gray-600">{help}</p>}
+            {help && <p className="text-ink-soft">{help}</p>}
             {multiline ? (
                 <>
                     <textarea
@@ -1139,7 +1139,7 @@ function SecretField({
                     onChange={(event) => onValue(event.target.value)}
                 />
             )}
-            {problem && <p className="text-red-700">{problem}</p>}
+            {problem && <p className="text-fail">{problem}</p>}
         </div>
     )
 }
@@ -1166,7 +1166,7 @@ function SelectField({
             <label htmlFor={id} className="font-medium">
                 {label}
             </label>
-            {help && <p className="text-gray-600">{help}</p>}
+            {help && <p className="text-ink-soft">{help}</p>}
             <select id={id} className={field} value={value} onChange={(event) => onValue(event.target.value)}>
                 {options.map(([option, text]) => (
                     <option key={option} value={option}>
@@ -1174,7 +1174,7 @@ function SelectField({
                     </option>
                 ))}
             </select>
-            {problem && <p className="text-red-700">{problem}</p>}
+            {problem && <p className="text-fail">{problem}</p>}
         </div>
     )
 }

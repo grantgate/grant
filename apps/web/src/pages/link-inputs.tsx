@@ -141,7 +141,7 @@ export function InputFields({
                 {field.help && <p>{field.help}</p>}
                 {field.conditional && <p>Leave empty if it does not apply.</p>}
                 {wrong.map((issue) => (
-                    <p key={issue.message} className="text-red-800">
+                    <p key={issue.message} className="text-fail">
                         {issue.message}
                     </p>
                 ))}

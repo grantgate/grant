@@ -351,7 +351,7 @@ function ReleaseList({
                     <Link
                         to="/projects/$project/releases/new"
                         params={{ project }}
-                        className="inline-block rounded-md bg-brand px-4 py-2 font-medium text-white"
+                        className="inline-block rounded-md bg-brand px-4 py-2 font-medium text-on-press"
                     >
                         Create release
                     </Link>
