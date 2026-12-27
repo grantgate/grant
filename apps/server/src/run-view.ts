@@ -22,8 +22,8 @@ export interface RunViewPorts {
     log: { error(fields: object, message: string): void }
 }
 
-/** The run, as far as naming it goes. */
-type Admitted = Pick<ListedRun, 'id' | 'project' | 'configRevisionId'>
+/** The run, as far as naming it goes. `id` is null where the revision is the published one, read for no run. */
+type Admitted = Pick<ListedRun, 'project' | 'configRevisionId'> & { id: string | null }
 
 /**
  * The configurations runs were admitted with, which say what their ids are called, each read once. Undefined
@@ -46,8 +46,10 @@ export function admittedConfigs({ store, log }: RunViewPorts, orgId: string) {
             if (!(error instanceof SyntaxError)) throw error
         }
         log.error(
-            { runId, projectId: project.id, revisionId },
-            'a revision a run is read with could not be verified, so nothing is taken from it'
+            { ...(runId !== null && { runId }), projectId: project.id, revisionId },
+            runId === null
+                ? 'the published revision a list is named by could not be verified, so nothing is taken from it'
+                : 'a revision a run is read with could not be verified, so nothing is taken from it'
         )
         return undefined
     }

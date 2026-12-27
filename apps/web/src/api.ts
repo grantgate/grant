@@ -170,6 +170,26 @@ export interface ReleaseView {
     changesCount: number
 }
 
+/** A release as a list shows it: with where it ran. */
+export interface ListedRelease extends ReleaseView {
+    ran: {
+        /** The newest run in each environment, newest first: of this build where there is one there. */
+        runs: Array<{
+            id: string
+            number: number
+            status: RunStatus
+            releaseRevision: number | null
+            environment: { id: string; name: string }
+        }>
+        /** It has runs, and none of them is in an environment. */
+        onlyWithoutEnvironment: boolean
+        /** One of its runs has not finished. */
+        unfinished: boolean
+        /** It has more runs than were looked at. */
+        olderRunsNotRead: boolean
+    }
+}
+
 /** A release as a person sends it: each field by its key. */
 export interface NewRelease {
     tag: string
@@ -827,7 +847,7 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 query.set('cursor', cursor)
             }
 
-            return call<{ items: ReleaseView[]; nextCursor: string | null }>(
+            return call<{ items: ListedRelease[]; nextCursor: string | null }>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/releases?${query}`
             )
         },

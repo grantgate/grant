@@ -13,6 +13,7 @@ import {
     publish,
     releaseId,
     requester,
+    rows,
     setUp,
     start,
     store,
@@ -162,6 +163,27 @@ describe('the names of the places a listed release ran in', () => {
             'p1'
         ])
         expect(await revisionReads()).toBe(1 + ADMITTED_READ)
+    })
+
+    it('logs a published configuration that cannot be read as the published one, not as a run’s', async () => {
+        await waiting()
+        const [project] = rows(
+            "SELECT id, published_revision_id AS published FROM project WHERE slug = 'web'"
+        )
+        exec("UPDATE config_revision SET document = '{}' WHERE id = ?", project?.published)
+        const logged: [object, string][] = []
+        app = appFor(
+            { projects: { store, clock, ids, releases: store } },
+            { log: { error: (fields, message) => void logged.push([fields, message]) } }
+        )
+
+        expect(await names()).toEqual(['staging'])
+        expect(logged).toEqual([
+            [
+                { projectId: project?.id, revisionId: project?.published },
+                'the published revision a list is named by could not be verified, so nothing is taken from it'
+            ]
+        ])
     })
 
     it('is the id where the revision a run was admitted with cannot be read', async () => {

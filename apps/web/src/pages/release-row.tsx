@@ -1,9 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // The cells of a row of the releases list that are more than a word.
 
-import { CopyIcon } from '@grantgate/ui'
+import { CopyIcon, PlaceFlag, StatusStamp } from '@grantgate/ui'
 import { useEffect, useState } from 'react'
-import type { ReleaseView } from '../api.ts'
+import type { ListedRelease, ReleaseView } from '../api.ts'
+import { type Place, ranIn } from './release-ran.ts'
+
+/** Where a release ran: a flag and a stamp for each place, in the order of the line. */
+export function RanCell({ release, places }: { release: ListedRelease; places: Place[] }) {
+    const shown = ranIn(release, places)
+    const { onlyWithoutEnvironment, olderRunsNotRead } = release.ran
+
+    return (
+        <span className="ran">
+            {shown.map(({ place, status, build }) => (
+                <span key={place.id} className="ran__place">
+                    <span className="ran__at">
+                        <PlaceFlag name={place.name} color={place.color} protected={place.protected} />
+                        <StatusStamp run={status} bare={status === 'succeeded' && build === undefined} />
+                    </span>
+                    {build !== undefined && <span className="text-ink-soft">of build {build}</span>}
+                </span>
+            ))}
+            {olderRunsNotRead ? (
+                <span className="text-ink-soft">Older runs not read</span>
+            ) : (
+                shown.length === 0 && (
+                    <span className="text-ink-soft">
+                        {onlyWithoutEnvironment ? 'In no environment' : 'Nowhere yet'}
+                    </span>
+                )
+            )}
+        </span>
+    )
+}
 
 /** How many faces stand before the rest are counted. */
 const FACES = 3

@@ -8,8 +8,9 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import {
-    isNotFound,
+    ApiError,
     isRefused,
+    type ListedRelease,
     type Me,
     type PublishedConfig,
     type ReleaseEventView,
@@ -24,8 +25,9 @@ import { ActionPanel } from './release-actions.tsx'
 import { Changes } from './release-changes.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
-import { Authors, Commit } from './release-row.tsx'
-import { ReleaseRuns, useNow } from './release-runs.tsx'
+import { listEvery, placesOf } from './release-ran.ts'
+import { Authors, Commit, RanCell } from './release-row.tsx'
+import { isWaiting, READ_WAITING, ReleaseRuns, tryAgain, useNow, waitAsAsked } from './release-runs.tsx'
 import { ageText, isWebUrl, timeText } from './shown.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
@@ -268,6 +270,12 @@ export function Releases() {
     )
 }
 
+/** The list's pages as the query holds them. */
+type Pages = { pages: Array<{ items: ListedRelease[] }> } | undefined
+type ListState = { data: Pages; error: Error | null; errorUpdatedAt: number }
+
+const listed = (data: Pages) => data?.pages.flatMap((page) => page.items) ?? []
+
 function ReleaseList({
     project,
     title,
@@ -290,12 +298,27 @@ function ReleaseList({
         queryFn: () => client.config(project),
         enabled: !stopped
     })
+    /** A return to the tab or to the network reads at once, but not inside a wait the server asked for. */
+    const onReturn = ({ state }: { state: ListState }) => !isWaiting(state)
     const releases = useInfiniteQuery({
         queryKey: ['releases', org, project, filter],
         queryFn: ({ pageParam }) => client.releases(project, filter, pageParam),
         initialPageParam: null as string | null,
         getNextPageParam: (page) => page.nextCursor,
-        enabled: !stopped
+        enabled: !stopped,
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn,
+        // While a listed release has an unfinished run, and after a read that failed. Rows already read
+        // stay whatever becomes of the next read. Every loaded page is read again, a request each, so that
+        // the list is one answer of the server's. So the wait grows with the pages: however much is loaded,
+        // there is no more than one request in the time that one page would wait.
+        refetchInterval: ({ state }) => {
+            if (isRefused(state.error)) return false
+            const every = listEvery(listed(state.data)) || (state.error !== null && READ_WAITING)
+
+            return every && Math.max(waitAsAsked(state.error) || 0, every * (state.data?.pages.length ?? 1))
+        }
     })
     useAskAgainOnError(releases.error)
     const [typed, setTyped] = useState(search.q ?? '')
@@ -313,7 +336,8 @@ function ReleaseList({
     }, [name, project, onName])
 
     const types = releaseTypesOf(config.data)
-    const items = releases.data?.pages.flatMap((page) => page.items) ?? []
+    const items = listed(releases.data)
+    const places = placesOf(config.data)
     // The type column says nothing when there is one type (05 §5.2), or one is chosen.
     // Releases of a type the configuration no longer has still need the column to be told apart.
     const listedTypes = new Set(items.map((release) => release.type))
@@ -326,8 +350,8 @@ function ReleaseList({
     const set = (change: Partial<ReleaseSearch>) =>
         navigate({ search: (before) => readReleaseSearch({ ...before, ...change }), replace: true })
     const reset = () => void set({ type: '', status: '', q: '' })
-    // Asking the same again changes nothing about a refusal: the filters are what can be changed.
-    const refused = isRefused(releases.error)
+    // Filters that the server refused are what can be changed. Any other refusal is not mended from here.
+    const badFilter = releases.error instanceof ApiError && releases.error.status === 422
     const narrowed = Boolean(search.type || search.status || search.q)
     const find = (event: FormEvent) => {
         event.preventDefault()
@@ -400,16 +424,25 @@ function ReleaseList({
                     Find
                 </button>
             </form>
-            {releases.isPending && <Waiting />}
-            <ErrorNote error={releases.error} />
-            {releases.error && !isNotFound(releases.error) && (!refused || narrowed) && (
+            {/* Not where nothing is being read, as on a page that stopped. */}
+            {releases.isLoading && <Waiting />}
+            {releases.isPending && releases.isPaused && (
+                <p className="text-sm" role="status">
+                    This browser is offline. The list is read once it is back online.
+                </p>
+            )}
+            <ErrorNote error={releases.error}>
+                {releases.isFetchNextPageError && <p>So the older releases are not shown.</p>}
+                {releases.isRefetchError && <p>So this list may be out of date.</p>}
+            </ErrorNote>
+            {releases.error && (badFilter ? narrowed : !isRefused(releases.error)) && (
                 <p>
                     <button
                         type="button"
                         className="btn btn--s"
-                        onClick={refused ? reset : () => void releases.refetch()}
+                        onClick={badFilter ? reset : () => void releases.refetch()}
                     >
-                        {refused ? 'Reset filters' : 'Read again'}
+                        {badFilter ? 'Reset filters' : 'Read again'}
                     </button>
                 </p>
             )}
@@ -442,6 +475,7 @@ function ReleaseList({
                                 </th>
                             ))}
                             <th scope="col">Commit</th>
+                            <th scope="col">Where it ran</th>
                             <th scope="col">Authors</th>
                             <th scope="col">Announced</th>
                         </tr>
@@ -486,6 +520,14 @@ function ReleaseList({
                                 })}
                                 <td data-label="Commit" className="ledger__fit">
                                     {release.commitSha ? <Commit sha={release.commitSha} /> : '—'}
+                                </td>
+                                <td data-label="Where it ran">
+                                    {/* The configuration says each place's colour and order. */}
+                                    {config.isPending ? (
+                                        <span className="sr">Reading</span>
+                                    ) : (
+                                        <RanCell release={release} places={places} />
+                                    )}
                                 </td>
                                 <td
                                     data-label={release.authors.length > 0 ? 'Authors' : undefined}
