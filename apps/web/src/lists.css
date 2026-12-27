@@ -102,6 +102,164 @@
         text-align: end;
     }
 
+    /* The filters of a list: a field to search in, then what narrows it. */
+    .bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .search {
+        position: relative;
+        flex: 0 1 17rem;
+    }
+
+    .search > .i {
+        position: absolute;
+        inset: 0 auto 0 var(--s-3);
+        margin-block: auto;
+        color: var(--ink-soft);
+    }
+
+    .search > .input {
+        width: 100%;
+        padding-inline-start: 2.25rem;
+    }
+
+    .pick {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        min-height: var(--control);
+        max-width: 100%;
+        padding-inline: var(--s-3) var(--s-1);
+        border: 1px solid var(--line);
+        border-radius: var(--r-control);
+        background: var(--ground);
+    }
+
+    .pick:hover {
+        border-color: var(--line-control);
+    }
+
+    .pick > select {
+        min-width: 0;
+        max-width: 14rem;
+        min-height: calc(var(--control) - 2px);
+        border: 0;
+        background: var(--ground);
+        color: var(--ink);
+        font-weight: var(--weight-strong);
+        cursor: pointer;
+    }
+
+    /* The name's link covers its row: a click anywhere opens it, and the row stays one stop for the keyboard. */
+    .ledger--go tbody tr {
+        position: relative;
+    }
+
+    .ledger--go tbody tr:hover {
+        background: var(--ground-sunken);
+    }
+
+    .ledger--go tbody th,
+    .ledger--go tbody td {
+        vertical-align: middle;
+    }
+
+    .ledger--go .ledger__free {
+        min-width: 7rem;
+    }
+
+    /* A long tag wraps, and leaves the line to where the release ran. */
+    .ledger--go .tagcell .ledger__free {
+        max-width: 18rem;
+    }
+
+    .ledger--go time {
+        white-space: nowrap;
+    }
+
+    .ledger--go .cover::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+    }
+
+    .sha {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        font-family: var(--font-code);
+        font-size: var(--size-s);
+        white-space: nowrap;
+    }
+
+    /* A refused copy is a sentence, in a column that wraps nothing else. */
+    .ledger .sha__refused {
+        width: 12rem;
+        max-width: 100%;
+        white-space: normal;
+    }
+
+    .faces {
+        display: inline-flex;
+        gap: 2px;
+    }
+
+    /* What says more under the pointer, or can be selected, stands above that link. */
+    .ledger--go .over,
+    .ledger--go .sha,
+    .ledger--go .faces,
+    .ledger--go time {
+        position: relative;
+        z-index: 1;
+    }
+
+    .empty {
+        display: grid;
+        justify-items: start;
+        gap: var(--s-4);
+        padding: var(--s-10) 0 var(--s-14);
+        border-top: 1px solid var(--ink);
+    }
+
+    /* A line with the gate on it, or what was searched with. */
+    .empty__line {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        max-width: 26rem;
+        height: 2rem;
+        background:
+            repeating-linear-gradient(90deg, var(--line-control) 0 4px, transparent 4px 10px) center / 100%
+            var(--rail) no-repeat;
+        color: var(--ink);
+    }
+
+    .empty__line .i {
+        margin-inline-start: 38%;
+        background: var(--ground);
+    }
+
+    .waits {
+        border-top: 1px solid var(--ink);
+    }
+
+    .waits__row {
+        display: grid;
+        grid-template-columns: 3fr 2fr 4fr 1fr;
+        gap: var(--s-4);
+        padding: var(--s-4) 0;
+        border-bottom: 1px solid var(--line);
+    }
+
+    .wait {
+        height: 0.875rem;
+        background: var(--ground-pressed);
+    }
+
     /* What a server said may be one long word. */
     .statusline {
         overflow-wrap: anywhere;
@@ -154,6 +312,14 @@
         gap: var(--s-2);
     }
 
+    /* What is always short takes no more than it needs. */
+    @media (min-width: 48rem) {
+        .ledger--go .ledger__fit {
+            width: 1%;
+            white-space: nowrap;
+        }
+    }
+
     @media (min-width: 72rem) {
         .split--side {
             grid-template-columns: minmax(0, 1fr) 18rem;
@@ -162,6 +328,10 @@
 
     /* A row becomes a card: each cell says what it is. */
     @media (max-width: 47.99rem) {
+        .search {
+            flex-basis: 100%;
+        }
+
         .ledger thead {
             position: absolute;
             width: 1px;
@@ -191,6 +361,24 @@
             display: block;
             color: var(--ink-soft);
             font-size: var(--size-s);
+        }
+    }
+
+    /* A release's card says what each thing is beside it, not over it. */
+    @media (max-width: 47.99rem) {
+        .ledger--go tbody tr {
+            justify-items: stretch;
+        }
+
+        .ledger--go tbody td[data-label] {
+            display: grid;
+            grid-template-columns: 6rem minmax(0, 1fr);
+            column-gap: var(--s-3);
+        }
+
+        .ledger--go tbody td[data-label] > * {
+            grid-column: 2;
+            justify-self: start;
         }
     }
 }
