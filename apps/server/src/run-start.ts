@@ -59,6 +59,7 @@ import {
     calendarHold,
     calendarUnreadable,
     clockSkewAnswer,
+    confirmationOf,
     freezeRefusal,
     inRunList,
     liveRoles,
@@ -708,17 +709,19 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         )
                     )
                 const protectedEnvironment = environment?.protected === true
-                const typed =
-                    effects.visibility === 'warned' ||
-                    action.guards.confirm === 'typed' ||
-                    (protectedEnvironment && action.style === 'danger')
+                const { confirm: asked, reasonRequired } = confirmationOf(
+                    action,
+                    environment,
+                    effects,
+                    release.tag
+                )
+                const typed = asked?.kind === 'typed' ? asked : undefined
                 const confirm = c.req.header('X-Grant-Confirm')?.trim()
                 // JSON string encoding also permits a non-ASCII environment name in an HTTP header.
-                const expected = (environment?.name ?? release.tag).trim()
                 if (
                     typed
-                        ? confirm !== expected && confirm !== asciiJsonString(expected)
-                        : (protectedEnvironment || action.guards.confirm === 'dialog') && confirm !== 'yes'
+                        ? confirm !== typed.expected && confirm !== typed.headerValue
+                        : asked && confirm !== 'yes'
                 ) {
                     return refuse({
                         status: 428,
@@ -727,7 +730,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: typed
                             ? 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
                             : 'Confirm the action and send X-Grant-Confirm: yes.',
-                        ...(typed && { expected, headerValue: asciiJsonString(expected) }),
+                        ...(typed && { expected: typed.expected, headerValue: typed.headerValue }),
                         ...(effects.visibility === 'warned' && {
                             warnings: effects.reasons
                                 .filter(({ outcomes }) => outcomes.warn.includes(action.id))
@@ -760,10 +763,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         }
                     })
                 }
-                if (
-                    (typed || action.guards.reasonRequired) &&
-                    [...(request.reason ?? '')].length < MIN_REASON
-                ) {
+                if (reasonRequired && [...(request.reason ?? '')].length < MIN_REASON) {
                     return refuse({
                         status: 422,
                         code: 'validation.failed',
@@ -1066,9 +1066,3 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
 
     return app
 }
-
-const asciiJsonString = (value: string) =>
-    JSON.stringify(value).replace(
-        /[\u007f-￿]/g,
-        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
-    )

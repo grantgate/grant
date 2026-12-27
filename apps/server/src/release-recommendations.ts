@@ -5,6 +5,7 @@
 
 import type { ProjectConfig } from '@grantgate/config-model'
 import {
+    type ActionRuleEffects,
     type CardRecommendation,
     offeredEffects,
     type ReleasePlaces,
@@ -12,6 +13,10 @@ import {
     releasePlaces
 } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
+
+/** Why the rules recommend an action, in the words of the first that does. */
+export const recommendationReason = ({ reasons }: ActionRuleEffects, actionId: string) =>
+    reasons.find(({ outcomes }) => outcomes.recommend === actionId)?.reason ?? null
 
 export function releaseRecommendations({
     release,
@@ -39,7 +44,7 @@ export function releaseRecommendations({
             actionLabel: action.label,
             environmentId: environment?.id ?? null,
             environmentName: environment?.name ?? null,
-            reason: effects.reasons.find(({ outcomes }) => outcomes.recommend === action.id)?.reason ?? null
+            reason: recommendationReason(effects, action.id)
         }
     })
 }

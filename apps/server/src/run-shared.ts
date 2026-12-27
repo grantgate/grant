@@ -3,7 +3,7 @@
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
-import type { CalendarState } from '@grantgate/core'
+import type { ActionRuleEffects, CalendarState } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
 import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
@@ -32,6 +32,45 @@ export const needsStepUp = (
     action: Pick<Action, 'guards'>,
     environment: Pick<Environment, 'protected' | 'policies'> | null
 ) => Boolean(environment?.protected || action.guards.stepUp || environment?.policies.stepUp)
+
+const asciiJsonString = (value: string) =>
+    JSON.stringify(value).replace(
+        /[\u007f-\uffff]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+    )
+
+/**
+ * What a start is to be confirmed with in X-Grant-Confirm (12 §14): nothing, `yes`, or what the person types,
+ * as it is or as `headerValue`, which a header can carry. `reasonRequired`: a reason has to come with it.
+ */
+export function confirmationOf(
+    action: Pick<Action, 'guards' | 'style'>,
+    environment: Pick<Environment, 'name' | 'protected'> | null,
+    effects: Pick<ActionRuleEffects, 'visibility'>,
+    tag: string
+) {
+    const protectedEnvironment = environment?.protected === true
+    const typed =
+        effects.visibility === 'warned' ||
+        action.guards.confirm === 'typed' ||
+        (protectedEnvironment && action.style === 'danger')
+    const reasonRequired = typed || action.guards.reasonRequired
+
+    if (typed) {
+        const expected = (environment?.name ?? tag).trim()
+
+        return {
+            confirm: { kind: 'typed' as const, expected, headerValue: asciiJsonString(expected) },
+            reasonRequired
+        }
+    }
+    const dialog = protectedEnvironment || action.guards.confirm === 'dialog'
+
+    return {
+        confirm: dialog ? { kind: 'dialog' as const, headerValue: 'yes' as const } : null,
+        reasonRequired
+    }
+}
 
 /** Access read again for the same person, organization and session as `first`, or the refusal. */
 export async function recheckAccess(c: Context, auth: OrgAuth, first: OrgAccess, changed: Problem) {

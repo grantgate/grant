@@ -35,10 +35,10 @@ const invalid = (c: Context) =>
     })
 
 /**
- * A field as the page draws it. What only the server works out stays here: an expression, and the condition
+ * A field as a page draws it. What only the server works out stays here: an expression, and the condition
  * that shows a field. A conditional field gets no default, which would be refused while the field is hidden.
  */
-function field(input: Action['inputs'][number]) {
+export function field(input: Action['inputs'][number]) {
     const { key, label, type, help, required, visibleWhen, options, default: preset } = input
     const conditional = visibleWhen !== null
     // An object is an expression, or no default.
