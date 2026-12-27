@@ -836,7 +836,11 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         })
     }
 
-    // A release with no run yet; `release-runs.test.tsx` answers this itself.
+    // A release with nothing to press and no run yet; the tests of those parts answer these themselves.
+    if (url.startsWith('/api/v1/releases/') && url.endsWith('/actions')) {
+        return json(200, { releaseRevision: 1, configRevisionId: 'r-0', places: [], incomplete: null })
+    }
+
     if (url.startsWith('/api/v1/runs?')) return json(200, { items: [], nextCursor: null })
 
     if (url.startsWith('/api/v1/releases/') && method === 'GET') {

@@ -902,6 +902,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 }`
             ),
         openLink: (token: string) => call<LinkView>(`${API_BASE_PATH}/links/${encodeURIComponent(token)}`),
+        releaseActions: (releaseId: string) =>
+            call<ReleaseActions>(`${API_BASE_PATH}/releases/${encodeURIComponent(releaseId)}/actions`),
         /** A release's newest runs; a `nextCursor` says there are older ones. */
         releaseRuns: (projectId: string, releaseId: string) => {
             const query = new URLSearchParams({ projectId, releaseId })

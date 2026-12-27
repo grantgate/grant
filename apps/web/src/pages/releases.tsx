@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's releases (05 §5–6, 09 §13.4): the list, newest first and filtered in the URL so it can be
-// shared, and one release with its runs, its fields and what happened to it.
+// shared, and one release with what may be run on it, its runs, its fields and what happened to it.
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
 import type {
+    Me,
     PublishedConfig,
     ReleaseChangeView,
     ReleaseEventView,
@@ -17,6 +18,7 @@ import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
+import { ActionPanel } from './release-actions.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
 import { ReleaseRuns } from './release-runs.tsx'
@@ -518,11 +520,12 @@ export function Release() {
 
     return (
         <OrgGate title="Release" wide>
-            {(_me, organization) => (
+            {(me, organization) => (
                 <ReleaseDetail
                     key={releaseId}
                     project={project}
                     releaseId={releaseId}
+                    user={me.user}
                     organization={organization}
                 />
             )}
@@ -533,10 +536,12 @@ export function Release() {
 function ReleaseDetail({
     project,
     releaseId,
+    user,
     organization
 }: {
     project: string
     releaseId: string
+    user: Me['user']
     organization: PinnedOrganization
 }) {
     const { id: org, client, stopped } = organization
@@ -647,6 +652,13 @@ function ReleaseDetail({
                     .
                 </p>
             )}
+            <ActionPanel
+                release={release}
+                pageId={releaseId}
+                project={owner}
+                user={user}
+                organization={organization}
+            />
             <ReleaseRuns releaseId={release.id} projectId={owner.id} organization={organization} />
             <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
                 <dt className="font-medium">Version</dt>
