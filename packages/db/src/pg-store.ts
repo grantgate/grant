@@ -35,7 +35,8 @@ import {
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
 import { isPgWriteBusy } from './run-callback-result.ts'
-import { lastRunAllows, rerunBlocker, rerunStillAllows } from './run-decision.ts'
+import { counts, lastRunAllows, rerunBlocker, rerunStillAllows } from './run-decision.ts'
+import { type HoldingRunRow, holdsOf, type TargetRunRow } from './run-holds.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { authUser } from './schema/pg-auth.ts'
@@ -432,6 +433,35 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         return { lock: held(lock.rows[0]), rerun: held(rerun?.rows[0]) }
     }
 
+    const findReleaseHolds: RunStore['findReleaseHolds'] = async (query) => {
+        const { targets } = query
+        if (!targets.length) return []
+        const live = sql`NOT (status = 'awaiting_approval' AND expires_at IS NOT NULL
+            AND expires_at <= ${query.now.toISOString()}::timestamptz)`
+        const inProject = sql`org_id = ${query.orgId}::uuid AND project_id = ${query.projectId}::uuid`
+        const keys = (name: 'lockKey' | 'envKey') => [
+            ...new Set(targets.flatMap((target) => target[name] ?? []))
+        ]
+        const holders = await db.execute<HoldingRunRow & Record<string, unknown>>(sql`
+            SELECT id, number, status, lock_key AS "lockKey", env_key AS "envKey",
+                env_exclusive AS "envExclusive"
+            FROM run
+            WHERE ${inProject} AND status IN (${lockHoldingList})
+              AND (${inArray(sql`lock_key`, keys('lockKey'))} OR ${inArray(sql`env_key`, keys('envKey'))})
+              AND ${live}
+            ORDER BY number`)
+        const runs = targets.every(({ rerun }) => rerun === 'always')
+            ? undefined
+            : await db.execute<TargetRunRow & Record<string, unknown>>(sql`
+                SELECT id, number, status, action_id AS "actionId", environment_id AS "environmentId",
+                    (${counts}) AS counted
+                FROM run
+                WHERE ${inProject} AND release_id = ${query.releaseId}::uuid
+                  AND release_revision = ${query.releaseRevision} AND ${live}`)
+
+        return holdsOf(targets, holders.rows, runs?.rows ?? [])
+    }
+
     const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
         if (!isUuid(orgId) || (target && ![target.projectId, target.releaseId].every(isUuid)))
             return undefined
@@ -629,6 +659,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             }
         },
         findRunHolds,
+        findReleaseHolds,
         findRunRequest,
         async getRunAdmission({ orgId }, id) {
             if (!isUuid(orgId) || !isUuid(id)) return undefined

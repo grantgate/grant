@@ -478,7 +478,7 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
  * Core's dispatch.ts clears it when a claim is released or ends with nothing sent; a request the provider
  * itself refused keeps it. A workflow's report keeps it too, and records a start.
  */
-const counts = sql`NOT (status IN ('rejected', 'expired', 'cancelled', 'dispatch_failed')
+export const counts = sql`NOT (status IN ('rejected', 'expired', 'cancelled', 'dispatch_failed')
     AND callback_token_hash IS NULL AND started_at IS NULL)`
 
 /** Under after_failure: whether the latest of `runs` that says something leaves room for another. */

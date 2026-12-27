@@ -413,6 +413,17 @@ export interface RunHolds {
     rerun: HeldBy | null
 }
 
+/** What one of a release's actions would be started as. */
+export type HoldTarget = Pick<
+    RunHoldQuery,
+    'actionId' | 'environmentId' | 'lockKey' | 'envKey' | 'envExclusive' | 'rerun'
+>
+
+export type ReleaseHoldQuery = Pick<
+    RunHoldQuery,
+    'orgId' | 'projectId' | 'releaseId' | 'releaseRevision' | 'now'
+> & { targets: readonly HoldTarget[] }
+
 export interface RunStore extends RunRepository {
     /**
      * What would hold such a run back at `query.now`, found as `createRun` finds it, writing nothing. For
@@ -420,6 +431,11 @@ export interface RunStore extends RunRepository {
      * first.
      */
     findRunHolds(query: RunHoldQuery): Promise<RunHolds>
+    /**
+     * `findRunHolds` of each target of a release, in their order, in two reads however many there are. Where
+     * several runs are in the way of one, that with the lowest number is named.
+     */
+    findReleaseHolds(query: ReleaseHoldQuery): Promise<RunHolds[]>
     /** Oldest ids first, so a caller that pages with `after` sees every due run however long any stays due. */
     listDueRuns(query: DueRunQuery): Promise<DueRun[]>
     /**

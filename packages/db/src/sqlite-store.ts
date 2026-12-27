@@ -18,7 +18,14 @@ import {
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
-import { lastRunAllows, type RunDecisionStore, rerunBlocker, rerunStillAllows } from './run-decision.ts'
+import {
+    counts,
+    lastRunAllows,
+    type RunDecisionStore,
+    rerunBlocker,
+    rerunStillAllows
+} from './run-decision.ts'
+import { type HoldingRunRow, holdsOf, type TargetRunRow } from './run-holds.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import type { RunWorkStore } from './run-work.ts'
 import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
@@ -483,6 +490,40 @@ export function createSqliteStore(
         return { lock: held(lock), rerun: held(rerun) }
     }
 
+    const findReleaseHolds: RunStore['findReleaseHolds'] = async (query) => {
+        const { targets } = query
+        if (!targets.length) return []
+        const live = sql`NOT (status = 'awaiting_approval' AND expires_at IS NOT NULL
+            AND expires_at <= ${iso(query.now)})`
+        // Off their indexes, which would walk the project's whole history: the locks and the release have
+        // their own.
+        const inProject = sql`+org_id = ${query.orgId} AND +project_id = ${query.projectId}`
+        /** The runs that hold one of the targets' keys of one kind. As one value: D1 takes 100 in a query. */
+        const holding = (column: 'lock_key' | 'env_key', name: 'lockKey' | 'envKey') => {
+            const keys = JSON.stringify([...new Set(targets.flatMap((target) => target[name] ?? []))])
+
+            return sql`SELECT id, number, status, lock_key AS lockKey, env_key AS envKey,
+                    env_exclusive AS envExclusive
+                FROM run
+                WHERE ${sql.identifier(column)} IN (SELECT value FROM json_each(${keys}))
+                  AND status IN (${lockHoldingList}) AND ${inProject} AND ${live}`
+        }
+        // Two reads as one: each then goes by the index of its own locks.
+        const holders = await db.all<HoldingRunRow>(
+            sql`${holding('lock_key', 'lockKey')} UNION ${holding('env_key', 'envKey')} ORDER BY number`
+        )
+        const runs = targets.every(({ rerun }) => rerun === 'always')
+            ? []
+            : await db.all<TargetRunRow>(sql`
+                SELECT id, number, status, action_id AS actionId, environment_id AS environmentId,
+                    (${counts}) AS counted
+                FROM run
+                WHERE ${inProject} AND release_id = ${query.releaseId}
+                  AND release_revision = ${query.releaseRevision} AND ${live}`)
+
+        return holdsOf(targets, holders, runs)
+    }
+
     const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
         const access = target?.access
         if (access && !Number.isFinite(access.at.getTime())) return undefined
@@ -638,6 +679,7 @@ export function createSqliteStore(
             }
         },
         findRunHolds,
+        findReleaseHolds,
         findRunRequest,
         async getRunAdmission({ orgId }, id) {
             const [row] = await db
