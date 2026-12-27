@@ -3,19 +3,40 @@
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 
+const input = z
+    .strictObject({
+        type: z.enum(['text', 'number', 'boolean', 'choice']),
+        required: z.boolean(),
+        default: z.string().optional(),
+        options: z.array(z.string()).optional()
+    })
+    .describe('Of `workflow_inputs`: what the workflow asks of the input that `value` names.')
+
 export const lookupList = z.strictObject({
     items: z.array(
-        z.strictObject({ value: z.string(), label: z.string(), description: z.string().optional() })
+        z.strictObject({
+            value: z.string(),
+            label: z.string(),
+            description: z.string().optional(),
+            input: input.optional()
+        })
     ),
     // Some may be missing: more matched than are answered, or not all could be read.
-    incomplete: z.boolean()
+    incomplete: z.boolean(),
+    unusable: z
+        .string()
+        .optional()
+        .describe(
+            'Why what the list is of cannot be used, and what to do, such as a workflow without `workflow_dispatch`. `items` is then empty.'
+        )
 })
 
 export type LookupList = z.infer<typeof lookupList>
 
 export const lookup: RouteDoc = {
     id: 'lookupConnection',
-    summary: 'What a connection offers to choose from, such as repositories and their branches.',
+    summary:
+        'What a connection offers to choose from, such as repositories, their branches and the inputs a workflow declares.',
     caller: 'member',
     answers: { 200: lookupList },
     query: [
@@ -26,7 +47,17 @@ export const lookup: RouteDoc = {
         },
         {
             name: 'repo',
-            description: 'The repository as owner/name, for its workflows, branches and tags.'
+            description:
+                'The repository as owner/name, for its workflows, branches, tags and the inputs of a workflow.'
+        },
+        {
+            name: 'workflow',
+            description: 'The file name of the workflow, such as deploy.yml, for `workflow_inputs`.'
+        },
+        {
+            name: 'ref',
+            description:
+                'The branch or tag to read the workflow file on, for `workflow_inputs`; the default branch when left out.'
         },
         {
             name: 'q',

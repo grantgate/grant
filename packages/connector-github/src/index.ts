@@ -77,7 +77,16 @@ export const github: ConnectorModule = {
                 kind: 'github.workflow_dispatch',
                 displayName: 'GitHub Actions workflow',
                 description: 'Starts a workflow_dispatch workflow and follows its run.',
-                mapping: { target: 'inputs', valueType: 'string', maxKeys: 25, secretsAllowed: 'none' },
+                mapping: {
+                    target: 'inputs',
+                    valueType: 'string',
+                    maxKeys: 25,
+                    secretsAllowed: 'none',
+                    lookup: {
+                        resource: 'workflow_inputs',
+                        params: { repo: 'repo', workflow: 'workflow', ref: 'ref' }
+                    }
+                },
                 resultModes: ['provider_status', 'callback', 'manual', 'fire_and_forget'],
                 defaultResultMode: 'provider_status',
                 supportsCancel: true,

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The lists the dashboard offers instead of typing (.plan/11 §17.8): the repositories of the App's
-// installations, and one repository's workflows, branches and tags. Every name here is GitHub's, so it is
-// untrusted: cleaned and capped, and never logged.
+// installations, one repository's workflows, branches and tags, and the inputs one of its workflows declares.
+// Every name here is GitHub's or a repository's, so it is untrusted: cleaned and capped, and never logged.
 
 import {
     type ConnectorContext,
     ConnectorError,
     LOOKUP_TIMEOUT_MS,
+    type LookupInput,
     type LookupItem,
     type LookupManifest,
     type LookupResult
@@ -20,12 +21,14 @@ import {
     splitRepo,
     unusableAnswer
 } from './client.ts'
+import { type DeclaredInput, MAX_OPTIONS, MAX_WORKFLOW_BYTES, readWorkflow } from './workflow-file.ts'
 
 export const GITHUB_LOOKUPS: readonly LookupManifest[] = [
     { resource: 'repos' },
     { resource: 'workflows', params: ['repo'] },
     { resource: 'branches', params: ['repo'] },
-    { resource: 'tags', params: ['repo'] }
+    { resource: 'tags', params: ['repo'] },
+    { resource: 'workflow_inputs', params: ['repo', 'workflow'], optional: ['ref'] }
 ]
 
 const PER_PAGE = 100
@@ -53,10 +56,17 @@ const isEntry = (value: unknown): value is Entry => typeof value === 'object' &&
 /** Control characters, and the marks that make text read in another order than it is stored. */
 const UNPRINTABLE = /[\p{Cc}\p{Bidi_Control}]/gu
 
-const shown = (text: unknown) =>
-    typeof text === 'string'
-        ? Array.from(text.replace(UNPRINTABLE, '').trim()).slice(0, MAX_TEXT).join('')
-        : ''
+const shown = (text: unknown) => {
+    if (typeof text !== 'string') return ''
+
+    // A line break is a control character too: taken out with the rest, it would run two words together.
+    const clean = text.replace(/\s+/g, ' ').replace(UNPRINTABLE, '').trim()
+
+    // Twice the characters shown, in UTF-16, holds them all: no more of a long text is split up.
+    return Array.from(clean.slice(0, 2 * MAX_TEXT))
+        .slice(0, MAX_TEXT)
+        .join('')
+}
 
 /**
  * An entry to choose, or undefined where its value cannot be shown and stored as it is: cut, it would name
@@ -327,6 +337,30 @@ const REPO_LISTS: Record<string, RepoList> = {
     }
 }
 
+/** A token for one repository. GitHub issues none where the App was not given the permission. */
+async function repositoryToken(
+    client: GitHubClient,
+    repo: string,
+    permissions: Permissions,
+    needs: string,
+    refused: string
+) {
+    try {
+        return await client.installationToken(repo, permissions)
+    } catch (error) {
+        if (!(error instanceof ConnectorError) || !refusesAccount(error) || error.code === 'not_found') {
+            throw error
+        }
+
+        throw error.amended(
+            {
+                hint: `Give the App ${needs} in its settings and have an owner of the account approve it. Check too that the repository is in the installation, and that the installation is not suspended.`
+            },
+            refused
+        )
+    }
+}
+
 async function repositoryList(
     ctx: ConnectorContext,
     client: GitHubClient,
@@ -336,23 +370,13 @@ async function repositoryList(
     room: Room
 ): Promise<LookupResult> {
     const operation = `Listing a repository’s ${resource}`
-    let token: string
-
-    try {
-        token = await client.installationToken(repo, list.permissions)
-    } catch (error) {
-        // GitHub issues none where the App was not given the permission.
-        if (!(error instanceof ConnectorError) || !refusesAccount(error) || error.code === 'not_found') {
-            throw error
-        }
-
-        throw error.amended(
-            {
-                hint: `Give the App ${list.needs} in its settings and have an owner of the account approve it. Check too that the repository is in the installation, and that the installation is not suspended.`
-            },
-            `The GitHub App may not list the ${resource} of ${repo}.`
-        )
-    }
+    const token = await repositoryToken(
+        client,
+        repo,
+        list.permissions,
+        list.needs,
+        `The GitHub App may not list the ${resource} of ${repo}.`
+    )
 
     const refusal = async (response: Response) => {
         const now = ctx.clock.now()
@@ -405,6 +429,151 @@ async function repositoryList(
 const refused = (message: string) =>
     new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no' })
 
+/** A workflow by the name of its file, which the API takes as one part of a path. */
+const WORKFLOW_FILE = /^[^/\\\p{Cc}]{1,250}\.ya?ml$/iu
+
+/** A `Map`, as the name of a type is the file's own text. An environment's name is typed. */
+const INPUT_TYPES = new Map<string, LookupInput['type']>([
+    ['string', 'text'],
+    ['number', 'number'],
+    ['boolean', 'boolean'],
+    ['choice', 'choice'],
+    ['environment', 'text']
+])
+
+/** A value written in the file, where a form can hold it as it is. */
+const held = (value: string | null) => (value === null ? undefined : item(value)?.value)
+
+function inputOf(declared: DeclaredInput): { input: LookupInput; whole: boolean } {
+    const type = INPUT_TYPES.get(declared.type ?? '') ?? 'text'
+    // Sending nothing is not sending an empty text: an empty default is one.
+    const preset =
+        declared.default === '' ? '' : declared.default === undefined ? undefined : held(declared.default)
+    const listed = type === 'choice' ? declared.options : []
+    const options = listed.slice(0, MAX_OPTIONS).map(held)
+
+    return {
+        input: {
+            type,
+            required: declared.required,
+            ...(preset !== undefined && { default: preset }),
+            ...(type === 'choice' && { options: options.filter((each) => each !== undefined) })
+        },
+        whole:
+            listed.length <= MAX_OPTIONS &&
+            !options.includes(undefined) &&
+            (declared.default === undefined || preset !== undefined)
+    }
+}
+
+/** The text of a file as the contents API gives it, or why there is none to read. */
+function fileText(answer: unknown): { text: string } | { fault: 'size' | 'kind' | 'text' } {
+    const file = isEntry(answer) && !Array.isArray(answer) ? answer : {}
+
+    if (file.type !== 'file') return { fault: 'kind' }
+    if (typeof file.size !== 'number' || file.size > MAX_WORKFLOW_BYTES) return { fault: 'size' }
+    if (file.encoding !== 'base64' || typeof file.content !== 'string') return { fault: 'kind' }
+
+    try {
+        const bytes = Uint8Array.from(atob(file.content), (each) => each.charCodeAt(0))
+
+        // What the answer says of the size is not what was sent.
+        if (bytes.length > MAX_WORKFLOW_BYTES) return { fault: 'size' }
+
+        return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    } catch {
+        return { fault: 'text' }
+    }
+}
+
+async function workflowInputs(
+    ctx: ConnectorContext,
+    client: GitHubClient,
+    repo: string,
+    file: string,
+    ref: string | undefined
+): Promise<LookupResult> {
+    const operation = 'Reading a workflow file'
+    const on = ref === undefined ? 'its default branch' : ref
+    const permissions: Permissions = { contents: 'read' }
+    const token = await repositoryToken(
+        client,
+        repo,
+        permissions,
+        'Contents: Read-only',
+        `The GitHub App may not read the files of ${repo}.`
+    )
+    const query = ref === undefined ? '' : `?ref=${encodeURIComponent(ref)}`
+    const response = await client.request(
+        `/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file)}${query}`,
+        { operation, token }
+    )
+
+    if (!response.ok) {
+        const now = ctx.clock.now()
+
+        if (response.status === 401) {
+            await client.forgetToken(repo, permissions)
+            throw await revoked(response, operation, now)
+        }
+
+        const said =
+            response.status === 404
+                ? {
+                      message: `GitHub found no .github/workflows/${file} in ${repo} on ${on}.`,
+                      hint: 'Check the file name and the branch, and that the repository is still in the App installation.'
+                  }
+                : response.status === 403
+                  ? { message: `GitHub refused to read ${file} in ${repo}.`, hint: BARRED }
+                  : {}
+
+        throw ofInstallation(await githubError(response, operation, { now, ...said }), response)
+    }
+
+    let answer: unknown
+
+    try {
+        answer = await response.json()
+    } catch (error) {
+        throw unusableAnswer(operation, 'an answer that is not JSON', response.status, { cause: error })
+    }
+
+    const cannot = (unusable: string): LookupResult => ({ items: [], incomplete: false, unusable })
+    const read = fileText(answer)
+
+    if ('fault' in read) {
+        return cannot(
+            {
+                size: `${file} is over ${MAX_WORKFLOW_BYTES / 1024} KB, so Grant does not read it. Type the inputs it declares.`,
+                kind: `.github/workflows/${file} in ${repo} is not a file Grant can read. Check the name of the workflow.`,
+                text: `${file} is not UTF-8 text. Save it as UTF-8 and push it again, or type the inputs it declares.`
+            }[read.fault]
+        )
+    }
+
+    const workflow = readWorkflow(read.text)
+
+    if ('fault' in workflow) {
+        return cannot(
+            workflow.fault === 'trigger'
+                ? `${file} on ${on} has no workflow_dispatch trigger, so Grant cannot start it. Add \`on: workflow_dispatch\` to the workflow.`
+                : `${file} on ${on} is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.`
+        )
+    }
+
+    let whole = !workflow.cut
+    const items = workflow.inputs.map((declared) => {
+        const { input, whole: all } = inputOf(declared)
+        const offered = item(declared.name, { about: declared.description })
+
+        whole &&= all
+
+        return offered && { ...offered, input }
+    })
+
+    return result(items, !whole)
+}
+
 export async function githubLookup(
     ctx: ConnectorContext,
     resource: string,
@@ -426,12 +595,27 @@ export async function githubLookup(
 
     const list = Object.hasOwn(REPO_LISTS, resource) ? REPO_LISTS[resource] : undefined
 
-    if (!list) throw refused('GitHub connections offer no such list.')
+    if (!list && resource !== 'workflow_inputs') throw refused('GitHub connections offer no such list.')
 
-    const { repo = '' } = params
+    const { repo = '', workflow = '', ref } = params
 
     // Only a name can be asked about, so no other path of the API can be reached through it.
     if (!splitRepo(repo)) throw refused('Choose the repository as owner/name.')
+    if (list) return repositoryList(ctx, client, resource, list, repo, room)
 
-    return repositoryList(ctx, client, resource, list, repo, room)
+    if (workflow.includes('{{')) {
+        throw refused(
+            'The workflow is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+        )
+    }
+    if (!WORKFLOW_FILE.test(workflow)) {
+        throw refused('Name the workflow by its file, such as deploy.yml, to see its inputs.')
+    }
+    if (ref?.includes('{{')) {
+        throw refused(
+            'The branch is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+        )
+    }
+
+    return workflowInputs(ctx, client, repo, workflow, ref)
 }

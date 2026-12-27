@@ -242,7 +242,11 @@ describe('connections over HTTP', () => {
                                 target: 'inputs',
                                 valueType: 'string',
                                 maxKeys: 25,
-                                secretsAllowed: 'none'
+                                secretsAllowed: 'none',
+                                lookup: {
+                                    resource: 'workflow_inputs',
+                                    params: { repo: 'repo', workflow: 'workflow', ref: 'ref' }
+                                }
                             },
                             resultModes: ['provider_status', 'callback', 'manual', 'fire_and_forget'],
                             defaultResultMode: 'provider_status',
