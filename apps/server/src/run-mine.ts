@@ -48,16 +48,21 @@ interface Seen {
 const stateOf = ({ status, updatedAt }: { status: string; updatedAt: Date }) =>
     `${status} ${updatedAt.getTime()}`
 
-/** Turns a read of `store` into one that is made once for each set of arguments. */
-const madeOnce =
+/** Turns a read of `store` into one that is made once for each set of arguments. One that fails is not kept. */
+export const madeOnce =
     (store: object) =>
     <Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) => {
         const made = new Map<string, Promise<Result>>()
 
         return (...args: Args) => {
             const key = JSON.stringify(args)
-            const result = made.get(key) ?? read.apply(store, args)
-            made.set(key, result)
+            let result = made.get(key)
+            if (!result) {
+                result = read.apply(store, args)
+                made.set(key, result)
+                // What it threw says nothing of the row: the next to ask reads again.
+                result.catch(() => made.delete(key))
+            }
             return result
         }
     }
