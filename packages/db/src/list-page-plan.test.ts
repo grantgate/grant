@@ -103,10 +103,10 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
     })
 
     /** The reads of `table` by the statement that `read` sends for it, as Postgres runs it. */
-    async function readsOf(table: string, read: () => Promise<unknown[]>) {
+    async function readsOf(table: string, read: () => Promise<unknown[]>, answered = PAGE) {
         // What the store sends is what is explained.
         const sent = vi.spyOn(Pool.prototype, 'query')
-        expect(await read()).toHaveLength(PAGE)
+        expect(await read()).toHaveLength(answered)
         const calls = sent.mock.calls as unknown as [QueryConfig, unknown[]][]
         const [query, values] = calls.find(([each]) => each.text?.includes(`from "${table}"`)) ?? []
         sent.mockRestore()
@@ -140,6 +140,12 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
 
     type After = { createdAt: Date; id: string } | undefined
 
+    /** Part of the runs of `fill`, a second apart: those from 1,800 seconds old to 1,000. */
+    const span = () => {
+        const ago = (seconds: number) => new Date(clock.now().getTime() - seconds * 1000)
+        return { since: ago(MANY * 0.9), until: ago(MANY * 0.5) }
+    }
+
     it.each([
         {
             list: 'the runs of a project',
@@ -149,6 +155,15 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
             index: 'run_project_recent',
             read: (after: After) =>
                 store.listRuns({ orgId }, { projectId, limit: PAGE, ...(after && { after }) })
+        },
+        {
+            list: 'the runs of a project in a span of time',
+            table: 'run',
+            column: 'project_id',
+            of: () => projectId,
+            index: 'run_project_recent',
+            read: (after: After) =>
+                store.listRuns({ orgId }, { projectId, ...span(), limit: PAGE, ...(after && { after }) })
         },
         {
             list: 'the runs of a release',
@@ -194,6 +209,14 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
 
         expect(await readsOf(list.table, () => list.read(undefined))).toEqual(onePage(list.index))
         expect(await readsOf(list.table, () => list.read(after))).toEqual(onePage(list.index))
+    })
+
+    it('who asked for a project’s newest runs: only those runs are read, off `run_project_recent`', async () => {
+        const read = async () =>
+            (await store.listRequesters({ orgId }, projectId, { look: PAGE, limit: 5 })).actorIds
+
+        // One person asked for every run here.
+        expect(await readsOf('run', read, 1)).toEqual(onePage('run_project_recent'))
     })
 
     it('the runs of a release that may report: the newest few come off `run_release`', async () => {

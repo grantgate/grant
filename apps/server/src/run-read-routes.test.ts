@@ -27,7 +27,7 @@ import {
     tearDown,
     waiting
 } from './run-decision.fixtures.ts'
-import { RUN_EVENTS_SHOWN } from './run-read-routes.ts'
+import { REQUESTERS_SHOWN, RUN_EVENTS_SHOWN, RUNS_READ_FOR_REQUESTERS } from './run-read-routes.ts'
 
 let app: ReturnType<typeof appFor>
 let logs: object[]
@@ -47,6 +47,7 @@ const get = (user: string | undefined, query: string) => read(user, `/runs${quer
 const list = (query = `?projectId=${projectId}`, user = approver) => get(user, query)
 const view = (runId: string, user = approver) => read(user, `/runs/${runId}`)
 const idsOf = (body: { items?: { id: string }[] }) => body.items?.map(({ id }) => id)
+const refusedOf = (body: Answer) => body.errors?.map(({ pointer }: { pointer: string }) => pointer)
 
 /** As a run that has ended and freed its lock. */
 const end = (runId: string) =>
@@ -254,6 +255,137 @@ describe('GET /api/v1/runs', () => {
         expect(idsOf(second)).toEqual([older])
     })
 
+    it('filters by where a run was asked from, and by who asked as a run gives them', async () => {
+        const mine = await waiting()
+        end(mine)
+        const theirs = await waiting(approver)
+        end(theirs)
+        const token = await waiting()
+        setRun(token, { source: 'api', actor_id: 'token:ci' })
+        const of = async (filter: string) => idsOf(await list(`?projectId=web&${filter}`))
+
+        expect(await of('source=api')).toEqual([token])
+        expect(await of('source=web,chat')).toEqual([theirs, mine])
+        expect(await of('source=agent')).toEqual([])
+        for (const run of (await list('?projectId=web')).items) {
+            expect(await of(`requester=${run.requester.id}`)).toEqual([run.id])
+        }
+        expect(await of(`requester=${requester}&source=api`)).toEqual([])
+        // Someone of another organization is answered as an id nobody has.
+        const stranger = person('owner', { org: ids.next() })
+        for (const nobody of [ids.next(), stranger, 'token:other', 'user:']) {
+            const none = { http: 200, items: [], nextCursor: null }
+            expect(await list(`?projectId=web&requester=${nobody}`)).toEqual(none)
+        }
+    })
+
+    it('keeps the runs created from `since` and before `until`', async () => {
+        const older = await waiting()
+        end(older)
+        const newer = await waiting()
+        setRun(older, { created_at: '2026-12-01T10:00:00.000Z' })
+        setRun(newer, { created_at: '2026-12-02T10:00:00.000Z' })
+        const of = async (filter: string) => idsOf(await list(`?projectId=web&${filter}`))
+
+        expect(await of('since=2026-12-01T10:00:00Z')).toEqual([newer, older])
+        expect(await of('since=2026-12-01T10:00:00.001Z')).toEqual([newer])
+        expect(await of('until=2026-12-02T10:00:00Z')).toEqual([older])
+        expect(await of('since=2026-12-02T10:00:00Z&until=2026-12-02T10:00:00Z')).toEqual([])
+        // With an offset, its + as a URL has to write it.
+        expect(await of('since=2026-12-02T17:00:00%2B07:00&until=2026-12-02T17:00:01%2B07:00')).toEqual([
+            newer
+        ])
+    })
+
+    it('pages with these filters on, losing and repeating none', async () => {
+        const runs: string[] = []
+        for (const day of [1, 2, 3, 4]) {
+            const id = await waiting()
+            end(id)
+            setRun(id, { created_at: `2026-12-0${day}T10:00:00.000Z` })
+            runs.push(id)
+        }
+        const span = 'since=2026-12-02T00:00:00Z&until=2026-12-05T00:00:00Z'
+        const filter = `?projectId=web&limit=1&source=web&requester=${requester}&${span}`
+        const seen: string[] = []
+        let page = await list(filter)
+        while (seen.length < runs.length) {
+            seen.push(...(idsOf(page) ?? []))
+            if (!page.nextCursor) break
+            page = await list(`${filter}&cursor=${page.nextCursor}`)
+        }
+
+        expect(seen).toEqual(runs.slice(1).reverse())
+    })
+
+    it('refuses a source, a requester or a time it cannot read, naming each', async () => {
+        const all = await list(
+            '?projectId=web&source=web,ci&requester=&since=yesterday&until=2026-02-30T00:00:00Z'
+        )
+        expect(all).toMatchObject({ http: 422, code: 'validation.failed' })
+        expect(refusedOf(all)).toEqual(['/source', '/requester', '/since', '/until'])
+        for (const requester of ['a'.repeat(201), '%00']) {
+            expect(refusedOf(await list(`?projectId=web&requester=${requester}`))).toEqual(['/requester'])
+        }
+        // No zone, an offset whose + the URL turned into a space, and years a database cannot compare.
+        for (const time of [
+            '',
+            '2026-12-01',
+            '2026-12-01T10:00:00',
+            '2026-12-01T10:00:00+07:00',
+            '0000-01-01T00:00:00Z',
+            '9999-12-31T23:00:00-05:00'
+        ]) {
+            expect(refusedOf(await list(`?projectId=web&since=${time}`))).toEqual(['/since'])
+        }
+        const late = await list('?projectId=web&since=2026-12-02T00:00:00Z&until=2026-12-01T00:00:00Z')
+        expect(late).toMatchObject({
+            http: 422,
+            detail: 'Change Since (Must not be later than until), then list again.'
+        })
+        // Each is of one project's runs.
+        const without = await list(
+            '?status=awaiting_approval&source=web&requester=x&since=2026-12-01T00:00:00Z&until=2026-12-02T00:00:00Z'
+        )
+        expect(refusedOf(without)).toEqual(['/source', '/requester', '/since', '/until'])
+    })
+
+    it('says what it needs of a time that ISO 8601 allows and it does not take', async () => {
+        // No seconds, and an offset with no colon.
+        for (const time of ['2026-12-01T10:00Z', '2026-12-01T17:00:00%2B0700']) {
+            const refused = await list(`?projectId=web&until=${time}`)
+
+            expect(refused).toMatchObject({ http: 422, errors: [{ pointer: '/until' }] })
+            expect(refused.detail).toContain('with seconds and a zone')
+            expect(refused.detail).toContain('Write an offset as +07:00, its + as %2B')
+        }
+    })
+
+    it('refuses a filter given more than once, naming it', async () => {
+        for (const filter of [
+            'status=failed',
+            'actionId=ship',
+            'environmentId=staging',
+            `releaseId=${releaseId}`,
+            'source=web',
+            `requester=${requester}`,
+            'since=2026-12-01T00:00:00Z',
+            'until=2030-01-01T00:00:00Z'
+        ]) {
+            const refused = await list(`?projectId=web&${filter}&${filter}`)
+
+            expect(refused).toMatchObject({ http: 422, code: 'validation.failed' })
+            expect(refusedOf(refused)).toEqual([`/${filter.split('=')[0]}`])
+        }
+        expect(refusedOf(await list('?projectId=web&projectId=web'))).toEqual(['/projectId'])
+        // Two values that each alone would be taken.
+        expect((await list('?projectId=web&source=web&source=api')).detail).toBe(
+            'Change Source (Given more than once: send it once, its values separated by commas), then list again.'
+        )
+        const waits = 'status=awaiting_approval'
+        expect(refusedOf(await list(`?${waits}&${waits}`))).toEqual(['/status'])
+    })
+
     it('names everything wrong with a request at once', async () => {
         const body = await list(
             `?projectId=&status=done&actionId=${'a'.repeat(201)}&environmentId=%00&releaseId=&limit=0&cursor=nope`
@@ -283,6 +415,84 @@ describe('GET /api/v1/runs', () => {
             code: 'not_found'
         })
         expect(idsOf(await list('?status=awaiting_approval', stranger))).toEqual([])
+    })
+})
+
+describe('GET /api/v1/projects/{project}/runs/filters', () => {
+    const filters = (user: string | undefined, project = 'web') =>
+        read(user, `/projects/${project}/runs/filters`)
+
+    it('gives who asked for the project’s runs, the last to ask first, as the list names them', async () => {
+        expect(await filters(approver)).toEqual({ http: 200, requesters: { items: [], more: false } })
+        const mine = await waiting()
+        end(mine)
+        const theirs = await waiting(approver)
+        end(theirs)
+        const token = await waiting()
+        setRun(token, { actor_id: 'token:ci', source: 'api' })
+        // An account whose name is its address is given by its id alone, as in the list.
+        exec('UPDATE auth_user SET name = email WHERE id = ?', requester)
+
+        const body = await filters(person('member'))
+
+        const items = [
+            { id: 'token:ci', name: null },
+            { id: approver, name: 'A' },
+            { id: requester, name: null }
+        ]
+        expect(body).toEqual({ http: 200, requesters: { items, more: false } })
+        expect((await filters(approver, projectId)).requesters).toEqual(body.requesters)
+    })
+
+    it('gives only so many, of only so many runs, and says when some may be missing', async () => {
+        const id = await waiting()
+        end(id)
+        /** Copies of the run, each asked a second after the one before, from the number `first` on. */
+        const add = (first: number, count: number, actor: string | null) =>
+            exec(
+                `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
+                INSERT INTO run (id, org_id, project_id, number, action_id, release_id, status, actor_id,
+                    source, created_at, updated_at)
+                SELECT printf('0f000000-0000-7000-8000-%012d', ? + i), org_id, project_id, ? + i, action_id,
+                    release_id, 'failed', coalesce(?, 'token:' || i), 'api',
+                    strftime('%Y-%m-%dT%H:%M:%fZ', '2030-01-01', (? + i) || ' seconds'), updated_at
+                FROM run, n WHERE run.id = ?`,
+                count,
+                first,
+                first,
+                actor,
+                first,
+                id
+            )
+        const asked = async () => {
+            const { items, more } = (await filters(approver)).requesters
+            return { ids: items.map((each: { id: string }) => each.id), more }
+        }
+
+        add(100, REQUESTERS_SHOWN - 1, null)
+        expect((await asked()).ids).toHaveLength(REQUESTERS_SHOWN)
+        expect((await asked()).more).toBe(false)
+
+        add(200, 1, 'token:last')
+        const full = await asked()
+        expect(full).toMatchObject({ more: true })
+        expect(full.ids).toHaveLength(REQUESTERS_SHOWN)
+        expect(full.ids[0]).toBe('token:last')
+        expect(full.ids).not.toContain(requester)
+
+        add(1_000, RUNS_READ_FOR_REQUESTERS, 'token:ci')
+        expect(await asked()).toEqual({ ids: ['token:ci'], more: true })
+    })
+
+    it('answers members of the project’s organization only', async () => {
+        await waiting()
+        const stranger = person('owner', { org: ids.next() })
+
+        expect(await filters(undefined)).toMatchObject({ http: 401 })
+        for (const project of ['web', projectId]) {
+            expect(await filters(stranger, project)).toMatchObject({ http: 404, code: 'not_found' })
+        }
+        expect(await filters(approver, 'nothing')).toMatchObject({ http: 404, code: 'not_found' })
     })
 })
 

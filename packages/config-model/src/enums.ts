@@ -44,6 +44,10 @@ export const CANCELLABLE_RUN_STATUSES = [
 export const CANCEL_REASONS = ['requester', 'admin'] as const
 export type CancelReason = (typeof CANCEL_REASONS)[number]
 
+/** Where a run is asked from. */
+export const RUN_SOURCES = ['web', 'chat', 'api', 'agent'] as const
+export type RunSource = (typeof RUN_SOURCES)[number]
+
 /** Terminal statuses; `timed_out` still accepts a late result (D-10.6). */
 export const TERMINAL_RUN_STATUSES = [
     'rejected',

@@ -83,6 +83,30 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
         expect(await planOf({ projectId: release.projectId })).toContain('USING INDEX run_project_recent (')
     })
 
+    it('bounds the scan of a project’s runs by the times asked for, and by one of them alone', async () => {
+        const [since, until] = [new Date(0), new Date(2)]
+        const bounded = 'USING INDEX run_project_recent (project_id=? AND created_at>? AND created_at<?)'
+
+        for (const after of [undefined, { createdAt: new Date(1), id: ID }]) {
+            const query = { projectId: ID, since, until, ...(after && { after }) }
+            expect(await planOf(query)).toContain(bounded)
+        }
+        // Two upper bounds: SQLite would start at the one written first, and test the other row by row.
+        const prepare = vi.spyOn(Database.prototype, 'prepare')
+        const after = { createdAt: new Date(1), id: ID }
+        await store.listRuns({ orgId: ID }, { projectId: ID, until, after, limit: 50 })
+        const sent = prepare.mock.calls.map(([text]) => text).find((text) => /from\s+"?run\b/i.test(text))
+        prepare.mockRestore()
+        expect(sent?.match(/run\.created_at <=? \?/g)).toEqual(['run.created_at <= ?', 'run.created_at < ?'])
+    })
+
+    it('reads who asked for a project’s newest runs off the index that has them newest first', async () => {
+        const [plan] = await plansOf(() => store.listRequesters({ orgId: ID }, ID, { look: 1000, limit: 50 }))
+
+        expect(plan).toContain('USING INDEX run_project_recent (project_id=?)')
+        expect(plan).not.toContain('TEMP B-TREE FOR ORDER BY')
+    })
+
     it.each([
         ['as migrated', []],
         ['the project’s made last', ['run_one_active_per_lock', 'run_env_active', ...RIVALS]]
