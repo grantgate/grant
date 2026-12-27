@@ -150,7 +150,7 @@ describe('the run form, told before a press', () => {
     it('gives a dangerous action a button that does not look like the main one', async () => {
         await show({ asking: asking({ danger: true }) })
 
-        expect(button('Run Ship')?.classList.contains('bg-brand')).toBe(false)
+        expect(button('Run Ship')?.classList.contains('btn--main')).toBe(false)
     })
 
     it('says why it cannot be run, and waits', async () => {
@@ -605,6 +605,6 @@ describe('a press whose answer was lost', () => {
 
         await press('Run Ship')
 
-        expect(button(check)?.classList.contains('bg-brand')).toBe(false)
+        expect(button(check)?.classList.contains('btn--main')).toBe(false)
     })
 })

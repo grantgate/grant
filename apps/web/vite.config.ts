@@ -5,17 +5,21 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 
-/** The licence of each typeface goes with the build that holds the typeface (OFL 1.1). */
-function fontLicences(): Plugin {
-    const fonts = new URL('../../packages/ui/src/styles/fonts/', import.meta.url)
+/** The licences of the typefaces and icons go with the build that holds them (OFL 1.1, ISC). */
+function licences(): Plugin {
+    const folders = ['styles/fonts/', 'icons/'].map(
+        (folder) => new URL(`../../packages/ui/src/${folder}`, import.meta.url)
+    )
 
     return {
-        name: 'grant-font-licences',
+        name: 'grant-licences',
         apply: 'build',
         async generateBundle() {
-            for (const file of (await readdir(fonts)).filter((name) => name.endsWith('.txt'))) {
-                const source = await readFile(new URL(file, fonts))
-                this.emitFile({ type: 'asset', fileName: `licences/${file}`, source })
+            for (const folder of folders) {
+                for (const file of (await readdir(folder)).filter((name) => name.endsWith('.txt'))) {
+                    const source = await readFile(new URL(file, folder))
+                    this.emitFile({ type: 'asset', fileName: `licences/${file}`, source })
+                }
             }
         }
     }
@@ -29,7 +33,7 @@ export default defineConfig(({ mode }) => {
     const api = `http://localhost:${GRANT_PORT}`
 
     return {
-        plugins: [react(), tailwindcss(), fontLicences()],
+        plugins: [react(), tailwindcss(), licences()],
         server: {
             // `pnpm dev` runs the server on GRANT_PORT; the dashboard calls it through this proxy, and so do
             // services given a hook URL, which starts with the dashboard's address.

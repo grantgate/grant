@@ -64,7 +64,7 @@ async function show(place: ActionPlace, patch: Partial<ComponentProps<typeof Pla
 
 const buttons = () => [...container.querySelectorAll('button')]
 /** The buttons that look like the page's main one. */
-const main = () => buttons().filter((each) => each.classList.contains('bg-brand'))
+const main = () => buttons().filter((each) => each.classList.contains('btn--main'))
 const text = () => container.textContent ?? ''
 
 describe('an environment of the action panel', () => {

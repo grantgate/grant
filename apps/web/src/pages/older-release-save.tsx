@@ -84,7 +84,7 @@ export function Refused({
     return (
         <ErrorNote error={error} confirm={confirm}>
             {errors.length > 0 && (
-                <ul className="mt-2 list-disc pl-6">
+                <ul className="list-disc pl-6">
                     {errors.map(({ pointer = '', message }) => {
                         const control = at?.(pointer)
 

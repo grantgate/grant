@@ -1,0 +1,363 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Tokens only, and in the components layer, so that a utility can override one. */
+@layer components {
+    .title {
+        font-size: var(--size-3xl);
+        font-weight: var(--weight-name);
+        font-stretch: var(--wide);
+        line-height: var(--lead-tight);
+        letter-spacing: var(--track-tight);
+        word-spacing: var(--gap-word-wide);
+        text-wrap: balance;
+        overflow-wrap: anywhere;
+    }
+
+    .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .i {
+        width: var(--icon);
+        height: var(--icon);
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+
+    .i--gate {
+        width: 1.5rem;
+        height: 1.5rem;
+        stroke-linecap: butt;
+    }
+
+    /* ------------------------------------------------------------------------------------------ Buttons */
+    .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--s-2);
+        min-height: var(--control);
+        padding: var(--s-1) var(--s-4);
+        border: 1px solid var(--line-control);
+        border-radius: var(--r-control);
+        background: var(--ground);
+        color: var(--ink);
+        font-weight: var(--weight-name);
+        line-height: var(--lead-snug);
+        text-align: center;
+        cursor: pointer;
+        transition:
+            background-color var(--quick) var(--ease),
+            border-color var(--quick) var(--ease);
+    }
+
+    .btn:hover {
+        border-color: var(--ink);
+        background: var(--ground-sunken);
+    }
+
+    .btn--main {
+        border-color: var(--press);
+        background: var(--press);
+        color: var(--on-press);
+        font-weight: var(--weight-strong);
+    }
+
+    .btn--main:hover {
+        border-color: var(--press-hover);
+        background: var(--press-hover);
+    }
+
+    .btn--quiet {
+        border-color: transparent;
+        background: transparent;
+    }
+
+    .btn--quiet:hover {
+        border-color: transparent;
+        background: var(--ground-pressed);
+    }
+
+    .btn--danger {
+        border-color: var(--fail);
+        color: var(--fail);
+    }
+
+    .btn--danger:hover {
+        border-color: var(--fail);
+        background: var(--fail-wash);
+    }
+
+    .btn--danger-main {
+        border-color: var(--fail);
+        background: var(--fail);
+        color: var(--ground);
+        font-weight: var(--weight-strong);
+    }
+
+    .btn--danger-main:hover {
+        border-color: var(--fail-hover);
+        background: var(--fail-hover);
+    }
+
+    .btn--s {
+        min-height: var(--control-s);
+        padding-inline: var(--s-3);
+        font-size: var(--size-s);
+    }
+
+    .btn--l {
+        min-height: var(--control-l);
+        padding-inline: var(--s-6);
+        font-size: var(--size-l);
+    }
+
+    .btn--wide {
+        width: 100%;
+    }
+
+    .btn:disabled,
+    .btn[aria-disabled="true"] {
+        border-color: var(--line);
+        background: var(--ground-sunken);
+        color: var(--ink-faint);
+        cursor: not-allowed;
+    }
+
+    .btn[aria-busy="true"] {
+        background-image: linear-gradient(90deg, var(--move) 40%, transparent 40%);
+        background-position: 0 100%;
+        background-size: 50% var(--rail);
+        background-repeat: repeat-x;
+        animation: btn-busy 1s linear infinite;
+        cursor: progress;
+    }
+
+    /* ----------------------------------------------------------------- State: a square stamp and a word */
+    .stamp {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-2);
+        color: var(--stamp-ink, var(--ink));
+        font-weight: var(--weight-name);
+        white-space: nowrap;
+    }
+
+    .stamp__mark {
+        width: var(--stamp);
+        height: var(--stamp);
+        flex: none;
+        border-radius: 2px;
+        background: var(--stamp-fill, var(--ink));
+        fill: none;
+        stroke: var(--stamp-cut, var(--ground));
+        stroke-width: 1.9;
+        stroke-linecap: square;
+    }
+
+    .stamp--pass {
+        --stamp-fill: var(--pass);
+        --stamp-ink: var(--pass);
+    }
+
+    .stamp--fail {
+        --stamp-fill: var(--fail);
+        --stamp-ink: var(--fail);
+    }
+
+    .stamp--move {
+        --stamp-fill: var(--move);
+        --stamp-ink: var(--move);
+    }
+
+    .stamp--quiet {
+        --stamp-fill: transparent;
+        --stamp-cut: var(--ink-soft);
+        --stamp-ink: var(--ink-soft);
+    }
+
+    .stamp--quiet .stamp__mark {
+        box-shadow: inset 0 0 0 1px var(--line-control);
+    }
+
+    .stamp--move path {
+        animation: stamp-move 1.4s var(--ease) infinite;
+    }
+
+    /* ----------------------------------------------------------------------------- The flag of a place */
+    .flag {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        padding: 0.1rem var(--s-2);
+        background: var(--place-flag);
+        color: var(--place-on-flag);
+        font-size: var(--size-s);
+        font-weight: var(--weight-name);
+        line-height: var(--lead-body);
+    }
+
+    .flag .i {
+        width: 0.8125rem;
+        height: 0.8125rem;
+        stroke-width: 2.1;
+    }
+
+    .flag--shut {
+        background: repeating-linear-gradient(
+            135deg,
+            var(--place-flag) 0 5px,
+            color-mix(in oklch, var(--place-flag) 72%, white) 5px 10px
+        );
+    }
+
+    /* ------------------------------------------------------- A notice: no card and no coloured edge */
+    .note {
+        display: grid;
+        grid-template-columns: 1.25rem minmax(0, 1fr);
+        gap: var(--s-3);
+        align-items: start;
+        padding: var(--s-4);
+        background: var(--note, var(--ground-sunken));
+    }
+
+    .note > .i {
+        width: 1.25rem;
+        height: 1.25rem;
+        color: var(--note-ink, var(--ink));
+    }
+
+    .note__body {
+        display: grid;
+        gap: var(--s-1);
+        overflow-wrap: anywhere;
+    }
+
+    /* Block flow, not a grid: a button keeps its own width, and rows stay evenly apart. */
+    .note__more > * + * {
+        margin-top: var(--s-1);
+    }
+
+    .note__more:empty {
+        display: none;
+    }
+
+    .note__title {
+        font-weight: var(--weight-strong);
+    }
+
+    .note__actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+        margin-top: var(--s-2);
+    }
+
+    .note--fail {
+        --note: var(--fail-wash);
+        --note-ink: var(--fail);
+    }
+
+    .note--care {
+        --note: var(--care-wash);
+        --note-ink: var(--care);
+    }
+
+    /* ------------------------------------------------------------------------------------- A text field */
+    .control {
+        display: grid;
+        gap: var(--s-1);
+        align-content: start;
+    }
+
+    .label {
+        font-size: var(--size-s);
+        font-weight: var(--weight-strong);
+    }
+
+    .help {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .input {
+        width: 100%;
+        min-height: var(--control);
+        padding: var(--s-1) var(--s-3);
+        border: 1px solid var(--line-control);
+        border-radius: var(--r-control);
+        background: var(--ground);
+        color: var(--ink);
+    }
+
+    .input::placeholder {
+        color: var(--ink-faint);
+    }
+
+    .input:hover,
+    .input:focus-visible {
+        border-color: var(--ink);
+    }
+
+    .input:disabled,
+    .input[readonly] {
+        border-color: var(--line);
+        background: var(--ground-sunken);
+        color: var(--ink-soft);
+    }
+
+    .input[aria-invalid="true"] {
+        border-color: var(--fail);
+        box-shadow: inset 0 0 0 1px var(--fail);
+    }
+
+    .fault {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-2);
+        color: var(--fail);
+        font-size: var(--size-s);
+        font-weight: var(--weight-name);
+    }
+}
+
+@keyframes btn-busy {
+    to {
+        background-position: 100% 100%;
+    }
+}
+
+@keyframes stamp-move {
+    from {
+        transform: translateX(-90%);
+    }
+    45%,
+    60% {
+        transform: none;
+    }
+    to {
+        transform: translateX(90%);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .btn[aria-busy="true"],
+    .stamp--move path {
+        animation: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .stamp__mark,
+    .flag {
+        forced-color-adjust: none;
+    }
+}

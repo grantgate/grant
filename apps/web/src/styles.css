@@ -2,11 +2,7 @@
 @import "tailwindcss";
 @import "@grantgate/ui/tokens.css";
 @import "@grantgate/ui/theme.css";
-
-/* The old name of the main button's colour, for the pages that still use it. */
-@theme inline {
-    --color-brand: var(--ink);
-}
+@import "@grantgate/ui/components.css";
 
 @layer base {
     /* A plain `border` is the edge of a control, not the colour of the text. */
