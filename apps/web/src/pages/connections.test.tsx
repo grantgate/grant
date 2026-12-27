@@ -101,8 +101,23 @@ describe('connections', () => {
         server.connections = [connectionAt({ status: 'ok' })]
         await render('/connections')
 
-        expect(container.textContent).toContain('GitHub (acme) GitHub · working · secrets PRIVATE_KEY')
+        expect(cells()).toEqual(['GitHub (acme)GitHub', 'working', 'PRIVATE_KEY'])
         expect(container.textContent).not.toContain('Add a connection')
+    })
+
+    const cells = () => [...container.querySelectorAll('tbody tr > *')].map((each) => each.textContent)
+
+    it.each([
+        ['pending', 'quiet', 'not checked yet'],
+        ['degraded', 'wait', 'working, with problems'],
+        ['error', 'fail', 'not working'],
+        ['disabled', 'quiet', 'turned off']
+    ] as const)('stamps one that is %s, with what was said of it', async (status, tone, word) => {
+        server.connections = [connectionAt({ status, statusDetail: 'The key was refused.', secrets: [] })]
+        await render('/connections')
+
+        expect(cells()).toEqual(['GitHub (acme)GitHub', `${word}The key was refused.`, '—'])
+        expect(container.querySelector('tbody .stamp')?.className).toBe(`stamp stamp--${tone}`)
     })
 
     it('says to ask an owner or admin when there are none yet', async () => {
@@ -161,6 +176,14 @@ describe('connections', () => {
 
         expect(alert()).toContain('Some settings do not fit GitHub connections.')
         expect(container.textContent).toContain('For GitHub Enterprise Server.API URL: An https:// URL')
+        // The field says it is wrong, and what with, to whoever does not see where the words are.
+        const input = field('API URL (optional)') as HTMLInputElement
+        const described = input.getAttribute('aria-describedby')?.split(' ') ?? []
+        expect(input.getAttribute('aria-invalid')).toBe('true')
+        expect(described.map((id) => container.querySelector(`[id="${id}"]`)?.textContent)).toContain(
+            'API URL: An https:// URL'
+        )
+        expect(field('Name')?.getAttribute('aria-invalid')).toBeNull()
     })
 
     it('takes other secrets under names of the organization’s choosing where the connector does', async () => {
@@ -246,6 +269,101 @@ describe('connections', () => {
 
         expect(alert()).toContain('Someone changed this connection after you opened it')
         expect(container.textContent).toContain('Reload the page to see the change, then make yours again.')
+    })
+
+    /** The first button under "Delete it". */
+    const atDelete = () =>
+        [...container.querySelectorAll('section')]
+            .find((each) => each.querySelector('h2')?.textContent === 'Delete it')
+            ?.querySelector('button') as HTMLButtonElement
+
+    const click = async (target: HTMLElement) => {
+        await act(async () => target.click())
+        await settle()
+    }
+
+    it('cannot delete by a second press where the first one was', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        const asking = atDelete()
+
+        await click(asking)
+
+        expect(atDelete()).not.toBe(asking)
+        expect(atDelete().textContent).toBe('Cancel')
+        expect(document.activeElement).toBe(atDelete())
+        await click(atDelete())
+
+        expect(sent('DELETE', '/connections/c-1')).toEqual([])
+        expect(atDelete().textContent).toBe('Delete…')
+        expect(document.activeElement).toBe(atDelete())
+    })
+
+    it('is headed by its name once that is read, and "Connection" until then', async () => {
+        server.connections = [connectionAt()]
+        let read = () => {}
+        server.holdConnectionGet = new Promise<void>((resolve) => {
+            read = resolve
+        })
+        await render('/connections/c-1')
+        const heading = () => container.querySelector('h1')?.textContent
+
+        expect(heading()).toBe('Connection')
+        await act(async () => read())
+        await settle()
+
+        expect(heading()).toBe('GitHub (acme)')
+    })
+
+    it('keeps the plain heading where it cannot be read', async () => {
+        server.connectionReadDown = true
+        await render('/connections/c-1')
+
+        expect(container.querySelector('h1')?.textContent).toBe('Connection')
+        expect(alert()).not.toBe('')
+    })
+
+    /** What the field with this label says is wrong with it. */
+    const wrong = (label: string) => {
+        const input = field(label)
+        const described = input.getAttribute('aria-describedby')?.split(' ') ?? []
+
+        return input.getAttribute('aria-invalid') === 'true'
+            ? described.map((id) => container.querySelector(`[id="${id}"]`)?.textContent).join(' ')
+            : null
+    }
+
+    it.each([
+        ['a new one', '/connections/new'],
+        ['one that is there', '/connections/c-1']
+    ])('keeps what is wrong with a row of secrets on that row, for %s', async (_case, path) => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [connectionAt({ kind: 'google_chat', kindName: 'Google Chat', secrets: [] })]
+        await render(path)
+        for (let row = 0; row < 3; row += 1) await press('Add another secret')
+        await type(field('Value 1') as HTMLInputElement, 'nameless')
+        await type(field('Name 2') as HTMLInputElement, 'GOOD')
+        await type(field('Value 2') as HTMLInputElement, 'whole')
+        await type(field('Name 3') as HTMLInputElement, 'EMPTY')
+        await submit()
+
+        expect(wrong('Name 1')).toContain('Name it, such as RELEASE_HOOK_URL')
+        expect(wrong('Value 1')).toBeNull()
+        expect(wrong('Value 3')).toBe('Give it a value, or clear its name')
+
+        await press('Remove row 2')
+
+        expect(wrong('Name 1')).toContain('Name it')
+        expect(wrong('Value 2')).toBe('Give it a value, or clear its name')
+
+        await press('Remove row 1')
+
+        expect(wrong('Name 1')).toBeNull()
+        expect(wrong('Value 1')).toBe('Give it a value, or clear its name')
+        expect(container.textContent).not.toContain('Name it')
     })
 
     it('deletes one after asking, and says where one still in use is used', async () => {
@@ -745,7 +863,7 @@ describe('connections', () => {
         })
         await render('/connections/c-1')
 
-        expect(container.textContent).toContain('GitHub (acme) · GitHub · not checked yet')
+        expect(container.textContent).toContain('GitHub · not checked yet')
         await press('Test the connection')
 
         expect(sent('POST', '/connections/c-1/test')).toHaveLength(1)
@@ -753,7 +871,7 @@ describe('connections', () => {
             'It works, with problems:OK: Signs in as the GitHub App Grant.Warning: The App is not installed anywhere yet.'
         )
         expect(container.textContent).toContain(
-            'GitHub (acme) · GitHub · working, with problems: The App is not installed anywhere yet.'
+            'GitHub · working, with problems: The App is not installed anywhere yet.'
         )
         expect(container.textContent).not.toContain('changed while it was tested')
         // Testing is not an edit: the form still saves from the version it read.
@@ -836,7 +954,7 @@ describe('connections', () => {
         await render('/connections/C-ABC')
         await press('Test the connection')
 
-        expect(container.textContent).toContain('GitHub (acme) · GitHub · working')
+        expect(container.textContent).toContain('GitHub · working')
     })
 
     it('keeps a test’s result when the connection changed while it ran, and says why it is not recorded', async () => {

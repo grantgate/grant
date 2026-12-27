@@ -3,9 +3,10 @@
 // and delete them. The form is drawn from what each connector declares. Secrets are write-only: a value is
 // typed once and never shown again, only its fingerprint, which changes when the value does.
 
+import { Button, ErrorIcon, Stamp, type StampProps } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import {
     ApiError,
     type ConnectionFieldSpec,
@@ -15,10 +16,9 @@ import {
     type ConnectorKindView
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
-import { Button, ErrorNote } from '../ui.tsx'
+import { ErrorNote } from '../ui.tsx'
 
 const MANAGE = 'org.connections.manage'
-const field = 'mt-1 w-full rounded-md border px-3 py-2'
 /** Each character drawn as a dot, as a password field does (a text area has no `type=password`). */
 const MASKED = '[-webkit-text-security:disc]'
 
@@ -29,6 +29,26 @@ const STATUS: Record<ConnectionView['status'], string> = {
     error: 'not working',
     disabled: 'turned off'
 }
+
+const HEALTH: Record<ConnectionView['status'], Pick<StampProps, 'tone' | 'glyph'>> = {
+    pending: { tone: 'quiet', glyph: 'queue' },
+    ok: { tone: 'pass', glyph: 'pass' },
+    degraded: { tone: 'wait', glyph: 'block' },
+    error: { tone: 'fail', glyph: 'fail' },
+    disabled: { tone: 'quiet', glyph: 'stop' }
+}
+
+const Health = ({ status }: { status: ConnectionView['status'] }) => (
+    <Stamp {...HEALTH[status]}>{STATUS[status]}</Stamp>
+)
+
+/** What is wrong with a field, under it. */
+const Fault = ({ id, children }: { id?: string; children: ReactNode }) => (
+    <p className="fault" id={id}>
+        <ErrorIcon />
+        <span>{children}</span>
+    </p>
+)
 
 /** A problem's issue for one field, by its pointer (`/config/clientId`, `/secrets/PRIVATE_KEY`). */
 const issueAt = (error: unknown, pointer: string) =>
@@ -114,17 +134,17 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
 
     return (
         <div className="space-y-4">
-            <p className="text-sm">
-                What Grant reaches other services through: a GitHub App to start workflows, a Google Chat app
-                to post cards. Projects choose among them.
-            </p>
-            {manage && (
-                <p>
-                    <Link to="/connections/new" className="underline">
+            <div className="toolbar">
+                <p className="lede">
+                    What Grant reaches other services through: a GitHub App to start workflows, a Google Chat
+                    app to post cards. Projects choose among them.
+                </p>
+                {manage && (
+                    <Link to="/connections/new" className="btn btn--main">
                         Add a connection
                     </Link>
-                </p>
-            )}
+                )}
+            </div>
             {list.isPending && <p>Loading…</p>}
             <ErrorNote error={list.error} />
             {list.data?.length === 0 && (
@@ -134,24 +154,44 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
                 </p>
             )}
             {list.data && list.data.length > 0 && (
-                <ul className="divide-y rounded-md border">
-                    {list.data.map((connection) => (
-                        <li key={connection.id} className="p-3">
-                            <Link
-                                to="/connections/$connection"
-                                params={{ connection: connection.id }}
-                                className="font-medium underline"
-                            >
-                                {connection.name}
-                            </Link>{' '}
-                            <span className="text-sm">
-                                {connection.kindName} · {STATUS[connection.status]}
-                                {connection.secrets.length > 0 &&
-                                    ` · secrets ${connection.secrets.map((secret) => secret.name).join(', ')}`}
-                            </span>
-                        </li>
-                    ))}
-                </ul>
+                <table className="ledger">
+                    <thead>
+                        <tr>
+                            <th scope="col">Connection</th>
+                            <th scope="col">Health</th>
+                            <th scope="col">Secrets</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {list.data.map((connection) => (
+                            <tr key={connection.id}>
+                                <th scope="row">
+                                    <Link
+                                        to="/connections/$connection"
+                                        params={{ connection: connection.id }}
+                                        className="ledger__free underline"
+                                    >
+                                        {connection.name}
+                                    </Link>
+                                    <span className="ledger__under">{connection.kindName}</span>
+                                </th>
+                                <td data-label="Health">
+                                    <Health status={connection.status} />
+                                    {connection.statusDetail && (
+                                        <span className="ledger__under ledger__free">
+                                            {connection.statusDetail}
+                                        </span>
+                                    )}
+                                </td>
+                                <td data-label="Secrets">
+                                    <span className="ledger__free">
+                                        {connection.secrets.map((secret) => secret.name).join(', ') || '—'}
+                                    </span>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
             )}
         </div>
     )
@@ -192,31 +232,35 @@ function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<str
     )
 }
 
+type RowProblem = { on: 'name' | 'value'; message: string }
+
 /**
  * What a row of other secrets lacks or clashes with: a value with no name would be dropped, a name with no
  * value refused, and two values under one name (another row's, or a secret with its own field) would leave
  * only one of them.
  */
-function rowProblems(others: Other[], taken: ReadonlySet<string>): Array<string | undefined> {
+function rowProblems(others: Other[], taken: ReadonlySet<string>): Array<RowProblem | undefined> {
     const names = others.map((other) => other.name.trim())
 
     return others.map((other, index) => {
         const name = names[index] as string
 
+        const on = (field: RowProblem['on'], message: string) => ({ on: field, message })
+
         if (other.value !== '' && name === '') {
-            return 'Name it, such as RELEASE_HOOK_URL, or clear its value'
+            return on('name', 'Name it, such as RELEASE_HOOK_URL, or clear its value')
         }
 
         if (name !== '' && other.value === '') {
-            return 'Give it a value, or clear its name'
+            return on('value', 'Give it a value, or clear its name')
         }
 
         if (name !== '' && taken.has(name)) {
-            return `${name} has its own field above: type its value there`
+            return on('name', `${name} has its own field above: type its value there`)
         }
 
         if (name !== '' && names.indexOf(name) !== index) {
-            return `Row ${names.indexOf(name) + 1} has this name too: keep one of them`
+            return on('name', `Row ${names.indexOf(name) + 1} has this name too: keep one of them`)
         }
 
         return undefined
@@ -246,7 +290,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     const [typed, setTyped] = useState<Record<string, string>>({})
     const [secrets, setSecrets] = useState<Record<string, string>>({})
     const [others, setOthers] = useState<Other[]>([])
-    const [rows, setRows] = useState<Array<string | undefined>>([])
+    const [rows, setRows] = useState<Array<RowProblem | undefined>>([])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
 
@@ -311,7 +355,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     ])
 
     return (
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} className="form">
             {kinds.isError && <ErrorNote error={kinds.error} />}
             <SelectField
                 label="Kind"
@@ -334,9 +378,9 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                 problem={issueAt(error, '/name')}
             />
             <Settings fields={connection.fields} typed={typed} onTyped={setTyped} error={error} />
-            <section className="space-y-2">
-                <h2 className="text-xl font-semibold">Secrets</h2>
-                <p className="text-sm">Kept sealed: once saved, a value is never shown again.</p>
+            <section className="space-y-4">
+                <h2 className="h">Secrets</h2>
+                <p className="help">Kept sealed: once saved, a value is never shown again.</p>
                 {connection.secrets.map((secret) => (
                     <SecretField
                         key={secret.name}
@@ -354,13 +398,15 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                         others={others}
                         onOthers={setOthers}
                         problems={rows}
+                        onProblems={setRows}
+                        taken={new Set(connection.secrets.map((secret) => secret.name))}
                         error={error}
                     />
                 )}
             </section>
             <ErrorNote error={error} />
             <Unplaced error={error} claimed={claimed} />
-            <Button type="submit" disabled={busy || stopped || name.trim() === ''}>
+            <Button type="submit" variant="main" disabled={busy || stopped || name.trim() === ''}>
                 Add the connection
             </Button>
         </form>
@@ -370,13 +416,17 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
 export function ConnectionPage() {
     const { connection } = useParams({ strict: false }) as { connection: string }
 
+    // The page is headed by the connection's name, which is its editor that reads it.
+    const [name, setName] = useState<string>()
+
     return (
-        <OrgGate title="Connection" wide>
+        <OrgGate title={name ?? 'Connection'} wide>
             {(me, organization) => (
                 <Editor
                     id={connection}
                     organization={organization}
                     manage={me.permissions.includes(MANAGE)}
+                    onName={setName}
                 />
             )}
         </OrgGate>
@@ -386,11 +436,13 @@ export function ConnectionPage() {
 function Editor({
     id,
     organization,
-    manage
+    manage,
+    onName
 }: {
     id: string
     organization: PinnedOrganization
     manage: boolean
+    onName: (name: string | undefined) => void
 }) {
     const { id: org, client, stopped } = organization
     const one = useQuery({
@@ -418,6 +470,13 @@ function Editor({
         }
     }
 
+    const name = one.data?.name
+    useEffect(() => {
+        onName(name)
+
+        return () => onName(undefined)
+    }, [name, onName])
+
     // A failed refetch keeps what was read, and so the form and what is typed in it.
     if (one.data === undefined) {
         return one.isError ? <ErrorNote error={one.error} /> : <p>Loading…</p>
@@ -429,65 +488,71 @@ function Editor({
     return (
         <div className="space-y-4">
             {one.isError && <ErrorNote error={one.error} />}
-            <p>
-                <strong>{view.name}</strong> · {view.kindName} · {STATUS[view.status]}
+            <p className="statusline">
+                {view.kindName} · <Health status={view.status} />
                 {view.statusDetail && `: ${view.statusDetail}`}
             </p>
-            {view.hookUrl && (
-                <Endpoint
-                    key={view.id}
-                    url={view.hookUrl}
-                    service={view.kindName}
-                    help={kind?.connection?.endpoint?.help}
-                />
-            )}
-            {view.secrets.length > 0 && (
-                <ul className="list-disc pl-6 text-sm">
-                    {view.secrets.map((secret) => (
-                        <li key={secret.name}>
-                            Secret <code>{secret.name}</code>: version {secret.version}, fingerprint{' '}
-                            <code>{secret.fingerprint}</code>, set{' '}
-                            {new Date(secret.updatedAt).toLocaleString()}
-                        </li>
-                    ))}
-                </ul>
-            )}
-            {manage &&
-                kinds.data === undefined &&
-                (kinds.isError ? (
-                    <>
-                        <p className="text-sm">The form to change it could not be loaded.</p>
-                        <ErrorNote error={kinds.error} />
-                    </>
-                ) : (
-                    <p className="text-sm">Loading the form to change it…</p>
-                ))}
-            {manage && kind?.connection && (
-                <Changes
-                    key={view.id}
-                    view={view}
-                    kind={kind}
-                    organization={organization}
-                    cacheKey={cacheKey}
-                    onSaved={onSaved}
-                />
-            )}
-            {saved && <p role="status">Saved.</p>}
-            {manage && kinds.data !== undefined && !kind?.connection && (
-                <p className="text-sm">
-                    This server no longer offers {view.kindName} connections: it can only be deleted.
-                </p>
-            )}
-            {manage && (
-                <Tester
-                    view={view}
-                    organization={organization}
-                    cacheKey={cacheKey}
-                    result={tested}
-                    onResult={setTested}
-                />
-            )}
-            {manage && <Deleter view={view} organization={organization} cacheKey={cacheKey} />}
+            <div className={manage ? 'split split--side' : 'split'}>
+                <div>
+                    {view.hookUrl && (
+                        <Endpoint
+                            key={view.id}
+                            url={view.hookUrl}
+                            service={view.kindName}
+                            help={kind?.connection?.endpoint?.help}
+                        />
+                    )}
+                    {view.secrets.length > 0 && (
+                        <ul className="list-disc pl-6 text-sm">
+                            {view.secrets.map((secret) => (
+                                <li key={secret.name}>
+                                    Secret <code>{secret.name}</code>: version {secret.version}, fingerprint{' '}
+                                    <code>{secret.fingerprint}</code>, set{' '}
+                                    {new Date(secret.updatedAt).toLocaleString()}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {manage &&
+                        kinds.data === undefined &&
+                        (kinds.isError ? (
+                            <>
+                                <p className="text-sm">The form to change it could not be loaded.</p>
+                                <ErrorNote error={kinds.error} />
+                            </>
+                        ) : (
+                            <p className="text-sm">Loading the form to change it…</p>
+                        ))}
+                    {manage && kind?.connection && (
+                        <Changes
+                            key={view.id}
+                            view={view}
+                            kind={kind}
+                            organization={organization}
+                            cacheKey={cacheKey}
+                            onSaved={onSaved}
+                        />
+                    )}
+                    {saved && <p role="status">Saved.</p>}
+                    {manage && kinds.data !== undefined && !kind?.connection && (
+                        <p className="text-sm">
+                            This server no longer offers {view.kindName} connections: it can only be deleted.
+                        </p>
+                    )}
+                </div>
+                {manage && (
+                    <div>
+                        <Tester
+                            view={view}
+                            organization={organization}
+                            cacheKey={cacheKey}
+                            result={tested}
+                            onResult={setTested}
+                        />
+                        <Deleter view={view} organization={organization} cacheKey={cacheKey} />
+                    </div>
+                )}
+            </div>
             <p>
                 <Link to="/connections" className="underline">
                     All connections
@@ -518,10 +583,10 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
 
     return (
         <div className="space-y-1 text-sm">
-            <label htmlFor={id} className="font-medium">
+            <label htmlFor={id} className="label">
                 Endpoint URL
             </label>
-            <p className="text-ink-soft">
+            <p className="help">
                 Give this to the {service} app as its endpoint URL: what people do there, such as a button
                 press, arrives here. It starts with GRANT_BASE_URL, which has to be an https address that{' '}
                 {service} can reach. {help}
@@ -529,14 +594,12 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
             <div className="flex gap-2">
                 <input
                     id={id}
-                    className="w-full rounded-md border px-3 py-2 font-mono"
+                    className="input font-mono"
                     readOnly
                     value={url}
                     onFocus={(event) => event.target.select()}
                 />
-                <div>
-                    <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
-                </div>
+                <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
             </div>
             <ErrorNote error={error} />
         </div>
@@ -570,7 +633,7 @@ function Changes({
     const [secrets, setSecrets] = useState<Record<string, string>>({})
     const [removed, setRemoved] = useState<string[]>([])
     const [others, setOthers] = useState<Other[]>([])
-    const [rows, setRows] = useState<Array<string | undefined>>([])
+    const [rows, setRows] = useState<Array<RowProblem | undefined>>([])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const held = new Set(view.secrets.map((secret) => secret.name))
@@ -669,8 +732,8 @@ function Changes({
     ])
 
     return (
-        <form onSubmit={submit} className="space-y-4">
-            <h2 className="text-xl font-semibold">Change it</h2>
+        <form onSubmit={submit} className="form">
+            <h2 className="h">Change it</h2>
             {view.rowVersion !== base && (
                 <p role="status" className="text-sm">
                     Someone else changed this connection since you opened it. What you typed is kept, but
@@ -685,9 +748,9 @@ function Changes({
                 error={error}
                 unshown={unshown}
             />
-            <section className="space-y-2">
-                <h3 className="font-semibold">Secrets</h3>
-                <p className="text-sm">Leave a value empty to keep what is set.</p>
+            <section className="space-y-4">
+                <h3 className="label">Secrets</h3>
+                <p className="help">Leave a value empty to keep what is set.</p>
                 {[
                     ...connection.secrets,
                     ...(connection.otherSecrets
@@ -718,7 +781,7 @@ function Changes({
                             </p>
                             {removable(secret.name)}
                             {issueAt(error, `/secrets/${secret.name}`) && (
-                                <p className="text-fail">{issueAt(error, `/secrets/${secret.name}`)}</p>
+                                <Fault>{issueAt(error, `/secrets/${secret.name}`)}</Fault>
                             )}
                         </div>
                     ))}
@@ -728,6 +791,8 @@ function Changes({
                         others={others}
                         onOthers={setOthers}
                         problems={rows}
+                        onProblems={setRows}
+                        taken={new Set([...declared, ...extra.map((secret) => secret.name)])}
                         error={error}
                     />
                 )}
@@ -737,7 +802,7 @@ function Changes({
             )}
             <ErrorNote error={error} />
             <Unplaced error={error} claimed={claimed} />
-            <Button type="submit" disabled={busy || stopped}>
+            <Button type="submit" variant="main" disabled={busy || stopped}>
                 Save
             </Button>
         </form>
@@ -799,7 +864,7 @@ function Tester({
 
     return (
         <section className="space-y-2">
-            <h2 className="text-xl font-semibold">Test it</h2>
+            <h2 className="h">Test it</h2>
             <p className="text-sm">Grant signs in with what is stored and says what works.</p>
             <Button onClick={run} disabled={busy || stopped}>
                 {busy ? 'Testing…' : 'Test the connection'}
@@ -848,6 +913,17 @@ function Deleter({
     const [asked, setAsked] = useState(false)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const ask = useRef<HTMLButtonElement>(null)
+    const cancel = useRef<HTMLButtonElement>(null)
+    const wasAsked = useRef(false)
+
+    // The button that had the focus is gone: to the harmless one, and back.
+    useEffect(() => {
+        if (asked) cancel.current?.focus()
+        else if (wasAsked.current) ask.current?.focus()
+        wasAsked.current = asked
+    }, [asked])
+
     const usages =
         error instanceof ApiError && Array.isArray(error.body.usages)
             ? (error.body.usages as Array<{ projectId: string; path: string }>)
@@ -883,13 +959,28 @@ function Deleter({
 
     return (
         <section className="space-y-2">
-            <h2 className="text-xl font-semibold">Delete it</h2>
+            <h2 className="h">Delete it</h2>
             {asked ? (
-                <Button onClick={remove} disabled={busy || stopped}>
-                    Delete {view.name} and its secrets
-                </Button>
+                // Cancel stands where "Delete…" was, so that a second press there cannot delete.
+                <div key="sure" className="stacked">
+                    <Button
+                        ref={cancel}
+                        disabled={busy}
+                        onClick={() => {
+                            setAsked(false)
+                            setError(null)
+                        }}
+                    >
+                        Cancel
+                    </Button>
+                    <Button variant="danger-main" onClick={remove} disabled={busy || stopped}>
+                        Delete {view.name} and its secrets
+                    </Button>
+                </div>
             ) : (
-                <Button onClick={() => setAsked(true)}>Delete…</Button>
+                <Button key="ask" ref={ask} variant="danger" onClick={() => setAsked(true)}>
+                    Delete…
+                </Button>
             )}
             <ErrorNote error={error} />
             {usages.length > 0 && (
@@ -924,8 +1015,8 @@ function Settings({
     }
 
     return (
-        <section className="space-y-2">
-            <h2 className="text-xl font-semibold">Settings</h2>
+        <section className="space-y-4">
+            <h2 className="h">Settings</h2>
             {fields.map((spec) => {
                 const label = `${spec.label}${spec.required ? '' : ' (optional)'}`
                 const value = typed[spec.key] ?? ''
@@ -940,7 +1031,7 @@ function Settings({
                                 Stored as something this form cannot show, so it is kept as it is. Change it
                                 through the API.
                             </p>
-                            {problem && <p className="text-fail">{problem}</p>}
+                            {problem && <Fault>{problem}</Fault>}
                         </div>
                     )
                 }
@@ -987,17 +1078,31 @@ function OtherSecrets({
     others,
     onOthers,
     problems,
+    onProblems,
+    taken,
     error
 }: {
     help: string
     others: Other[]
     onOthers: (others: Other[]) => void
     /** What each row lacks, as last checked. */
-    problems: Array<string | undefined>
+    problems: Array<RowProblem | undefined>
+    onProblems: (problems: Array<RowProblem | undefined>) => void
+    /** The names that have their own field. */
+    taken: ReadonlySet<string>
     error: unknown
 }) {
     const set = (index: number, change: Partial<Other>) =>
         onOthers(others.map((each, at) => (at === index ? { ...each, ...change } : each)))
+    const remove = (index: number) => {
+        const left = others.filter((_, at) => at !== index)
+        // What was said of a row stays with it, and is said anew: it may name a row that has moved or gone.
+        const now = rowProblems(left, taken)
+        onProblems(problems.filter((_, at) => at !== index).map((was, at) => (was ? now[at] : undefined)))
+        onOthers(left)
+    }
+    const said = (index: number, on: RowProblem['on']) =>
+        problems[index]?.on === on ? problems[index]?.message : undefined
 
     return (
         <div className="space-y-2 text-sm">
@@ -1010,31 +1115,58 @@ function OtherSecrets({
                             label={`Name ${index + 1}`}
                             value={other.name}
                             onValue={(name) => set(index, { name })}
-                            problem={issueAt(error, `/secrets/${other.name.trim()}`)}
+                            problem={said(index, 'name') ?? issueAt(error, `/secrets/${other.name.trim()}`)}
                         />
                         <SecretField
                             label={`Value ${index + 1}`}
                             value={other.value}
                             onValue={(value) => set(index, { value })}
+                            problem={said(index, 'value')}
                         />
                     </div>
-                    {problems[index] && <p className="text-fail">{problems[index]}</p>}
-                    <button
-                        type="button"
-                        className="underline"
-                        onClick={() => onOthers(others.filter((_, at) => at !== index))}
-                    >
+                    <Button variant="quiet" size="s" onClick={() => remove(index)}>
                         Remove row {index + 1}
-                    </button>
+                    </Button>
                 </div>
             ))}
-            <button
-                type="button"
-                className="underline"
-                onClick={() => onOthers([...others, { name: '', value: '' }])}
-            >
+            <Button variant="quiet" size="s" onClick={() => onOthers([...others, { name: '', value: '' }])}>
                 Add another secret
-            </button>
+            </Button>
+        </div>
+    )
+}
+
+/** A field: its label, what helps to fill it, the input, and what is wrong with it, all tied to it. */
+function Control({
+    label,
+    help,
+    problem,
+    children
+}: {
+    label: string
+    help?: string
+    problem?: string
+    children: (tied: { id: string; 'aria-invalid'?: true; 'aria-describedby'?: string }) => ReactNode
+}) {
+    const id = useId()
+    const described = [help && `${id}-help`, problem && `${id}-problem`].filter(Boolean).join(' ')
+
+    return (
+        <div className="control">
+            <label htmlFor={id} className="label">
+                {label}
+            </label>
+            {help && (
+                <p className="help" id={`${id}-help`}>
+                    {help}
+                </p>
+            )}
+            {children({
+                id,
+                'aria-invalid': problem ? true : undefined,
+                'aria-describedby': described || undefined
+            })}
+            {problem && <Fault id={`${id}-problem`}>{problem}</Fault>}
         </div>
     )
 }
@@ -1056,33 +1188,28 @@ function TextField({
     onValue: (value: string) => void
     problem?: string
 }) {
-    const id = useId()
-
     return (
-        <div className="text-sm">
-            <label htmlFor={id} className="font-medium">
-                {label}
-            </label>
-            {help && <p className="text-ink-soft">{help}</p>}
-            {multiline ? (
-                <textarea
-                    id={id}
-                    className={field}
-                    value={value}
-                    placeholder={example}
-                    onChange={(event) => onValue(event.target.value)}
-                />
-            ) : (
-                <input
-                    id={id}
-                    className={field}
-                    value={value}
-                    placeholder={example}
-                    onChange={(event) => onValue(event.target.value)}
-                />
-            )}
-            {problem && <p className="text-fail">{problem}</p>}
-        </div>
+        <Control label={label} help={help} problem={problem}>
+            {(tied) =>
+                multiline ? (
+                    <textarea
+                        {...tied}
+                        className="input"
+                        value={value}
+                        placeholder={example}
+                        onChange={(event) => onValue(event.target.value)}
+                    />
+                ) : (
+                    <input
+                        {...tied}
+                        className="input"
+                        value={value}
+                        placeholder={example}
+                        onChange={(event) => onValue(event.target.value)}
+                    />
+                )
+            }
+        </Control>
     )
 }
 
@@ -1103,44 +1230,44 @@ function SecretField({
     onValue: (value: string) => void
     problem?: string
 }) {
-    const id = useId()
     // A key pasted in is masked like a password until asked for, so it is not on screen or in a screenshot.
     const [visible, setVisible] = useState(false)
 
     return (
-        <div className="text-sm">
-            <label htmlFor={id} className="font-medium">
-                {label}
-            </label>
-            {help && <p className="text-ink-soft">{help}</p>}
-            {multiline ? (
-                <>
-                    <textarea
-                        id={id}
-                        className={`${field} font-mono ${visible ? '' : MASKED}`}
+        <Control label={label} help={help} problem={problem}>
+            {(tied) =>
+                multiline ? (
+                    <>
+                        <textarea
+                            {...tied}
+                            className={`input font-mono ${visible ? '' : MASKED}`}
+                            value={value}
+                            disabled={disabled}
+                            autoComplete="off"
+                            spellCheck={false}
+                            onChange={(event) => onValue(event.target.value)}
+                        />
+                        <button
+                            type="button"
+                            className="justify-self-start underline"
+                            onClick={() => setVisible((shown) => !shown)}
+                        >
+                            {visible ? `Hide ${label}` : `Show ${label}`}
+                        </button>
+                    </>
+                ) : (
+                    <input
+                        {...tied}
+                        type="password"
+                        className="input"
                         value={value}
                         disabled={disabled}
-                        autoComplete="off"
-                        spellCheck={false}
+                        autoComplete="new-password"
                         onChange={(event) => onValue(event.target.value)}
                     />
-                    <button type="button" className="underline" onClick={() => setVisible((shown) => !shown)}>
-                        {visible ? `Hide ${label}` : `Show ${label}`}
-                    </button>
-                </>
-            ) : (
-                <input
-                    id={id}
-                    type="password"
-                    className={field}
-                    value={value}
-                    disabled={disabled}
-                    autoComplete="new-password"
-                    onChange={(event) => onValue(event.target.value)}
-                />
-            )}
-            {problem && <p className="text-fail">{problem}</p>}
-        </div>
+                )
+            }
+        </Control>
     )
 }
 
@@ -1159,22 +1286,22 @@ function SelectField({
     onValue: (value: string) => void
     problem?: string
 }) {
-    const id = useId()
-
     return (
-        <div className="text-sm">
-            <label htmlFor={id} className="font-medium">
-                {label}
-            </label>
-            {help && <p className="text-ink-soft">{help}</p>}
-            <select id={id} className={field} value={value} onChange={(event) => onValue(event.target.value)}>
-                {options.map(([option, text]) => (
-                    <option key={option} value={option}>
-                        {text}
-                    </option>
-                ))}
-            </select>
-            {problem && <p className="text-fail">{problem}</p>}
-        </div>
+        <Control label={label} help={help} problem={problem}>
+            {(tied) => (
+                <select
+                    {...tied}
+                    className="input"
+                    value={value}
+                    onChange={(event) => onValue(event.target.value)}
+                >
+                    {options.map(([option, text]) => (
+                        <option key={option} value={option}>
+                            {text}
+                        </option>
+                    ))}
+                </select>
+            )}
+        </Control>
     )
 }

@@ -3,11 +3,12 @@
 // revoke one. A new token is shown once; Grant keeps only its hash.
 
 import type { CiTokenScope } from '@grantgate/config-model'
+import { Button, Field, WarnIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { type ApiTokenView, api } from '../api.ts'
-import { Button, ErrorNote, Page } from '../ui.tsx'
+import { ErrorNote, Page } from '../ui.tsx'
 
 const LIFETIMES = [30, 90, 180, 365] as const
 
@@ -151,11 +152,14 @@ export function Tokens() {
     }
 
     return (
-        <Page title="API tokens">
-            <label className="block">
-                <span className="text-sm font-medium">Project</span>
+        <Page title="API tokens" wide>
+            <div className="control narrow">
+                <label className="label" htmlFor="token-project">
+                    Project
+                </label>
                 <select
-                    className="mt-1 w-full rounded-md border px-3 py-2"
+                    id="token-project"
+                    className="input"
                     value={project ?? ''}
                     // Not while a token is being made for the one picked.
                     disabled={busy}
@@ -171,58 +175,61 @@ export function Tokens() {
                         </option>
                     ))}
                 </select>
-            </label>
+            </div>
 
             {created?.project === project && (
-                <div role="status" className="rounded-md border border-care bg-care-wash p-3 text-sm">
-                    <p>
-                        Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot
-                        show it again.
-                    </p>
-                    <code className="mt-2 block break-all font-mono">{created.token}</code>
-                    <div className="mt-2 flex gap-2">
-                        <Button
-                            onClick={() =>
-                                run(async () => {
-                                    // The clipboard needs a secure context (https or localhost).
-                                    if (!navigator.clipboard) {
-                                        throw new Error(
-                                            'This page cannot copy (it needs https). Select the token above and copy it yourself.'
-                                        )
-                                    }
+                <div role="status" className="note note--care">
+                    <WarnIcon />
+                    <div className="note__body">
+                        <p className="note__title">
+                            Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot
+                            show it again.
+                        </p>
+                        <code className="break-all">{created.token}</code>
+                        <div className="note__actions">
+                            <Button
+                                onClick={() =>
+                                    run(async () => {
+                                        // The clipboard needs a secure context (https or localhost).
+                                        if (!navigator.clipboard) {
+                                            throw new Error(
+                                                'This page cannot copy (it needs https). Select the token above and copy it yourself.'
+                                            )
+                                        }
 
-                                    await navigator.clipboard.writeText(created.token)
-                                    setCopied(true)
-                                })
-                            }
-                        >
-                            {copied ? 'Copied' : 'Copy'}
-                        </Button>
-                        <Button onClick={() => setCreated(null)}>Done</Button>
+                                        await navigator.clipboard.writeText(created.token)
+                                        setCopied(true)
+                                    })
+                                }
+                            >
+                                {copied ? 'Copied' : 'Copy'}
+                            </Button>
+                            <Button onClick={() => setCreated(null)}>Done</Button>
+                        </div>
                     </div>
                 </div>
             )}
 
-            <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
-                <h2 className="font-semibold">New CI token</h2>
-                <p className="text-sm">
+            <form onSubmit={submit} className="form">
+                <h2 className="h">New CI token</h2>
+                <p className="help">
                     A CI token announces releases. Starting a run takes a signed-in person.
                 </p>
-                <label className="block">
-                    <span className="text-sm font-medium">Name</span>
-                    <input
-                        className="mt-1 w-full rounded-md border px-3 py-2"
-                        value={name}
-                        maxLength={100}
-                        required
-                        placeholder="release pipeline"
-                        onChange={(event) => setName(event.target.value)}
-                    />
-                </label>
-                <label className="block">
-                    <span className="text-sm font-medium">Expires after</span>
+                <Field
+                    label="Name"
+                    value={name}
+                    maxLength={100}
+                    required
+                    placeholder="release pipeline"
+                    onChange={(event) => setName(event.target.value)}
+                />
+                <div className="control">
+                    <label className="label" htmlFor="token-days">
+                        Expires after
+                    </label>
                     <select
-                        className="mt-1 w-full rounded-md border px-3 py-2"
+                        id="token-days"
+                        className="input"
                         value={days}
                         onChange={(event) => setDays(Number(event.target.value))}
                     >
@@ -232,8 +239,8 @@ export function Tokens() {
                             </option>
                         ))}
                     </select>
-                </label>
-                <Button type="submit" disabled={busy}>
+                </div>
+                <Button type="submit" variant="main" disabled={busy}>
                     Create token
                 </Button>
             </form>
@@ -241,45 +248,59 @@ export function Tokens() {
             <ErrorNote error={error} />
 
             {tokens.isError && <ErrorNote error={tokens.error} />}
-            {listed && listed.length === 0 && <p className="text-sm">No token for this project yet.</p>}
+            {listed && listed.length === 0 && <p className="help">No token for this project yet.</p>}
             {listed && listed.length > 0 && (
-                <ul className="divide-y rounded-md border">
-                    {listed.map((token) => (
-                        <li key={token.id} className="flex items-center justify-between gap-3 p-3 text-sm">
-                            <div>
-                                <p className="font-medium">{token.name}</p>
-                                <p className="font-mono">{token.display}</p>
-                                <p>
-                                    {token.scopes.map(scopeShown).join(', ')} · {statusOf(token, Date.now())}{' '}
-                                    · last used {when(token.lastUsedAt)}
-                                </p>
-                            </div>
-                            {!token.revokedAt && (
-                                <button
-                                    type="button"
-                                    className="rounded-md border px-3 py-1"
-                                    disabled={busy}
-                                    onClick={() => {
-                                        if (
-                                            window.confirm(
-                                                `Revoke ${token.name}? Pipelines using it stop working at once.`
-                                            )
-                                        ) {
-                                            run(async () => {
-                                                await api.revokeToken(token.id)
-                                                await queryClient.invalidateQueries({
-                                                    queryKey: ['tokens', project]
-                                                })
-                                            })
-                                        }
-                                    }}
-                                >
-                                    Revoke {token.name}
-                                </button>
-                            )}
-                        </li>
-                    ))}
-                </ul>
+                <table className="ledger">
+                    <thead>
+                        <tr>
+                            <th scope="col">Token</th>
+                            <th scope="col">May</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Last used</th>
+                            <th scope="col">
+                                <span className="sr">Revoke</span>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {listed.map((token) => (
+                            <tr key={token.id}>
+                                <th scope="row">
+                                    <span className="ledger__free">{token.name}</span>
+                                    <code className="ledger__under">{token.display}</code>
+                                </th>
+                                <td data-label="May">{token.scopes.map(scopeShown).join(', ')}</td>
+                                <td data-label="Status">{statusOf(token, Date.now())}</td>
+                                <td data-label="Last used">{when(token.lastUsedAt)}</td>
+                                <td className="ledger__end">
+                                    {!token.revokedAt && (
+                                        <Button
+                                            variant="danger"
+                                            size="s"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                if (
+                                                    window.confirm(
+                                                        `Revoke ${token.name}? Pipelines using it stop working at once.`
+                                                    )
+                                                ) {
+                                                    run(async () => {
+                                                        await api.revokeToken(token.id)
+                                                        await queryClient.invalidateQueries({
+                                                            queryKey: ['tokens', project]
+                                                        })
+                                                    })
+                                                }
+                                            }}
+                                        >
+                                            Revoke <span className="sr">{token.name}</span>
+                                        </Button>
+                                    )}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
             )}
             {tokens.hasNextPage && (
                 <Button disabled={tokens.isFetchingNextPage} onClick={() => tokens.fetchNextPage()}>
