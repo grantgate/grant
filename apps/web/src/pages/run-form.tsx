@@ -38,6 +38,7 @@ export interface Asking {
     /** The organization and the person the page shows. */
     organizationId: string
     viewerId: string
+    viewerEmail: string
     fields: LinkInput[]
     /** The action's label, the release's tag and the environment's name, as a refusal names them. */
     label: string
@@ -250,12 +251,44 @@ function nothingRun(said: { message: string; code?: string; hint?: string | unde
     }
 }
 
+/**
+ * What is said of a check that could not tell what became of a press, in the page's words: the server's are for
+ * a program, or would take the person from the one page that can check. Null where the server's will do.
+ */
+function notTold(error: Error | null, account: string) {
+    if (!error) return null
+    const then = 'then check again.'
+    if (!(error instanceof ApiError)) {
+        return { message: `Grant could not be reached. Check your connection, ${then}` }
+    }
+    if (error.status >= 500) return { message: 'Grant could not say yet. Check again in a moment.' }
+    if (error.status === 429) {
+        return { message: `Too many requests. Wait ${error.retryAfter ?? 60} seconds, ${then}` }
+    }
+    const stay = `in another tab, keep this page open, ${then}`
+    // Signing in again would start a session in no organization.
+    if (error.code === 'auth.organization_changed') {
+        return {
+            message: `Choose the organization this press was made for on the home page again, ${stay}`
+        }
+    }
+    // Someone else is signed in, or this person's session is another than before.
+    if (error.code === 'auth.session_changed') {
+        return {
+            message: `This press was made as ${account}. Make sure that you are signed in as ${account} ${stay}`
+        }
+    }
+
+    return error.status === 401 ? { message: `Sign in again ${stay}` } : null
+}
+
 /** A press as it was sent: sent again, it is this and not what the form holds by then. */
 interface Press {
     request: RunRequest
     key: string
     organizationId: string
     viewerId: string
+    viewerEmail: string
     confirm: string | undefined
     /** The words that were typed for it. */
     typed: string | undefined
@@ -276,6 +309,7 @@ export function RunForm({
     blockedWhy,
     blockedCode,
     readAt,
+    onPress,
     onUnsure,
     onRefused,
     onStarted,
@@ -289,10 +323,12 @@ export function RunForm({
     mismatch: string
     /** Why it cannot be pressed just now: said above the button, which waits. What was typed stays. */
     blockedWhy?: ReactNode
-    /** The code of the reason `blockedWhy` gives, where that is why the action itself cannot be run. */
+    /** Why the action itself cannot be run, by its code: of `blockedWhy`'s reason, or that it is gone. */
     blockedCode?: string | undefined
     /** When the page last read how the action stands. After a later read a refusal about that is not said. */
     readAt?: number
+    /** Called as a press is sent anew, not as a lost one is checked. */
+    onPress?: () => void
     /** Told true where a press's answer is lost, and false once an answer says what became of a press. */
     onUnsure?: (unsure: boolean) => void
     /** Called with every refusal, so that the page can read again what it shows. */
@@ -331,7 +367,16 @@ export function RunForm({
 
     const shown = useShown()
     const [confirming, setConfirming] = useState(false)
-    const holds = JSON.stringify([asking.request, passes, unavailable, reason, touched])
+    const { organizationId, viewerId, viewerEmail } = asking
+    const holds = JSON.stringify([
+        asking.request,
+        organizationId,
+        viewerId,
+        passes,
+        unavailable,
+        reason,
+        touched
+    ])
     /** `readAt` as it was when the last refusal came. */
     const [refusedAt, setRefusedAt] = useState<number>()
     // Since that refusal, a read has shown in its place why it cannot be run.
@@ -387,9 +432,7 @@ export function RunForm({
     const readSince = refused !== null && readAt !== refusedAt
     const byRules = refused !== null && KEPT_JUDGEMENT.includes(refused.code)
     // Only a reason of the refusal's own kind says what the refusal said: not a lock, or a wait for a read.
-    const inPlace =
-        byRules &&
-        (blockedCode === refused.code || (refused.code === 'run.unavailable' && unavailable !== undefined))
+    const inPlace = byRules && blockedCode === refused.code
     if (inPlace && readSince && !replaced) setReplaced(true)
     const outdated = readSince && (PASSING_STATE.includes(refused.code) || (byRules && (inPlace || replaced)))
     // The person still has to know that nothing is on its way. Why it is not is left to the page, where the
@@ -407,7 +450,11 @@ export function RunForm({
           )
     // Of a lost press only what a check was answered with is said, beside the note that it may have started.
     const checked = run.variables?.check === true
-    const said = lost ? checked && worded : checked && run.error && !outdated ? nothingRun(worded) : worded
+    const said = lost
+        ? checked && (notTold(run.error, lost.viewerEmail) ?? worded)
+        : checked && run.error && !outdated
+          ? nothingRun(worded)
+          : worded
     const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
     // What no field shows is listed with the refusal.
     const elsewhere = issues.filter((issue) => !fields.some((field) => pointerOf(field) === issue.pointer))
@@ -419,10 +466,12 @@ export function RunForm({
 
         const inputs = inputValues(fields, touched)
 
+        onPress?.()
         run.mutate({
             key: asking.key,
-            organizationId: asking.organizationId,
-            viewerId: asking.viewerId,
+            organizationId,
+            viewerId,
+            viewerEmail,
             holds,
             passes,
             typed: typed?.expected,
@@ -549,14 +598,16 @@ export function RunForm({
                 // While a confirmation is under way it stays, to send what was confirmed.
                 (confirming || !blockedWhy) && (
                     <ConfirmWithPasskey
-                        userId={asking.viewerId}
+                        userId={viewerId}
                         begin={() => {
                             const sent = run.variables as Press
                             setConfirming(true)
 
                             return (confirmed) => {
                                 setConfirming(false)
-                                if (confirmed) run.mutate({ ...sent, confirmed: true })
+                                if (!confirmed) return
+                                onPress?.()
+                                run.mutate({ ...sent, confirmed: true })
                             }
                         }}
                     />

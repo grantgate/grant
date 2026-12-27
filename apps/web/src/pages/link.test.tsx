@@ -25,6 +25,7 @@ const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
 vi.mock('../passkey.ts', () => ({ signInWithPasskey: passkey.signIn }))
 
 const TOKEN = 'eyJ2Ijox.c2lnbmF0dXJl'
+const OTHER = 'eyJ2Ijoy.b3RoZXI'
 
 const view = (patch: Partial<LinkView> = {}): LinkView => ({
     link: { id: '0193d1f2-0000-7000-8000-00000000000a', expiresAt: '2026-12-11T10:00:00.000Z' },
@@ -78,7 +79,7 @@ function respond(url: string, init: RequestInit = {}) {
     const json = ({ status, body, headers }: Answer) =>
         new Response(JSON.stringify(body), { status, headers })
 
-    if (url === `/api/v1/links/${TOKEN}`) return json(server.link)
+    if (url.startsWith('/api/v1/links/')) return json(server.link)
     if (url === '/api/v1/runs') {
         const next = (server.runs.length > 1 ? server.runs.shift() : server.runs[0]) as
             | Answer
@@ -310,6 +311,144 @@ describe('confirming a chat link', () => {
             view().link.id
         ])
         expect(container.textContent).toContain('Your press started run #7.')
+    })
+
+    it.each([
+        [401, 'unauthenticated'],
+        [409, 'auth.organization_changed']
+    ])('keeps a lost press to be checked where it is answered %i %s', async (status, code) => {
+        const never = Promise.reject(new TypeError('Failed to fetch'))
+        never.catch(() => {})
+        server.runs = [never, problem(status, code, 'Sign in.')]
+        await render()
+        await press('Run Ship')
+        server.link = { status, body: { code, detail: 'Sign in.', organizationId: 'o-2' } }
+
+        await press('Check what became of it')
+
+        expect(container.textContent).toContain('keep this page open, then check again.')
+        expect(button('Check what became of it')).toBeDefined()
+    })
+
+    const unanswered = () => {
+        const never = Promise.reject(new TypeError('Failed to fetch'))
+        never.catch(() => {})
+
+        return never
+    }
+    const readLinks = async () => {
+        await act(async () => void queries.invalidateQueries({ queryKey: ['link'] }))
+        await settle()
+    }
+
+    it.each([
+        [401, 'auth.unauthenticated'],
+        [409, 'auth.organization_changed']
+    ])('shows what a check was answered, though the link was last refused %i %s', async (status, code) => {
+        server.runs = [unanswered(), problem(status, code, 'No.'), created]
+        const router = await render()
+        await press('Run Ship')
+        const refusal = problem(status, code, 'No.', { organizationId: 'o-2' })
+        server.link = refusal
+        await press('Check what became of it')
+        // Signed in again, or switched back, and the link not read since.
+        server.link = { status: 200, body: view() as unknown as Record<string, unknown> }
+
+        await press('Check what became of it')
+
+        expect(router.state.location.pathname).toBe(`/l/${TOKEN}`)
+        expect(container.textContent).toContain('Your press started run #7.')
+        // Once the link has been read again, the page goes as before.
+        await readLinks()
+        server.link = refusal
+        await readLinks()
+        const gone = status === 401 ? router.state.location.pathname === '/login' : button('Switch to Other')
+        expect(gone).toBeTruthy()
+    })
+
+    it('keeps what a check was answered until the link has been read again', async () => {
+        server.runs = [unanswered(), created]
+        const router = await render()
+        await press('Run Ship')
+        // A good read while the press is unsure is none since its answer.
+        await readLinks()
+        await press('Check what became of it')
+        server.link = problem(401, 'auth.unauthenticated', 'Sign in to continue.')
+
+        await readLinks()
+
+        expect(router.state.location.pathname).toBe(`/l/${TOKEN}`)
+        expect(container.textContent).toContain('Your press started run #7.')
+    })
+
+    const held = () => problem(409, 'run.lock_conflict', 'Held.')
+
+    it.each([
+        [401, 'auth.unauthenticated'],
+        [409, 'auth.organization_changed']
+    ])('leaves where a press made after the check is refused %i %s', async (status, code) => {
+        const refusal = problem(status, code, 'No.', { organizationId: 'o-2' })
+        server.runs = [unanswered(), held(), refusal]
+        const router = await render()
+        await press('Run Ship')
+        await press('Check what became of it')
+        server.link = refusal
+
+        await press('Run Ship')
+
+        const gone = status === 401 ? router.state.location.pathname === '/login' : button('Switch to Other')
+        expect(gone).toBeTruthy()
+    })
+
+    it('stays for a press made after the check, whatever was read of the link before it', async () => {
+        const refusal = problem(401, 'auth.unauthenticated', 'No.')
+        server.runs = [unanswered(), refusal, held(), created]
+        const router = await render()
+        await press('Run Ship')
+        server.link = refusal
+        await press('Check what became of it')
+        // Signed in again, and the link not read since.
+        server.link = { status: 200, body: view() as unknown as Record<string, unknown> }
+        await press('Check what became of it')
+
+        await press('Run Ship')
+
+        expect(router.state.location.pathname).toBe(`/l/${TOKEN}`)
+        expect(container.textContent).toContain('Run #7 was created.')
+    })
+
+    it('carries nothing of a lost press over to another link', async () => {
+        server.runs = [unanswered()]
+        const router = await render(`/l/${OTHER}`)
+        const go = async (token: string) => {
+            await act(async () => router.navigate({ to: '/l/$token', params: { token } }))
+            await settle()
+        }
+        await go(TOKEN)
+        await press('Run Ship')
+        expect(button('Check what became of it')).toBeDefined()
+
+        // The other link, read before, is shown at once.
+        await go(OTHER)
+        expect(button('Check what became of it')).toBeUndefined()
+        expect(button('Run Ship')).toBeDefined()
+
+        server.link = problem(401, 'auth.unauthenticated', 'Sign in to continue.')
+        await readLinks()
+        expect(router.state.location.pathname).toBe('/login')
+    })
+
+    it('names who pressed where someone else has signed in since', async () => {
+        server.runs = [unanswered(), problem(409, 'auth.session_changed', 'Signed in as someone else.')]
+        await render()
+        await press('Run Ship')
+        const requester = { id: 'u-2', name: 'Bo', email: 'bo@acme.test' }
+        server.link = { status: 200, body: view({ requester }) as unknown as Record<string, unknown> }
+
+        await press('Check what became of it')
+
+        expect(container.textContent).toContain('Requested byBo (bo@acme.test)')
+        expect(container.textContent).toContain('This press was made as alice@acme.test.')
     })
 
     it('checks a lost press as it was, though the link has gone out of date since', async () => {

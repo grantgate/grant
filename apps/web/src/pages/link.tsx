@@ -5,6 +5,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
+import { useState } from 'react'
 import { ApiError, api, type LinkView } from '../api.ts'
 import { Button, ErrorNote, Page } from '../ui.tsx'
 import { AskedFor, RunForm } from './run-form.tsx'
@@ -21,18 +22,44 @@ const OUTDATED = {
 
 export function ConfirmLink() {
     const { token } = useParams({ strict: false }) as { token: string }
+
+    // Nothing the page holds for one link is kept for another.
+    return <OneLink key={token} token={token} />
+}
+
+function OneLink({ token }: { token: string }) {
+    const queryClient = useQueryClient()
     const link = useQuery({ queryKey: ['link', token], queryFn: () => api.openLink(token) })
+    // A press whose answer was lost can be checked only from the form that made it, which the person is told
+    // to keep open. So no read of the link takes the page away while that press is unsure, nor, once a check
+    // has settled it, until the link has been read well again: the number is when it last had by then.
+    const [kept, setKept] = useState<'unsure' | number | null>(null)
+    if (typeof kept === 'number' && link.dataUpdatedAt !== kept) setKept(null)
 
     // These two before what was read earlier: another tab signed out, or changed organization.
-    if (link.error instanceof ApiError && link.error.status === 401) {
+    if (kept === null && link.error instanceof ApiError && link.error.status === 401) {
         return <Navigate to="/login" search={{ next: `/l/${token}` }} />
     }
 
-    if (link.error instanceof ApiError && link.error.code === 'auth.organization_changed') {
+    if (kept === null && link.error instanceof ApiError && link.error.code === 'auth.organization_changed') {
         return <SwitchOrganization error={link.error} />
     }
 
-    if (link.data) return <Confirm view={link.data} token={token} />
+    const onUnsure = (unsure: boolean) => {
+        // As the cache has it now: a read since the last render counts too.
+        const readAt = queryClient.getQueryState(['link', token])?.dataUpdatedAt ?? 0
+        setKept((was) => (unsure ? 'unsure' : was === 'unsure' ? readAt : was))
+    }
+    // What was read before a press made anew says nothing of it, so it is put aside with its error. What the
+    // press is refused with has the link read again.
+    const onPress = () => {
+        setKept(null)
+        queryClient.setQueryData<LinkView>(['link', token], (read) => read)
+    }
+
+    if (link.data) {
+        return <Confirm view={link.data} token={token} onPress={onPress} onUnsure={onUnsure} />
+    }
 
     return <Page title={TITLE}>{link.isPending ? 'Loading…' : <ErrorNote error={link.error} />}</Page>
 }
@@ -59,7 +86,17 @@ function SwitchOrganization({ error }: { error: ApiError }) {
     )
 }
 
-function Confirm({ view, token }: { view: LinkView; token: string }) {
+function Confirm({
+    view,
+    token,
+    onPress,
+    onUnsure
+}: {
+    view: LinkView
+    token: string
+    onPress: () => void
+    onUnsure: (unsure: boolean) => void
+}) {
     const queryClient = useQueryClient()
     const { action, environment, release, project, requester } = view
 
@@ -86,6 +123,7 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                     confirm: 'yes',
                     organizationId: view.organizationId,
                     viewerId: requester.id,
+                    viewerEmail: requester.email,
                     fields: action?.inputs ?? [],
                     label: action?.label ?? 'it',
                     tag: release.tag,
@@ -94,6 +132,8 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                 unavailable={
                     view.outdated || !action ? OUTDATED[view.outdated ?? 'action_unavailable'] : undefined
                 }
+                onPress={onPress}
+                onUnsure={onUnsure}
                 mismatch="This link already asked for a run. Open the release to see it, or press the button on the card again to ask for another."
                 onRefused={(error) => {
                     if (
