@@ -146,7 +146,7 @@ describe('what a release offers', () => {
         })
         expect(body.places.map(({ environment }) => environment?.id)).toEqual(['production', 'staging'])
         expect(body.places[0]).toEqual({
-            environment: { ...production, color: 'amber', order: 1 },
+            environment: { ...production, color: 'yellow', order: 1 },
             lastSucceeded: null,
             blocked: null,
             actions: [
@@ -279,8 +279,8 @@ describe('what a place says of its environment', () => {
         // What the document leaves out, publishing decides by the position of each in it.
         await publish({ environments: [production], actions })
         expect(await shown()).toEqual([
-            { ...staging, color: 'teal', order: 0 },
-            { ...production, color: 'amber', order: 1 }
+            { ...staging, color: 'cyan', order: 0 },
+            { ...production, color: 'yellow', order: 1 }
         ])
 
         await publish({

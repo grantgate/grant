@@ -51,7 +51,7 @@ describe('a project configuration', () => {
             document: {
                 schemaVersion: 1,
                 project: { slug: 'web', name: 'Web' },
-                environments: [{ id: 'production', name: 'Production' }],
+                environments: [{ id: 'production', name: 'Production', color: 'orange' }],
                 releaseTypes: [
                     {
                         id: 'release',

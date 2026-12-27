@@ -251,7 +251,7 @@ function duplicates(config: ProjectConfig): ConfigIssue[] {
     return issues
 }
 
-const ENVIRONMENT_COLORS = ['teal', 'amber', 'orange'] as const
+const ENVIRONMENT_COLORS = ['cyan', 'yellow', 'orange'] as const
 
 /**
  * Fills the defaults that depend on other values (§6.1, §6.2, §8.1), so a published revision says

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
+import { documentHash } from './canonical.ts'
 import { EXAMPLES, minimal } from './examples.fixtures.ts'
 import { parseConfig } from './parse.ts'
 import { MAX_RUN_APPROVALS, projectConfigSchema } from './schema.ts'
@@ -97,9 +98,32 @@ describe('parseConfig', () => {
         })
         expect(config?.releaseTypes[0]?.enrich).toMatchObject({ commits: true, maxCommits: 250 })
         expect(parseConfig(minimal).config?.environments[0]).toMatchObject({
-            color: 'teal',
+            color: 'cyan',
             policies: { approvals: { required: 0 } }
         })
+    })
+
+    it('gives environments that name no colour one by their place in the line', () => {
+        const { config } = parseWith((doc) => {
+            doc.environments = ['dev', 'staging', 'production', 'dr'].map((id) => ({ id, name: id }))
+        })
+
+        expect(config?.environments.map((env) => env.color)).toEqual(['cyan', 'yellow', 'orange', 'orange'])
+    })
+
+    it('leaves what was published with the earlier default colours as it was, hash and all', async () => {
+        // A revision is stored with its defaults filled in, so it names the colours it was published with.
+        const { config } = parseWith((doc) => {
+            doc.environments = ['teal', 'amber', 'orange'].map((color, at) => ({
+                id: `env-${at}`,
+                name: color,
+                color
+            }))
+        })
+        const read = parseConfig(JSON.parse(JSON.stringify(config))).config
+
+        expect(read?.environments.map((env) => env.color)).toEqual(['teal', 'amber', 'orange'])
+        expect(await documentHash(read)).toBe(await documentHash(config))
     })
 
     it('accepts 24:00 as the exclusive end of a business-hours interval', () => {

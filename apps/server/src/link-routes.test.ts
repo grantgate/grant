@@ -124,7 +124,7 @@ describe('opening a chat link', () => {
             pressedRevision: 1,
             configRevisionId: revisionId,
             action: { id: 'ship', label: 'Ship', style: 'primary', inputs: [] },
-            environment: { id: 'production', name: 'Production', protected: true, color: 'amber' },
+            environment: { id: 'production', name: 'Production', protected: true, color: 'yellow' },
             outdated: null
         })
     })
