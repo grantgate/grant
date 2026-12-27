@@ -443,6 +443,67 @@ export interface RunSummary {
     status: string
 }
 
+/** A run as a refusal names it: the one that holds a lock, or that bars another run. */
+export interface RunRefusing {
+    id: string
+    number: number
+    status: RunStatus
+}
+
+/** Why a button cannot be pressed by this person now. */
+export type Blocked = { title: string; detail: string } & (
+    | { code: 'auth.forbidden'; permission: 'action.run' }
+    | { code: 'run.not_in_run_list'; teamsOnly?: true }
+    | { code: 'run.rule_blocked'; reasons: Array<{ ruleId: string; reason: string }> }
+    /** The action's own condition could not be evaluated. */
+    | { code: 'run.unavailable' }
+    | { code: 'run.freeze_active'; freezeReason: string | null; freezeEndsAt: string | null }
+    | { code: 'run.lock_conflict'; holder: RunRefusing }
+    | { code: 'run.rerun_not_allowed'; blockedBy: RunRefusing }
+)
+
+/** One action of a release in one environment, as it stands for the person who reads it. */
+export interface ActionOffer {
+    id: string
+    label: string
+    style: 'primary' | 'default' | 'danger'
+    dangerous: boolean
+    recommended: boolean
+    recommendReason: string | null
+    warnings: Array<{ ruleId: string; reason: string }>
+    inputs: LinkInput[]
+    /** What a press sends as `X-Grant-Confirm`, and what the person types first; null sends none. */
+    confirm:
+        | null
+        | { kind: 'dialog'; headerValue: 'yes' }
+        | { kind: 'typed'; expected: string; headerValue: string }
+    reasonRequired: boolean
+    stepUp: boolean
+    /** 0 when no approval follows. */
+    approvalsRequired: number
+    blocked: Blocked | null
+    /** Others do not see this action at all: said to people who configure the project. */
+    hidden?: true
+}
+
+export interface ActionPlace {
+    environment: { id: string; name: string; protected: boolean } | null
+    /** Set when nothing can be offered here at all. */
+    blocked: { code: 'run.policy_unavailable'; title: string; detail: string } | null
+    /** Recommended first, then as the configuration orders them. */
+    actions: ActionOffer[]
+}
+
+/** `GET /api/v1/releases/{id}/actions`: what can be pressed on a release. It advises; `POST /runs` decides. */
+export interface ReleaseActions {
+    releaseId: string
+    releaseRevision: number
+    configRevisionId: string
+    places: ActionPlace[]
+    /** Says that actions may be missing. */
+    incomplete: string | null
+}
+
 /** A run in a list. */
 export interface ListedRun {
     id: string
