@@ -19,6 +19,8 @@ interface Pressing {
     focus: string | null
     onFocused: () => void
     onPress: (offer: ActionOffer) => void
+    /** Whether an earlier press of an action may have started a run that was not heard of. */
+    unconfirmed?: (actionId: string) => boolean
 }
 
 export function Place({
@@ -47,7 +49,7 @@ export function Place({
     )
 }
 
-function Buttons({ place, held, focus, onFocused, onPress }: Pressing) {
+function Buttons({ place, held, focus, onFocused, onPress, unconfirmed }: Pressing) {
     const list = useRef<HTMLUListElement>(null)
     useEffect(() => {
         if (focus === null) return
@@ -101,6 +103,12 @@ function Buttons({ place, held, focus, onFocused, onPress }: Pressing) {
                             </p>
                         ))}
                         {own && <Why id={why} blocked={offer.blocked as Blocked} />}
+                        {unconfirmed?.(offer.id) && (
+                            <p className="text-sm font-medium">
+                                An earlier press may have started a run. Look at the runs below before you
+                                press again.
+                            </p>
+                        )}
                     </li>
                 )
             })}

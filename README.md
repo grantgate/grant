@@ -29,10 +29,10 @@ Grant is not feature-complete. On `main` you can:
   Only app channels support in-place edits; incoming webhooks reply in a thread or post a new message.
 - See runs in chat: a run that waits for approval has a card of its own, and a run that is sent shows its start
   and end on its release's card.
-- Run an action of a release on GitHub Actions, as an HTTP request or as a manual checklist: from its button
-  on the release's card in Google Chat, confirmed in Grant, or with `POST /api/v1/runs` by a signed-in person
-  (a CI token cannot start a run yet). A webhook channel's card has no buttons, as a press cannot come back from
-  it.
+- Run an action of a release on GitHub Actions, as an HTTP request or as a manual checklist: from the
+  release's page in the dashboard, which also lists the release's runs, from its button on the release's card
+  in Google Chat, confirmed in Grant, or with `POST /api/v1/runs` by a signed-in person (a CI token cannot start
+  a run yet). A webhook channel's card has no buttons, as a press cannot come back from it.
 - Check the structure and internal references of a project JSON file locally with
   `grant project validate ./project.json`. It does not check card blocks, expressions, templates, database
   storage, connections, the settings each action's connector needs, organization policy, what this version
@@ -95,7 +95,7 @@ without rechecking quorum. Approval requests expire. A queued run is sent about 
 for, or at once in a protected environment; one that waited for approval is due as soon as it has the last
 one. Before sending a run Grant judges it again, and one it refuses then ends `dispatch_failed`; so does one
 that has been due for more than 60 minutes, with `dispatch_expired`, without being sent. A run holds its
-configured lock, blocking other requests for the same lock, until it ends. Run action buttons in the
+configured lock, blocking other requests for the same lock, until it ends. A page for a single run in the
 dashboard, approving from chat, break-glass, a project role management page, and the Action Builder are not
 available yet. Configuration approval is separate and already works.
 
