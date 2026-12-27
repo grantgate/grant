@@ -163,6 +163,65 @@
         gap: var(--s-1);
     }
 
+    /* The list of rules: as the list of actions, and the sentence of each is what it is read for. */
+    .rulerows {
+        border-top: 1px solid var(--ink);
+    }
+
+    .rulerow {
+        display: flex;
+        gap: var(--s-4);
+        padding-block: var(--s-5);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .rulerow__what {
+        display: grid;
+        flex: 1;
+        gap: var(--s-2);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .rulerow__name {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+    }
+
+    .rulerow__care {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        color: var(--ink-soft);
+        font-size: var(--text-s);
+    }
+
+    .rulerow__says {
+        font-size: var(--size-l);
+        line-height: var(--lead-body);
+    }
+
+    /* A condition shown as written may be long, and is not to widen the page. */
+    .rulerow__says code {
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+    }
+
+    .rulerow__says b {
+        font-weight: var(--weight-strong);
+    }
+
+    .rulerow__also,
+    .rulerow__reason {
+        color: var(--ink-soft);
+    }
+
+    .rulerow__do {
+        align-self: start;
+    }
+
     .chip {
         display: inline-flex;
         align-items: center;

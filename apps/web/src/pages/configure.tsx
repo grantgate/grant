@@ -13,6 +13,7 @@ import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { DraftBar, why } from './draft-bar.tsx'
+import { rulesChunk } from './lazy-page.tsx'
 
 /** What a check of the stored draft answers when that version is not the open one any more. */
 const NOT_THAT_DRAFT = [
@@ -55,6 +56,9 @@ export function ConfigureIndex() {
 
 export function ConfigureLayout() {
     const { project } = useParams({ strict: false }) as { project: string }
+
+    // Fetched while there is a connection, for the page to open without one and after an upgrade.
+    useEffect(() => rulesChunk.preload(), [])
 
     return (
         <OrgGate title={`Project ${project}`} wide ownHeading>

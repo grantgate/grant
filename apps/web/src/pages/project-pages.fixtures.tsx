@@ -41,6 +41,7 @@ import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
 import { CreateRelease } from './release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
+import { ProjectRules } from './rules.tsx'
 import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
 
@@ -1039,7 +1040,8 @@ export async function render(path: string, framed = false) {
                     path: 'actions/$action',
                     validateSearch: readActionSearch,
                     component: ProjectAction
-                })
+                }),
+                createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules })
             ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
