@@ -583,7 +583,7 @@ describe('GET /api/v1/runs/{runId}', () => {
                     expiresAt: expect.any(String),
                     decisions: [],
                     approvers: { roles: ['approver'], named: 0, unsupportedGroups: 0 },
-                    mine: { canApprove: true, canReject: true, blocked: null }
+                    mine: { canApprove: true, canReject: true, blocked: null, rejectBlocked: null }
                 },
                 // No words before the run starts.
                 checklist: {
@@ -902,6 +902,17 @@ const cases: Case[] = [
         }
     ],
     ['a freeze', notNow('run.freeze_active'), () => asApprover(governed(freeze()))],
+    [
+        'a freeze, read with a sign-in too old to reject',
+        { approve: 'run.freeze_active', reject: 'auth.step_up_required' },
+        async () => {
+            const environment = { protected: true, policies: {} }
+            await publish({ environment })
+            const runId = await waiting()
+            await publish({ environment: { ...environment, policies: freeze() } })
+            return { runId, user: person('admin', { at: since(400_000) }) }
+        }
+    ],
     ['closed business hours', notNow('run.freeze_active'), () => asApprover(governed(closed))],
     [
         'a sign-in too old for a protected environment',
@@ -953,7 +964,8 @@ describe('the approval of a run', () => {
             expect((await approvalOf(runId, user)).mine).toEqual({
                 canApprove: !refused.approve,
                 canReject: !refused.reject,
-                blocked: blocked ? expect.objectContaining({ code: blocked }) : null
+                blocked: blocked ? expect.objectContaining({ code: blocked }) : null,
+                rejectBlocked: refused.reject ? expect.objectContaining({ code: refused.reject }) : null
             })
             // A title, and nothing of what a POST says about the vote it did not record.
             const said = JSON.stringify((await approvalOf(runId, user)).mine)
@@ -971,10 +983,16 @@ describe('the approval of a run', () => {
         const send = (verb: string) => answer(post(app, approver, `/${runId}/${verb}`, { comment: 'Fine' }))
         await send('approve')
 
+        const decided = {
+            code: 'approval.duplicate',
+            title: 'You have already decided',
+            decision: 'approved'
+        }
         expect((await approvalOf(runId)).mine).toEqual({
             canApprove: false,
             canReject: false,
-            blocked: { code: 'approval.duplicate', title: 'You have already decided', decision: 'approved' }
+            blocked: decided,
+            rejectBlocked: decided
         })
         expect(await send('reject')).toMatchObject({ http: 409, code: 'approval.duplicate' })
         expect(await send('approve')).toMatchObject({ http: 200 })
@@ -1139,7 +1157,12 @@ describe('the approval of a run', () => {
 
         expect((await view(runId)).run.approval).toMatchObject({
             counting: null,
-            mine: { canApprove: false, canReject: false, blocked: { code: 'run.busy' } }
+            mine: {
+                canApprove: false,
+                canReject: false,
+                blocked: { code: 'run.busy' },
+                rejectBlocked: { code: 'run.busy' }
+            }
         })
         vi.restoreAllMocks()
     })
@@ -1165,7 +1188,8 @@ describe('the approval of a run', () => {
         expect((await approvalOf(runId)).mine).toMatchObject({
             canApprove: false,
             canReject: false,
-            blocked: { code: 'run.snapshot_unavailable' }
+            blocked: { code: 'run.snapshot_unavailable' },
+            rejectBlocked: { code: 'run.snapshot_unavailable' }
         })
         expect(logs).toEqual([
             { runId, errorName: 'TypeError', message: 'could not judge what a person may decide on a run' }

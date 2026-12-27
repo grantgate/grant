@@ -102,7 +102,7 @@ export const approvers = z.strictObject({
     unsupportedGroups: z.int()
 })
 
-/** Why a vote would be refused, with what else the refusal of that `code` knows. */
+/** Why something would be refused, with what else the refusal of that `code` knows. */
 const blocked = z.strictObject({
     code: z.string(),
     title: z.string(),
@@ -132,7 +132,16 @@ export const approval = z.strictObject({
     approvers: approvers.nullable(),
     // What the reader may send while the run waits.
     mine: z
-        .strictObject({ canApprove: z.boolean(), canReject: z.boolean(), blocked: blocked.nullable() })
+        .strictObject({
+            canApprove: z.boolean(),
+            canReject: z.boolean(),
+            blocked: blocked
+                .nullable()
+                .describe('Why approving would be refused, or else why rejecting would; null when neither.'),
+            rejectBlocked: blocked
+                .nullable()
+                .describe('Why rejecting would be refused, which `blocked` hides where approving is too.')
+        })
         .nullable()
 })
 
@@ -150,7 +159,19 @@ export const checklist = z.strictObject({
     completedBy: z.union([z.literal('requester'), z.literal('runners'), z.array(z.enum(PROJECT_ROLES))]),
     requireAllRequired: z.boolean(),
     // What the reader may send while the run goes on.
-    mine: z.strictObject({ canTick: z.boolean(), canFinish: z.boolean(), canSucceed: z.boolean() }).nullable()
+    mine: z
+        .strictObject({
+            canTick: z.boolean(),
+            canFinish: z.boolean().describe('Whether you may finish the run as failed.'),
+            canSucceed: z.boolean(),
+            blocked: z
+                .strictObject({ code: z.string(), title: z.string() })
+                .nullable()
+                .describe(
+                    'Why marking the run succeeded would be refused, which is also why whatever else is false here is; null when it would not. A run whose required items are not all ticked says so here though it can be ticked and failed. Where the checklist has no items, `canTick` is false with no reason.'
+                )
+        })
+        .nullable()
 })
 
 export const oneRun = z.strictObject({
