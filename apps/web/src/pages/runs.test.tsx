@@ -11,6 +11,7 @@ import {
     button,
     container,
     press,
+    queries,
     render,
     scriptedPages,
     server,
@@ -48,11 +49,22 @@ const runsAre = (items: RunRow[], nextCursor: string | null = null): Answer => (
 const failed = (status: number, detail: string): Answer => ({ status, body: { code: 'refused', detail } })
 
 /** What the list answers, by the query it is asked with, and the queries it was asked. */
-const api = { answer: (_query: URLSearchParams): Answer => runsAre([]), reads: [] as string[] }
+const api = {
+    answer: (_query: URLSearchParams): Answer => runsAre([]),
+    reads: [] as string[],
+    /** Who asked, as the server lists them. */
+    asked: { status: 200, body: {} } as Answer
+}
 
 beforeEach(() => {
     api.answer = () => runsAre([])
     api.reads = []
+    const items = [
+        { id: 'u-1', name: 'Alex' },
+        { id: 'u-2', name: 'Alex' },
+        { id: 'token:0000-9f3c', name: null }
+    ]
+    api.asked = { status: 200, body: { requesters: { items, more: false } } }
     server.published = {
         revisionId: 'r-1',
         number: 1,
@@ -71,6 +83,9 @@ beforeEach(() => {
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string, init?: RequestInit) => {
+            if (url === '/api/v1/projects/web/runs/filters') {
+                return new Response(JSON.stringify(api.asked.body), { status: api.asked.status })
+            }
             if (!url.startsWith('/api/v1/runs?')) return rest(url, init)
 
             const query = new URL(url, 'https://grant.test').searchParams
@@ -218,6 +233,153 @@ describe('the runs of a project', () => {
 
         expect(router.state.location.search).toEqual({ action: 'ship', place: 'staging' })
         expect(api.reads.at(-1)).toBe('projectId=web&actionId=ship&environmentId=staging')
+    })
+
+    const asked = () => new URLSearchParams(api.reads.at(-1))
+    const options = (label: string) => [...pick(label).options].map((option) => option.textContent)
+    const day = (label: string) =>
+        [...container.querySelectorAll('search label')]
+            .find((each) => each.firstElementChild?.textContent === label)
+            ?.querySelector('input') as HTMLInputElement
+    /** As a browser says a field changed, which React only hears of a value set past its own. */
+    const enter = async (field: HTMLInputElement, value: string) => {
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value)
+            field.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await settle()
+    }
+
+    it('narrows by who asked, told apart where names do not, and by where from', async () => {
+        await open()
+
+        expect(options('Who')).toEqual(['Any', 'Alex ·u-1', 'Alex ·u-2', 'CI token ·9f3c'])
+        expect(options('From')).toEqual(['Any', 'Web', 'Chat', 'API', 'Agent'])
+        await choose('Who', 'u-2')
+        await choose('From', 'chat')
+        expect(Object.fromEntries(asked())).toMatchObject({ requester: 'u-2', source: 'chat' })
+    })
+
+    it('asks for whole days of the reader’s calendar, and writes the day into the address', async () => {
+        const router = await open()
+        await enter(day('Since'), '2026-12-01')
+        await enter(day('Until'), '2026-12-03')
+
+        expect(asked().get('since')).toBe(new Date(2026, 11, 1).toISOString())
+        expect(asked().get('until')).toBe(new Date(2026, 11, 4).toISOString())
+        expect(router.state.location.searchStr).toBe('?since=2026-12-01&until=2026-12-03')
+        expect(day('Since').max).toBe('2026-12-03')
+        expect(day('Until').min).toBe('2026-12-01')
+
+        // A year half typed is not asked for.
+        const reads = api.reads.length
+        await enter(day('Since'), '0002-12-01')
+        expect(api.reads).toHaveLength(reads)
+        await enter(day('Since'), '')
+        expect(asked().has('since')).toBe(false)
+    })
+
+    it('shows what the address has of a requester not listed and of a time written out', async () => {
+        await open('?who=u-9999&since=2026-12-01T10:00:00Z')
+
+        expect(pick('Who').selectedOptions[0]?.textContent).toBe('Someone ·9999')
+        expect(day('Since').type).toBe('text')
+        expect(day('Since').value).toBe('2026-12-01T10:00:00Z')
+        expect(asked().get('since')).toBe('2026-12-01T10:00:00Z')
+    })
+
+    it('names a requester not listed as the runs do', async () => {
+        api.answer = () => runsAre([run(1, { requester: { id: 'u-9999', name: 'Zoe' } })])
+        await open('?who=u-9999')
+
+        expect(pick('Who').selectedOptions[0]?.textContent).toBe('Zoe')
+    })
+
+    it.each(['2026-02-31', '2026-13-05', '0050-01-01', '20261-01-01'])(
+        'makes no other day of %s: it is shown as text, and sent as written',
+        async (written) => {
+            await open(`?until=${written}`)
+
+            expect(asked().get('until')).toBe(written)
+            expect(day('Until').type).toBe('text')
+            expect(day('Until').value).toBe(written)
+        }
+    )
+
+    it('puts a half typed year back on leaving the field, and applies an old day', async () => {
+        await open('?since=2026-12-01')
+        await act(async () => day('Since').focus())
+        await enter(day('Since'), '0002-12-01')
+        await act(async () => day('Since').blur())
+        await settle()
+        expect(day('Since').value).toBe('2026-12-01')
+        expect(asked().get('since')).toBe(new Date(2026, 11, 1).toISOString())
+
+        await enter(day('Since'), '1999-05-05')
+        expect(asked().get('since')).toBe(new Date(1999, 4, 5).toISOString())
+    })
+
+    it('applies a written out time on Enter or on leaving, and keeps the field as it is till then', async () => {
+        const router = await open('?since=2026-12-01T10:00:00Z')
+        const field = day('Since')
+        await act(async () => field.focus())
+        const reads = api.reads.length
+        await enter(field, '2026-12-02')
+        expect(api.reads).toHaveLength(reads)
+
+        await act(async () => {
+            field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        })
+        await settle()
+        expect(router.state.location.searchStr).toBe('?since=2026-12-02')
+        expect(field.type).toBe('text')
+        await act(async () => field.blur())
+        expect(field.type).toBe('date')
+    })
+
+    it('says of days the wrong way round which fields they are', async () => {
+        api.answer = () => failed(422, 'Change Since (Must not be later than until), then list again.')
+        await open('?since=2026-12-09&until=2026-12-01')
+
+        expect(alert()).toContain('Since is after Until')
+        expect(button('Reset filters')).toBeDefined()
+    })
+
+    it('says above the bar how much is chosen, and resets it from there', async () => {
+        const router = await open('?status=failed&source=web')
+
+        expect(container.textContent).toContain('2 filters ·')
+        await press('Reset filters')
+        expect(router.state.location.searchStr).toBe('')
+        expect(container.textContent).not.toContain('filters ·')
+    })
+
+    it('says that not everyone who asked is listed', async () => {
+        api.asked = { status: 200, body: { requesters: { items: [], more: true } } }
+        await open()
+
+        expect(options('Who')).toEqual(['Any', 'Not everyone who asked is listed'])
+    })
+
+    it('lists the runs all the same where who asked cannot be read, says so and reads again', async () => {
+        const listed = api.asked
+        api.asked = failed(500, 'Not now.')
+        api.answer = () => runsAre([run(1)])
+        await open()
+
+        expect(rows()).toHaveLength(1)
+        expect(alert()).toContain('Not now.')
+        expect(alert()).toContain('So who asked cannot be chosen.')
+        api.asked = listed
+        await press('Read again')
+        expect(options('Who')).toContain('Alex ·u-1')
+        expect(container.textContent).not.toContain('Not now.')
+
+        // Read once, the list serves, whatever a later read says.
+        api.asked = failed(500, 'Not now.')
+        await act(async () => queries.invalidateQueries({ queryKey: ['run-filters'] }))
+        await settle()
+        expect(container.textContent).not.toContain('cannot be chosen')
     })
 
     it('says where nothing has run yet where to start', async () => {

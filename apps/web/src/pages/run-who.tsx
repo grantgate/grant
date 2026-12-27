@@ -79,6 +79,8 @@ const SOURCES: Record<RunSource, [Mark: typeof GlobeIcon, word: string]> = {
     agent: [AgentIcon, 'Agent']
 }
 
+export const sourceWord = (source: RunSource) => SOURCES[source][1]
+
 export function Source({ source }: { source: RunSource }) {
     // One this page has not heard of, as a newer server may send, is said by its own word.
     const [Mark, word] = SOURCES[source] ?? [CodeIcon, source]

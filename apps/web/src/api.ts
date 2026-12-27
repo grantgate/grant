@@ -580,6 +580,17 @@ export interface RunFilter {
     status?: string
     actionId?: string
     environmentId?: string
+    /** One or more sources, separated by commas. */
+    source?: string
+    requester?: string
+    /** Times with their zone: created at `since` or later, and before `until`. */
+    since?: string
+    until?: string
+}
+
+/** Who asked for a project's newest runs; `more` says that some may be missing. */
+export interface RunFilters {
+    requesters: { items: Array<{ id: string; name: string | null }>; more: boolean }
 }
 
 type Scalar = string | number | boolean
@@ -1074,6 +1085,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         openLink: (token: string) => call<LinkView>(`${API_BASE_PATH}/links/${encodeURIComponent(token)}`),
         releaseActions: (releaseId: string) =>
             call<ReleaseActions>(`${API_BASE_PATH}/releases/${encodeURIComponent(releaseId)}/actions`),
+        runFilters: (project: string) =>
+            call<RunFilters>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/runs/filters`),
         /** A page of a project's runs, newest first; `nextCursor` asks for older ones. */
         projectRuns: (project: string, filter: RunFilter, cursor?: string | null) => {
             const query = new URLSearchParams({ projectId: project, ...filter })
