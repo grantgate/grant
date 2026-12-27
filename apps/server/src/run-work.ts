@@ -99,19 +99,22 @@ const notManual = refusal(
     'The result of this run is reported by its provider or workflow, so a person cannot set it. Check the run there.'
 )
 const byRole = 'Ask a project admin for a role that can run this action.'
-function notYours(completedBy: Checklist['completedBy'], published: boolean, manual: boolean): Problem {
+/** `awaitsPublish`: all that keeps the person out is that the action is no longer published. */
+function notYours(completedBy: Checklist['completedBy'], awaitsPublish: boolean, manual: boolean): Problem {
+    let title = 'You cannot work on this run'
     let detail: string
     if (Array.isArray(completedBy))
         detail = `Only someone with the role ${completedBy.join(' or ')} in this project can work on this run. Ask a project admin for one.`
-    else if (!published)
+    else if (awaitsPublish) {
+        title = 'Its action is no longer published'
         detail =
             'The action of this run is no longer in the published configuration, so nobody may run it now. Ask a project builder to publish it again, or wait for the run to end at its time limit.'
-    else if (completedBy === 'requester')
+    } else if (completedBy === 'requester')
         detail = 'Only the person who asked for this run can work on it, while they may still run its action.'
     else detail = `Only someone who may run the action of this run can work on it. ${byRole}`
     if (manual) detail += ' A project admin can always finish it as failed.'
 
-    return refusal(403, 'auth.forbidden', 'You cannot work on this run', detail)
+    return refusal(403, 'auth.forbidden', title, detail)
 }
 
 const over = 'It has ended, so nothing more can be recorded on it.'
@@ -207,8 +210,13 @@ export async function evaluateRunWork(
     // action says or whether it is still published.
     const adminEnds =
         request.kind === 'finish' && request.to === 'failed' && person.roles.includes('project_admin')
-    if (!adminEnds && !mayWorkOnChecklist(completedBy, person))
-        return refused(notYours(completedBy, !!action, manual))
+    if (!adminEnds && !mayWorkOnChecklist(completedBy, person)) {
+        // Whether publishing the action as the run was admitted with it would let them work.
+        const couldRun = { ...person, mayRun: mayRunAction(snapshot.action, member) }
+        const awaitsPublish = !action && mayWorkOnChecklist(completedBy, couldRun)
+
+        return refused(notYours(completedBy, awaitsPublish, manual))
+    }
 
     if (request.kind === 'tick') {
         if (!checklist) return refused(noChecklist)
@@ -220,14 +228,15 @@ export async function evaluateRunWork(
     }
     if (run.status !== 'running' || run.dispatchUncertain) return refused(notRunning(run))
 
+    // Before what a success needs: a session past its end is refused all three, and for that reason.
+    const validUntil = sessionValidUntil(session, false)
+    if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(workSessionChanged)
+
     if (request.kind === 'finish' && checklist && request.to === 'succeeded') {
         const ticks = checklistTicks(checklist, run.executorState)
         const missing = missingForSuccess(checklist, ticks)
         if (missing.length) return refused(incomplete(missing, run))
     }
-
-    const validUntil = sessionValidUntil(session, false)
-    if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(workSessionChanged)
 
     return {
         kind: 'ready',

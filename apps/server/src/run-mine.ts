@@ -11,7 +11,12 @@ import { type OrgAccess, type OrgAuth, stepUpRefusal } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { evaluateRunDecision, STEP_UP_DECISION } from './run-decision.ts'
 import type { admittedConfigs } from './run-view.ts'
-import { evaluateRunWork, type RunWorkReads, type RunWorkRequest } from './run-work.ts'
+import {
+    evaluateRunWork,
+    type RunWorkEvaluation,
+    type RunWorkReads,
+    type RunWorkRequest
+} from './run-work.ts'
 
 export type DecisionPorts = Parameters<typeof evaluateRunDecision>[0]
 /** What says whether the reader could meet a step-up, too. */
@@ -24,6 +29,14 @@ type EligibilityReads = Pick<GuardedCallbackResultStore, 'databaseTime'> &
 /** As often as the routes judge a run that moves under them. */
 export const ATTEMPTS = 3
 
+/** Why nothing is offered of a run that moved at every one of those looks. */
+export const KEPT_CHANGING = { code: 'run.busy', title: 'The run kept changing while it was read' }
+/** Why nothing is offered where the reads to judge by failed. */
+export const NOT_JUDGED = {
+    code: 'run.snapshot_unavailable',
+    title: 'Grant could not check what you may do with this run'
+}
+
 /** What the reads of one look at a run found of it and of what is published. One of each: nothing moved. */
 interface Seen {
     runs: Set<string>
@@ -35,12 +48,10 @@ interface Seen {
 const stateOf = ({ status, updatedAt }: { status: string; updatedAt: Date }) =>
     `${status} ${updatedAt.getTime()}`
 
-/**
- * The reads of a judgement, each made once: what one vote loads, the other is judged on. The run and its
- * project are read every time, which is how a judgement, and `seen`, notice that they moved.
- */
-function readOnce(store: DecisionPorts['store'], seen: Seen): DecisionPorts['store'] {
-    const once = <Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) => {
+/** Turns a read of `store` into one that is made once for each set of arguments. */
+const madeOnce =
+    (store: object) =>
+    <Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) => {
         const made = new Map<string, Promise<Result>>()
 
         return (...args: Args) => {
@@ -50,6 +61,13 @@ function readOnce(store: DecisionPorts['store'], seen: Seen): DecisionPorts['sto
             return result
         }
     }
+
+/**
+ * The reads of a judgement, each made once: what one vote loads, the other is judged on. The run and its
+ * project are read every time, which is how a judgement, and `seen`, notice that they moved.
+ */
+function readOnce(store: DecisionPorts['store'], seen: Seen): DecisionPorts['store'] {
+    const once = madeOnce(store)
 
     return {
         getRunDetail: async (id) => {
@@ -144,8 +162,9 @@ export async function eligibleApprovers(
 
 /**
  * For a waiting run as it was read: what the reader may decide, and who among all members may approve it now.
- * `blocked` says why approving is refused, or else why rejecting is. `moved` when the run or what is published
- * changed since it was read or between the reads made here: what would be said of it might not agree.
+ * `blocked` says why approving is refused, or else why rejecting is, and `rejectBlocked` why rejecting is.
+ * `moved` when the run or what is published changed since it was read or between the reads made here: what
+ * would be said of it might not agree.
  */
 export async function openApproval(
     ports: ApprovalPorts,
@@ -162,29 +181,66 @@ export async function openApproval(
     const eligible = await mayApproveNow(loaded, configOf, access.orgId, run)
     if (seen.runs.size > 1 || seen.versions.size > 1 || seen.published.size > 1) return 'moved' as const
 
-    return { mine: { canApprove: !approve, canReject: !reject, blocked: approve ?? reject }, eligible }
-}
-
-async function takes(ports: RunWorkReads, access: OrgAccess, runId: string, request: RunWorkRequest) {
-    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-        const judged = await evaluateRunWork(ports, access, runId, request)
-        if (judged.kind !== 'moved') return judged.kind === 'ready'
+    const mine = {
+        canApprove: !approve,
+        canReject: !reject,
+        blocked: approve ?? reject,
+        rejectBlocked: reject
     }
-    return false
+
+    return { mine, eligible }
 }
 
-/** On a run a person finishes, while it runs. `itemId` is any item of its checklist, when it has one. */
+/** The reads that ticking and finishing are judged on, each made once. */
+function workReads(store: RunWorkReads): RunWorkReads {
+    const once = madeOnce(store)
+
+    return {
+        getProject: once(store.getProject),
+        getRunDetail: once(store.getRunDetail),
+        databaseTime: once(store.databaseTime),
+        listApprovalCandidates: once(store.listApprovalCandidates),
+        getRunAdmission: once(store.getRunAdmission),
+        getRevision: once(store.getRevision)
+    }
+}
+
+/** Why the run would not take what was judged, null when it would. */
+function workRefusal(judged: Exclude<RunWorkEvaluation, { kind: 'moved' }>) {
+    if (judged.kind === 'ready') return null
+    if (judged.kind === 'refused') return { code: judged.problem.code, title: judged.problem.title }
+    // It has ended since it was read, as this asks.
+    return { code: 'run.invalid_transition', title: 'Run is not being worked on' }
+}
+
+/**
+ * On a run a person finishes, while it runs. `itemId` is any item of its checklist, when it has one. `blocked`
+ * says why it cannot be marked succeeded, which is also why whatever else is refused here is: success asks all
+ * that ticking and failing do, and more. Where there is no item to tick, `canTick` is false for no reason.
+ */
 export async function openWork(
     ports: RunWorkReads,
     access: OrgAccess,
     runId: string,
     itemId: string | undefined
 ) {
-    return {
-        canTick:
-            itemId !== undefined &&
-            (await takes(ports, access, runId, { kind: 'tick', itemId, checked: true })),
-        canFinish: await takes(ports, access, runId, { kind: 'finish', to: 'failed' }),
-        canSucceed: await takes(ports, access, runId, { kind: 'finish', to: 'succeeded' })
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        // All three are judged on one set of reads, so that they cannot disagree.
+        const reads = workReads(ports)
+        const judge = (request: RunWorkRequest) => evaluateRunWork(reads, access, runId, request)
+        const tick = itemId === undefined ? undefined : await judge({ kind: 'tick', itemId, checked: true })
+        const fail = await judge({ kind: 'finish', to: 'failed' })
+        const succeed = await judge({ kind: 'finish', to: 'succeeded' })
+        // A publish came between the reads: all three are judged again.
+        if (tick?.kind === 'moved' || fail.kind === 'moved' || succeed.kind === 'moved') continue
+
+        return {
+            canTick: tick?.kind === 'ready',
+            canFinish: fail.kind === 'ready',
+            canSucceed: succeed.kind === 'ready',
+            blocked: workRefusal(succeed)
+        }
     }
+
+    return { canTick: false, canFinish: false, canSucceed: false, blocked: KEPT_CHANGING }
 }

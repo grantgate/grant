@@ -12,7 +12,14 @@ import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, MAX_LIMIT, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import type { RunDecisionReads } from './run-decision.ts'
-import { ATTEMPTS, type DecisionPorts, openApproval, openWork } from './run-mine.ts'
+import {
+    ATTEMPTS,
+    type DecisionPorts,
+    KEPT_CHANGING,
+    NOT_JUDGED,
+    openApproval,
+    openWork
+} from './run-mine.ts'
 import * as api from './run-read-routes.docs.ts'
 import {
     accountOf,
@@ -191,14 +198,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
     /** For a run that waits. A read that fails hides the buttons and the count only. */
     const approvalOf = (access: OrgAccess, run: ViewedRun, configOf: ReturnType<typeof admittedConfigs>) =>
         judged(run.id, 'decide on', () => openApproval({ store, clock, ids, auth }, access, run, configOf), {
-            mine: {
-                canApprove: false,
-                canReject: false,
-                blocked: {
-                    code: 'run.snapshot_unavailable',
-                    title: 'Grant could not check what you may do with this run'
-                }
-            },
+            mine: { canApprove: false, canReject: false, blocked: NOT_JUDGED, rejectBlocked: NOT_JUDGED },
             eligible: undefined
         })
 
@@ -206,7 +206,8 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         judged(runId, 'do on', () => openWork(store, access, runId, itemId), {
             canTick: false,
             canFinish: false,
-            canSucceed: false
+            canSucceed: false,
+            blocked: NOT_JUDGED
         })
 
     async function answerRun(c: Context, access: OrgAccess, ref: RunRef, attempt = 1): Promise<Response> {
@@ -235,8 +236,13 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         if (open === 'moved' || (open && !agrees)) {
             // Read the whole answer again, so that its parts agree.
             if (attempt < ATTEMPTS) return answerRun(c, access, ref, attempt + 1)
-            const blocked = { code: 'run.busy', title: 'The run kept changing while it was read' }
-            open = { mine: { canApprove: false, canReject: false, blocked }, eligible: undefined }
+            const mine = {
+                canApprove: false,
+                canReject: false,
+                blocked: KEPT_CHANGING,
+                rejectBlocked: KEPT_CHANGING
+            }
+            open = { mine, eligible: undefined }
         }
         const approval =
             run.approvalsRequired > 0

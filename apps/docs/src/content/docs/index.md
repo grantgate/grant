@@ -345,6 +345,13 @@ than 2,000 characters once the credentials in it are hidden is cut there. A fini
 and a run token is refused with `400 auth.ambiguous`. A running checklist cannot be cancelled: it is finished
 as failed instead.
 
+Reading a run with `GET /api/v1/runs/{runId}` says in `mine`, under `approval` and under `checklist`, what you
+may send now. Where something would be refused, `blocked` has the `code` and `title` of the refusal. On an
+approval it is why approving is refused, or else why rejecting is, and `rejectBlocked` is why rejecting is. On
+a checklist it is why the run cannot be marked succeeded, which is also why anything else there is refused,
+except that `canTick` is `false` with no reason where there are no items to tick. Where required items are not
+ticked it says so, though you can still tick them or finish the run as failed; `items` shows which they are.
+
 The settings of a `manual.checklist` action are checked when a configuration is validated, published or
 approved: one that no run could be started with is refused, naming the setting. Importing and exporting only
 warn, so that the new draft can put it right.
