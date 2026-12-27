@@ -327,6 +327,322 @@
         font-size: var(--size-s);
         font-weight: var(--weight-name);
     }
+
+    /* ------------------------------------------------------------------- A place: a field of its colour */
+    .field {
+        --focus: var(--place-on);
+        background: var(--place);
+        color: var(--place-on);
+    }
+
+    .field a {
+        text-decoration-color: currentColor;
+    }
+
+    .field--shut {
+        background-image: repeating-linear-gradient(135deg, transparent 0 10px, var(--hatch) 10px 20px);
+    }
+
+    /* ------------------------------------------------------ The places of a release, side by side */
+    .places {
+        display: grid;
+        grid-template-columns: repeat(var(--places, 3), minmax(0, 1fr));
+        grid-template-rows: repeat(var(--rows, 1), auto);
+        border: 1px solid var(--ink);
+    }
+
+    .places--one {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .places--fork {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr);
+    }
+
+    .place {
+        position: relative;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        background-color: var(--ground);
+    }
+
+    .place[hidden] {
+        display: none;
+    }
+
+    .place + .place {
+        border-inline-start: 1px solid var(--ink);
+    }
+
+    /* Steps of several places: each step is a column, and its places are rows of it. */
+    .place--placed {
+        grid-column: var(--column);
+        grid-row: var(--row);
+    }
+
+    .place + .place--placed {
+        border-inline-start: 0;
+    }
+
+    .place--placed.place--right {
+        border-inline-start: 1px solid var(--ink);
+    }
+
+    .place--under {
+        border-top: 1px solid var(--ink);
+    }
+
+    .place--row {
+        grid-template-columns: 17rem minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .place--row.place--forked {
+        grid-template-columns: 15rem minmax(0, 1fr);
+    }
+
+    .place__head {
+        display: grid;
+        align-content: space-between;
+        gap: var(--s-4);
+        min-height: 8.5rem;
+        padding: var(--s-4) var(--s-5) var(--s-4) var(--s-8);
+    }
+
+    .place__name {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        font-size: var(--size-xl);
+        font-weight: var(--weight-name);
+        font-stretch: var(--wide);
+        letter-spacing: var(--track-snug);
+        line-height: var(--lead-snug);
+        word-spacing: var(--gap-word-wide);
+    }
+
+    .place__name > span:first-child {
+        display: -webkit-box;
+        min-width: 0;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+    }
+
+    .place__here {
+        display: grid;
+        font-size: var(--size-s);
+        overflow-wrap: anywhere;
+    }
+
+    .place__here .name {
+        font-size: var(--size-l);
+        font-weight: var(--weight-name);
+    }
+
+    .place__body {
+        display: grid;
+        align-content: start;
+        gap: var(--s-5);
+        min-width: 0;
+        padding: var(--s-5) var(--s-5) var(--s-6) var(--s-8);
+    }
+
+    .place--row .place__body {
+        padding-inline-start: var(--s-6);
+    }
+
+    .place__state {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+        min-height: 2.5rem;
+        padding-bottom: var(--s-4);
+        border-bottom: 1px solid var(--line);
+    }
+
+    /* The gate stands on the border before its place. */
+    .place__gate {
+        position: absolute;
+        z-index: 2;
+        top: 7.5rem;
+        left: 0;
+        display: grid;
+        place-items: center;
+        width: 2rem;
+        height: 2rem;
+        translate: -50% 0;
+        border: 1px solid var(--ink);
+        background: var(--ground);
+        color: var(--ink);
+    }
+
+    .place--row.place--forked > .place__gate {
+        top: 50%;
+        translate: -50% -50%;
+    }
+
+    /* An action and, under its button, what is to be known of it before it is pressed. */
+    .offers {
+        display: grid;
+        align-content: start;
+        gap: var(--s-4);
+    }
+
+    .offers--cols,
+    .place--row .offers {
+        grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+        gap: var(--s-4) var(--s-5);
+    }
+
+    .offer {
+        display: grid;
+        align-content: start;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
+    .offer .btn {
+        justify-content: space-between;
+        text-align: start;
+        overflow-wrap: anywhere;
+    }
+
+    .offer__why {
+        display: grid;
+        gap: var(--s-1);
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .offer__why > li {
+        display: grid;
+        grid-template-columns: 0.875rem minmax(0, 1fr);
+        gap: var(--s-2);
+        overflow-wrap: anywhere;
+    }
+
+    .offer__why .i {
+        width: 0.875rem;
+        height: 0.875rem;
+        margin-top: 0.18rem;
+    }
+
+    .offer__why .is-care {
+        color: var(--care);
+        font-weight: var(--weight-name);
+    }
+
+    .offer__why .is-ink {
+        color: var(--ink);
+    }
+
+    @media (max-width: 71.99rem) {
+        .places--fork,
+        .place--row,
+        .place--row.place--forked {
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-rows: auto;
+        }
+
+        .place--row > .place__head {
+            min-height: 0;
+        }
+
+        .places--fork > .place {
+            grid-column: 1;
+            grid-row: auto;
+            border-inline-start: 0;
+        }
+
+        .places--fork > .place + .place {
+            border-top: 1px solid var(--ink);
+        }
+
+        /* The places of a fork stand in from a rail, each with its own gate on it. */
+        .places--fork > .place--forked {
+            padding-inline-start: var(--s-8);
+            background-image: linear-gradient(var(--ink), var(--ink));
+            background-position: 1rem 0;
+            background-repeat: no-repeat;
+            background-size: var(--rail) 100%;
+        }
+
+        .places--fork > .place--forked > .place__gate {
+            top: var(--s-4);
+            left: 1rem;
+            translate: -50% 0;
+        }
+    }
+
+    /* A phone: one place under another, the next one first. */
+    @media (max-width: 47.99rem) {
+        /* Every place has the line over it, and the first one shown gives the box its top: one line between
+           any two, in whatever order they stand. */
+        .places {
+            grid-template-columns: minmax(0, 1fr);
+            border-top: 0;
+        }
+
+        .places > .place {
+            grid-column: 1;
+            grid-row: auto;
+            border-inline-start: 0;
+            border-top: 1px solid var(--ink);
+        }
+
+        .places > .place--first-on-phone {
+            order: -1;
+        }
+
+        .place__head {
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: end;
+            min-height: 0;
+            padding: var(--s-4);
+        }
+
+        .place__here {
+            text-align: end;
+        }
+
+        .place__body,
+        .place--row .place__body {
+            padding: var(--s-4);
+        }
+
+        .places:not(.places--fork) .place__gate {
+            display: none;
+        }
+
+        .places--fork > .place--forked {
+            padding-inline-start: var(--s-6);
+            background-position: 0.75rem 0;
+        }
+
+        .places--fork > .place--forked > .place__gate {
+            left: 0.75rem;
+            width: 1.5rem;
+            height: 1.5rem;
+        }
+
+        .places--fork > .place:not(.place--forked) > .place__gate {
+            display: none;
+        }
+
+        .offers--cols,
+        .place--row .offers {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    @media (forced-colors: active) {
+        .field {
+            border-bottom: 1px solid CanvasText;
+        }
+    }
 }
 
 @keyframes btn-busy {

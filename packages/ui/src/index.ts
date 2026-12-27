@@ -3,7 +3,9 @@
 
 export * from './button.tsx'
 export * from './field.tsx'
+export * from './gate-panel.tsx'
 export * from './icons/icons.tsx'
 export * from './note.tsx'
+export * from './place-field.tsx'
 export * from './place-flag.tsx'
 export * from './status-stamp.tsx'
