@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* The frame of the app. Beside the page from 72rem, a rail of icons under that, and above the page on a
-   phone. */
+/* The frame of the app. Beside the page from 72rem, a rail of icons under that, and on a phone a bar with a
+   menu that opens over the page. */
 
 @layer components {
     .page {
@@ -126,6 +126,91 @@
         font-weight: var(--weight-strong);
     }
 
+    .side__foot {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--s-2);
+        min-height: var(--top);
+        margin-top: auto;
+        padding: var(--s-2) var(--s-5);
+        border-top: 1px solid var(--line);
+        font-size: var(--size-s);
+        text-align: start;
+        overflow-wrap: anywhere;
+        cursor: pointer;
+    }
+
+    .face {
+        display: inline-grid;
+        place-items: center;
+        width: 1.5rem;
+        height: 1.5rem;
+        flex: none;
+        border-radius: var(--r-person);
+        background: var(--ground-pressed);
+        font-size: 0.6875rem;
+        font-weight: var(--weight-strong);
+    }
+
+    .person {
+        position: fixed;
+        inset: auto auto var(--top) var(--s-2);
+        width: 18rem;
+        max-width: calc(100% - var(--s-4));
+        margin: 0;
+        padding: var(--s-3);
+        border: 1px solid var(--line);
+        border-radius: var(--r-control);
+        background: var(--ground-raised);
+        color: var(--ink);
+        box-shadow: var(--lift);
+        overflow-wrap: anywhere;
+    }
+
+    .person:popover-open {
+        display: grid;
+        gap: var(--s-3);
+    }
+
+    .seg {
+        display: flex;
+        border-radius: var(--r-control);
+        background: var(--ground-pressed);
+    }
+
+    .seg label {
+        position: relative;
+        display: grid;
+        flex: auto;
+        place-items: center;
+        min-height: var(--control-s);
+        padding: 0 var(--s-2);
+        border: 1px solid transparent;
+        border-radius: var(--r-control);
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+        cursor: pointer;
+    }
+
+    .seg input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .seg label:has(input:checked) {
+        border-color: var(--ink);
+        background: var(--ground);
+        color: var(--ink);
+        font-weight: var(--weight-strong);
+    }
+
+    .seg label:has(input:focus-visible) {
+        outline: var(--rail) solid var(--focus);
+        outline-offset: 2px;
+    }
+
     .top {
         position: sticky;
         top: 0;
@@ -137,6 +222,26 @@
         padding-inline: var(--s-8);
         border-bottom: 1px solid var(--line);
         background: var(--ground);
+    }
+
+    .iconbtn {
+        display: inline-grid;
+        place-items: center;
+        width: var(--control-s);
+        height: var(--control-s);
+        flex: none;
+        border-radius: var(--r-control);
+        color: var(--ink-soft);
+        cursor: pointer;
+    }
+
+    .iconbtn:hover {
+        background: var(--ground-pressed);
+        color: var(--ink);
+    }
+
+    .top__menu {
+        display: none;
     }
 
     .crumbs {
@@ -185,6 +290,38 @@
         color: var(--ink);
     }
 
+    .drawer {
+        width: 100%;
+        max-width: none;
+        height: 100%;
+        max-height: none;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: var(--ground);
+        color: var(--ink);
+    }
+
+    .drawer[open] {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .drawer__close {
+        position: absolute;
+        inset: var(--s-3) var(--s-3) auto auto;
+    }
+
+    .drawer .nav__link,
+    .drawer .nav__project {
+        min-height: 2.75rem;
+        font-size: var(--size-l);
+    }
+
+    .drawer .brand {
+        padding-inline-end: 4rem;
+    }
+
     /* The rail: what a link says is for screen readers, and its title. */
     @media (min-width: 48rem) and (max-width: 71.99rem) {
         .app {
@@ -202,6 +339,7 @@
         }
 
         .side .brand,
+        .side .side__foot,
         .side .nav__link,
         .side .nav__project {
             justify-content: center;
@@ -223,14 +361,15 @@
         }
 
         .side {
-            position: static;
-            height: auto;
-            border-inline-end: 0;
-            border-bottom: 1px solid var(--line);
+            display: none;
         }
 
         .top {
             padding-inline: var(--s-4);
+        }
+
+        .top__menu {
+            display: inline-grid;
         }
 
         .crumbs li:not(:last-child),

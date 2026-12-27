@@ -12,9 +12,10 @@ import {
 } from '@tanstack/react-router'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { OrgGate } from './org-gate.tsx'
 import { Frame, NotFound } from './shell.tsx'
+import { followOtherTabs } from './theme.ts'
 import { Page } from './ui.tsx'
 
 const server = {
@@ -22,7 +23,10 @@ const server = {
     organizations: ['Acme'],
     working: 'Acme' as string | null,
     permissions: ['token.manage'],
-    passkey: true
+    passkey: true,
+    name: 'Alice Moreau',
+    signOut: 200,
+    signedOut: 0
 }
 
 const json = (status: number, body: unknown) =>
@@ -34,12 +38,21 @@ function respond(url: string): Response {
     if (url === '/api/v1/me') {
         return server.signedIn
             ? json(200, {
-                  user: { id: 'u-1', email: 'alice@acme.test', name: 'Alice Moreau' },
+                  user: { id: 'u-1', email: 'alice@acme.test', name: server.name },
                   organizations: server.organizations.map((name) => ({ id: name, name, slug: name })),
                   workingOrganizationId: server.working,
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
+    }
+
+    if (url === '/api/auth/sign-out') {
+        if (server.signOut !== 200) return json(429, { code: 'rate_limited', detail: 'Too many requests.' })
+
+        server.signedOut += 1
+        server.signedIn = false
+
+        return json(200, {})
     }
 
     return json(404, {})
@@ -118,10 +131,17 @@ const texts = (selector: string) => [...container.querySelectorAll(selector)].ma
 const menu = () => texts('.side nav[aria-label="Main"] a')
 const crumbs = () => texts('nav[aria-label="Breadcrumb"] li')
 
+const button = (label: string) =>
+    [...container.querySelectorAll('button')].find(
+        (each) => (each.getAttribute('aria-label') ?? each.textContent) === label
+    )
+const radio = (value: string) => one<HTMLInputElement>(`.side input[value="${value}"]`)
+
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal('fetch', async (url: string) => respond(url))
-    Object.assign(server, { signedIn: true, passkey: true, working: 'Acme' })
+    Object.assign(server, { signedIn: true, signOut: 200, signedOut: 0, passkey: true, working: 'Acme' })
+    server.name = 'Alice Moreau'
     Object.assign(server, { organizations: ['Acme'], permissions: ['token.manage'] })
     mounted = 0
     queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -132,7 +152,9 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    delete document.documentElement.dataset.theme
     vi.unstubAllGlobals()
+    window.localStorage.clear()
 })
 
 describe('the frame', () => {
@@ -254,5 +276,111 @@ describe('the frame', () => {
         expect(crumbs()).toEqual(['Acme', 'Projects'])
         expect(one<HTMLInputElement>('[aria-label="Draft"]').value).toBe('kept')
         expect(mounted).toBe(1)
+    })
+})
+
+describe('the person at the foot of the menu', () => {
+    it('is named, and signs out to the sign-in page', async () => {
+        const router = await render('/connections')
+
+        expect(one('.side .side__foot').textContent).toBe('AMAlice Moreau')
+        await click(button('Sign out'))
+
+        expect(server.signedOut).toBe(1)
+        expect(router.state.location.pathname).toBe('/login')
+    })
+
+    it('takes its initials by letter, not by half of one', async () => {
+        server.name = '\u{20BB7}野 \u{1F980} third'
+        await render('/connections')
+
+        expect(one('.side .face').textContent).toBe('\u{20BB7}\u{1F980}')
+    })
+
+    it('says why signing out failed, and stays', async () => {
+        server.signOut = 429
+        const router = await render('/connections')
+        await click(button('Sign out'))
+
+        expect(one('[role="alert"]').textContent).toContain('Too many requests.')
+        expect(router.state.location.pathname).toBe('/connections')
+    })
+
+    it('sets the theme at once, and keeps it', async () => {
+        await render('/connections')
+        expect(radio('system').checked).toBe(true)
+
+        await click(radio('dark'))
+        expect(document.documentElement.dataset.theme).toBe('dark')
+        expect(window.localStorage.getItem('grant-theme')).toBe('dark')
+
+        await click(radio('system'))
+        expect(document.documentElement.dataset.theme).toBeUndefined()
+        expect(window.localStorage.getItem('grant-theme')).toBeNull()
+    })
+
+    it('takes up the theme chosen in another tab', async () => {
+        onTestFinished(followOtherTabs())
+        await render('/connections')
+
+        const chosen = (key: string | null, newValue: string | null) =>
+            act(async () => {
+                window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
+            })
+
+        await chosen('grant-theme', 'light')
+        expect(document.documentElement.dataset.theme).toBe('light')
+        expect(radio('light').checked).toBe(true)
+
+        await chosen('something-else', 'dark')
+        expect(radio('light').checked).toBe(true)
+
+        await chosen(null, null)
+        expect(radio('system').checked).toBe(true)
+    })
+
+    it('sets the theme for this page where storage is blocked', async () => {
+        await render('/connections')
+        vi.stubGlobal('localStorage', {
+            setItem: () => {
+                throw new DOMException('blocked', 'SecurityError')
+            }
+        })
+
+        await click(radio('dark'))
+
+        expect(document.documentElement.dataset.theme).toBe('dark')
+        expect(radio('dark').checked).toBe(true)
+    })
+})
+
+describe('the menu of a phone', () => {
+    const sheet = () => one<HTMLDialogElement>('dialog')
+
+    it('opens as a modal dialog with the same pages, and gives the focus back', async () => {
+        await render('/connections')
+        const open = button('Open menu') as HTMLButtonElement
+        const modal = vi.spyOn(sheet(), 'showModal')
+
+        await click(open)
+        expect(modal).toHaveBeenCalled()
+        expect(sheet().open).toBe(true)
+        expect(open.getAttribute('aria-expanded')).toBe('true')
+        expect(sheet().querySelector('nav[aria-label="Main"]')).not.toBeNull()
+
+        await click(button('Close menu'))
+        expect(sheet().open).toBe(false)
+        expect(document.activeElement).toBe(open)
+    })
+
+    it.each(['/tokens', '/connections'])('closes on the way to %s', async (to) => {
+        const router = await render('/connections')
+        await click(button('Open menu'))
+
+        await click(sheet().querySelector(`a[href="${to}"]`))
+
+        expect(router.state.location.pathname).toBe(to)
+        expect(sheet().open).toBe(false)
+        expect(document.activeElement).toBe(button('Open menu'))
     })
 })

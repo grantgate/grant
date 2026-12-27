@@ -95,6 +95,7 @@ function testedOk(connection: ConnectionView): Record<string, unknown> {
 
 export const server = {
     userId: 'u-owner',
+    signOut: 200,
     permissions: [] as string[],
     projectPermissions: [] as string[],
     projects: [{ id: 'p-1', slug: 'web', name: 'Web' }] as Array<{
@@ -472,6 +473,15 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             detail: 'Project web has no draft configuration.',
             hint: 'Write one with PUT …/config/draft.'
         })
+
+    if (url === '/api/auth/sign-out') {
+        if (server.signOut !== 200) {
+            return json(server.signOut, { code: 'rate_limited', detail: 'Too many requests.' })
+        }
+
+        server.me = 'ended'
+        return json(200, {})
+    }
 
     if (url === '/api/v1/meta') {
         const auth = server.passkey ? { providers: [], passkey: true } : undefined
@@ -1053,6 +1063,7 @@ export function scriptedPages() {
     beforeEach(() => {
         Object.assign(server, {
             userId: 'u-owner',
+            signOut: 200,
             projectPermissions: [],
             permissions: ['project.create', 'project.configure', 'project.publish'],
             projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
