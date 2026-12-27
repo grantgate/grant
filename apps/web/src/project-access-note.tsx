@@ -25,12 +25,12 @@ export function AccessNote({
 
     return (
         <ErrorNote error={access.error}>
-            <p className="mt-1">{access.state === 'known' ? STALE : unknown}</p>
+            <p>{access.state === 'known' ? STALE : unknown}</p>
             {again && (
                 // Not `disabled` while it asks, which would take the focus from whoever pressed it.
                 <button
                     type="button"
-                    className="mt-1 underline"
+                    className="underline"
                     disabled={again.stopped}
                     aria-disabled={again.asking}
                     onClick={() => {

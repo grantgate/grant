@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Small pieces the sign-in and setup pages share, until packages/ui has its components (06).
+// Small pieces the pages share, built from the components of packages/ui.
 
+import { Note, Button as UiButton } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
@@ -9,7 +10,7 @@ import { signInWithPasskey } from './passkey.ts'
 export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
     return (
         <main className={`mx-auto px-6 py-16 ${wide ? 'max-w-4xl' : 'max-w-md'}`}>
-            <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
+            <h1 className="title">{title}</h1>
             <div className="mt-6 space-y-4">{children}</div>
         </main>
     )
@@ -27,14 +28,9 @@ export function Button({
     type?: 'button' | 'submit'
 }) {
     return (
-        <button
-            type={type}
-            onClick={onClick}
-            disabled={disabled}
-            className="w-full rounded-md bg-brand px-4 py-2 font-medium text-on-press disabled:opacity-50"
-        >
+        <UiButton variant="main" wide type={type} onClick={onClick} disabled={disabled}>
             {children}
-        </button>
+        </UiButton>
     )
 }
 
@@ -109,7 +105,7 @@ export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
     }
 
     return (
-        <div className="mt-2 space-y-2">
+        <div className="space-y-2">
             <Button disabled={busy} onClick={confirm}>
                 Confirm with your passkey
             </Button>
@@ -136,20 +132,19 @@ export function ErrorNote({
     const { message, hint, code } = error as Partial<ApiError> & { message?: string }
 
     return (
-        <div role="alert" className="rounded-md border border-fail bg-fail-wash p-3 text-sm wrap-anywhere">
-            <p>{message ?? 'Something went wrong. Try again.'}</p>
-            {hint && <p className="mt-1">{hint}</p>}
+        <Note tone="error" title={message ?? 'Something went wrong. Try again.'}>
+            {hint && <p>{hint}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
             {code === 'auth.passkey_required' && (
-                <p className="mt-1">
+                <p>
                     <a href="/account/passkeys" target="_blank" rel="noopener" className="underline">
                         Add a passkey
                     </a>
                 </p>
             )}
             {children}
-        </div>
+        </Note>
     )
 }
 

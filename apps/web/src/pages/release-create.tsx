@@ -73,12 +73,12 @@ function CreatePage({ project, organization }: { project: string; organization: 
             )}
             {creating.ready && creating.error && (
                 <ErrorNote error={creating.error}>
-                    <p className="mt-1">
+                    <p>
                         The published configuration could not be read again, so this page may be out of date.
                     </p>
                     <button
                         type="button"
-                        className="mt-1 underline"
+                        className="underline"
                         aria-disabled={creating.asking}
                         onClick={() => {
                             if (!creating.asking) creating.again()
@@ -431,7 +431,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
                         : { message: 'Grant did not answer. Check your connection.' }
                 }
             >
-                <p className="mt-1">
+                <p>
                     It is not known whether the release was made. Sending the same again is safe: a release is
                     not made twice, and a value it holds is never replaced. One that is still building takes
                     what it lacked, and you are shown it or told that it is there.
@@ -456,7 +456,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
     return (
         <ErrorNote error={said}>
             {listed.length > 0 && (
-                <ul className="mt-1 list-disc pl-6">
+                <ul className="list-disc pl-6">
                     {listed.map(({ pointer, message }) => (
                         <li key={`${pointer} ${message}`}>
                             {pointer.slice(1) || 'The request'}: {message}
@@ -465,7 +465,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
                 </ul>
             )}
             {error.code === 'release.exists' && typeof releaseId === 'string' && (
-                <p className="mt-1">
+                <p>
                     <Link
                         to="/projects/$project/releases/$releaseId"
                         params={{ project: slug, releaseId }}

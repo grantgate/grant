@@ -233,7 +233,7 @@ export function ProjectNav({
         <>
             {links}
             <ErrorNote error={error}>
-                {unread && <p className="mt-1">So this page cannot say whether the project is archived.</p>}
+                {unread && <p>So this page cannot say whether the project is archived.</p>}
             </ErrorNote>
             {found?.archived && (
                 <ArchivedNote
@@ -348,11 +348,7 @@ function ReleaseList({
             <ProjectNav project={project} current="releases" organization={organization} saysAccess={false} />
             {creating.ready && creating.blocked === null && (
                 <p>
-                    <Link
-                        to="/projects/$project/releases/new"
-                        params={{ project }}
-                        className="inline-block rounded-md bg-brand px-4 py-2 font-medium text-on-press"
-                    >
+                    <Link to="/projects/$project/releases/new" params={{ project }} className="btn btn--main">
                         Create release
                     </Link>
                 </p>

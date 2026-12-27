@@ -152,7 +152,7 @@ const alerts = () => [...container.querySelectorAll('[role="alert"]')].map((note
 /** The buttons that look like the page's main one. */
 const mainButtons = (name: string) =>
     [...section(name).querySelectorAll('button')]
-        .filter((each) => each.classList.contains('bg-brand'))
+        .filter((each) => each.classList.contains('btn--main'))
         .map((each) => each.textContent)
 const reasonBox = () => container.querySelector('textarea[name="reason"]') as HTMLTextAreaElement
 const wordsBox = () => container.querySelector('input[name="confirm"]') as HTMLInputElement
