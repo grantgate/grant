@@ -421,6 +421,22 @@ describe('release cards', () => {
         expect(entries).toMatchObject([{ channel: 'releases', thrown: DRIVER }])
     })
 
+    it('posts no second card after a 408, which may answer a message that was passed on', async () => {
+        await publish()
+        const release = await announce()
+        const late = new ConnectorError('invalid_request', 'Google Chat post failed.', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 408
+        })
+
+        const { entries } = await runLogged(release, {}, failing('post', late))
+        await run(release)
+
+        expect(entries).toMatchObject([{ channel: 'releases', code: 'invalid_request' }])
+        expect(sent).toEqual([])
+    })
+
     it('logs both the connector’s code and the network’s for a post that may have arrived', async () => {
         await publish()
         const lost = new ConnectorError(
@@ -2206,6 +2222,14 @@ describe('release cards', () => {
         ).toBe(false)
         // Signing in failed first: the message was never sent.
         expect(mayHaveArrived(error('timeout', 'no'))).toBe(false)
+        // What Chat refuses with, and what may answer after the message was passed on.
+        const answered = (status: number, code: 'invalid_request' | 'conflict' = 'invalid_request') =>
+            new ConnectorError(code, 'x', { retryable: false, sentToProvider: 'yes', providerStatus: status })
+        for (const status of [400, 401, 403, 404, 429]) {
+            expect(mayHaveArrived(answered(status))).toBe(false)
+        }
+        expect([408, 409, 425].map((status) => mayHaveArrived(answered(status)))).toEqual([true, true, true])
+        expect(mayHaveArrived(answered(409, 'conflict'))).toBe(true)
         // Anything else thrown is no proof it was not sent.
         expect(mayHaveArrived(new Error('x'))).toBe(true)
     })

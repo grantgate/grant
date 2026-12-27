@@ -19,7 +19,7 @@ import {
     type NotifierManifest,
     type RenderedMessage
 } from '@grantgate/connector-sdk'
-import type { Clock, IdGenerator, JobType } from '@grantgate/core'
+import { type Clock, type IdGenerator, isPlainRefusal, type JobType } from '@grantgate/core'
 import type {
     CardMessageRow,
     CardMessageStore,
@@ -165,12 +165,17 @@ export const mayHaveArrived = (error: unknown) =>
     // Anything else thrown (a connector's bug reading the answer) is no proof the message was not sent.
     !(error instanceof ConnectorError) || (error.options.sentToProvider !== 'no' && !refused(error))
 
-/** The platform answered 4xx, or refused it by name: it did not take the message. */
-const refused = (error: ConnectorError) =>
-    REFUSED.has(error.code) ||
-    (error.options.providerStatus !== undefined &&
-        error.options.providerStatus >= 400 &&
-        error.options.providerStatus < 500)
+/**
+ * The platform did not take the message. Of a `4xx`, only a plain refusal says so: a proxy's 408, say, may
+ * come after it passed the message on. Else the connector's code says.
+ */
+const refused = (error: ConnectorError) => {
+    const status = error.options.providerStatus
+
+    return status !== undefined && status >= 400 && status < 500
+        ? isPlainRefusal(status)
+        : REFUSED.has(error.code)
+}
 
 /** An update that failed in a way that may pass: the same edit again is safe, so it is retried. */
 export class RepeatableUpdate extends Error {
