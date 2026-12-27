@@ -22,7 +22,7 @@ import { ArchivedNote } from './project-archive.tsx'
 import { ActionPanel } from './release-actions.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
-import { ReleaseRuns } from './release-runs.tsx'
+import { ReleaseRuns, useNow } from './release-runs.tsx'
 import { ageText, isWebUrl, timeText } from './shown.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
@@ -511,6 +511,8 @@ function ReleaseDetail({
 }) {
     const { id: org, client, stopped } = organization
     const navigate = useNavigate()
+    // One clock for every age on the page, so that no two of them disagree.
+    const now = useNow()
     // Where the router has arrived, not where it is going, whose state is for another page.
     const arrived = useRouterState({ select: (state) => state.resolvedLocation })
     const carried = arrived?.state.created
@@ -598,7 +600,7 @@ function ReleaseDetail({
                     )}
                     <span>
                         announced by {actorText(release.announcedBy)}{' '}
-                        <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
+                        <time dateTime={release.createdAt}>{ageText(release.createdAt, now)}</time>
                     </span>
                     {release.revision > 1 && <span>build {release.revision}</span>}
                 </p>
@@ -635,8 +637,9 @@ function ReleaseDetail({
                 project={owner}
                 user={user}
                 organization={organization}
+                now={now}
             />
-            <ReleaseRuns releaseId={release.id} projectId={owner.id} organization={organization} />
+            <ReleaseRuns releaseId={release.id} projectId={owner.id} organization={organization} now={now} />
             <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
                 <dt className="font-medium">Version</dt>
                 <dd className="font-mono">{release.version}</dd>

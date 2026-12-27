@@ -56,3 +56,13 @@ describe('the places on a phone', () => {
         ).toEqual([])
     })
 })
+
+describe('the head of a place on a phone', () => {
+    const phone = media('max-width: 47.99rem')
+
+    it('gives what succeeded there half the width at most, so that the name is not broken up', () => {
+        expect(declared(phone, '.place__head')).toContain(
+            'grid-template-columns: minmax(0, 1fr) fit-content(50%)'
+        )
+    })
+})

@@ -101,7 +101,7 @@ export function gateOf(place: ActionPlace): GateProps | undefined {
 /**
  * The build a run was of where that is not this one, and undefined where it is, or where the run kept none.
  */
-export const otherBuild = (run: ListedRun | null | undefined, revision: number) =>
+export const otherBuild = (run: Pick<ListedRun, 'releaseRevision'> | null | undefined, revision: number) =>
     run && run.releaseRevision !== null && run.releaseRevision !== revision ? run.releaseRevision : undefined
 
 /**
