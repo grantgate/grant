@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, apiFor, isRefused } from '../api.ts'
@@ -78,9 +79,8 @@ export function RevisionHistory({
 
     return (
         <section aria-label="Revision history" className="space-y-2">
-            <button
-                type="button"
-                className="underline"
+            <Button
+                size="s"
                 aria-expanded={expanded}
                 onClick={() => {
                     setExpanded(!expanded)
@@ -88,7 +88,7 @@ export function RevisionHistory({
                 }}
             >
                 {expanded ? 'Hide revision history' : 'Show revision history'}
-            </button>
+            </Button>
             {expanded && (
                 <>
                     {history.isPending && <p>Loading revision history…</p>}
@@ -106,14 +106,14 @@ export function RevisionHistory({
                     />
                     {/* A refusal stands: what it says is the answer. Anything else may pass when asked again. */}
                     {history.isError && !history.isFetchNextPageError && !refused && (
-                        <button type="button" className="underline" onClick={() => void history.refetch()}>
+                        <Button size="s" onClick={() => void history.refetch()}>
                             Retry revision history
-                        </button>
+                        </Button>
                     )}
                     {items?.length === 0 && <p>No published revisions.</p>}
-                    <ul className="space-y-1">
+                    <ul className="revs">
                         {items?.map((item) => (
-                            <li key={item.revisionId}>
+                            <li key={item.revisionId} data-live={item.status === 'published' || undefined}>
                                 {canOpen && (
                                     <button
                                         type="button"
@@ -132,18 +132,17 @@ export function RevisionHistory({
                     </ul>
                     {/* Older revisions that did not load are asked for again through this same button. */}
                     {!refused && history.hasNextPage && (
-                        <button
-                            type="button"
-                            className="underline"
+                        <Button
+                            size="s"
                             disabled={history.isFetching}
                             onClick={() => void history.fetchNextPage()}
                         >
                             Load older revisions
-                        </button>
+                        </Button>
                     )}
                     {!refused && canOpen && selected && (
                         <section aria-label="Revision document" className="space-y-2">
-                            <h2 tabIndex={-1} ref={heading} className="font-medium">
+                            <h2 tabIndex={-1} ref={heading} className="h">
                                 {document.data && !document.error
                                     ? `Revision ${document.data.number} document`
                                     : 'Revision document'}
@@ -151,19 +150,13 @@ export function RevisionHistory({
                             {document.isPending && <p role="status">Loading revision document…</p>}
                             <ErrorNote error={document.error} />
                             {document.isError && !isRefused(document.error) && (
-                                <button
-                                    type="button"
-                                    className="underline"
-                                    onClick={() => void document.refetch()}
-                                >
+                                <Button size="s" onClick={() => void document.refetch()}>
                                     Retry revision document
-                                </button>
+                                </Button>
                             )}
                             {/* Kept on screen while it is asked for again; hidden as soon as that is refused. */}
                             {document.data && !document.error && !document.isPending && (
-                                <pre className="overflow-auto rounded-md border p-3 text-sm">
-                                    {JSON.stringify(document.data.document, null, 2)}
-                                </pre>
+                                <pre className="code">{JSON.stringify(document.data.document, null, 2)}</pre>
                             )}
                         </section>
                     )}

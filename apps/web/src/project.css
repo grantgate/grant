@@ -1,0 +1,191 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The pages of one project: its configuration, taking it in and out, and a release made by hand. */
+
+@layer components {
+    .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-3);
+    }
+
+    /* One under the other, as wide as its words; what is read or typed in takes the width. */
+    .sections {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: start;
+        gap: var(--s-3);
+        overflow-wrap: anywhere;
+    }
+
+    /* A legend is not one of the grid's rows, so it parts itself from what follows. */
+    fieldset.sections > legend {
+        margin-bottom: var(--s-2);
+    }
+
+    .sections > :where(section, fieldset, form, .input, .code, .split, .note, .issues, .control) {
+        justify-self: stretch;
+    }
+
+    /* A dashed line is not live yet. */
+    .draft {
+        border-top: 1px dashed var(--ink);
+        padding-top: var(--s-6);
+    }
+
+    .input--code {
+        font-family: var(--font-code);
+        font-size: var(--size-s);
+        line-height: var(--lead-body);
+    }
+
+    textarea.input {
+        padding-block: var(--s-2);
+        resize: vertical;
+    }
+
+    .code {
+        overflow: auto;
+        padding: var(--s-4);
+        background: var(--ground-sunken);
+        font-family: var(--font-code);
+        font-size: var(--size-s);
+        overflow-wrap: normal;
+    }
+
+    .check {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-2);
+    }
+
+    .check > input {
+        flex: none;
+        width: var(--s-4);
+        height: var(--s-4);
+        margin-top: calc((1lh - var(--s-4)) / 2);
+        accent-color: var(--ink);
+    }
+
+    .issues {
+        overflow-wrap: anywhere;
+    }
+
+    .issues > ul {
+        border-top: 1px solid var(--line);
+    }
+
+    .issues li {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-2);
+        padding: var(--s-2) 0;
+        border-bottom: 1px solid var(--line);
+    }
+
+    .issues .i {
+        flex: none;
+        margin-top: calc((1lh - 1rem) / 2);
+        color: var(--fail);
+    }
+
+    .issues--care .i {
+        color: var(--care);
+    }
+
+    /* What is not part of the page's work: parted from it by a rule. */
+    .later {
+        margin-top: var(--s-8);
+        padding-top: var(--s-4);
+        border-top: 1px solid var(--line);
+    }
+
+    .caution {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: start;
+        gap: var(--s-2);
+        padding: var(--s-4);
+        background: var(--care-wash);
+        overflow-wrap: anywhere;
+    }
+
+    .caution > p:first-child {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-3);
+        font-weight: var(--weight-strong);
+    }
+
+    .caution > p > .i {
+        flex: none;
+        margin-top: calc((1lh - 1.25rem) / 2);
+        width: 1.25rem;
+        height: 1.25rem;
+        color: var(--care);
+    }
+
+    @media (min-width: 72rem) {
+        .split--half {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+    }
+
+    .split--half {
+        align-items: start;
+    }
+
+    /* The history as a line: a station for each revision, filled where it is the live one. */
+    .revs > li {
+        position: relative;
+        padding: var(--s-3) 0 var(--s-3) var(--s-8);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .revs > li::before,
+    .revs > li::after {
+        content: "";
+        position: absolute;
+        inset-inline-start: var(--s-1);
+    }
+
+    .revs > li::before {
+        top: calc(var(--s-3) + (1lh - var(--s-3)) / 2);
+        z-index: 1;
+        width: var(--s-3);
+        height: var(--s-3);
+        border: 1px solid var(--ink);
+        background: var(--ground);
+    }
+
+    .revs > li[data-live]::before {
+        border-color: var(--pass);
+        background: var(--pass);
+    }
+
+    .revs > li::after {
+        /* One past the row's own foot: over the rule that parts it from the next. */
+        inset-block: 0 -1px;
+        margin-inline-start: calc(var(--s-3) / 2 - var(--rail) / 2);
+        border-inline-start: var(--rail) solid var(--ink);
+    }
+
+    .revs > li:first-child::after {
+        top: calc(var(--s-3) + 0.5lh);
+    }
+
+    .revs > li:last-child::after {
+        bottom: auto;
+        height: calc(var(--s-3) + 0.5lh);
+    }
+
+    .revs > li:only-child::after {
+        content: none;
+    }
+
+    @media (forced-colors: active) {
+        .revs > li::before {
+            forced-color-adjust: none;
+        }
+    }
+}

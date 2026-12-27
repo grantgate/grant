@@ -72,7 +72,11 @@ describe('exporting a project', () => {
         await click(input('The emails of people'))
         await click(input('The value of variable REGION'))
         await click(input('The repository of source repo'))
+        const inked = () => [...container.querySelectorAll('.btn--main')].map((each) => each.textContent)
+        expect(inked()).toEqual(['Export'])
         await press('Export')
+        // With a file made, taking it is what is next.
+        expect(inked()).toEqual(['Download'])
 
         expect(sent('POST', '/projects/web/export').map((request) => request.body)).toEqual([
             {
@@ -310,6 +314,31 @@ describe('exporting a project', () => {
 
         expect(container.textContent).toContain('This project has no published configuration yet.')
         expect(container.querySelector('form')).toBeNull()
+    })
+
+    it('keeps what is said of reading the configuration out of the two columns', async () => {
+        await render('/projects/web/export')
+        const said = () =>
+            [...container.querySelectorAll('p')].find((each) =>
+                each.textContent?.includes('no published configuration')
+            )
+        expect(said()?.closest('.split')).toBeNull()
+
+        publish()
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['config'] })
+        })
+        await settle()
+        // Read again and failed, with what was read before kept.
+        server.configFailures = 99
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['config'] })
+        })
+        await settle()
+
+        expect(container.querySelector('form')?.closest('.split')).not.toBeNull()
+        expect(container.querySelector('[role="alert"]')).not.toBeNull()
+        expect(container.querySelector('[role="alert"]')?.closest('.split')).toBeNull()
     })
 
     it('tells the person when the browser does not let the page copy', async () => {

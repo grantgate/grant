@@ -223,7 +223,11 @@ describe('importing a project', () => {
         const router = await render('/import')
 
         await type(source(), JSON.stringify(envelope))
+        const inked = () => [...container.querySelectorAll('.btn--main')].map((each) => each.textContent)
+        expect(inked()).toEqual(['Check'])
         await press('Check')
+        // With something checked, creating it is what is next.
+        expect(inked()).toEqual(['Create the project with this draft'])
         expect(sent('POST', '/import/check')[0]?.body).toEqual({ envelope })
         expect(container.textContent).toContain('Template Web app 1.0.0: Ship a web app.')
         expect(container.textContent).toContain('Secret DEPLOY_TOKEN: Deploy hook token')
@@ -414,9 +418,20 @@ describe('importing a project', () => {
         const file = new File([JSON.stringify(envelope)], 'export.json', { type: 'application/json' })
 
         Object.defineProperty(input, 'files', { value: [file] })
+        // As in a browser, it names the file chosen until it is cleared.
+        let named = 'export.json'
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get: () => named,
+            set: (to: string) => {
+                named = to
+            }
+        })
         await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
         await settle()
         expect(JSON.parse(source().value)).toEqual(envelope)
+        // Cleared, so that choosing the same file again, once mended, is read again.
+        expect(input.value).toBe('')
     })
 
     it('tells someone who cannot write configuration that importing needs it', async () => {

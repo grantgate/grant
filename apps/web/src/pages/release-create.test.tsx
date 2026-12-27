@@ -519,8 +519,16 @@ describe('sending a release', () => {
         expect(button('Reload the form')).toBeUndefined()
 
         server.configFailures = 0
+        let release = () => {}
+        server.holdConfigGet = new Promise((resolve) => {
+            release = resolve
+        })
         await press('Retry reading the configuration')
 
+        // While it reads, it says that pressing does nothing.
+        expect(button('Reading…')?.getAttribute('aria-disabled')).toBe('true')
+        await act(async () => release())
+        await settle()
         expect(button('Retry reading the configuration')).toBeUndefined()
         expect(button('Reload the form')).toBeDefined()
     })

@@ -36,6 +36,9 @@ const listed = () =>
         (item) => item.textContent?.split(' · ')[0] ?? ''
     )
 
+/** The buttons in ink: what there is to press next. */
+const inked = () => [...container.querySelectorAll('.btn--main')].map((each) => each.textContent)
+
 describe('a project configuration', () => {
     it('starts a first draft on nothing published, from a document that announces releases', async () => {
         await render('/projects/web')
@@ -75,6 +78,16 @@ describe('a project configuration', () => {
         await press('Edit in a draft')
 
         expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ baseRevisionId: 'r-0', document: { v: 3 } })
+    })
+
+    it('puts the ink on what there is to do next with a draft', async () => {
+        server.draft = draftAt(4)
+        await render('/projects/web')
+
+        expect(inked()).toEqual(['Publish'])
+
+        await type(editor(), '{}')
+        expect(inked()).toEqual(['Save'])
     })
 
     it('loads published history on demand and shows older documents without changing the draft', async () => {
@@ -1444,6 +1457,56 @@ describe('a project configuration, kept honest', () => {
 })
 
 describe('a project configuration, when others act first', () => {
+    it('moves the ink to loading when the server holds something newer', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.draft = draftAt(2)
+        await refetchDraft()
+        expect(inked()).toEqual(['Load the latest configuration'])
+        // Saving over the newer one would be refused as well.
+        await type(editor(), '{}')
+        expect(inked()).toEqual(['Load the latest configuration'])
+    })
+
+    it('moves the ink to loading when a press is refused as stale', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.draft = null
+
+        await press('Publish')
+        expect(inked()).toEqual(['Load the latest configuration'])
+    })
+
+    it('leaves Publish without ink after a check that found errors, until the text changes', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: false,
+            errors: [{ code: 'CFG-204', severity: 'error', path: 'actions[ship]', message: 'Unknown' }],
+            warnings: []
+        }
+        await render('/projects/web')
+
+        await press('Check')
+        expect(inked()).toEqual([])
+        await type(editor(), '{}')
+        expect(inked()).toEqual(['Save'])
+    })
+
+    it('takes the ink from an approval of a revision changed meanwhile', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+        expect(inked()).toEqual(['Approve and publish'])
+        // The one document that is cut short can be scrolled by keyboard, and has a name.
+        const box = container.querySelector('section[aria-label="The document waiting for approval"]')
+        expect(box?.getAttribute('tabindex')).toBe('0')
+
+        server.draft = { ...draftAt(3), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        expect(inked()).toEqual(['Load the latest configuration'])
+    })
+
     it('shows the approval view when someone submits the draft, at the same version', async () => {
         server.draft = draftAt(3)
         await render('/projects/web')
@@ -1816,6 +1879,7 @@ describe('a project configuration, when others act first', () => {
         expect(alert()).toContain('It cannot be approved as it is.')
         expect(alert()).toContain('Send it back with what to change')
         expect(container.textContent).toContain('actions[ship]')
+        expect(inked()).toEqual([])
     })
 
     it('says a write went through when the page cannot show its result', async () => {

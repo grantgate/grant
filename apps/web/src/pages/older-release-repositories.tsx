@@ -4,12 +4,13 @@
 // they have not seen.
 
 import { canonicalJson, takesSent } from '@grantgate/config-model'
+import { Button, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { type Api, ApiError, type LegacyReleaseSettings, type Project, type PublishedConfig } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
-import { Button, ErrorNote } from '../ui.tsx'
+import { ErrorNote } from '../ui.tsx'
 import { legacyReleaseKey, Refused, Saved, useSave } from './older-release-save.tsx'
 
 interface Row {
@@ -186,27 +187,26 @@ export function Repositories({
     }
 
     return (
-        <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
-            <h2 className="font-semibold">Repositories</h2>
-            <p className="text-sm">
+        <form onSubmit={submit} className="sections later narrow">
+            <h2 className="h">Repositories</h2>
+            <p>
                 The <code>repository</code> a pipeline sends, the project its releases belong to, and the
                 field of each release type that takes its <code>artifact</code>.
             </p>
             {!settings.readable && (
-                <p role="alert" className="text-sm">
+                <p role="alert">
                     What is saved for the repositories cannot be read by this version of Grant. Saving them
                     replaces it.
                 </p>
             )}
             {written.edited && written.base !== settings.etag && (
-                <div role="status" className="text-sm">
+                <div role="status" className="caution">
                     <p>
+                        <WarnIcon />
                         Someone else saved the repositories since you began changing these. What you wrote is
                         kept, and saving it is refused.
                     </p>
-                    <button type="button" className="underline" onClick={showTheirs}>
-                        Show what they saved, and drop what you wrote
-                    </button>
+                    <Button onClick={showTheirs}>Show what they saved, and drop what you wrote</Button>
                 </div>
             )}
             {written.base === null && (
@@ -219,26 +219,26 @@ export function Repositories({
                 />
             )}
             {/* Nothing is written while it saves: it would be called saved. */}
-            <fieldset disabled={busy || organization.stopped} className="space-y-3">
+            <fieldset disabled={busy || organization.stopped} className="sections">
                 {written.rows.map((row, index) => (
-                    <fieldset key={row.key} className="space-y-2 border-t pt-3">
-                        <legend className="text-sm font-semibold">Repository {index + 1}</legend>
-                        <label className="block">
-                            <span className="text-sm font-medium">Name</span>
+                    <fieldset key={row.key} className="sections border-t pt-3">
+                        <legend className="label">Repository {index + 1}</legend>
+                        <label className="control">
+                            <span className="label">Name</span>
                             <input
                                 id={nameId(row.key)}
-                                className="mt-1 w-full rounded-md border px-3 py-2"
+                                className="input"
                                 value={row.repository}
                                 required
                                 placeholder="acme/web"
                                 onChange={(event) => change(row.key, { repository: event.target.value })}
                             />
                         </label>
-                        <label className="block">
-                            <span className="text-sm font-medium">Project</span>
+                        <label className="control">
+                            <span className="label">Project</span>
                             <select
                                 id={projectId(row.key)}
-                                className="mt-1 w-full rounded-md border px-3 py-2"
+                                className="input"
                                 value={row.project}
                                 required
                                 onChange={(event) => change(row.key, { project: event.target.value })}
@@ -269,9 +269,9 @@ export function Repositories({
                                 }
                             />
                         )}
-                        <button
-                            type="button"
-                            className="rounded-md border px-3 py-1 text-sm"
+                        <Button
+                            variant="danger"
+                            size="s"
                             onClick={() => {
                                 const rest = written.rows.filter((each) => each.key !== row.key)
                                 const next = rest[index] ?? rest[index - 1]
@@ -281,13 +281,12 @@ export function Repositories({
                             }}
                         >
                             Remove repository {index + 1}
-                        </button>
+                        </Button>
                     </fieldset>
                 ))}
-                <button
+                <Button
                     id={ADD}
-                    type="button"
-                    className="rounded-md border px-3 py-1 text-sm"
+                    size="s"
                     onClick={() => {
                         const key = `new:${added.current++}`
 
@@ -296,8 +295,8 @@ export function Repositories({
                     }}
                 >
                     Add a repository
-                </button>
-                <Button type="submit" disabled={written.base === null}>
+                </Button>
+                <Button type="submit" variant="main" disabled={written.base === null}>
                     Save repositories
                 </Button>
             </fieldset>
@@ -355,13 +354,13 @@ function ArtifactFields({
     })
 
     if (project && config.data === undefined) {
-        if (!config.error) return <p className="text-sm">Loading…</p>
+        if (!config.error) return <p className="help">Loading…</p>
 
         return (
             <>
                 <ErrorNote error={config.error} />
                 {Object.entries(chosen).map(([type, field]) => (
-                    <p key={type} className="text-sm">
+                    <p key={type} className="help">
                         Kept as saved: the artifact of {type} goes to {field}.
                     </p>
                 ))}
@@ -391,19 +390,17 @@ function ArtifactFields({
             {/* A later read that failed leaves what was read before in sight: it is still what is sent. */}
             <ErrorNote error={config.error} />
             {project && config.data === null && (
-                <p className="text-sm">
-                    {project.name} has no published configuration yet. Publish it first.
-                </p>
+                <p>{project.name} has no published configuration yet. Publish it first.</p>
             )}
             {[...types, ...stale].map((type) => {
                 const value = own(chosen, type.id) ?? ''
 
                 return (
-                    <label key={type.id} className="block">
-                        <span className="text-sm font-medium">Artifact of {type.name}</span>
+                    <label key={type.id} className="control">
+                        <span className="label">Artifact of {type.name}</span>
                         <select
                             id={artifactId(row, type.id)}
-                            className="mt-1 w-full rounded-md border px-3 py-2"
+                            className="input"
                             value={value}
                             onChange={(event) => {
                                 const { [type.id]: _, ...others } = chosen

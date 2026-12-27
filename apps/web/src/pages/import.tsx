@@ -3,6 +3,7 @@
 // file, check it, name the project, give its placeholders values, read what it would run, then create it
 // with the file as its draft. Nothing is published: the draft goes through review and publish (04 D-04.8).
 
+import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useId, useState } from 'react'
@@ -15,7 +16,7 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
-import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ErrorNote, Issues } from '../ui.tsx'
 
 export function ImportProject() {
     return (
@@ -258,61 +259,71 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     }
 
     return (
-        <div className="space-y-4">
-            <label className="block">
-                <span className="text-sm font-medium">The export, as JSON</span>
+        <div className="sections">
+            <label className="control">
+                <span className="label">The export, as JSON</span>
                 <textarea
                     aria-label="The export"
-                    className="mt-1 h-64 w-full rounded-md border p-3 font-mono text-sm"
+                    className="input input--code h-64"
                     value={text}
                     onChange={(event) => setText(event.target.value)}
                 />
             </label>
-            <label className="block text-sm">
+            <label>
                 Or open a file:{' '}
                 <input
                     type="file"
                     accept=".json,application/json"
-                    onChange={(event) => void readFile(event.target.files?.[0])}
+                    onChange={(event) => {
+                        const chosen = event.target.files?.[0]
+                        // So that the same file, mended on disk, is a change when it is chosen again.
+                        event.target.value = ''
+                        void readFile(chosen)
+                    }}
                 />
             </label>
-            <Button onClick={check} disabled={busy || stopped || text.trim() === ''}>
+            {/* One button in ink: checking, until there is something checked to create. */}
+            <Button
+                variant={result?.errors.length === 0 && result.risks ? 'default' : 'main'}
+                onClick={check}
+                disabled={busy || stopped || text.trim() === ''}
+            >
                 Check
             </Button>
 
             {result && result.errors.length > 0 && (
-                <section className="space-y-2">
+                <section className="sections">
                     <p>This export cannot be imported as it is. Fix it in the file, then check it again.</p>
                     <Issues title="Errors" issues={result.errors} whole="(the export)" />
-                    <Issues title="Warnings" issues={result.warnings} whole="(the export)" />
+                    <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
                 </section>
             )}
 
             {result && result.errors.length === 0 && result.risks && (
-                <form onSubmit={create} className="space-y-4">
+                <form onSubmit={create} className="sections draft">
                     {result.metadata && (
                         <p>
                             Template <strong>{result.metadata.name}</strong> {result.metadata.version}:{' '}
                             {result.metadata.description}
                         </p>
                     )}
-                    {result.docs?.summary && <p className="text-sm">{result.docs.summary}</p>}
-                    <Issues title="Warnings" issues={result.warnings} whole="(the export)" />
+                    {result.docs?.summary && <p className="help">{result.docs.summary}</p>}
+                    <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
 
-                    <section className="space-y-2">
-                        <h2 className="text-xl font-semibold">The project</h2>
-                        <label className="block">
-                            <span className="text-sm font-medium">Name</span>
+                    <section className="sections narrow">
+                        <h2 className="h">The project</h2>
+                        <label className="control">
+                            <span className="label">Name</span>
                             <input
-                                className="mt-1 w-full rounded-md border px-3 py-2"
+                                className="input"
                                 value={name}
                                 onChange={(event) => setName(event.target.value)}
                             />
                         </label>
-                        <label className="block">
-                            <span className="text-sm font-medium">Slug</span>
+                        <label className="control">
+                            <span className="label">Slug</span>
                             <input
-                                className="mt-1 w-full rounded-md border px-3 py-2"
+                                className="input"
                                 value={slug}
                                 onChange={(event) => setSlug(event.target.value)}
                             />
@@ -320,8 +331,8 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                     </section>
 
                     {valuesNeeded.length > 0 && (
-                        <section className="space-y-2">
-                            <h2 className="text-xl font-semibold">Values</h2>
+                        <section className="sections narrow">
+                            <h2 className="h">Values</h2>
                             {valuesNeeded.map((placeholder) => (
                                 <PlaceholderField
                                     key={placeholder.name}
@@ -336,16 +347,16 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                     )}
 
                     {connections.length > 0 && (
-                        <section className="space-y-2">
-                            <h2 className="text-xl font-semibold">Connections</h2>
-                            <p className="text-sm">
+                        <section className="sections narrow">
+                            <h2 className="h">Connections</h2>
+                            <p className="help">
                                 Choose which of this organization's connections each one is. One left for
                                 later stays as it is in the draft, and publishing reports it until it is
                                 chosen.
                             </p>
                             {orgConnections.isError && (
                                 <>
-                                    <p className="text-sm">
+                                    <p>
                                         The organization's connections could not be read, so each is left for
                                         later.
                                     </p>
@@ -367,8 +378,8 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                     )}
 
                     {result.secrets.length > 0 && (
-                        <section className="space-y-1 text-sm">
-                            <h2 className="text-xl font-semibold">Set later</h2>
+                        <section className="sections">
+                            <h2 className="h">Set later</h2>
                             <p>
                                 Grant cannot store a project's secret values yet. Publishing does not check
                                 secrets: actions that use one fail when run until Grant can store it.
@@ -385,7 +396,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                     )}
 
                     <Risks risks={result.risks} resolve={resolve} fill={fill} />
-                    <label className="flex gap-2 text-sm">
+                    <label className="check">
                         <input
                             type="checkbox"
                             checked={reviewed}
@@ -393,7 +404,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         />
                         I read what this configuration runs and who may run it.
                     </label>
-                    <Button type="submit" disabled={busy || stopped || !reviewed}>
+                    <Button type="submit" variant="main" disabled={busy || stopped || !reviewed}>
                         Create the project with this draft
                     </Button>
                 </form>
@@ -440,12 +451,12 @@ function PlaceholderField({
             )
 
         return (
-            <fieldset>
-                <legend className="text-sm font-medium">
+            <fieldset className="space-y-1">
+                <legend className="label">
                     <code>{placeholder.name}</code>
                 </legend>
                 {placeholder.options.map((option) => (
-                    <label key={option} className="flex gap-2 text-sm">
+                    <label key={option} className="check">
                         <input
                             type="checkbox"
                             checked={chosen.includes(option)}
@@ -454,20 +465,20 @@ function PlaceholderField({
                         {option}
                     </label>
                 ))}
-                {hint && <p className="text-sm">{hint}</p>}
+                {hint && <p className="help">{hint}</p>}
             </fieldset>
         )
     }
 
     return (
-        <div>
-            <label htmlFor={id} className="block text-sm font-medium">
+        <div className="control">
+            <label htmlFor={id} className="label">
                 <code>{placeholder.name}</code>
             </label>
             {placeholder.options ? (
                 <select
                     id={id}
-                    className="mt-1 w-full rounded-md border px-3 py-2"
+                    className="input"
                     value={value}
                     onChange={(event) => onValue(event.target.value)}
                 >
@@ -481,7 +492,7 @@ function PlaceholderField({
             ) : placeholder.multiple ? (
                 <textarea
                     id={id}
-                    className="mt-1 w-full rounded-md border px-3 py-2"
+                    className="input"
                     value={value}
                     placeholder={placeholder.example}
                     onChange={(event) => onValue(event.target.value)}
@@ -489,13 +500,13 @@ function PlaceholderField({
             ) : (
                 <input
                     id={id}
-                    className="mt-1 w-full rounded-md border px-3 py-2"
+                    className="input"
                     value={value}
                     placeholder={placeholder.example}
                     onChange={(event) => onValue(event.target.value)}
                 />
             )}
-            {hint && <p className="text-sm">{hint}</p>}
+            {hint && <p className="help">{hint}</p>}
         </div>
     )
 }
@@ -538,12 +549,12 @@ function Risks({
     }
 
     return (
-        <section className="space-y-2">
-            <h2 className="text-xl font-semibold">What it would run</h2>
+        <section className="sections">
+            <h2 className="h">What it would run</h2>
             {risks.executors.length === 0 ? (
-                <p className="text-sm">No button runs anything.</p>
+                <p>No button runs anything.</p>
             ) : (
-                <ul className="list-disc pl-6 text-sm">
+                <ul className="list-disc pl-6">
                     {risks.executors.map((executor) => (
                         <li key={executor.action}>
                             <strong>{executor.label}</strong>
@@ -555,14 +566,14 @@ function Risks({
                     ))}
                 </ul>
             )}
-            {risks.hosts.length > 0 && <p className="text-sm">Hosts it calls: {risks.hosts.join(', ')}.</p>}
+            {risks.hosts.length > 0 && <p>Hosts it calls: {risks.hosts.join(', ')}.</p>}
             {risks.unconfirmed.map(({ action, environment }) => (
-                <p key={`${action}@${environment}`} className="text-sm">
+                <p key={`${action}@${environment}`}>
                     <strong>{action}</strong> runs in protected {environment} without asking to confirm.
                 </p>
             ))}
             {risks.approvers.map(({ scope, id, ...principals }) => (
-                <p key={`${scope}:${id}`} className="text-sm">
+                <p key={`${scope}:${id}`}>
                     Who may approve {scope === 'action' ? 'button' : 'environment'} <strong>{id}</strong>:{' '}
                     {[
                         ...principals.roles.map((role) => `role ${role}`),
@@ -573,7 +584,7 @@ function Risks({
                 </p>
             ))}
             {risks.remoteOptions.map(({ action, input, connection, path }) => (
-                <p key={`${action}:${input}`} className="text-sm">
+                <p key={`${action}:${input}`}>
                     Input <strong>{input}</strong> of <strong>{action}</strong> loads its options from{' '}
                     <code>{path}</code>
                     {connection ? (
@@ -588,13 +599,13 @@ function Risks({
                 </p>
             ))}
             {risks.webhooks.map(({ channel, secret }) => (
-                <p key={channel} className="text-sm">
+                <p key={channel}>
                     Channel <strong>{channel}</strong> posts to the URL kept in secret{' '}
                     <code>{fill(secret)}</code>.
                 </p>
             ))}
             {risks.hidingRules.map(({ rule, hides }) => (
-                <p key={rule} className="text-sm">
+                <p key={rule}>
                     Rule <strong>{rule}</strong> can hide {hides.join(', ')}.
                 </p>
             ))}
@@ -620,17 +631,12 @@ function ConnectionField({
     )
 
     return (
-        <div className="text-sm">
-            <label htmlFor={id} className="font-medium">
+        <div className="control">
+            <label htmlFor={id} className="label">
                 {placeholder.name}
             </label>
-            {placeholder.description && <p className="text-ink-soft">{placeholder.description}</p>}
-            <select
-                id={id}
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                value={value}
-                onChange={(event) => onValue(event.target.value)}
-            >
+            {placeholder.description && <p className="help">{placeholder.description}</p>}
+            <select id={id} className="input" value={value} onChange={(event) => onValue(event.target.value)}>
                 <option value="">Leave for later</option>
                 {fitting.map((each) => (
                     <option key={each.id} value={each.id}>
@@ -639,7 +645,7 @@ function ConnectionField({
                 ))}
             </select>
             {fitting.length === 0 && (
-                <p className="text-ink-soft">
+                <p className="help">
                     This organization has no{' '}
                     {placeholder.connectorKind ? `${placeholder.connectorKind} ` : ''}
                     connection yet: leave it for later.

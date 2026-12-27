@@ -2,13 +2,14 @@
 // Creating a release by hand (09 §13.4): the form asks for what the published release type asks for, and
 // sends it once. What became of it is said on the release's page.
 
+import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { ApiError, apiFor, type NewRelease } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
-import { Button, ErrorNote, useShown } from '../ui.tsx'
+import { ErrorNote, useShown } from '../ui.tsx'
 import {
     type Blocked,
     type FormField,
@@ -66,7 +67,7 @@ function CreatePage({ project, organization }: { project: string; organization: 
             {!creating.ready && <ErrorNote error={creating.error} />}
             {!built && latest?.blocked === null && !latest.fresh && <p>Loading…</p>}
             {!built && usable && usable.id === undefined && (
-                <p role="alert" className="text-sm">
+                <p role="alert">
                     This project is not among your organization’s projects any more. Find it on the Projects
                     page.
                 </p>
@@ -76,16 +77,9 @@ function CreatePage({ project, organization }: { project: string; organization: 
                     <p>
                         The published configuration could not be read again, so this page may be out of date.
                     </p>
-                    <button
-                        type="button"
-                        className="underline"
-                        aria-disabled={creating.asking}
-                        onClick={() => {
-                            if (!creating.asking) creating.again()
-                        }}
-                    >
+                    <Button size="s" busy={creating.asking} onClick={creating.again}>
                         {creating.asking ? 'Reading…' : 'Retry reading the configuration'}
-                    </button>
+                    </Button>
                 </ErrorNote>
             )}
             <AccessNote
@@ -140,7 +134,7 @@ function WhyNot({ project, blocked }: { project: string; blocked: Blocked }) {
         )
     }
 
-    return <p className="text-sm">{why[blocked]}</p>
+    return <p>{why[blocked]}</p>
 }
 
 /** What a refusal says of single fields, by key. */
@@ -302,7 +296,7 @@ function ReleaseForm({
     }
 
     return (
-        <form ref={form} onSubmit={send} className="max-w-xl space-y-4" aria-label="New release">
+        <form ref={form} onSubmit={send} className="form" aria-label="New release">
             <Control
                 id="type"
                 label="Release type"
@@ -368,7 +362,7 @@ function ReleaseForm({
                 />
             ))}
             <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
-                <summary className="cursor-pointer text-sm font-medium">More</summary>
+                <summary className="label cursor-pointer">More</summary>
                 <div className="mt-3 space-y-4">
                     {/* No length caps: a control cuts what is pasted. The server says what is too long. */}
                     {(
@@ -397,22 +391,19 @@ function ReleaseForm({
             <div ref={refusal} tabIndex={-1} className="space-y-2">
                 <Refusal error={error} slug={slug} />
                 {newer && (
-                    <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
+                    <div role="status" className="caution">
                         <p>
+                            <WarnIcon />
                             The configuration was published anew since this form was opened. Reload the form:
                             the tag stays, and so does what still fits.
                         </p>
-                        <button type="button" className="underline" onClick={reload}>
-                            Reload the form
-                        </button>
+                        <Button onClick={reload}>Reload the form</Button>
                     </div>
                 )}
             </div>
-            <div className="max-w-xs">
-                <Button type="submit" disabled={busy || blocked || organization.stopped}>
-                    {busy ? 'Creating…' : 'Create release'}
-                </Button>
-            </div>
+            <Button type="submit" variant="main" size="l" disabled={busy || blocked || organization.stopped}>
+                {busy ? 'Creating…' : 'Create release'}
+            </Button>
         </form>
     )
 }
@@ -514,28 +505,29 @@ function Control({
     const described = [help && `${id}-help`, mistake && `${id}-mistake`].filter(Boolean).join(' ')
 
     return (
-        <div>
-            <label htmlFor={id} className="block text-sm font-medium">
+        <div className="control">
+            <label htmlFor={id} className="label">
                 {label}
                 {required && <span aria-hidden="true"> (required)</span>}
             </label>
             {children({
                 id,
                 name,
-                className: 'mt-1 block w-full rounded-md border px-3 py-2',
+                className: 'input',
                 ...(required && { 'aria-required': true as const }),
                 ...(mistake && { 'aria-invalid': true as const }),
                 ...(busy && { 'aria-disabled': true as const, readOnly: true as const }),
                 ...(described && { 'aria-describedby': described })
             })}
             {help && (
-                <p id={`${id}-help`} className="mt-1 text-xs">
+                <p id={`${id}-help`} className="help">
                     {help}
                 </p>
             )}
             {mistake && (
-                <p id={`${id}-mistake`} className="mt-1 text-xs text-fail">
-                    {mistake}
+                <p id={`${id}-mistake`} className="fault">
+                    <ErrorIcon />
+                    <span>{mistake}</span>
                 </p>
             )}
         </div>

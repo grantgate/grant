@@ -93,7 +93,7 @@ export function Refused({
                                 {control ? (
                                     <button
                                         type="button"
-                                        className="text-left underline"
+                                        className="text-start underline"
                                         onClick={() => document.getElementById(control.id)?.focus()}
                                     >
                                         {control.name}: {message}
@@ -110,9 +110,4 @@ export function Refused({
     )
 }
 
-export const Saved = ({ saved }: { saved?: boolean }) =>
-    saved ? (
-        <p role="status" className="text-sm">
-            Saved.
-        </p>
-    ) : null
+export const Saved = ({ saved }: { saved?: boolean }) => (saved ? <p role="status">Saved.</p> : null)

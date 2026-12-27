@@ -4,6 +4,7 @@
 // (12 §17). The builder screens of 04 replace the JSON editor later; this page is how a project gets its
 // first published configuration until then.
 
+import { Note, Button as UiButton } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
     type HistoryState,
@@ -29,7 +30,7 @@ import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
-import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
@@ -592,7 +593,7 @@ function ConfigEditor({
                     key={index}
                     readOnly
                     aria-label="Your edits, not saved"
-                    className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                    className="input input--code h-48"
                     value={edits}
                 />
             ))}
@@ -602,7 +603,7 @@ function ConfigEditor({
                     key={index}
                     readOnly
                     aria-label="The discarded draft"
-                    className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                    className="input input--code h-48"
                     value={each}
                 />
             ))}
@@ -615,11 +616,7 @@ function ConfigEditor({
         // With what the page said last: a write that went through just before it stopped, say.
         return (
             <section className="space-y-3">
-                {notice && (
-                    <p role="status" className="text-sm">
-                        {notice}
-                    </p>
-                )}
+                {notice && <p role="status">{notice}</p>}
                 {/* Nothing can be confirmed for a stopped page: the gate says what to do. */}
                 {!(error instanceof ApiError && error.code === 'auth.step_up_required') && (
                     <ErrorNote error={error} />
@@ -661,6 +658,8 @@ function ConfigEditor({
     const stale = !gone && code !== undefined && STALE.includes(code)
     const newer = loaded && fetched !== undefined && !sameLoad(fetched, base)
     const keptBeside = dirty ? ' Your edits are kept beside it to copy.' : ''
+    // Behind the server: loading is what there is to press, and what acts on the old state loses the ink.
+    const behind = stale || newer
 
     return (
         <>
@@ -678,12 +677,14 @@ function ConfigEditor({
             />
             <ErrorNote error={meta.error} />
             {published.data && (
-                <p>
+                <p className="lede">
                     Published revision {published.data.number}, {when(published.data.publishedAt)}.
                 </p>
             )}
             {published.data === null && (
-                <p>Nothing is published yet: announced releases are refused until a configuration is.</p>
+                <p className="lede">
+                    Nothing is published yet: announced releases are refused until a configuration is.
+                </p>
             )}
 
             {!canConfigure && (
@@ -696,17 +697,13 @@ function ConfigEditor({
                             you the builder role.
                         </p>
                     )}
-                    {published.data && (
-                        <pre className="overflow-auto rounded-md border p-3 text-sm">
-                            {pretty(published.data.document)}
-                        </pre>
-                    )}
+                    {published.data && <pre className="code">{pretty(published.data.document)}</pre>}
                     {/* The role changed while editing: what was written stays to copy. */}
                     {dirty && (
                         <textarea
                             readOnly
                             aria-label="Your edits, not saved"
-                            className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                            className="input input--code h-48"
                             value={text}
                         />
                     )}
@@ -719,7 +716,8 @@ function ConfigEditor({
             {/* Only when the editor shows no draft and the server said there is none: one it could not read
                 may well exist, and one that went away is first replaced with "Load the latest". */}
             {canConfigure && !base && fetched === null && !open.isError && published.data !== undefined && (
-                <Button
+                <UiButton
+                    variant={behind ? 'default' : 'main'}
                     // A first draft names the project as it is: wait until it is known.
                     disabled={held || (published.data === null && !(meta.data && found))}
                     onClick={() =>
@@ -743,7 +741,7 @@ function ConfigEditor({
                     }
                 >
                     {published.data ? 'Edit in a draft' : 'Start a draft'}
-                </Button>
+                </UiButton>
             )}
             {canConfigure && !base && fetched === null && published.data === null && (
                 <p className="text-sm">
@@ -791,6 +789,7 @@ function ConfigEditor({
                     }}
                     dirty={dirty}
                     busy={held}
+                    behind={behind}
                     check={shown}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
@@ -855,6 +854,7 @@ function ConfigEditor({
                     me={me}
                     canPublish={canPublish}
                     busy={held}
+                    behind={behind}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
                     reason={reason}
@@ -901,7 +901,7 @@ function ConfigEditor({
             {ofImport && (
                 <>
                     <Issues title="To fix before publishing" issues={ofImport.errors} />
-                    <Issues title="Warnings" issues={ofImport.warnings} />
+                    <Issues title="Warnings" tone="care" issues={ofImport.warnings} />
                 </>
             )}
             <ErrorNote
@@ -933,50 +933,50 @@ function ConfigEditor({
                     .
                 </p>
             )}
-            {(stale || newer) && (
-                <Button onClick={() => run(loadLatest)} disabled={held}>
+            {behind && (
+                <UiButton variant="main" onClick={() => run(loadLatest)} disabled={held}>
                     Load the latest configuration
-                </Button>
+                </UiButton>
             )}
             {discarded.map((each, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were discarded
-                <section key={index} className="space-y-2">
-                    <h3 className="font-semibold">The discarded draft</h3>
+                <section key={index} className="sections">
+                    <h3 className="h">The discarded draft</h3>
                     <textarea
                         readOnly
                         aria-label="The discarded draft"
-                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                        className="input input--code h-48"
                         value={each}
                     />
-                    <Button
+                    <UiButton
                         // A publish on its way carries these to a renamed project's page as they were.
                         disabled={held}
                         onClick={() => setDiscarded((kept) => kept.filter((_, at) => at !== index))}
                     >
                         Dismiss
-                    </Button>
+                    </UiButton>
                 </section>
             ))}
             {mine.map((edits, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were set aside
-                <section key={index} className="space-y-2">
-                    <h3 className="font-semibold">Your edits, not saved</h3>
+                <section key={index} className="sections">
+                    <h3 className="h">Your edits, not saved</h3>
                     <p className="text-sm">
                         Copy what you need back into the draft and save it, then dismiss this.
                     </p>
                     <textarea
                         readOnly
                         aria-label="Your edits, not saved"
-                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                        className="input input--code h-48"
                         value={edits}
                     />
-                    <Button
+                    <UiButton
                         // A publish on its way carries these to a renamed project's page as they were.
                         disabled={held}
                         onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}
                     >
                         Dismiss
-                    </Button>
+                    </UiButton>
                 </section>
             ))}
         </>
@@ -989,6 +989,8 @@ function DraftForm(props: {
     onText: (text: string) => void
     dirty: boolean
     busy: boolean
+    /** The server holds something newer than what is shown. */
+    behind: boolean
     check: ConfigCheck | null
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
@@ -997,40 +999,51 @@ function DraftForm(props: {
     onPublish: () => void
     onDiscard: () => void
 }) {
-    const { draft, check, busy, dirty } = props
+    const { draft, check, busy, dirty, behind } = props
+    const failing = check !== null && (!check.valid || check.errors.length > 0)
 
     return (
-        <section className="space-y-3">
-            <h2 className="text-xl font-semibold">Draft</h2>
+        <section className="sections draft">
+            <h2 className="h">Draft</h2>
             {draft.rejection && (
-                <div role="note" className="rounded-md border border-care bg-care-wash p-3 text-sm">
-                    Sent back {when(draft.rejection.at)}: {draft.rejection.reason}
-                </div>
+                <Note
+                    tone="care"
+                    title={`Sent back ${when(draft.rejection.at)}: ${draft.rejection.reason}`}
+                />
             )}
             <textarea
                 aria-label="Configuration document"
-                className="h-96 w-full rounded-md border p-3 font-mono text-sm"
+                className="input input--code h-96"
                 value={props.text}
                 onChange={(event) => props.onText(event.target.value)}
                 // Not while a save is on its way: an edit made then would be written over the saved text.
                 disabled={busy}
                 spellCheck={false}
             />
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <Button onClick={props.onSave} disabled={busy || !dirty}>
+            <div className="actions">
+                {/* One button in ink: what there is to do next. */}
+                <UiButton
+                    variant={dirty && !behind ? 'main' : 'default'}
+                    onClick={props.onSave}
+                    disabled={busy || !dirty}
+                >
                     Save
-                </Button>
-                <Button onClick={props.onCheck} disabled={busy}>
+                </UiButton>
+                <UiButton onClick={props.onCheck} disabled={busy}>
                     Check
-                </Button>
-                <Button onClick={props.onPublish} disabled={busy || dirty}>
+                </UiButton>
+                <UiButton
+                    variant={dirty || behind || failing ? 'default' : 'main'}
+                    onClick={props.onPublish}
+                    disabled={busy || dirty}
+                >
                     Publish
-                </Button>
-                <Button onClick={props.onDiscard} disabled={busy}>
+                </UiButton>
+                <UiButton variant="danger" onClick={props.onDiscard} disabled={busy}>
                     Discard
-                </Button>
+                </UiButton>
             </div>
-            {dirty && <p className="text-sm">Save the draft before publishing it.</p>}
+            {dirty && <p className="help">Save the draft before publishing it.</p>}
             {check && (
                 <>
                     {check.valid && check.errors.length === 0 && (
@@ -1041,9 +1054,9 @@ function DraftForm(props: {
                         </p>
                     )}
                     <Issues title="Errors" issues={check.errors} />
-                    <Issues title="Warnings" issues={check.warnings} />
+                    <Issues title="Warnings" tone="care" issues={check.warnings} />
                     {check.warnings.length > 0 && (
-                        <label className="flex items-center gap-2 text-sm">
+                        <label className="check">
                             <input
                                 type="checkbox"
                                 checked={props.acknowledged}
@@ -1068,6 +1081,7 @@ function Pending(props: {
     me: Me
     canPublish: boolean
     busy: boolean
+    behind: boolean
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
     reason: string
@@ -1076,7 +1090,7 @@ function Pending(props: {
     onApprove: () => void
     onReject: (withdraw: boolean) => void
 }) {
-    const { loaded, me, busy } = props
+    const { loaded, me, busy, behind } = props
     const { draft } = loaded
     const wrote = draft.editors.includes(me.user.id)
     // What the approver is asked to read: the findings for this very version.
@@ -1095,8 +1109,8 @@ function Pending(props: {
     const errors = findings?.errors ?? []
 
     return (
-        <section className="space-y-3">
-            <h2 className="text-xl font-semibold">Waiting for approval</h2>
+        <section className="sections draft">
+            <h2 className="h">Waiting for approval</h2>
             <p>
                 {summary?.touchesProtected
                     ? 'It can affect a protected environment, so someone who can publish and did not write it approves it'
@@ -1105,75 +1119,93 @@ function Pending(props: {
                     ` (${summary.added} added, ${summary.removed} removed, ${summary.changed} changed)`}
                 .
             </p>
-            <pre className="max-h-96 overflow-auto rounded-md border p-3 text-sm">
-                {pretty(draft.document)}
-            </pre>
-            {wrote ? (
-                <Button onClick={() => props.onReject(true)} disabled={busy}>
-                    Withdraw to edit it
-                </Button>
-            ) : props.canPublish ? (
-                <>
-                    {check.isPending && <p className="text-sm">Checking it…</p>}
-                    <ErrorNote error={check.error} />
-                    {check.isError &&
-                        (check.error instanceof ApiError && STALE.includes(check.error.code) ? (
-                            <Button onClick={props.onReload} disabled={busy}>
-                                Load latest draft for review
-                            </Button>
-                        ) : (
-                            <Button onClick={() => void check.refetch()} disabled={busy || check.isFetching}>
-                                Retry check
-                            </Button>
-                        ))}
-                    <Issues title="Errors" issues={errors} />
-                    <Issues title="Warnings" issues={warnings} />
-                    {warnings.length > 0 && (
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
-                                checked={props.acknowledged}
-                                onChange={(event) => props.onAcknowledged(event.target.checked)}
-                            />
-                            I have read its warnings.
-                        </label>
+            <div className="split split--side">
+                <section
+                    className="code max-h-96"
+                    aria-label="The document waiting for approval"
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it
+                    tabIndex={0}
+                >
+                    <pre>{pretty(draft.document)}</pre>
+                </section>
+                <div>
+                    {wrote ? (
+                        <UiButton onClick={() => props.onReject(true)} disabled={busy}>
+                            Withdraw to edit it
+                        </UiButton>
+                    ) : props.canPublish ? (
+                        <>
+                            {check.isPending && <p className="help">Checking it…</p>}
+                            <ErrorNote error={check.error} />
+                            {check.isError &&
+                                (check.error instanceof ApiError && STALE.includes(check.error.code) ? (
+                                    <UiButton
+                                        variant={behind ? 'default' : 'main'}
+                                        onClick={props.onReload}
+                                        disabled={busy}
+                                    >
+                                        Load latest draft for review
+                                    </UiButton>
+                                ) : (
+                                    <UiButton
+                                        onClick={() => void check.refetch()}
+                                        disabled={busy || check.isFetching}
+                                    >
+                                        Retry check
+                                    </UiButton>
+                                ))}
+                            <Issues title="Errors" issues={errors} />
+                            <Issues title="Warnings" tone="care" issues={warnings} />
+                            {warnings.length > 0 && (
+                                <label className="check">
+                                    <input
+                                        type="checkbox"
+                                        checked={props.acknowledged}
+                                        onChange={(event) => props.onAcknowledged(event.target.checked)}
+                                    />
+                                    I have read its warnings.
+                                </label>
+                            )}
+                            <UiButton
+                                variant={behind || check.isError || errors.length > 0 ? 'default' : 'main'}
+                                onClick={props.onApprove}
+                                disabled={
+                                    busy ||
+                                    check.isFetching ||
+                                    check.isError ||
+                                    !findings ||
+                                    errors.length > 0 ||
+                                    (warnings.length > 0 && !props.acknowledged)
+                                }
+                            >
+                                Approve and publish
+                            </UiButton>
+                            <label className="control">
+                                <span className="label">What to change</span>
+                                <textarea
+                                    className="input"
+                                    rows={3}
+                                    value={props.reason}
+                                    // The server keeps up to 2,000 characters of it.
+                                    maxLength={REASON_LIMIT}
+                                    onChange={(event) => props.onReason(event.target.value)}
+                                />
+                                <span className="help">
+                                    {props.reason.length} of {REASON_LIMIT.toLocaleString('en')} characters
+                                </span>
+                            </label>
+                            <UiButton
+                                onClick={() => props.onReject(false)}
+                                disabled={busy || props.reason.trim() === ''}
+                            >
+                                Send back
+                            </UiButton>
+                        </>
+                    ) : (
+                        <p className="help">Someone who can publish approves or sends it back.</p>
                     )}
-                    <Button
-                        onClick={props.onApprove}
-                        disabled={
-                            busy ||
-                            check.isFetching ||
-                            check.isError ||
-                            !findings ||
-                            errors.length > 0 ||
-                            (warnings.length > 0 && !props.acknowledged)
-                        }
-                    >
-                        Approve and publish
-                    </Button>
-                    <label className="block">
-                        <span className="text-sm font-medium">What to change</span>
-                        <textarea
-                            className="mt-1 w-full rounded-md border px-3 py-2"
-                            value={props.reason}
-                            // The server keeps up to 2,000 characters of it.
-                            maxLength={REASON_LIMIT}
-                            onChange={(event) => props.onReason(event.target.value)}
-                        />
-                        <span className="text-sm">
-                            {props.reason.length} of {REASON_LIMIT.toLocaleString('en')} characters
-                        </span>
-                    </label>
-                    <Button
-                        onClick={() => props.onReject(false)}
-                        disabled={busy || props.reason.trim() === ''}
-                    >
-                        Send back
-                    </Button>
-                </>
-            ) : (
-                <p className="text-sm">Someone who can publish approves or sends it back.</p>
-            )}
+                </div>
+            </div>
         </section>
     )
 }
