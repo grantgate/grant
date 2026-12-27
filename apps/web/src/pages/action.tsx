@@ -4,23 +4,64 @@
 
 import { ErrorIcon, PlaceFlag, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { actionsOf, referrers } from '../action-facts.ts'
 import { readActionSearch, SECTIONS, sectionLines, sectionOf } from '../action-sections.ts'
 import { type Part, type SectionName, sentenceOf } from '../action-sentence.ts'
-import { isItemList, keyOf, member } from '../draft-document.ts'
+import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import { ErrorNote } from '../ui.tsx'
+import { Availability, saidByAvailability } from './action-availability.tsx'
+import { Basics, type SectionForm } from './action-basics.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
+import { Problems } from './problems.tsx'
 
 const ROUTE = '/projects/$project/configure/actions/$action'
+interface Fields {
+    Form: (props: SectionForm) => ReactNode
+    /** Whether one of its fields says a problem itself, by where it stands in the action. */
+    says?: (path: readonly Step[], code: string, action: Record<string, unknown>) => boolean
+}
+
+/** The sections with a form of their own; the others say what they hold. */
+const FORMS: Partial<Record<SectionName, Fields>> = {
+    basics: { Form: Basics },
+    availability: { Form: Availability, says: saidByAvailability }
+}
 
 export function ProjectAction() {
     const { project, document: draft, canEdit } = useBuilder()
     const { action: id } = useParams({ from: ROUTE })
     const { at } = useSearch({ from: ROUTE })
+    const navigate = useNavigate({ from: ROUTE })
+    // The one shown is followed by its key, so that a change of its id, made here or by someone else, does
+    // not lose it.
+    const held = useRef<{ id: string; key: string } | null>(null)
     const written = member(draft, 'actions')
+    const all = actionsOf(draft)
+    const alike = all.filter((each) => each.id === id)
+    const pressed = alike.find((each) => keyOf(each) === at)
+    const followed =
+        held.current?.id === id ? all.find((each) => keyOf(each) === held.current?.key) : undefined
+    const action = pressed ?? followed ?? alike[0]
+    if (action) held.current = { id, key: keyOf(action) as string }
+
+    // The address takes the id the action has now.
+    const now = typeof action?.id === 'string' && action.id !== '' ? action.id : id
+    const twin = all.filter((each) => each.id === now).length > 1
+    useEffect(() => {
+        if (now === id) return
+        void navigate({
+            params: { project, action: now },
+            search: (before) => ({
+                ...readActionSearch(before),
+                at: twin ? (held.current?.key as string) : undefined
+            }),
+            replace: true,
+            resetScroll: false
+        })
+    })
 
     // As the list page has it: nothing is said of one action among what cannot be read as actions.
     if (written !== undefined && !isItemList(written)) {
@@ -31,10 +72,6 @@ export function ProjectAction() {
             </div>
         )
     }
-
-    const alike = actionsOf(draft).filter((each) => each.id === id)
-    const pressed = alike.find((each) => keyOf(each) === at)
-    const action = pressed ?? alike[0]
 
     if (!action) {
         return (
@@ -49,27 +86,27 @@ export function ProjectAction() {
     }
 
     // Its own for each action: nothing of one that was shown, such as what was open, goes on to the next.
-    return <Page key={keyOf(action)} action={action} alike={alike.length} pressed={pressed !== undefined} />
+    return (
+        <Page
+            key={keyOf(action)}
+            action={action}
+            alike={alike.length}
+            first={pressed === undefined && action === alike[0]}
+        />
+    )
 }
 
-/** One action's page. `alike`: how many have its id; `pressed`: whether the address names which. */
-function Page({
-    action,
-    alike,
-    pressed
-}: {
-    action: Record<string, unknown>
-    alike: number
-    pressed: boolean
-}) {
+/** One action's page. `alike`: how many have its id; `first`: shown as the first of them, none named. */
+function Page({ action, alike, first }: { action: Record<string, unknown>; alike: number; first: boolean }) {
     const builder = useBuilder()
-    const { project, document: draft, published, canEdit, issues } = builder
+    const { project, document: draft, published, canEdit, issues, edit } = builder
     const search = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
     const { kinds, executors } = useExecutors(builder)
     const [open, setOpen] = useState<ReadonlySet<SectionName>>(
-        () => new Set(search.section ? [search.section] : [])
+        () => new Set(search.section ? [search.section] : (Object.keys(FORMS) as SectionName[]))
     )
+    const [refused, setRefused] = useState<string>()
     // The section to bring into view once it is drawn open.
     const going = useRef<SectionName | null>(search.section ?? null)
     // The section the address asked for last, to follow it as the history is moved through.
@@ -108,7 +145,15 @@ function Page({
         })
     }
 
-    const found = issuesAt(issues, ['actions', { key: keyOf(action) as string }])
+    const key = keyOf(action) as string
+    const found = issuesAt(issues, ['actions', { key }])
+    const form: Omit<SectionForm, 'action'> = {
+        document: draft,
+        published,
+        canEdit,
+        found: (path) => issuesAt(issues, ['actions', { key }, ...path]),
+        put: (path, value, kind = 'typing') => setRefused(edit(['actions', { key }, ...path], value, kind))
+    }
     const lines = sectionLines(action, draft, executors)
     const parts = sentenceOf(action, draft, published, executors)
     const rules = referrers(draft, String(action.id)).filter((each) => each.kind === 'rule')
@@ -123,13 +168,20 @@ function Page({
                     Try again
                 </button>
             </ErrorNote>
+            {refused && (
+                <p role="alert" className="fault">
+                    <ErrorIcon />
+                    <span>{refused}</span>
+                </p>
+            )}
+            {canEdit && <p className="soft phone-only">To change it, open this on a wider screen.</p>}
             {alike > 1 && (
                 <p role="status" className="soft">
                     {alike} actions have this id.{' '}
-                    {pressed
-                        ? // The key in the address is counted anew on each load, and may name another after one.
-                          'Check that this is the one you meant: the list opens each.'
-                        : 'This is the first of them: open another from the list.'}
+                    {first
+                        ? 'This is the first of them: open another from the list.'
+                        : // The key in the address is counted anew on each load, and may name another after one.
+                          'Check that this is the one you meant: the list opens each.'}
                 </p>
             )}
             <Sentence parts={parts} at={search.at} onShow={show} />
@@ -152,56 +204,59 @@ function Page({
                     ))}
                 </nav>
                 <div>
-                    {SECTIONS.map(({ name, title }) => (
-                        <details
-                            key={name}
-                            id={`section-${name}`}
-                            className="fold"
-                            open={open.has(name)}
-                            onToggle={(event) => set(name, event.currentTarget.open)}
-                        >
-                            <summary className="fold__head">
-                                <h2 className="h">{title}</h2>
-                                <span className="fold__line">{lines[name]}</span>
-                            </summary>
-                            <div className="fold__body">
-                                {found
-                                    .filter((issue) => sectionOf(issue) === name)
-                                    .map((issue, at) => (
-                                        <p
-                                            // Two may be alike in all they say, as those of two headers are.
-                                            // biome-ignore lint/suspicious/noArrayIndexKey: the list only is read
-                                            key={`${issue.code} ${issue.path} ${at}`}
-                                            className={issue.severity === 'error' ? 'fault' : 'care'}
-                                        >
-                                            {issue.severity === 'error' ? <ErrorIcon /> : <WarnIcon />}
-                                            <span>{issue.message}</span>
+                    {SECTIONS.map(({ name, title }) => {
+                        const { Form, says } = FORMS[name] ?? {}
+                        const own = found.filter((issue) => sectionOf(issue) === name)
+                        const said = own.filter((issue) => says?.(issue.at.slice(2), issue.code, action))
+                        const listed = own.filter((issue) => !said.includes(issue))
+
+                        return (
+                            <details
+                                key={name}
+                                id={`section-${name}`}
+                                className="fold"
+                                open={open.has(name)}
+                                onToggle={(event) => set(name, event.currentTarget.open)}
+                            >
+                                <summary className="fold__head">
+                                    <h2 className="h">{title}</h2>
+                                    <span className="fold__line">{lines[name]}</span>
+                                </summary>
+                                <div className="fold__body">
+                                    {/* An empty list would still take its gap among the fields. */}
+                                    {listed.length > 0 && <Problems found={listed} />}
+                                    {/* The form is left out on a narrow screen, and its fields' words with it. */}
+                                    {said.length > 0 && (
+                                        <div className="phone-only">
+                                            <Problems found={said} />
+                                        </div>
+                                    )}
+                                    {name === 'rules' && rules.length > 0 && (
+                                        <ul>
+                                            {rules.map((rule, at) => (
+                                                // biome-ignore lint/suspicious/noArrayIndexKey: two rules may have one name, and the list only is read
+                                                <li key={at}>{rule.name}</li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    {Form && <Form action={action} {...form} />}
+                                    {canEdit && !Form && (
+                                        <p className="soft">
+                                            For now this is changed in{' '}
+                                            <Link
+                                                to="/projects/$project"
+                                                params={{ project }}
+                                                className="underline"
+                                            >
+                                                the JSON of the configuration
+                                            </Link>
+                                            .
                                         </p>
-                                    ))}
-                                {name === 'rules' && rules.length > 0 && (
-                                    <ul>
-                                        {rules.map((rule, at) => (
-                                            // biome-ignore lint/suspicious/noArrayIndexKey: two rules may have one name, and the list only is read
-                                            <li key={at}>{rule.name}</li>
-                                        ))}
-                                    </ul>
-                                )}
-                                {canEdit && (
-                                    <p className="soft">
-                                        For now this is changed in{' '}
-                                        <Link
-                                            to="/projects/$project"
-                                            params={{ project }}
-                                            className="underline"
-                                        >
-                                            the JSON of the configuration
-                                        </Link>
-                                        .
-                                    </p>
-                                )}
-                            </div>
-                        </details>
-                    ))}
+                                    )}
+                                </div>
+                            </details>
+                        )
+                    })}
                 </div>
             </div>
         </div>

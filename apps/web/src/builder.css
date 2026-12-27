@@ -240,6 +240,20 @@
         gap: var(--s-2) var(--s-5);
     }
 
+    /* The fields of a section, one under another and no wider than they read. */
+    .actform {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+        max-width: 32rem;
+    }
+
+    .actform fieldset {
+        display: grid;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;
