@@ -469,7 +469,7 @@ describe('API tokens', () => {
         await render('/tokens')
         await settle()
 
-        expect(container.querySelector('li')?.textContent).toContain(
+        expect(container.querySelector('tbody tr')?.textContent).toContain(
             'release.create, action.run (no use yet)'
         )
     })

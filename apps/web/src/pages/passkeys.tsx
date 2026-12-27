@@ -2,13 +2,14 @@
 // A person's passkeys (12 §6): they sign the person in and confirm changes that need it. Adding one beside
 // another, or removing one, asks for a passkey first; the first one asks for a recent sign-in.
 
+import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { ApiError, api, apiFor } from '../api.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { passkeyBlocker } from '../setup-step.ts'
-import { Button, ErrorNote, Page } from '../ui.tsx'
+import { ErrorNote, Page } from '../ui.tsx'
 
 const TITLE = 'Passkeys'
 
@@ -88,62 +89,32 @@ export function Passkeys() {
     const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
     return (
-        <Page title={TITLE}>
-            <p className="text-sm">
-                A passkey signs you in without a provider, and confirms changes that need it. Add one on each
-                device you use, so that losing one does not lock you out.
-            </p>
-            {passkeys.isError && <ErrorNote error={passkeys.error} />}
-            {listed?.length === 0 && <p>You have no passkey yet.</p>}
-            {listed && listed.length > 0 && (
-                <ul className="divide-y rounded-md border">
-                    {listed.map((passkey) => {
-                        const name = passkey.name || 'Unnamed passkey'
-
-                        return (
-                            <li key={passkey.id} className="flex items-center justify-between gap-3 p-3">
-                                <span>
-                                    {name}
-                                    <span className="block text-sm">
-                                        Added {new Date(passkey.createdAt).toLocaleDateString()}
-                                    </span>
-                                </span>
-                                <button
-                                    type="button"
-                                    className="rounded-md border px-3 py-1 text-sm"
-                                    disabled={busy || confirming}
-                                    onClick={() => {
-                                        const last =
-                                            listed.length === 1
-                                                ? ' It is your only one: until you add another, you cannot confirm changes.'
-                                                : ''
-
-                                        if (window.confirm(`Remove ${name}?${last}`)) {
-                                            void run(() => client.deletePasskey(passkey.id))
-                                        }
-                                    }}
-                                >
-                                    Remove {name}
-                                </button>
-                            </li>
-                        )
-                    })}
-                </ul>
-            )}
-            {blocked ? (
-                <p role="alert" className="text-sm">
+        <Page title={TITLE} wide>
+            <div className="toolbar">
+                <p className="lede">
+                    A passkey signs you in without a provider, and confirms changes that need it. Add one on
+                    each device you use, so that losing one does not lock you out.
+                </p>
+                {!blocked && (
+                    <Button
+                        variant="main"
+                        disabled={busy || confirming || !listed}
+                        onClick={() =>
+                            run(() => registerPasskey(client, passkeyName(navigator.userAgent)), true)
+                        }
+                    >
+                        Add a passkey
+                    </Button>
+                )}
+            </div>
+            {blocked && (
+                <p role="alert" className="help">
                     {blocked}
                 </p>
-            ) : (
-                <Button
-                    disabled={busy || confirming || !listed}
-                    onClick={() => run(() => registerPasskey(client, passkeyName(navigator.userAgent)), true)}
-                >
-                    Add a passkey
-                </Button>
             )}
+            {passkeys.isError && <ErrorNote error={passkeys.error} />}
             {code === 'SESSION_NOT_FRESH' ? (
-                <p role="alert" className="text-sm">
+                <p role="alert" className="help">
                     Adding your first passkey needs a sign-in from the last 5 minutes.{' '}
                     <a href="/login?next=%2Faccount%2Fpasskeys" className="underline">
                         Sign in again
@@ -178,11 +149,47 @@ export function Passkeys() {
                 />
             )}
             {notice && (
-                <p role="status" className="text-sm">
+                <p role="status" className="help">
                     {notice.text}
                 </p>
             )}
-            <p className="text-sm">
+            {listed?.length === 0 && <p>You have no passkey yet.</p>}
+            {listed && listed.length > 0 && (
+                <ul className="rows">
+                    {listed.map((passkey) => {
+                        const name = passkey.name || 'Unnamed passkey'
+
+                        return (
+                            <li key={passkey.id}>
+                                <span className="rows__main">
+                                    {name}
+                                    <span className="rows__under">
+                                        Added {new Date(passkey.createdAt).toLocaleDateString()}
+                                    </span>
+                                </span>
+                                <Button
+                                    variant="danger"
+                                    size="s"
+                                    disabled={busy || confirming}
+                                    onClick={() => {
+                                        const last =
+                                            listed.length === 1
+                                                ? ' It is your only one: until you add another, you cannot confirm changes.'
+                                                : ''
+
+                                        if (window.confirm(`Remove ${name}?${last}`)) {
+                                            void run(() => client.deletePasskey(passkey.id))
+                                        }
+                                    }}
+                                >
+                                    Remove <span className="sr">{name}</span>
+                                </Button>
+                            </li>
+                        )
+                    })}
+                </ul>
+            )}
+            <p className="help">
                 <Link to="/" className="underline">
                     Home
                 </Link>

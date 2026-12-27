@@ -42,9 +42,12 @@ describe('Projects', () => {
         ]
         await render('/projects')
 
-        expect([...container.querySelectorAll('li')].map((row) => row.textContent)).toEqual([
-            'Web (web) · releases',
-            'Old app (old) Archived · releases'
+        const parts = [...container.querySelectorAll('li')].map((row) =>
+            [...row.querySelectorAll('a, code, .stamp')].map((each) => each.textContent)
+        )
+        expect(parts).toEqual([
+            ['Web', 'web', 'releases'],
+            ['Old app', 'old', 'Archived', 'releases']
         ])
     })
 

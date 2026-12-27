@@ -5,6 +5,7 @@
 @import "@grantgate/ui/components.css";
 @import "./shell.css";
 @import "./entry.css";
+@import "./lists.css";
 
 @layer base {
     /* A plain `border` is the edge of a control, not the colour of the text. */

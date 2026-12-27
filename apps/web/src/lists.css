@@ -1,0 +1,196 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The pages that list things: projects, connections, tokens and passkeys. */
+
+@layer components {
+    .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: var(--s-4);
+    }
+
+    .toolbar > :first-child {
+        flex: 1 1 18rem;
+    }
+
+    .lede {
+        color: var(--ink-soft);
+        font-size: var(--size-l);
+    }
+
+    .h {
+        font-size: var(--size-xl);
+        font-weight: var(--weight-name);
+        overflow-wrap: anywhere;
+    }
+
+    .rows {
+        border-top: 1px solid var(--ink);
+    }
+
+    .rows > li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-4);
+        padding: var(--s-4) 0;
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+    }
+
+    .rows__main {
+        flex: 1 1 12rem;
+        min-width: 0;
+    }
+
+    .rows__name {
+        font-size: var(--size-xl);
+        font-weight: var(--weight-name);
+    }
+
+    .rows__name:hover {
+        text-decoration: underline;
+    }
+
+    .rows__under,
+    .ledger__under {
+        display: block;
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+        font-weight: var(--weight-text);
+    }
+
+    .ledger {
+        width: 100%;
+        border-collapse: collapse;
+        border-top: 1px solid var(--ink);
+    }
+
+    .ledger th,
+    .ledger td {
+        padding: var(--s-3) var(--s-4) var(--s-3) 0;
+        border-bottom: 1px solid var(--line);
+        font-weight: var(--weight-text);
+        text-align: start;
+        vertical-align: top;
+        overflow-wrap: break-word;
+    }
+
+    /* What someone typed or a server said may be one long word: it gives way, down to a width still read. */
+    .ledger__free {
+        display: block;
+        min-width: 10rem;
+        overflow-wrap: anywhere;
+    }
+
+    .ledger .btn {
+        white-space: nowrap;
+    }
+
+    .ledger thead th {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .ledger tbody th {
+        font-weight: var(--weight-name);
+    }
+
+    .ledger .ledger__end {
+        padding-inline-end: 0;
+        text-align: end;
+    }
+
+    /* What a server said may be one long word. */
+    .statusline {
+        overflow-wrap: anywhere;
+    }
+
+    /* A stamp in a line of text sits on the line. */
+    .statusline .stamp {
+        vertical-align: middle;
+    }
+
+    .narrow {
+        max-width: 28rem;
+    }
+
+    .form {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--s-4);
+        max-width: 28rem;
+    }
+
+    .form > .btn {
+        justify-self: start;
+    }
+
+    .split {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--s-8);
+    }
+
+    .split > div {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: start;
+        gap: var(--s-4);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    /* A button beside a field keeps its word whole. */
+    .split .btn {
+        flex-shrink: 0;
+    }
+
+    .stacked {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--s-2);
+    }
+
+    @media (min-width: 72rem) {
+        .split--side {
+            grid-template-columns: minmax(0, 1fr) 18rem;
+        }
+    }
+
+    /* A row becomes a card: each cell says what it is. */
+    @media (max-width: 47.99rem) {
+        .ledger thead {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+
+        .ledger tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            justify-items: start;
+            padding: var(--s-3) 0;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .ledger th,
+        .ledger td,
+        .ledger .ledger__end {
+            padding: var(--s-1) 0;
+            border: 0;
+            text-align: start;
+        }
+
+        .ledger td[data-label]::before {
+            content: attr(data-label);
+            display: block;
+            color: var(--ink-soft);
+            font-size: var(--size-s);
+        }
+    }
+}

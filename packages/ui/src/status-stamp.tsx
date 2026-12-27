@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReleaseStatus, RunStatus } from '@grantgate/config-model'
+import type { ReactNode } from 'react'
 import { STAMP_GLYPHS } from './icons/icons.tsx'
 
 /** Colour, glyph and word of a state. It is never told by colour alone. */
@@ -37,15 +38,32 @@ export type StatusStampProps = ({ run: RunStatus } | { release: ReleaseStatus })
     bare?: boolean
 }
 
+export interface StampProps {
+    tone: Mark[0]
+    glyph: Mark[1]
+    children: ReactNode
+    /** Hides the word from sight, not from screen readers: only where the row already says it. */
+    bare?: boolean
+}
+
+/** A square stamp and a word, for a state that is neither a run's nor a release's. */
+export function Stamp({ tone, glyph, children, bare }: StampProps) {
+    return (
+        <span className={`stamp stamp--${tone}${bare ? ' stamp--bare' : ''}`}>
+            <svg className="stamp__mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d={STAMP_GLYPHS[glyph]} />
+            </svg>
+            {bare ? <span className="sr">{children}</span> : children}
+        </span>
+    )
+}
+
 export function StatusStamp(props: StatusStampProps) {
     const [tone, glyph, word] = 'run' in props ? RUN[props.run] : RELEASE[props.release]
 
     return (
-        <span className={`stamp stamp--${tone}${props.bare ? ' stamp--bare' : ''}`}>
-            <svg className="stamp__mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d={STAMP_GLYPHS[glyph]} />
-            </svg>
-            {props.bare ? <span className="sr">{word}</span> : word}
-        </span>
+        <Stamp tone={tone} glyph={glyph} bare={props.bare}>
+            {word}
+        </Stamp>
     )
 }
