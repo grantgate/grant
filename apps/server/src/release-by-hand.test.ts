@@ -16,10 +16,15 @@ import {
 } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-09T10:00:00Z')
@@ -665,7 +670,9 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
     })
 
     it('limits what one person sends in a minute, and no one else by it', async () => {
-        for (let sent = 0; sent < 120; sent++) await post(deployer.headers, {})
+        const empty = () => post(deployer.headers, {})
+        await asIfSent(119, empty)
+        expect((await empty()).status).toBe(422)
 
         const response = await create({ tag: 'v1.0.0' })
 

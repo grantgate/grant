@@ -24,6 +24,11 @@ import { MAX_HOOK_BODY } from './hook-body.ts'
 import type { HookOptions } from './hooks.ts'
 import { publishConfig, readyRelease, ship } from './link.fixtures.ts'
 import { createLinkTokens } from './link-token.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const BASE = 'https://grant.test'
 const clock = createTestClock(new Date('2026-12-10T10:00:00Z'))
@@ -668,27 +673,32 @@ describe('the hook route', () => {
         }
     })
 
-    // Slow by nature: 600 requests, each with its token verified. A busy runner stretches it past 5 s.
     it('takes 600 verified requests a minute from a connection', async () => {
         const token = await addonToken()
         const body = chat.addonEvent('added', { user: USER })
 
-        for (let n = 0; n < 600; n++) expect((await send({ token, body })).status).toBe(200)
+        const deliver = () => send({ token, body })
 
-        const response = await send({ token, body })
+        expect((await asIfSent(599, deliver)).status).toBe(200)
+        expect((await deliver()).status).toBe(200)
+
+        const response = await deliver()
 
         expect(response.status).toBe(429)
         expect(response.headers.get('retry-after')).toBe('60')
         clock.advance(60_000)
         expect((await send({ body })).status).toBe(200)
-    }, 30_000)
+    })
 
     // Behind one proxy every request has one address, Google's with them.
     it('never turns a verified request away for what others sent from the same address', async () => {
-        for (let n = 0; n < 60; n++) expect((await send({ token: 'junk' })).status).toBe(401)
+        const junk = () => send({ token: 'junk' })
+
+        expect((await asIfSent(59, junk)).status).toBe(401)
+        expect((await junk()).status).toBe(401)
 
         const before = lines.length
-        const over = await send({ token: 'junk' })
+        const over = await junk()
 
         expect(over.status).toBe(429)
         expect(over.headers.get('retry-after')).toBe('60')
@@ -708,7 +718,7 @@ describe('the hook route', () => {
     })
 
     it('keeps a 2001:db8::/64 apart from the next one', async () => {
-        for (let n = 0; n < 60; n++) await send({ token: null, address: '2001:db8:0:1::1' })
+        await asIfSent(60, () => send({ token: null, address: '2001:db8:0:1::1' }))
 
         expect((await send({ token: null, address: '2001:db8:0:1::2' })).status).toBe(429)
         expect((await send({ token: null, address: '2001:db8:0:2::1' })).status).toBe(401)
@@ -745,12 +755,14 @@ describe('the hook route', () => {
         expect(lines.filter((line) => line.level === 'error')).toEqual([])
     })
 
-    // Slow by nature: 600 oversized requests, each verified. A busy runner stretches it past 5 s.
     it('counts a verified request before its body is read, one too large with it', async () => {
         const big = JSON.stringify({ ...pressed(), padding: 'x'.repeat(MAX_HOOK_BODY) })
         const token = await addonToken()
 
-        for (let n = 0; n < 600; n++) expect((await send({ token, body: big })).status).toBe(413)
+        const oversized = () => send({ token, body: big })
+
+        expect((await asIfSent(599, oversized)).status).toBe(413)
+        expect((await oversized()).status).toBe(413)
 
         const body = watched()
         const response = await raw(`Bearer ${token}`, body.stream)
@@ -758,7 +770,7 @@ describe('the hook route', () => {
         expect(response.status).toBe(429)
         expect(response.headers.get('retry-after')).toBe('60')
         expect(body.pull).not.toHaveBeenCalled()
-    }, 30_000)
+    })
 
     it('fetches Google’s keys once for requests that arrive together', async () => {
         const forged = `${(await addonToken()).split('.').slice(0, 2).join('.')}.c2lnbmF0dXJl`

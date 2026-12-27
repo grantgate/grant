@@ -4,10 +4,15 @@ import { createTestClock } from '@grantgate/connector-sdk/testing'
 import type { CallbackResultIssue } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { Hono } from 'hono'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDescribedApp as createApp, described } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH, runCallbackRoutes } from './runs.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
 const PROJECT = '0193d1f2-0000-7000-8000-0000000000bb'
@@ -449,7 +454,8 @@ describe('the limits of the run callbacks', () => {
     it('takes 60 events of a run in a minute, and its result after them', async () => {
         const { time, send } = limited()
 
-        expect(await statusesOf(60, () => send('events'))).toEqual([200])
+        expect((await asIfSent(59, () => send('events'))).status).toBe(200)
+        expect((await send('events')).status).toBe(200)
 
         const refused = await send('events')
 
@@ -459,7 +465,8 @@ describe('the limits of the run callbacks', () => {
             code: 'rate_limited',
             detail: 'This run sent more than 60 events in a minute, and this one was not recorded. Wait a minute, then send it again.'
         })
-        expect(await store.listRunEvents(RUN)).toHaveLength(60)
+        // The two that were sent and taken: the refused one left nothing.
+        expect(await store.listRunEvents(RUN)).toHaveLength(2)
         expect((await send('finish')).status).toBe(200)
 
         time.advance(60_000)
@@ -471,7 +478,8 @@ describe('the limits of the run callbacks', () => {
         const { time, send } = limited()
 
         expect((await send('finish')).status).toBe(200)
-        expect(await statusesOf(59, () => send('finish'))).toEqual([409])
+        expect((await asIfSent(58, () => send('finish'))).status).toBe(409)
+        expect((await send('finish')).status).toBe(409)
 
         let read = false
         // highWaterMark 0: the stream is pulled only when someone reads it.
@@ -502,7 +510,7 @@ describe('the limits of the run callbacks', () => {
         const { token: other } = await tokens.issue()
         const bad = (address?: string) => send('finish', { bearer: other, address })
 
-        expect(await statusesOf(59, bad)).toEqual([401])
+        expect((await asIfSent(59, () => bad())).status).toBe(401)
         // No token at all is refused the same way, and counts.
         expect((await send('finish', { bearer: '' })).status).toBe(401)
 
@@ -542,7 +550,8 @@ describe('the limits of the run callbacks', () => {
         expect(await told.json()).toMatchObject({
             detail: 'The run token is missing, wrong or expired. Use the GRANT_CONTEXT of this run.'
         })
-        expect(await statusesOf(59, junk)).toEqual([401])
+        expect((await asIfSent(58, junk)).status).toBe(401)
+        expect((await junk()).status).toBe(401)
         expect((await junk()).status).toBe(429)
         expect(read).toBe(0)
         expect((await send('events')).status).toBe(200)

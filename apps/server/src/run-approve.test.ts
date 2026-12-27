@@ -5,6 +5,7 @@ import type { RunApprovalDecision } from '@grantgate/core'
 import type { RunDecisionStore } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { heldBack, type Person } from './auth.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import {
     answer,
     appFor,
@@ -34,6 +35,10 @@ import {
     waiting
 } from './run-decision.fixtures.ts'
 import type { RunDecisionEvaluation } from './run-decision.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 let app: ReturnType<typeof appFor>
 
@@ -458,7 +463,8 @@ describe('POST /api/v1/runs/{runId}/approve', () => {
         const runId = await waiting()
         const decide = (i: number) =>
             post(app, approver, `/${runId}/${i % 2 ? 'approve' : 'reject'}`, 'not json')
-        for (let i = 0; i < 30; i++) expect((await decide(i)).status).toBe(422)
+        expect((await asIfSent(29, () => decide(0))).status).toBe(422)
+        expect((await decide(1)).status).toBe(422)
         for (let i = 0; i < 2; i++) expect((await decide(i)).status).toBe(429)
     })
 

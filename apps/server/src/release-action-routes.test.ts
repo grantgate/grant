@@ -6,6 +6,7 @@ import type { ProjectRole } from '@grantgate/config-model'
 import { parseVersion, versionSortKey } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
 import { ACTION_READS_PER_MINUTE } from './release-action-routes.ts'
 import {
@@ -32,6 +33,10 @@ import {
     waiting
 } from './run-decision.fixtures.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 vi.mock('@grantgate/core', async (original) =>
     (await import('./work-budget.fixtures.ts')).budgetedCore(original)
@@ -828,9 +833,9 @@ describe('where there is nothing to read', () => {
 
     it('limits each person’s reads in a minute', async () => {
         const app = build()
-        for (let taken = 0; taken < ACTION_READS_PER_MINUTE; taken++) {
-            expect((await read(requester, { app })).http).toBe(200)
-        }
+        const mine = () => read(requester, { app })
+        expect((await asIfSent(ACTION_READS_PER_MINUTE - 1, mine)).http).toBe(200)
+        expect((await mine()).http).toBe(200)
 
         const over = await read(requester, { app })
 

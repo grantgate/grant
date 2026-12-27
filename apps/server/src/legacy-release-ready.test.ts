@@ -8,11 +8,16 @@ import { join } from 'node:path'
 import type { Auth } from '@grantgate/auth'
 import { newCardJobKey } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { byHand, publishConfig } from './legacy-release.fixtures.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { createDescribedApp } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { createSecretVault } from './secret-vault.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 const ORG = '00000000-0000-7000-8000-000000000001'
 const SECRET = 'correct-horse-battery-staple-correct-horse'
@@ -893,10 +898,10 @@ describe('release-ready', () => {
     it('takes 30 announcements of a project a minute', async () => {
         const server = app()
 
-        for (let i = 0; i < 30; i++) {
-            await expect(send(web, server)).resolves.toEqual(card)
-        }
+        const announce = () => send(web, server)
 
+        await expect(asIfSent(29, announce)).resolves.toEqual(card)
+        await expect(announce()).resolves.toEqual(card)
         await expect(send(web, server)).resolves.toEqual([429, '{"ok":false,"error":"too many requests"}'])
     })
 

@@ -15,8 +15,13 @@ import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import { asIfSent } from './rate-limit.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
+
+vi.mock('./rate-limit.ts', async (original) =>
+    (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
+)
 
 vi.mock('@grantgate/core', async (original) =>
     (await import('./work-budget.fixtures.ts')).budgetedCore(original)
@@ -2255,7 +2260,9 @@ describe('POST /api/v1/runs', () => {
 
     it('throttles by signed-in user and preserves the key for retry', async () => {
         const owner = person('owner')
-        for (let i = 0; i < 30; i++) expect((await start(owner, { releaseRevision: 0 })).status).toBe(422)
+        const stale = () => start(owner, { releaseRevision: 0 })
+        expect((await asIfSent(29, stale)).status).toBe(422)
+        expect((await stale()).status).toBe(422)
         const headers = { 'idempotency-key': ids.next() }
         const refused = await start(owner, {}, headers)
         expect(refused.status).toBe(429)
