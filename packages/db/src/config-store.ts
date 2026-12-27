@@ -62,8 +62,19 @@ export interface RevisionRow {
     changeSummary: ChangeSummary | null
     requiresApproval: boolean
     authorId: string | null
-    /** Who opened, saved or submitted it, in that order: none of them may approve it (12 §17.3). */
+    /**
+     * Who opened, saved or submitted it, each once, in the order of their last such write: none of them may
+     * approve it (12 §17.3).
+     */
     editors: string[]
+    /**
+     * Of a draft, when its document was opened or last saved, and by whom; of a revision waiting for
+     * approval, when it was submitted, and by whom. Null where the row does not tell, and of a closed one.
+     */
+    savedAt: Date | null
+    savedBy: string | null
+    submittedAt: Date | null
+    submittedBy: string | null
     /** Why it came back from approval, until it is submitted again (12 §17.2). */
     rejection: RevisionRejection | null
     publishedBy: string | null
@@ -102,15 +113,54 @@ export interface OpenDraft {
     now: Date
 }
 
+/**
+ * What a write of an open revision leaves in `op_token`: its kind, and the time it gives the row. A server
+ * that predates the mark writes the row and leaves the one before, as during a rolling upgrade, so a mark
+ * counts only for the row as that write left it. Either kind also says that `editors` ends with who wrote
+ * last. `written` is a save or a submission, `sent_back` a rejection or a withdrawal.
+ */
+export const draftMark = (kind: 'written' | 'sent_back', at: Date) => `${kind}@${at.getTime()}`
+
+/** The times and people of an open revision's writes, as far as its row tells them. */
+export function writesOf(row: {
+    status: string
+    editors: readonly string[]
+    rejection: { at: Date } | null
+    updatedAt: Date
+    opToken: string | null
+    draftVersion: number
+}): Pick<RevisionRow, 'savedAt' | 'savedBy' | 'submittedAt' | 'submittedBy'> {
+    const unsaid = { savedAt: null, savedBy: null, submittedAt: null, submittedBy: null }
+    const written = row.opToken === draftMark('written', row.updatedAt)
+    const markedBack = row.opToken === draftMark('sent_back', row.updatedAt)
+    const marked = written || markedBack
+    // Unmarked, only a draft still as it was opened says who wrote it, its author. One name alone says no
+    // more: the migration that added `editors` wrote the author there whoever had saved since, and a
+    // submission raises no version.
+    const asOpened = row.status === 'draft' && row.draftVersion === 1 && row.editors.length === 1
+    const last = marked || asOpened ? (row.editors.at(-1) ?? null) : null
+
+    if (row.status === 'pending_approval') return { ...unsaid, submittedAt: row.updatedAt, submittedBy: last }
+
+    // A rejection or a withdrawal writes the row and saves nothing. Unmarked, a rejection says so by its
+    // time, and a withdrawal cannot be told from a save.
+    const sentBack = markedBack || (!marked && row.rejection?.at.getTime() === row.updatedAt.getTime())
+
+    return row.status === 'draft' && !sentBack ? { ...unsaid, savedAt: row.updatedAt, savedBy: last } : unsaid
+}
+
 /** The draft as it was inserted, not an observation made after another writer could edit it. */
-export function openedDraftView(row: {
-    id: string
-    project_id: string
-    base_revision_id: string | null
-    document: unknown
-    author_id: string
-    schema_version: number
-}): RevisionRow {
+export function openedDraftView(
+    row: {
+        id: string
+        project_id: string
+        base_revision_id: string | null
+        document: unknown
+        author_id: string
+        schema_version: number
+    },
+    now: Date
+): RevisionRow {
     return {
         id: row.id,
         projectId: row.project_id,
@@ -125,6 +175,10 @@ export function openedDraftView(row: {
         changeSummary: null,
         requiresApproval: false,
         editors: [row.author_id],
+        savedAt: now,
+        savedBy: row.author_id,
+        submittedAt: null,
+        submittedBy: null,
         rejection: null,
         publishedBy: null,
         publishedAt: null

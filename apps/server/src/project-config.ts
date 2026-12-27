@@ -30,7 +30,7 @@ import {
     type PreparedPublish,
     preparePublish
 } from '@grantgate/core'
-import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -96,7 +96,8 @@ export interface ConfigRouteOptions {
         | 'requestApproval'
         | 'rejectApproval'
         | 'publish'
-    >
+    > &
+        Pick<RunReadStore, 'listUserNames'>
     /**
      * The project roles of the caller, which add to what their organization role allows (12 §12.4), and of
      * every member, whom publishing asks who may run and approve.
@@ -238,16 +239,24 @@ export function unstorable(
     return found
 }
 
-export const draftView = (revision: RevisionRow) => ({
-    id: revision.id,
-    status: revision.status,
-    draftVersion: revision.draftVersion,
-    baseRevisionId: revision.baseRevisionId,
-    editors: revision.editors,
-    changeSummary: revision.changeSummary,
-    rejection: revision.rejection && { ...revision.rejection, at: revision.rejection.at.toISOString() },
-    document: revision.document
-})
+export function draftView(revision: RevisionRow, names: ReadonlyMap<string, string>) {
+    const person = (id: string | null) => (id === null ? null : { id, name: names.get(id) ?? null })
+
+    return {
+        id: revision.id,
+        status: revision.status,
+        draftVersion: revision.draftVersion,
+        baseRevisionId: revision.baseRevisionId,
+        editors: revision.editors,
+        savedAt: revision.savedAt?.toISOString() ?? null,
+        savedBy: person(revision.savedBy),
+        submittedAt: revision.submittedAt?.toISOString() ?? null,
+        submittedBy: person(revision.submittedBy),
+        changeSummary: revision.changeSummary,
+        rejection: revision.rejection && { ...revision.rejection, at: revision.rejection.at.toISOString() },
+        document: revision.document
+    }
+}
 
 /** A change as 03 §19.4 writes it: without what only applying it needs. */
 function listedChange(change: Change): z.infer<typeof api.change> {
@@ -287,6 +296,21 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 detail: `A configuration request can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
             })
     })
+
+    /** A draft as it is answered. A name that cannot be read is left out: the write behind it has been made. */
+    async function shown(revision: RevisionRow) {
+        const writers = [revision.savedBy, revision.submittedBy].filter((id) => id !== null)
+        let names = new Map<string, string>()
+
+        try {
+            names = new Map((await store.listUserNames(writers)).map(({ id, name }) => [id, name]))
+        } catch (error) {
+            const fields = { revisionId: revision.id, ...errorFields(error) }
+            ;(options.log ?? consoleLog).error(fields, 'could not read the names of who wrote a draft')
+        }
+
+        return draftView(revision, names)
+    }
 
     /** The caller, the project they name in their organization, and whether they hold `permission`. */
     async function projectFor(
@@ -991,8 +1015,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const slugKept =
             old.slug === project.slug ? undefined : { slug: project.slug, inRevision: old.slug as string }
         const userId = access.session.user.id
-        const view = (draft: RevisionRow) =>
-            ({ ...draftView(draft), ...(slugKept && { slugKept }) }) satisfies z.infer<typeof api.restored>
+        const view = async (draft: RevisionRow) =>
+            ({ ...(await shown(draft)), ...(slugKept && { slugKept }) }) satisfies z.infer<
+                typeof api.restored
+            >
         const restored = (draft: Pick<RevisionRow, 'id'>) =>
             options.onEvent?.({
                 type: 'config.revision.restored',
@@ -1020,7 +1046,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         if (opened.created) {
             restored(opened.draft)
-            return c.json(view(opened.draft), 201, { etag: etagOf(opened.draft) })
+            return c.json(await view(opened.draft), 201, { etag: etagOf(opened.draft) })
         }
         if (opened.reason === 'rebase') return stale()
 
@@ -1038,7 +1064,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             // The first answer may have been lost before the event was emitted, so it is emitted here too:
             // it can then appear twice.
             restored(existing)
-            return c.json(view(existing), 200, { etag: etagOf(existing) })
+            return c.json(await view(existing), 200, { etag: etagOf(existing) })
         }
 
         return problem(
@@ -1065,7 +1091,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const draft = await store.getOpenRevision(found.project.id)
 
-        return draft ? c.json(draftView(draft), 200, { etag: etagOf(draft) }) : noDraft(c, found.project)
+        return draft ? c.json(await shown(draft), 200, { etag: etagOf(draft) }) : noDraft(c, found.project)
     })
 
     app.put('/:project/config/draft', describe(api.saveDraft, draftBody))
@@ -1159,7 +1185,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
 
             return saved
-                ? c.json(draftView(saved), 200, { etag: etagOf(saved) })
+                ? c.json(await shown(saved), 200, { etag: etagOf(saved) })
                 : lostRace(c, access.orgId, current)
         }
 
@@ -1198,7 +1224,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         })
 
         if (opened.created) {
-            return c.json(draftView(opened.draft), 201, { etag: etagOf(opened.draft) })
+            return c.json(await shown(opened.draft), 201, { etag: etagOf(opened.draft) })
         }
 
         // Someone opened one in between: like any write over an open draft, it needs its ETag.

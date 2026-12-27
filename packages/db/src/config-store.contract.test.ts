@@ -15,6 +15,8 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { PgDb } from './pg-store.ts'
+import type { SqliteDb } from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
@@ -303,6 +305,10 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 requiresApproval: false,
                 authorId: 'editor',
                 editors: ['editor'],
+                savedAt: clock.now(),
+                savedBy: 'editor',
+                submittedAt: null,
+                submittedBy: null,
                 rejection: null,
                 publishedBy: null,
                 publishedAt: null
@@ -439,7 +445,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             editorId: 'bob',
             now: clock.now()
         })
-        // Everyone who touched it, once each: the opener first (12 §17.3).
+        // Everyone who touched it, once each, in the order of their last write (12 §17.3).
         expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 }, editors: ['alice', 'bob'] })
         expect(
             await store.saveDraft({
@@ -466,6 +472,221 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.getRevision(draft.id)).toMatchObject({
             document: { v: 3 },
             editors: ['alice', 'bob']
+        })
+    })
+
+    describe('who wrote an open revision', () => {
+        const summary = { added: 1, removed: 0, changed: 0, touchesProtected: true }
+        const unsaid = { savedAt: null, savedBy: null, submittedAt: null, submittedBy: null }
+        let id: string
+
+        beforeEach(async () => {
+            id = draftOf(await openDraft({ v: 1 })).id
+        })
+
+        const later = () => {
+            clock.advance(1_000)
+            return clock.now()
+        }
+        const version = async () => (await store.getRevision(id))?.draftVersion as number
+        const save = async (editorId: string) =>
+            store.saveDraft({
+                id,
+                document: { by: editorId },
+                schemaVersion: 1,
+                expectedVersion: await version(),
+                editorId,
+                now: later()
+            })
+        const submit = async (by: string) =>
+            expect(await store.requestApproval(id, await version(), summary, later(), by)).toBe(true)
+        const sendBack = async (rejection: { reason: string; by: string } | null) =>
+            expect(await store.rejectApproval(id, await version(), rejection, later())).toBe(true)
+
+        const writes = async () => {
+            const row = (await store.getRevision(id)) as RevisionRow
+            const { editors, savedAt, savedBy, submittedAt, submittedBy } = row
+            return { editors, said: { savedAt, savedBy, submittedAt, submittedBy } }
+        }
+
+        /** The row as it was before writes were marked: `editors` in the order of each one's first write. */
+        const unmarked = async (editors: string[]) => {
+            const { db, provider } = store.authDatabase
+            const statement = sql`UPDATE config_revision SET op_token = NULL, editors = ${JSON.stringify(editors)}
+                WHERE id = ${id}`
+            await (provider === 'pg' ? (db as PgDb).execute(statement) : (db as SqliteDb).run(statement))
+        }
+
+        it('is who saved last, at the time of that save', async () => {
+            expect(await writes()).toEqual({
+                editors: ['alice'],
+                said: { ...unsaid, savedAt: clock.now(), savedBy: 'alice' }
+            })
+
+            const saved = await save('bob')
+            expect(saved).toMatchObject({ savedAt: clock.now(), savedBy: 'bob' })
+            expect(await writes()).toEqual({
+                editors: ['alice', 'bob'],
+                said: { ...unsaid, savedAt: clock.now(), savedBy: 'bob' }
+            })
+
+            // Who saves again moves to the end, and is there once.
+            await save('alice')
+            expect(await writes()).toEqual({
+                editors: ['bob', 'alice'],
+                said: { ...unsaid, savedAt: clock.now(), savedBy: 'alice' }
+            })
+        })
+
+        it('is who submitted while it waits, and nothing once sent back until it is saved', async () => {
+            await save('bob')
+            await submit('alice')
+            expect(await writes()).toEqual({
+                editors: ['bob', 'alice'],
+                said: { ...unsaid, submittedAt: clock.now(), submittedBy: 'alice' }
+            })
+
+            await sendBack({ reason: 'No', by: 'erin' })
+            // Who sends it back did not write it, and may still approve it later.
+            expect(await writes()).toEqual({ editors: ['bob', 'alice'], said: unsaid })
+
+            await save('bob')
+            expect((await writes()).said).toEqual({ ...unsaid, savedAt: clock.now(), savedBy: 'bob' })
+
+            await submit('bob')
+            await sendBack(null)
+            // A withdrawal leaves no rejection, and saves nothing either.
+            expect((await writes()).said).toEqual(unsaid)
+        })
+
+        it('is left unsaid for a row written before writes were marked, unless it is as it was opened', async () => {
+            await unmarked(['alice'])
+            expect((await writes()).said).toMatchObject({ savedBy: 'alice' })
+
+            await unmarked(['alice', 'bob'])
+            expect((await writes()).said).toMatchObject({ savedAt: expect.any(Date), savedBy: null })
+
+            // The next write puts the order right from there on.
+            await save('alice')
+            expect(await writes()).toMatchObject({ editors: ['bob', 'alice'], said: { savedBy: 'alice' } })
+        })
+
+        /** A write by a server that predates the mark, which leaves `op_token` as it finds it. */
+        const older = async (change: 'save' | 'submit' | 'reject') => {
+            const at = later()
+            const { db, provider } = store.authDatabase
+            const time = provider === 'pg' ? sql`${at.toISOString()}::timestamptz` : sql`${at.toISOString()}`
+            const rejection = JSON.stringify({ reason: 'No', by: 'erin', at: at.toISOString() })
+            const set = {
+                save: sql`draft_version = draft_version + 1, updated_at = ${time}`,
+                submit: sql`status = 'pending_approval', rejection = NULL, updated_at = ${time}`,
+                reject: sql`status = 'draft', draft_version = draft_version + 1, rejection = ${rejection},
+                    updated_at = ${time}`
+            }[change]
+            const statement = sql`UPDATE config_revision SET ${set} WHERE id = ${id}`
+            await (provider === 'pg' ? (db as PgDb).execute(statement) : (db as SqliteDb).run(statement))
+        }
+
+        it('takes no word of who wrote from a mark left by an earlier write', async () => {
+            await save('bob')
+            await older('save')
+            // Whoever saved may have been either: the mark is of the save before.
+            expect((await writes()).said).toEqual({ ...unsaid, savedAt: clock.now() })
+
+            await save('alice')
+            await older('submit')
+            expect((await writes()).said).toEqual({ ...unsaid, submittedAt: clock.now() })
+
+            // The next write of a server that marks is believed again.
+            await sendBack(null)
+            await save('bob')
+            expect((await writes()).said).toEqual({ ...unsaid, savedAt: clock.now(), savedBy: 'bob' })
+        })
+
+        it('reads a rejection or a save by an earlier server for what it is, whatever mark is left', async () => {
+            await save('bob')
+            await submit('alice')
+            await older('reject')
+            expect((await writes()).said).toEqual(unsaid)
+
+            await save('bob')
+            await submit('alice')
+            await sendBack(null)
+            await older('save')
+            // The mark says sent back, and the row has been saved since.
+            expect((await writes()).said).toEqual({ ...unsaid, savedAt: clock.now() })
+        })
+
+        // Postgres has one step here too: its row has always been taken from the UPDATE.
+        describe.runIf(_name !== 'postgres')('a write that lands as the save does', () => {
+            it.each([
+                ['submits', `status = 'pending_approval', requires_approval = 1, change_summary = '{}'`],
+                [
+                    'saves again and submits',
+                    `status = 'pending_approval', requires_approval = 1, change_summary = '{}',
+                        draft_version = 3, document = '{}', editors = '["alice","bob","carol"]'`
+                ]
+            ])('is no part of its answer, when it %s', async (_case, set) => {
+                // A trigger's changes are not in what RETURNING gives, and are in what a later read gives.
+                const db = store.authDatabase.db as SqliteDb
+                await db.run(
+                    sql.raw(`CREATE TRIGGER followed AFTER UPDATE OF document ON config_revision
+                        WHEN NEW.id = '${id}' AND NEW.draft_version = 2
+                        BEGIN UPDATE config_revision SET ${set} WHERE id = NEW.id; END`)
+                )
+
+                try {
+                    expect(await save('bob')).toMatchObject({
+                        status: 'draft',
+                        draftVersion: 2,
+                        document: { by: 'bob' },
+                        editors: ['alice', 'bob'],
+                        changeSummary: null,
+                        requiresApproval: false,
+                        savedAt: clock.now(),
+                        savedBy: 'bob',
+                        submittedAt: null,
+                        submittedBy: null
+                    })
+                    expect((await store.getRevision(id))?.status).toBe('pending_approval')
+                } finally {
+                    // The D1 harness keeps its schema from one test to the next.
+                    await db.run(sql`DROP TRIGGER followed`)
+                }
+            })
+        })
+
+        it('names nobody for one listed name alone, where another may have written the row', async () => {
+            // The migration that added `editors` wrote the author there, whoever had saved since.
+            await save('bob')
+            await unmarked(['alice'])
+            expect((await writes()).said).toEqual({ ...unsaid, savedAt: clock.now() })
+
+            // A submission raises no version: the author need not have made it.
+            const [other, opened] = [ids.next(), ids.next()]
+            await store.createProject({
+                id: other,
+                orgId: org,
+                slug: `o-${other.slice(-6)}`,
+                name: 'Other',
+                now: clock.now(),
+                draft: { id: opened, document: {}, schemaVersion: SCHEMA_VERSION, authorId: 'alice' }
+            })
+            expect(await store.requestApproval(opened, 1, summary, later(), 'bob')).toBe(true)
+            id = opened
+            await unmarked(['alice'])
+            expect((await writes()).said).toEqual({ ...unsaid, submittedAt: clock.now() })
+        })
+
+        it('leaves unsaid who submitted such a row, and that a rejected one was saved then', async () => {
+            await save('bob')
+            await submit('alice')
+            await unmarked(['alice', 'bob'])
+            expect((await writes()).said).toEqual({ ...unsaid, submittedAt: clock.now() })
+
+            await sendBack({ reason: 'No', by: 'erin' })
+            await unmarked(['alice', 'bob'])
+            expect((await writes()).said).toEqual(unsaid)
         })
     })
 
