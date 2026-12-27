@@ -5,6 +5,7 @@
 
 import type { ColorToken, Environment, ProjectConfig } from '@grantgate/config-model'
 import {
+    calendarAt,
     inOrder,
     matchesActionTarget,
     newWorkBudget,
@@ -57,13 +58,14 @@ const said = ({ ruleId, reason }: { ruleId: string; reason: string }) => ({
 /** What the action's condition, the rules or the calendar of the place refuse everyone with. */
 function refusedOf(
     { effects, blocked, unevaluable }: Found,
-    { calendar }: ReleasePlaces[number]
+    { calendar }: ReleasePlaces[number],
+    draft: boolean
 ): Blocked | null {
     if (unevaluable) {
         return {
             code: 'run.unavailable',
             title: 'Action unavailable',
-            detail: unavailableDetail(unevaluable)
+            detail: unavailableDetail(unevaluable, draft)
         }
     }
     if (blocked) {
@@ -74,7 +76,9 @@ function refusedOf(
             title: 'A project rule blocks this action',
             detail: tooLarge
                 ? tooLargeSaid(tooLarge)
-                : 'Choose another action, or ask a project builder to review the matching rules.',
+                : draft
+                  ? 'Review the matching rules in the draft.'
+                  : 'Choose another action, or ask a project builder to review the matching rules.',
             reasons: effects.reasons.map(said)
         }
     }
@@ -91,6 +95,25 @@ function refusedOf(
         freezeReason: hold.freezeReason && redactSecrets(hold.freezeReason),
         freezeEndsAt: hold.ends?.toISOString() ?? null
     }
+}
+
+/** The policies of an environment that keep its calendar from being read, as its builder knows them. */
+function unreadPolicies(environment: Environment, now: Date, timezone: string | undefined) {
+    const { freeze, freezeDates, businessHours } = environment.policies
+    const unread = (only: Partial<Environment['policies']>) => {
+        const none = { freeze: [], freezeDates: [], businessHours: null }
+        const policies = { ...environment.policies, ...none, ...only }
+
+        return calendarAt({ ...environment, policies }, now, timezone).kind === 'unavailable'
+    }
+
+    return [
+        ...freeze.filter((each) => unread({ freeze: [each] })).map(({ id }) => `freeze window \`${id}\``),
+        ...freezeDates
+            .filter((each) => unread({ freezeDates: [each] }))
+            .map(({ id }) => `freeze date \`${id}\``),
+        ...(businessHours && unread({ businessHours }) ? ['the business hours'] : [])
+    ]
 }
 
 /** What a run of the action would have to take, where it may not be there to be had. */
@@ -116,13 +139,16 @@ export function releaseOffers({
     config,
     project,
     now,
-    calendarNow
+    calendarNow,
+    draft = false
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: ProjectRow
     now: Date
     calendarNow: Date
+    /** Judged for who is writing the configuration: what is wrong with it is theirs to correct. */
+    draft?: boolean
 }): { places: JudgedPlace[]; incomplete: string | null; validUntil: number } {
     const work = newWorkBudget()
     const judged = releasePlaces({ release, config, project, now, calendarNow, work })
@@ -133,7 +159,7 @@ export function releaseOffers({
         const { action, effects, approvals } = found
         const { environment } = place
         const { confirm, reasonRequired } = confirmationOf(action, environment, effects, release.tag)
-        const refused = refusedOf(found, place)
+        const refused = refusedOf(found, place, draft)
         const recommended = effects.recommended && !found.blocked && !found.unevaluable
         const why = recommended ? recommendationReason(effects, action.id) : null
         const offer: JudgedAction['offer'] = {
@@ -206,13 +232,20 @@ export function releaseOffers({
             config.actions.some((action) =>
                 matchesActionTarget(action, release.releaseTypeId, release.status, environment.id)
             )
-        const blocked = unread
-            ? {
-                  code: 'run.policy_unavailable' as const,
-                  title: 'Calendar policy could not be evaluated',
-                  detail: 'Ask a Grant administrator to check the calendar of the environment, then try again.'
-              }
-            : null
+        let blocked: JudgedPlace['blocked'] = null
+        if (unread) {
+            let detail = 'Ask a Grant administrator to check the calendar of the environment, then try again.'
+            if (draft) {
+                const at = unreadPolicies(environment, calendarNow, config.project.timezone)
+                const what = at.length ? at.join(', ') : 'the calendar'
+                detail = `In the draft, ${what} of environment ${environment.name} cannot be read. Correct it there.`
+            }
+            blocked = {
+                code: 'run.policy_unavailable',
+                title: 'Calendar policy could not be evaluated',
+                detail
+            }
+        }
 
         return [{ environment: shown, blocked, actions }]
     })
@@ -222,7 +255,7 @@ export function releaseOffers({
     return {
         places,
         incomplete: missing
-            ? `${TOO_MUCH_TOGETHER} ${missing}: ask a project builder to simplify them.`
+            ? `${TOO_MUCH_TOGETHER} ${missing}: ${draft ? 'simplify them in the draft' : 'ask a project builder to simplify them'}.`
             : null,
         // Until when, by the clock the calendars were read at, every one of them answers the same.
         validUntil: Math.min(Number.MAX_SAFE_INTEGER, ...judged.map(({ calendar }) => calendar.validUntil))

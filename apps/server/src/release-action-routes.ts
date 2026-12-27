@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the signed-in person can do with a release now (.plan/08 §4.9, 12 §13): for each environment the
 // actions its card would offer, and why one of them cannot be pressed. It only advises: nothing is written,
-// and `POST /api/v1/runs` judges each start again.
+// and `POST /api/v1/runs` judges each start again. Who may configure the project can also read it by the
+// open draft: what would be offered if that were published.
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
-import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
+import { type ConfigIssue, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import {
     type Clock,
     type LastSucceededRun,
@@ -15,6 +16,7 @@ import {
 } from '@grantgate/core'
 import type {
     ConfigStore,
+    ConnectionStore,
     GuardedCallbackResultStore,
     HoldTarget,
     ProjectRoleStore,
@@ -24,24 +26,30 @@ import type {
 } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { describe } from './api-docs.ts'
-import { type OrgAuth, orgAccess } from './org-access.ts'
+import { tooManyChecks } from './check-limit.ts'
+import { configInvalid, TRIED_CONFIGS, type TriedConfig, triedConfig } from './config-tools.ts'
+import { draftErrors } from './dry-run-checks.ts'
+import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
-import { rateLimit } from './rate-limit.ts'
+import { type RateLimit, rateLimit } from './rate-limit.ts'
 import * as api from './release-action-routes.docs.ts'
-import { type Answer, type Blocked, type Offer, releaseOffers } from './release-offers.ts'
+import { type Answer, type Offer, releaseOffers } from './release-offers.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { hasCalendarPolicy, inRunList, liveRoles, mayCancel, projectRolesOf } from './run-shared.ts'
 import { shortCache } from './short-cache.ts'
 
 export interface ReleaseActionOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
+    store: Pick<ConfigStore, 'getProject' | 'getRevision' | 'getOpenRevision' | 'getPublished'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
+        Pick<ConnectionStore, 'listConnectionKinds'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'findReleaseHolds'> &
         Pick<GuardedCallbackResultStore, 'databaseTime'> &
         RunHistoryRepository
     clock: Clock
+    /** The person's checks of a configuration (check-limit.ts), which judging a draft is one of. */
+    checks: RateLimit
     log?: { error(fields: object, message: string): void }
 }
 
@@ -75,7 +83,7 @@ interface Person {
 }
 
 /** Why the person may not run the action, whatever the release is. */
-function refusedPerson(action: Action, person: Person): Blocked | undefined {
+function refusedPerson(action: Action, person: Person): NonNullable<Offer['blockedForYou']> | undefined {
     if (!person.mayRun) {
         return {
             code: 'auth.forbidden',
@@ -113,20 +121,27 @@ function holdBack(offer: Offer, { lock, rerun }: Awaited<ReturnType<RunStore['fi
     }
 }
 
-export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOptions): Hono {
+export function releaseActionRoutes({ auth, store, clock, checks, log }: ReleaseActionOptions): Hono {
     const app = new Hono()
     const reads = rateLimit({ max: ACTION_READS_PER_MINUTE, windowMs: 60_000, clock })
 
     const conflict = (code: string, title: string, detail: string) => ({
         refusal: { status: 409 as const, code, title, detail }
     })
+    const archived = (project: ProjectRow) =>
+        conflict(
+            'project.archived',
+            'Project archived',
+            `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+        )
     const INVALID = conflict(
         'run.invalid_config',
         'Published configuration is invalid',
         'Ask a project builder to fix and publish the configuration before running an action.'
     )
     // Only what is the same for everyone: who asks, their roles and the runs are read anew each time.
-    const kept = shortCache<Awaited<ReturnType<typeof judgeRevision>>['value']>(clock)
+    type Judged = Awaited<ReturnType<typeof judgeRevision>>['value'] | { patterns: ConfigIssue }
+    const kept = shortCache<Judged>(clock)
 
     const notFound = (c: Context) =>
         problem(c, {
@@ -152,13 +167,7 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
      * where the revision the project points at is not the published one.
      */
     async function judge(release: ReleaseRecord, project: ProjectRow, time: Clocks) {
-        if (project.archived) {
-            return conflict(
-                'project.archived',
-                'Project archived',
-                `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
-            )
-        }
+        if (project.archived) return archived(project)
         const revisionId = project.publishedRevisionId
         if (!revisionId) {
             return conflict(
@@ -173,27 +182,75 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
         return kept(key, () => judgeRevision(release, project, revisionId, time))
     }
 
+    /** The same by the open draft, which the builder may still change under the same revision. */
+    async function judgeDraft(c: Context, userId: string, release: ReleaseRecord, project: ProjectRow) {
+        if (project.archived) return archived(project)
+        const read = await triedConfig(c, store, project, 'draft')
+        if (!read.ok) return read
+        const { config, revisionId, revision } = read
+        // A key no published read has, as publishing keeps the revision: what was judged before the stored
+        // revision was verified never answers for the published one.
+        const key = [
+            project.orgId,
+            release.id,
+            release.rowVersion,
+            revisionId,
+            'draft',
+            revision.draftVersion
+        ].join(' ')
+        // Judging one checks it, which counts with the person's other checks; one that is kept is not judged.
+        if (!kept.holds(key) && !checks.take(userId)) return { ok: false, response: tooManyChecks(c) }
+
+        return kept(key, async () => {
+            const errors = await draftErrors(revision, project, clock.now(), { store })
+            const patterns = errors.find(({ code }) => code === 'CFG-409')
+            // It can't be published, and to try it would compile the patterns that were left out.
+            if (patterns) return { value: { patterns }, until: Number.MAX_SAFE_INTEGER }
+            const of = { revisionId, draftVersion: revision.draftVersion }
+
+            // Read after the check, which can take seconds: the calendars are judged at this time.
+            return judgement(release, config, project, of, await readClocks())
+        })
+    }
+
     /** The judgement of one revision, and until when it holds: 0 where there is none to keep. */
     async function judgeRevision(
         release: ReleaseRecord,
         project: ProjectRow,
         revisionId: string,
-        { asked, databaseNow }: Clocks
+        time: Clocks
     ) {
         const scope = { orgId: project.orgId, projectId: project.id, exactId: true }
         const revision = await store.getRevision(revisionId, scope)
         if (revision?.status !== 'published') return { value: null, until: 0 }
         const config = matchesRevisionHash(revision) ? parseConfig(revision.document).config : undefined
         if (!config) return { value: INVALID, until: 0 }
-        const now = clock.now()
-        const offers = releaseOffers({ release, config, project, now, calendarNow: databaseNow })
+
+        return judgement(release, config, project, { revisionId, draftVersion: null }, time)
+    }
+
+    function judgement(
+        release: ReleaseRecord,
+        config: ProjectConfig,
+        project: ProjectRow,
+        of: { revisionId: string; draftVersion: number | null },
+        { asked, databaseNow }: Clocks
+    ) {
+        const offers = releaseOffers({
+            release,
+            config,
+            project,
+            now: clock.now(),
+            calendarNow: databaseNow,
+            draft: of.draftVersion !== null
+        })
         // Only under a calendar policy does the judgement stop holding at a time of its own, which the
         // database's clock tells: what is left of it is counted on the app's.
         const until = config.environments.some(hasCalendarPolicy)
             ? asked + (offers.validUntil - databaseNow.getTime())
             : Number.MAX_SAFE_INTEGER
 
-        return { value: { revisionId, ...offers }, until }
+        return { value: { ...of, ...offers }, until }
     }
 
     async function readClocks(): Promise<Clocks> {
@@ -202,15 +259,40 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
         return { asked, databaseNow: await store.databaseTime() }
     }
 
-    async function answer(c: Context, orgId: string, userId: string, releaseId: string) {
+    async function personIn(orgId: string, projectId: string, userId: string): Promise<Person> {
+        const now = clock.now()
+        const [found] = await store.listApprovalCandidates({ orgId }, projectId, now, userId)
+        const member = found?.userId === userId ? found : undefined
+        const held = member ? liveRoles(member, now) : []
+        const org = permissionsOfOrgRole(member?.orgRole ?? '')
+        const inProject = permissionsOfProjectRoles(held)
+
+        return {
+            mayRun: org.has('action.run') || inProject.has('action.run'),
+            configures: org.has('project.configure') || inProject.has('project.configure'),
+            roles: projectRolesOf(held, org.has('org.manage')),
+            email: member?.verifiedEmail ?? null
+        }
+    }
+
+    async function answer(c: Context, orgId: string, userId: string, releaseId: string, which: TriedConfig) {
         const scope = { orgId }
         const release = await store.getRelease(scope, releaseId)
         const project = release && (await store.getProject(release.projectId))
         if (!release || !project || project.orgId !== orgId) return notFound(c)
+        // A draft is its builders': no one else is told anything of it, not even whether there is one.
+        const byDraft = which === 'draft'
+        const cannotReadDraft = () =>
+            forbidden(
+                c,
+                'project.configure',
+                `Your roles in this organization and in project ${project.slug} cannot read what its draft offers. Ask a project admin for the builder role, or leave config out to read by the published configuration.`
+            )
+        if (byDraft && !(await personIn(orgId, project.id, userId)).configures) return cannotReadDraft()
         // The database's clock judges the calendars and the overdue approvals, as when a run starts.
         let time = await readClocks()
         let read = project
-        let judged = await judge(release, read, time)
+        let judged = byDraft ? await judgeDraft(c, userId, release, read) : await judge(release, read, time)
         // A publish between the reads leaves the revision that was read superseded: the project is read again.
         for (let again = 1; !judged; again++) {
             const latest = await store.getProject(project.id)
@@ -224,19 +306,22 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
                 judged = await judge(release, read, time)
             }
         }
+        // Judging a draft can take seconds: its holds are read at the time after that, and who has lost the
+        // draft meanwhile is not told.
+        if (byDraft) time = await readClocks()
+        const reader = byDraft ? await personIn(orgId, project.id, userId) : undefined
+        if (reader && !reader.configures) return cannotReadDraft()
+        if ('response' in judged) return judged.response
         if ('refusal' in judged) return problem(c, judged.refusal)
-
-        const now = clock.now()
-        const [member] = await store.listApprovalCandidates(scope, project.id, now, userId)
-        const held = member?.userId === userId ? liveRoles(member, now) : []
-        const org = permissionsOfOrgRole(member?.userId === userId ? member.orgRole : '')
-        const inProject = permissionsOfProjectRoles(held)
-        const person: Person = {
-            mayRun: org.has('action.run') || inProject.has('action.run'),
-            configures: org.has('project.configure') || inProject.has('project.configure'),
-            roles: projectRolesOf(held, org.has('org.manage')),
-            email: member?.userId === userId ? member.verifiedEmail : null
+        if ('patterns' in judged) {
+            return configInvalid(
+                c,
+                'The patterns of the draft are over what a configuration may have, so nothing was tried against it. Correct this first.',
+                [judged.patterns]
+            )
         }
+
+        const person = reader ?? (await personIn(orgId, project.id, userId))
         /** What is said of the actions that are left out for their condition. */
         const unshown = new Set<string>()
         /** Those that nothing but another run may still refuse, to be asked of together. */
@@ -260,10 +345,15 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
                         return false
                     })
                     .map(({ action, offer, refused, target }): Offer => {
+                        const yours = refusedPerson(action, person)
                         // Who can correct a condition is told of it, whether or not they may run the action.
                         const told = person.configures && refused?.code === 'run.unavailable'
-                        const blocked = told ? refused : (refusedPerson(action, person) ?? refused)
-                        const shown = { ...offer, blocked }
+                        const blocked = told ? refused : (yours ?? refused)
+                        // A draft is read to try it: what it refuses everyone with is told whoever reads,
+                        // and what refuses the reader beside that, not in its place.
+                        const shown = byDraft
+                            ? { ...offer, blocked: refused, blockedForYou: yours ?? null }
+                            : { ...offer, blocked }
                         if (!shown.blocked) open.push({ offer: shown, target })
                         return shown
                     })
@@ -297,6 +387,7 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
             releaseId: release.id,
             releaseRevision: release.revision,
             configRevisionId: judged.revisionId,
+            draftVersion: judged.draftVersion,
             places: places.map((place) => ({
                 ...place,
                 lastSucceeded: (place.environment && last.get(place.environment.id)) ?? null
@@ -324,9 +415,21 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
             )
         }
 
+        const asked = c.req.query('config') ?? 'published'
+        const which = TRIED_CONFIGS.find((each) => each === asked)
+        if (!which) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'No such configuration',
+                detail: 'Set config to draft or published, or leave it out for the published one.'
+            })
+        }
+
         try {
             // Grant's ids are lowercase; one typed in capitals is the same release.
-            return await answer(c, orgId, session.user.id, c.req.param('releaseId').toLowerCase())
+            const releaseId = c.req.param('releaseId').toLowerCase()
+            return await answer(c, orgId, session.user.id, releaseId, which)
         } catch (error) {
             const errorName = error instanceof Error ? error.name : typeof error
             log?.error({ errorName }, 'could not read what can be run with a release')

@@ -2,10 +2,11 @@
 // GET /api/v1/releases/{releaseId}/actions on SQLite: what a person can do with a release, and that a run
 // started from the answer is judged alike.
 
-import type { ProjectRole } from '@grantgate/config-model'
+import { type ProjectConfig, type ProjectRole, SCHEMA_VERSION } from '@grantgate/config-model'
 import { parseVersion, versionSortKey } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
+import { CHECKS_PER_MINUTE } from './check-limit.ts'
 import { asIfSent } from './rate-limit.fixtures.ts'
 import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
 import { ACTION_READS_PER_MINUTE } from './release-action-routes.ts'
@@ -22,6 +23,7 @@ import {
     post,
     projectId,
     publish,
+    publishDraft,
     releaseId,
     requester,
     requestTime,
@@ -75,8 +77,11 @@ const build = (overrides: Partial<Store> = {}, { log, at = clock }: { log?: Log;
     })
 
 /** `null` for someone signed out. */
-async function read(user: string | null = requester, { app = build(), release = releaseId } = {}) {
-    const response = await app.request(`${BASE}/api/v1/releases/${release}/actions`, {
+async function read(
+    user: string | null = requester,
+    { app = build(), release = releaseId, query = '' } = {}
+) {
+    const response = await app.request(`${BASE}/api/v1/releases/${release}/actions${query}`, {
         headers: user ? { cookie: `__Host-grant_session=${user}` } : {}
     })
     const body = (await response.json()) as Actions & { code?: string }
@@ -775,6 +780,359 @@ describe('where a publish comes in between', () => {
         exec("UPDATE config_revision SET status = 'superseded'")
 
         expect(await read()).toMatchObject({ http: 409, body: { code: 'run.invalid_config' } })
+    })
+})
+
+describe('what the open draft would offer', () => {
+    /** Opens a draft of the published document, with `change` made to it, as the builder saves one. */
+    async function draft(change: (document: ProjectConfig) => void = () => {}) {
+        const published = await store.getPublished(projectId)
+        const document = structuredClone(published?.document) as ProjectConfig
+        change(document)
+        const id = ids.next()
+        const written = { id, orgId, projectId, baseRevisionId: rev, document, schemaVersion: SCHEMA_VERSION }
+        await store.openDraft({ ...written, authorId: requester, now: requestTime })
+        return { id, document }
+    }
+
+    const named = (label: string) => (document: ProjectConfig) => {
+        ;(document.actions[0] as ProjectConfig['actions'][number]).label = label
+    }
+
+    const readDraft = (user: string | null = requester, options: { app?: ReturnType<typeof build> } = {}) =>
+        read(user, { ...options, query: '?config=draft' })
+
+    it('judges each button by the draft for who may configure the project, and no run starts by it', async () => {
+        const opened = await draft(named('Ship it next'))
+
+        const { http, headers, body } = await readDraft()
+
+        expect(http).toBe(200)
+        expect(headers.get('cache-control')).toBe('no-store')
+        expect(body).toMatchObject({ configRevisionId: opened.id, draftVersion: 1 })
+        expect(offerOf(body, 'ship')).toMatchObject({ label: 'Ship it next', blocked: null })
+        expect((await readDraft(await member('builder'))).http).toBe(200)
+        // What is published is read as ever, with its name or without.
+        for (const query of ['', '?config=published']) {
+            const published = await read(requester, { query })
+            expect(published.body).toMatchObject({ configRevisionId: rev, draftVersion: null })
+            expect(offerOf(published.body, 'ship').label).toBe('Ship')
+        }
+        expect(await press(requester, body, 'ship')).toMatchObject({ http: 409, code: 'run.stale_revision' })
+    })
+
+    it('tells what holds each button back now, and what succeeded last', async () => {
+        const runId = await waiting()
+        await draft(named('Ship it next'))
+
+        const held = await readDraft()
+
+        expect(offerOf(held.body, 'ship').blocked).toMatchObject({ code: 'run.lock_conflict' })
+        const finishedAt = requestTime.toISOString()
+        exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", finishedAt, runId)
+        expect((await readDraft()).body.places[0]?.lastSucceeded?.run).toMatchObject({ id: runId })
+    })
+
+    it('tells who cannot configure the project only that, whether or not there is a draft', async () => {
+        const app = build()
+        const others = [await member('viewer'), await member('deployer')]
+        const refused = { http: 403, body: { code: 'auth.forbidden', permission: 'project.configure' } }
+
+        for (const user of others) expect(await readDraft(user, { app })).toMatchObject(refused)
+        // A draft that reads as the published one does, already judged for a builder.
+        await draft()
+        expect((await readDraft(requester, { app })).http).toBe(200)
+        for (const user of others) {
+            const answered = await readDraft(user, { app })
+            expect(answered).toMatchObject(refused)
+            expect(answered.body).not.toHaveProperty('places')
+            expect((await read(user, { app })).http).toBe(200)
+        }
+    })
+
+    it('never answers a published read with what was judged of the draft, or the other way round', async () => {
+        const app = build()
+        const opened = await draft()
+
+        const published = await read(requester, { app })
+        const drafted = await readDraft(requester, { app })
+
+        expect(published.body).toMatchObject({ configRevisionId: rev, draftVersion: null })
+        expect(drafted.body).toMatchObject({ configRevisionId: opened.id, draftVersion: 1 })
+        // Publishing keeps the revision, and writes nothing to the release.
+        await publishDraft(opened.id, opened.document)
+        // Only a read that verifies the stored revision finds this.
+        exec("UPDATE config_revision SET document_hash = 'x' WHERE id = ?", opened.id)
+
+        expect(await read(requester, { app })).toMatchObject({
+            http: 409,
+            body: { code: 'run.invalid_config' }
+        })
+        expect(await readDraft(requester, { app })).toMatchObject({
+            http: 404,
+            body: { code: 'config.no_draft' }
+        })
+    })
+
+    it('shows a save at once, though the revision is the same', async () => {
+        const app = build()
+        const opened = await draft()
+        await readDraft(requester, { app })
+        named('Saved since')(opened.document)
+        await store.saveDraft({
+            id: opened.id,
+            document: opened.document,
+            schemaVersion: SCHEMA_VERSION,
+            expectedVersion: 1,
+            editorId: requester,
+            now: requestTime
+        })
+
+        const { body } = await readDraft(requester, { app })
+
+        expect(body).toMatchObject({ configRevisionId: opened.id, draftVersion: 2 })
+        expect(offerOf(body, 'ship').label).toBe('Saved since')
+    })
+
+    it('judges a draft that could not be published, and tells the builder what cannot be judged', async () => {
+        await draft((document) => {
+            const [ship] = document.actions as [ProjectConfig['actions'][number]]
+            const [staging] = document.environments as [ProjectConfig['environments'][number]]
+            const never = { id: 'never', cron: '0 0 31 FEB *', duration: '1h', reason: 'Never' }
+            const qa = { ...staging, id: 'qa', name: 'QA', order: 9 }
+            document.environments.push({ ...qa, policies: { ...qa.policies, freeze: [never] } } as never)
+            ship.availability.visibleWhen = 'release.tag =='
+            ship.availability.environments = ['staging', 'qa', 'nowhere']
+        })
+
+        const { http, body } = await readDraft()
+
+        expect(http).toBe(200)
+        expect(body.places.map(({ environment, blocked }) => [environment?.id, blocked?.code])).toEqual([
+            ['staging', undefined],
+            ['qa', 'run.policy_unavailable']
+        ])
+        expect(body.places[1]?.blocked?.detail).toBe(
+            'In the draft, freeze window `never` of environment QA cannot be read. Correct it there.'
+        )
+        expect(offerOf(body, 'ship').blocked).toMatchObject({ code: 'run.unavailable' })
+    })
+
+    it('answers with no expression, guard list or executor setting of the draft, and no credential', async () => {
+        const token = `grant_ci_${'b2'.repeat(16)}`
+        await draft((document) => {
+            const [ship] = document.actions as [ProjectConfig['actions'][number]]
+            const items = [{ id: 'one', text: 'private checklist step' }]
+            ship.executor = { kind: 'manual.checklist', config: { instructions: 'private how to', items } }
+            ship.availability.visibleWhen = 'release.tag != "private visible when"'
+            ship.guards.run = { roles: [], users: ['private.person@acme.test'], groups: [] }
+            const watched = rule('careful', { warn: ['ship'] }, 'release.tag != "private rule when"')
+            document.rules = [{ ...watched, reason: `Watched with ${token}` } as never]
+        })
+
+        const { body } = await readDraft()
+
+        expect(offerOf(body, 'ship').warnings).toEqual([
+            { ruleId: 'careful', reason: 'Watched with [REDACTED:grant-token]' }
+        ])
+        const said = JSON.stringify(body)
+        for (const hidden of [token, 'private']) expect(said).not.toContain(hidden)
+    })
+
+    it.each([
+        ['a rule', 'run.rule_blocked', { rules: [rule('careful', { disable: ['ship'] })] }],
+        ['a freeze', 'run.freeze_active', { frozen: true }],
+        ['another run', 'run.lock_conflict', { held: true }]
+    ])(
+        'tells a builder without action.run of %s, and their own refusal beside it',
+        async (_, code, tried) => {
+            const builder = await member('builder')
+            if ('held' in tried) await waiting()
+            await draft((document) => {
+                if ('rules' in tried) document.rules = tried.rules as never
+                if (!('frozen' in tried)) return
+                const [staging] = document.environments as [ProjectConfig['environments'][number]]
+                const at = (ms: number) => new Date(clock.now().getTime() + ms).toISOString()
+                const now = { id: 'now', reason: 'Cutover', start: at(-60_000), end: at(3_600_000) }
+                staging.policies = { ...staging.policies, freezeDates: [now] }
+            })
+
+            const own = offerOf((await readDraft(builder)).body, 'ship')
+            const theirs = offerOf((await readDraft()).body, 'ship')
+
+            expect(own).toMatchObject({
+                blocked: { code },
+                blockedForYou: { code: 'auth.forbidden', permission: 'action.run' }
+            })
+            expect(theirs).toMatchObject({ blocked: { code }, blockedForYou: null })
+            // By the published configuration it is their own refusal that is said, as ever.
+            const published = offerOf((await read(builder)).body, 'ship')
+            expect(published.blocked).toMatchObject({ code: 'auth.forbidden' })
+            expect(published).not.toHaveProperty('blockedForYou')
+        }
+    )
+
+    it('counts each draft it has to judge with the person’s other checks', async () => {
+        let now = clock.now()
+        const app = build({}, { at: { now: () => now } })
+        const opened = await draft()
+        const saveAndRead = async (version: number) => {
+            const save = { id: opened.id, document: opened.document, schemaVersion: SCHEMA_VERSION }
+            await store.saveDraft({
+                ...save,
+                expectedVersion: version,
+                editorId: requester,
+                now: requestTime
+            })
+            return readDraft(requester, { app })
+        }
+        for (let version = 1; version <= CHECKS_PER_MINUTE; version++) {
+            expect((await saveAndRead(version)).http).toBe(200)
+        }
+        // What is kept is not judged, so not counted.
+        expect((await readDraft(requester, { app })).http).toBe(200)
+
+        const over = await saveAndRead(CHECKS_PER_MINUTE + 1)
+
+        expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited', title: 'Too many checks' } })
+        expect(over.headers.get('retry-after')).toBe('60')
+        expect((await read(requester, { app })).http).toBe(200)
+        expect((await readDraft(await member('builder'), { app })).http).toBe(200)
+        now = new Date(now.getTime() + 60_000)
+        expect((await readDraft(requester, { app })).http).toBe(200)
+    })
+
+    it('judges the calendars, and reads the holds, at the time after the draft was checked', async () => {
+        let databaseNow = clock.now()
+        const later = (ms: number) => new Date(databaseNow.getTime() + ms)
+        const soon = { id: 'soon', reason: 'Cutover', start: later(3_000), end: later(3_600_000) }
+        const checked = later(5_000)
+        await draft((document) => {
+            const [ship] = document.actions as [ProjectConfig['actions'][number]]
+            const [staging] = document.environments as [ProjectConfig['environments'][number]]
+            document.environments.push({ ...staging, id: 'qa', name: 'QA', order: 9 })
+            staging.policies = { ...staging.policies, freezeDates: [soon] as never }
+            ship.availability.environments = ['staging', 'qa']
+        })
+        const held: Date[] = []
+        const app = build({
+            databaseTime: async () => databaseNow,
+            // Read by the check of the draft, which the freeze starts during.
+            listConnectionKinds: (scope) => {
+                databaseNow = checked
+                return store.listConnectionKinds(scope)
+            },
+            findReleaseHolds: (asked) => {
+                held.push(asked.now)
+                return store.findReleaseHolds(asked)
+            }
+        })
+
+        const { body } = await readDraft(requester, { app })
+
+        expect(body.places[0]?.actions[0]?.blocked).toMatchObject({ code: 'run.freeze_active' })
+        expect(held).toEqual([checked])
+    })
+
+    it('sends its builder to the draft, not to a builder', async () => {
+        const availability = { releaseTypes: ['web'], environments: ['staging', 'qa'] }
+        const broken = { releaseTypes: ['web'], environments: ['staging'], visibleWhen: 'release.tag ==' }
+        await publish({
+            action: { availability, guards: {} },
+            environments: [{ id: 'qa', name: 'QA' }],
+            actions: [another('other'), another('broken', { availability: broken })],
+            rules: [
+                rule('careful', { disable: ['other'] }),
+                rule('costly', { disable: ['ship'] }, `!(${COSTLY}) && environment.id != ""`)
+            ]
+        })
+        await draft()
+        budget.units = 1500
+        const said = async (query: string) => {
+            const { body } = await read(requester, { query })
+            const detail = (id: string) => offerOf(body, id).blocked?.detail
+            return [detail('other'), detail('broken'), body.incomplete]
+        }
+
+        expect(await said('?config=draft')).toEqual([
+            'Review the matching rules in the draft.',
+            expect.stringMatching(/\(EXP-\d+\)\. Correct it in the draft\.$/),
+            expect.stringMatching(/Some actions are not shown: simplify them in the draft\.$/)
+        ])
+        expect(await said('')).toEqual([
+            'Choose another action, or ask a project builder to review the matching rules.',
+            expect.stringMatching(/A project builder has to correct it and publish\.$/),
+            expect.stringMatching(/ask a project builder to simplify them\.$/)
+        ])
+    })
+
+    it('answers a draft over the pattern limit as the dry run does, and judges nothing of it', async () => {
+        await draft((document) => {
+            const [type] = document.releaseTypes as [ProjectConfig['releaseTypes'][number]]
+            document.releaseTypes = Array.from({ length: 20 }, (_, t) => ({
+                ...type,
+                id: t === 0 ? 'web' : `web-${t}`,
+                matching: {
+                    ...type.matching,
+                    paths: Array.from({ length: 50 }, (_, p) => `dry/${t}/${p}`)
+                }
+            }))
+        })
+
+        const answered = await readDraft()
+
+        expect(answered).toMatchObject({
+            http: 422,
+            body: { code: 'config.invalid', errors: [{ code: 'CFG-409' }] }
+        })
+        expect(answered.body).not.toHaveProperty('places')
+    })
+
+    it('tells nothing of a draft to who lost project.configure while it was judged', async () => {
+        await draft()
+        let asked = 0
+        const listApprovalCandidates: Store['listApprovalCandidates'] = async (...args) => {
+            const found = await store.listApprovalCandidates(...args)
+            // The first is asked before the draft is read: by the later ones the person has lost the role.
+            const lost = found.map((each) => ({ ...each, orgRole: 'member', projectRoles: [] }))
+            return asked++ ? lost : found
+        }
+
+        const answered = await readDraft(requester, { app: build({ listApprovalCandidates }) })
+
+        expect(answered).toMatchObject({ http: 403, body: { code: 'auth.forbidden' } })
+        expect(answered.body).not.toHaveProperty('places')
+    })
+
+    it('has no draft to read, or one that is no configuration', async () => {
+        expect(await readDraft()).toMatchObject({ http: 404, body: { code: 'config.no_draft' } })
+        const written = { orgId, projectId, baseRevisionId: rev, schemaVersion: SCHEMA_VERSION }
+        const document = { schemaVersion: SCHEMA_VERSION }
+        await store.openDraft({ ...written, id: ids.next(), document, authorId: requester, now: requestTime })
+
+        const answered = await readDraft()
+
+        expect(answered).toMatchObject({ http: 422, body: { code: 'config.invalid' } })
+        expect(answered.body).toHaveProperty('errors')
+    })
+
+    it('reads the draft of a project never published, and none of an archived one', async () => {
+        await draft()
+        exec('UPDATE project SET published_revision_id = NULL')
+
+        expect((await readDraft()).http).toBe(200)
+        expect(await read()).toMatchObject({ http: 409, body: { code: 'project.not_published' } })
+        exec("UPDATE project SET archived_at = '2026-01-01T00:00:00.000Z'")
+        expect(await readDraft()).toMatchObject({ http: 409, body: { code: 'project.archived' } })
+    })
+
+    it('takes no other configuration, and still asks who reads', async () => {
+        expect(await read(requester, { query: '?config=latest' })).toMatchObject({
+            http: 422,
+            body: { code: 'validation.failed' }
+        })
+        expect(await readDraft(null)).toMatchObject({ http: 401 })
+        expect(await readDraft(person('owner', { org: ids.next() }))).toMatchObject({ http: 404 })
     })
 })
 

@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import {
     diffConfig,
     documentHash,
+    type ProjectConfig,
     type ProjectRole,
     parseConfig,
     projectConfig,
@@ -178,6 +179,12 @@ export async function publish(
         authorId: 'publisher',
         now
     })
+    await publishDraft(id, config)
+}
+
+/** Publishes the draft `id`, saved once, whose document is `config`. */
+export async function publishDraft(id: string, config: ProjectConfig) {
+    const now = requestTime
     const published = await store.publish({
         id,
         expectedStatus: 'draft',

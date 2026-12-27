@@ -3,23 +3,29 @@
 import { ACTION_STYLES, COLOR_TOKENS, RUN_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { TRIED_CONFIGS } from './config-tools.ts'
 import { input } from './link-routes.docs.ts'
 
 const said = { title: z.string(), detail: z.string() }
 const reasons = z.array(z.strictObject({ ruleId: z.string(), reason: z.string() }))
 const run = z.strictObject({ id: z.string(), number: z.int(), status: z.enum(RUN_STATUSES) })
 
-/**
- * Why a button cannot be pressed, by the code that `POST /api/v1/runs` refuses with and its fields. `holder`
- * and `blockedBy` are without the `version` that POST also gives of a run.
- */
-const blocked = z.discriminatedUnion('code', [
+/** Why the person may not press a button, whatever the release is. */
+const refusedPerson = [
     z.strictObject({ ...said, code: z.literal('auth.forbidden'), permission: z.literal('action.run') }),
     z.strictObject({
         ...said,
         code: z.literal('run.not_in_run_list'),
         teamsOnly: z.literal(true).optional()
-    }),
+    })
+] as const
+
+/**
+ * Why a button cannot be pressed, by the code that `POST /api/v1/runs` refuses with and its fields. `holder`
+ * and `blockedBy` are without the `version` that POST also gives of a run.
+ */
+const blocked = z.discriminatedUnion('code', [
+    ...refusedPerson,
     z.strictObject({ ...said, code: z.literal('run.unavailable') }),
     z.strictObject({ ...said, code: z.literal('run.rule_blocked'), reasons }),
     z.strictObject({
@@ -54,7 +60,14 @@ const offer = z.strictObject({
     reasonRequired: z.boolean(),
     stepUp: z.boolean(),
     approvalsRequired: z.int(),
-    blocked: blocked.nullable()
+    blocked: blocked.nullable(),
+    blockedForYou: z
+        .discriminatedUnion('code', refusedPerson)
+        .nullable()
+        .optional()
+        .describe(
+            'Only of a read by the draft, where `blocked` says what the configuration, the calendar, the rules and other runs refuse everyone with: why you yourself could not press it, beside that.'
+        )
 })
 
 const environment = z.strictObject({
@@ -90,6 +103,12 @@ export const releaseActionsAnswer = z.strictObject({
     releaseId: z.string(),
     releaseRevision: z.int(),
     configRevisionId: z.string(),
+    draftVersion: z
+        .int()
+        .nullable()
+        .describe(
+            'Of a read by the draft, the version of the draft that was judged, to tell an answer that a later save has overtaken; null where the published configuration was judged.'
+        ),
     places: z.array(
         z.strictObject({
             environment: environment.nullable(),
@@ -108,12 +127,21 @@ export const releaseActionsAnswer = z.strictObject({
 export const releaseActions: RouteDoc = {
     id: 'getReleaseActions',
     summary:
-        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says. The configuration, the rules and the calendar are judged once for all who read a release, and kept for ten seconds after it is judged; roles and runs, `lastSucceeded` with them, are read anew.',
+        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). By the published configuration, what refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says. The configuration, the rules and the calendar are judged once for all who read a release, and kept for ten seconds after it is judged; roles and runs, `lastSucceeded` with them, are read anew. With `config=draft`, who may configure the project reads what would be offered if the open draft were published, with holds and `lastSucceeded` as they are now; whoever else asks is told only that they may not. There `blocked` is what the configuration and other runs refuse everyone with, and `blockedForYou` what refuses you. It does not say whether publishing the draft would be refused, apart from patterns over their limit, which are answered 422, and nothing can be started from it: POST /api/v1/runs judges by the published configuration. Judging a draft counts with your checks of a configuration, 15 a minute. What was judged is kept for each release until the draft is saved again or the release changes, for ten seconds at most and less where a calendar policy changes sooner, and reading it meanwhile counts nothing.',
     caller: 'member',
+    query: [
+        {
+            name: 'config',
+            description: 'Which configuration to judge by.',
+            schema: { type: 'string', enum: [...TRIED_CONFIGS], default: 'published' }
+        }
+    ],
     answers: { 200: releaseActionsAnswer },
     errors: {
-        404: ['not_found'],
+        403: ['auth.forbidden'],
+        404: ['config.no_draft', 'not_found'],
         409: ['project.archived', 'project.not_published', 'run.invalid_config'],
+        422: ['config.invalid', 'validation.failed'],
         429: ['rate_limited'],
         503: ['run.snapshot_unavailable']
     },

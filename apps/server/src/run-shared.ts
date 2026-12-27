@@ -40,22 +40,32 @@ export const hasCalendarPolicy = (environment: Pick<Environment, 'policies'> | n
         environment.policies.freezeDates.length > 0 ||
         environment.policies.businessHours !== null)
 
-/** Why an action is unavailable for a release, and what to do about it. */
-export function unavailableDetail({
-    expressionError,
-    detail,
-    tooLarge
-}: {
-    expressionError?: string
-    detail?: string
-    tooLarge?: TooLarge
-}) {
+/**
+ * Why an action is unavailable for a release, and what to do about it. `inDraft`: the reader is writing the
+ * configuration that was judged, which they have not published.
+ */
+export function unavailableDetail(
+    {
+        expressionError,
+        detail,
+        tooLarge
+    }: {
+        expressionError?: string
+        detail?: string
+        tooLarge?: TooLarge
+    },
+    inDraft = false
+) {
     // A condition that could not be judged is for a builder to correct: nothing the person who pressed can
     // refresh or choose would change it.
     if (tooLarge) return tooLargeSaid(tooLarge)
-    if (detail) return `${detail} Ask a project builder to simplify them.`
+    if (detail)
+        return `${detail} ${inDraft ? 'Simplify them in the draft.' : 'Ask a project builder to simplify them.'}`
     if (expressionError) {
-        return `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${expressionError}). A project builder has to correct it and publish.`
+        const correct = inDraft
+            ? 'Correct it in the draft.'
+            : 'A project builder has to correct it and publish.'
+        return `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${expressionError}). ${correct}`
     }
 
     return 'Refresh the release, or choose an action available for its current status and environment.'

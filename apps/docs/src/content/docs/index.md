@@ -49,6 +49,14 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where
   the action's result mode is `callback` and it sends `grant_context`. That step uses `curl`; `npx @grantgate/cli`
   can take its place only once the CLI is published.
+- Try the draft's buttons on a real release with `GET /api/v1/releases/{releaseId}/actions?config=draft`, if
+  you can configure the project. Each button is judged by the draft, with the locks, reruns and last successful
+  runs as they are now, and `draftVersion` says which save was judged. `blocked` is what the configuration,
+  the calendar, the rules and other runs refuse everyone with, and `blockedForYou` why you yourself could not
+  press it. It starts and sends nothing. A draft over the limit on patterns gets 422 with `CFG-409`; for any
+  other error that would stop publishing, validate the draft. Judging a draft counts with your other checks of
+  a configuration, 15 a minute. The judgement is kept for each release for up to ten seconds, less where a
+  calendar policy changes sooner, and until the draft or the release changes: reading it then counts nothing.
 - Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
   and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not

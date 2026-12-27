@@ -71,7 +71,7 @@ type Read =
 /** The open draft or the published configuration, read as publish reads a document, or why not. */
 export async function triedConfig(
     c: Context,
-    store: ConfigToolPorts['store'],
+    store: Pick<ConfigToolPorts['store'], 'getOpenRevision' | 'getPublished'>,
     project: ProjectRow,
     which: TriedConfig
 ): Promise<Read> {
