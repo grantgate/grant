@@ -19,9 +19,10 @@ import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from './search-params.ts'
+import { Frame, NotFound } from './shell.tsx'
 import './styles.css'
 
-const rootRoute = createRootRoute()
+const rootRoute = createRootRoute({ component: Frame, notFoundComponent: NotFound })
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
 const loginRoute = createRoute({
     getParentRoute: () => rootRoute,

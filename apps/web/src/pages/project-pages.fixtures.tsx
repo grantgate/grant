@@ -25,6 +25,7 @@ import type {
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
+import { Frame } from '../shell.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
@@ -878,9 +879,10 @@ let endTest: () => void
 /** The wait whose `act` scope may still be open. */
 let waiting: Promise<void> = Promise.resolve()
 
-export async function render(path: string) {
+/** `framed`: inside the menu of the app, for a test that moves about by it. */
+export async function render(path: string, framed = false) {
     const page = container
-    const rootRoute = createRootRoute()
+    const rootRoute = createRootRoute(framed ? { component: Frame } : {})
     const router = createRouter({
         parseSearch: parsePlainSearch,
         stringifySearch: stringifyPlainSearch,

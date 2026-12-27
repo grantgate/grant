@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The frame of the app. Beside the page from 72rem, a rail of icons under that, and above the page on a
+   phone. */
+
+@layer components {
+    .page {
+        max-width: 28rem;
+        margin-inline: auto;
+        padding: 4rem var(--s-6);
+    }
+
+    .page--wide {
+        max-width: 56rem;
+    }
+
+    .page:focus {
+        outline: none;
+    }
+
+    .app {
+        display: grid;
+        grid-template-columns: var(--side) minmax(0, 1fr);
+        min-height: 100dvh;
+    }
+
+    html:has(.app) {
+        scroll-padding-top: calc(var(--top) + var(--s-4));
+    }
+
+    .app .page {
+        max-width: 32rem;
+        margin-inline: 0;
+        padding: var(--s-8) var(--s-8) var(--s-20);
+    }
+
+    .app .page--wide {
+        max-width: 60rem;
+    }
+
+    .skip {
+        position: fixed;
+        inset: var(--s-2) auto auto var(--s-2);
+        z-index: 50;
+        padding: var(--s-2) var(--s-4);
+        background: var(--press);
+        color: var(--on-press);
+        transform: translateY(-200%);
+    }
+
+    .skip:focus {
+        transform: none;
+    }
+
+    .side {
+        position: sticky;
+        top: 0;
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        overflow-y: auto;
+        border-inline-end: 1px solid var(--line);
+        scrollbar-width: thin;
+    }
+
+    .brand {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--s-3);
+        min-height: var(--top);
+        padding-inline: var(--s-5) var(--s-3);
+        font-weight: var(--weight-strong);
+        overflow-wrap: anywhere;
+    }
+
+    .mark {
+        width: 1.5rem;
+        height: 1.5rem;
+        flex: none;
+    }
+
+    .nav {
+        display: grid;
+        gap: 1px;
+        padding: var(--s-2) var(--s-3);
+    }
+
+    .nav:empty {
+        display: none;
+    }
+
+    .nav + .nav {
+        margin-top: var(--s-2);
+        padding-top: var(--s-3);
+        border-top: 1px solid var(--line);
+    }
+
+    .nav__link,
+    .nav__project {
+        display: flex;
+        align-items: center;
+        gap: var(--s-3);
+        min-height: max(2.125rem, var(--control-s));
+        padding: 0 var(--s-2);
+        border-radius: var(--r-control);
+        overflow-wrap: anywhere;
+    }
+
+    .nav__link {
+        color: var(--ink-soft);
+    }
+
+    .nav__link:hover {
+        background: var(--ground-sunken);
+        color: var(--ink);
+    }
+
+    .nav__link[aria-current="page"] {
+        background: var(--ground-pressed);
+        color: var(--ink);
+        font-weight: var(--weight-strong);
+    }
+
+    .nav__project {
+        justify-content: space-between;
+        font-weight: var(--weight-strong);
+    }
+
+    .top {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        min-height: var(--top);
+        padding-inline: var(--s-8);
+        border-bottom: 1px solid var(--line);
+        background: var(--ground);
+    }
+
+    .crumbs {
+        flex: 1;
+        min-width: 0;
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .crumbs ol {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
+    /* Each takes its own width while there is room. Long names share what is left and are cut short, never
+       drawn over a neighbour, and the page shown gets the largest share. */
+    .crumbs li {
+        flex: 1 1 0;
+        max-width: max-content;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    /* Inside the link, where the crumb does not cut it off. */
+    .crumbs a:focus-visible {
+        outline-offset: calc(-1 * var(--rail));
+    }
+
+    .crumbs a:hover {
+        color: var(--ink);
+        text-decoration: underline;
+    }
+
+    .crumbs li + li::before {
+        content: "/";
+        margin-inline-end: var(--s-2);
+        color: var(--line-control);
+    }
+
+    .crumbs [aria-current] {
+        flex-grow: 3;
+        color: var(--ink);
+    }
+
+    /* The rail: what a link says is for screen readers, and its title. */
+    @media (min-width: 48rem) and (max-width: 71.99rem) {
+        .app {
+            --side: 3.75rem;
+        }
+
+        .side .side__label,
+        .side .nav__project .sr {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
+
+        .side .brand,
+        .side .nav__link,
+        .side .nav__project {
+            justify-content: center;
+            padding-inline: 0;
+        }
+
+        .top {
+            padding-inline: var(--s-6);
+        }
+
+        .app .page {
+            padding-inline: var(--s-6);
+        }
+    }
+
+    @media (max-width: 47.99rem) {
+        .app {
+            display: block;
+        }
+
+        .side {
+            position: static;
+            height: auto;
+            border-inline-end: 0;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .top {
+            padding-inline: var(--s-4);
+        }
+
+        .crumbs li:not(:last-child),
+        .crumbs li + li::before {
+            display: none;
+        }
+
+        .app .page {
+            padding: var(--s-6) var(--s-4) var(--s-20);
+        }
+    }
+}

@@ -31,7 +31,7 @@ import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
-import { ProjectNav } from './releases.tsx'
+import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
@@ -250,9 +250,8 @@ function ProjectPage({
 
     return (
         <>
-            <ProjectNav
+            <ProjectNotes
                 project={project}
-                current="configuration"
                 organization={organization}
                 saysAccess={false}
                 focusNote={archivedHere}

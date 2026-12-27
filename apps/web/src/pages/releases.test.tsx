@@ -92,7 +92,7 @@ describe('the releases list', () => {
         server.published = published()
         server.releases = [releaseAt('v1.10.0', { status: 'failed' }), releaseAt('v1.1.0')]
         // As typed or shared by hand: `1.10` is the text 1.10, not the number 1.1.
-        const router = await render('/projects/web/releases?status=failed&q=1.10&extra=1')
+        const router = await render('/projects/web/releases?status=failed&q=1.10&extra=1', true)
         const box = () => container.querySelector('input[type="search"]') as HTMLInputElement
 
         expect(lastQuery().get('status')).toBe('failed')
@@ -408,7 +408,7 @@ describe('a release', () => {
 
 describe('moving around a project', () => {
     it('links the releases and the configuration of the project', async () => {
-        await render('/projects/web')
+        await render('/projects/web', true)
 
         const nav = container.querySelector('nav[aria-label="Project"]') as HTMLElement
         expect(nav.querySelector('a[href="/projects/web/releases"]')?.textContent).toBe('Releases')

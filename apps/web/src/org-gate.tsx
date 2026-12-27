@@ -7,8 +7,9 @@
 import type { Permission } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useContext, useEffect, useRef } from 'react'
 import { ApiError, api, apiFor, type Me } from './api.ts'
+import { TellFrame } from './frame-organization.ts'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
 
@@ -91,6 +92,12 @@ export function OrgGate({
     const known = useRef<Me | null>(null)
     // The organization the page opened in, and who was signed in as of the last time the session worked in it.
     const pinned = useRef<{ organization: Omit<PinnedOrganization, 'stopped'>; me: Me } | null>(null)
+
+    const tellFrame = useContext(TellFrame)
+
+    // The one it pinned, which the object stands for: told again, the frame does not render again.
+    useEffect(() => tellFrame(pinned.current?.organization))
+    useEffect(() => () => tellFrame(undefined), [tellFrame])
 
     if (me.data) {
         known.current = me.data
