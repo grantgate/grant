@@ -2,12 +2,14 @@
 // A release's newest runs (05 §6). They are read again while one is under way or after a read that
 // failed, and never while the tab is hidden.
 
-import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import { type ColorToken, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import { PlaceFlag, StatusStamp } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { ApiError, isRefused, type ListedRun, retryUnlessRefused } from '../api.ts'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ApiError, isRefused, type ListedRun, type ReleaseActions, retryUnlessRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { otherBuild } from './release-shape.ts'
 import { ageText, isWebUrl } from './shown.ts'
 
 /** Runs are read this often while one is under way, and less while each waits for a person. */
@@ -46,12 +48,6 @@ function pollEvery(runs: ListedRun[]) {
         : READ_EVERY
 }
 
-const sentence = (status: RunStatus) => {
-    const words = status.replaceAll('_', ' ')
-
-    return words.charAt(0).toUpperCase() + words.slice(1)
-}
-
 /** The time now, drawn again now and then so that "just now" does not stand still. */
 export function useNow() {
     const [now, setNow] = useState(() => Date.now())
@@ -65,17 +61,35 @@ export function useNow() {
     return now
 }
 
+/** The colour of each place, as the actions of this release said it: read from what is kept, not asked for. */
+function usePlaces(key: unknown[]) {
+    const queryClient = useQueryClient()
+    const actions = useSyncExternalStore(
+        (changed) => queryClient.getQueryCache().subscribe(changed),
+        () => queryClient.getQueryData<ReleaseActions>(key)
+    )
+
+    return new Map(
+        (actions?.places ?? []).flatMap(({ environment }) =>
+            environment ? [[environment.id, environment] as const] : []
+        )
+    )
+}
+
 export function ReleaseRuns({
     releaseId,
     projectId,
     organization,
-    now
+    now,
+    build
 }: {
     releaseId: string
     projectId: string
     organization: PinnedOrganization
     /** The page's clock. */
     now: number
+    /** The release's build: a run of another is said to be of it. */
+    build: number
 }) {
     const { id: org, client, stopped } = organization
     /** After "too many requests" nothing reads before the wait is over, the focus and the network included. */
@@ -104,6 +118,7 @@ export function ReleaseRuns({
     })
     useAskAgainOnError(error)
     const items = data?.items
+    const places = usePlaces(['release-actions', org, organization.viewer, releaseId])
 
     // A run that started or ended changes what may be pressed: a lock, or a second run of this build.
     const queryClient = useQueryClient()
@@ -124,56 +139,63 @@ export function ReleaseRuns({
 
     return (
         <section aria-label="Runs for this release" className="space-y-2">
-            <h3 className="text-lg font-semibold">Runs for this release</h3>
+            <h2 className="text-lg font-medium">Its runs</h2>
             {isPending && !stopped && <p>Loading runs…</p>}
             <ErrorNote error={error} />
             {items?.length === 0 && <p className="text-sm">No runs yet.</p>}
             {items && items.length > 0 && (
-                <table className="w-full text-left text-sm">
-                    <thead>
-                        <tr>
-                            <th className="py-1">Run</th>
-                            <th>Action</th>
-                            <th>Environment</th>
-                            <th>Status</th>
-                            <th>Requested by</th>
-                            <th>Asked</th>
-                            <th>Provider</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {items.map((run) => (
-                            <tr key={run.id} className="border-t">
-                                <td className="py-1">#{run.number}</td>
-                                <td>{run.action.label}</td>
-                                <td>{run.environment?.name ?? '—'}</td>
-                                <td>{sentence(run.status)}</td>
-                                <td>{run.requester.name ?? run.requester.id}</td>
-                                <td>
+                <ul className="divide-y divide-line border-t border-ink text-s">
+                    {items.map((run) => (
+                        // Two lines, and each wraps: a long name, place or age takes a line of its own
+                        // rather than drawing over what is beside it.
+                        <li key={run.id} className="space-y-1 py-3">
+                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                                <span className="min-w-0 wrap-anywhere font-medium">
+                                    #{run.number} {run.action.label}
+                                    {otherBuild(run, build) !== undefined &&
+                                        ` · of build ${run.releaseRevision}`}
+                                </span>
+                                {run.environment && (
+                                    <RunPlace run={run} place={places.get(run.environment.id)} />
+                                )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <StatusStamp run={run.status} />
+                                <span className="ms-auto min-w-0 wrap-anywhere text-ink-soft">
+                                    {run.requester.name ?? run.requester.id},{' '}
                                     <time dateTime={run.createdAt}>{ageText(run.createdAt, now)}</time>
-                                </td>
-                                <td>
-                                    {run.external?.url && isWebUrl(run.external.url) ? (
-                                        <a
-                                            href={run.external.url}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="underline"
-                                        >
-                                            Open #{run.number}
-                                        </a>
-                                    ) : (
-                                        '—'
+                                    {run.external?.url && isWebUrl(run.external.url) && (
+                                        <>
+                                            {' · '}
+                                            <a
+                                                href={run.external.url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="underline"
+                                            >
+                                                Open #{run.number}
+                                            </a>
+                                        </>
                                     )}
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+                                </span>
+                            </div>
+                        </li>
+                    ))}
+                </ul>
             )}
             {data?.nextCursor && (
                 <p className="text-sm">Only the newest {data.items.length} runs are shown.</p>
             )}
         </section>
+    )
+}
+
+function RunPlace({ run, place }: { run: ListedRun; place?: { color: ColorToken; protected: boolean } }) {
+    const color = place?.color ?? 'gray'
+
+    return (
+        <span className="ms-auto min-w-0 wrap-anywhere">
+            <PlaceFlag name={run.environment?.name ?? ''} color={color} protected={place?.protected} />
+        </span>
     )
 }
