@@ -16,6 +16,7 @@ import {
     type NewProject,
     type OpenDraft,
     openedDraftView,
+    type ProjectEnvironmentRow,
     type ProjectRow,
     type PublishResult,
     type PublishRevision,
@@ -137,6 +138,14 @@ const PROJECTIONS = [
         columns: { connection_id: 'connectionId', path: 'path' }
     }
 ] as const
+
+const environmentColumns = {
+    projectId: projectEnvironment.projectId,
+    id: projectEnvironment.environmentId,
+    name: projectEnvironment.name,
+    color: projectEnvironment.color,
+    protected: projectEnvironment.protected
+}
 
 export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     const { db } = driver
@@ -269,6 +278,29 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 )
                 .orderBy(asc(project.slug))
                 .limit(limit)
+        },
+
+        async listEnvironments({ orgId }, projectIds) {
+            const rows: ProjectEnvironmentRow[] = []
+
+            // D1 takes 100 bound values in a query.
+            for (let from = 0; from < projectIds.length; from += 90) {
+                const ids = projectIds.slice(from, from + 90)
+                rows.push(
+                    ...(await db
+                        .select(environmentColumns)
+                        .from(projectEnvironment)
+                        .where(
+                            and(
+                                eq(projectEnvironment.orgId, orgId),
+                                inArray(projectEnvironment.projectId, ids)
+                            )
+                        )
+                        .orderBy(projectEnvironment.projectId, projectEnvironment.orderIndex))
+                )
+            }
+
+            return rows
         },
 
         async listProjectsByChannel(orgId: string, { connectionId, target }, limit: number) {

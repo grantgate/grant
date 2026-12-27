@@ -17,6 +17,7 @@ export {
     type OpenDraft,
     type OpenDraftResult,
     PROJECTION_TABLES,
+    type ProjectEnvironmentRow,
     type ProjectRow,
     type PublishResult,
     type PublishRevision,
@@ -62,6 +63,8 @@ export {
 export type {
     ListedRun,
     NewestRun,
+    Place,
+    PlaceRuns,
     ReleaseNewestRuns,
     ReportableRunRow,
     RequesterBounds,

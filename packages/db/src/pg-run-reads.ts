@@ -4,7 +4,7 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import type { ExternalRunRef, RunResult } from '@grantgate/core'
-import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -180,6 +180,114 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .limit(query.limit)
 
             return rows.map(toListed)
+        },
+
+        async listActiveRuns({ orgId }, limit) {
+            if (!isUuid(orgId)) return []
+            const rows = await db
+                .select(listed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // Written out, so that the partial index `run_reconcile` serves it.
+                        sql`run.status IN ('queued', 'running')`
+                    )
+                )
+                .orderBy(newestFirst, desc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listPlaceRuns({ orgId }, places) {
+            const asked = places.filter(({ projectId }) => isUuid(projectId))
+            if (!isUuid(orgId) || !asked.length) return []
+            const place = sql`unnest(${sql.param(asked.map(({ projectId }) => projectId))}::uuid[],
+                ${sql.param(asked.map(({ environmentId }) => environmentId))}::text[])
+                AS place(project_id, environment_id)`
+            const here = [
+                eq(run.orgId, orgId),
+                sql`run.project_id = place.project_id`,
+                sql`run.environment_id = place.environment_id`
+            ]
+            const succeeded = db
+                .select({
+                    succeededId: sql<string | null>`run.id`.as('succeeded_id'),
+                    succeededNumber: sql<number | null>`run.number`.as('succeeded_number'),
+                    finishedAt: run.finishedAt,
+                    releaseId: run.releaseId,
+                    releaseRevision: run.releaseRevision
+                })
+                .from(run)
+                // Its predicate is written out, so that the partial index `run_succeeded` serves it.
+                .where(and(...here, sql`run.status = 'succeeded' AND run.finished_at IS NOT NULL`))
+                .orderBy(desc(run.finishedAt), desc(run.number))
+                .limit(1)
+                .as('succeeded')
+            const newest = db
+                .select({
+                    id: run.id,
+                    number: run.number,
+                    status: run.status,
+                    createdAt: run.createdAt
+                })
+                .from(run)
+                .where(and(...here))
+                // As `run_place_recent` is ordered.
+                .orderBy(newestFirst, sql`${run.id} DESC NULLS LAST`)
+                .limit(1)
+                .as('newest')
+            const rows = await db
+                .select({
+                    projectId: sql<string>`place.project_id`,
+                    environmentId: sql<string>`place.environment_id`,
+                    succeededId: succeeded.succeededId,
+                    succeededNumber: succeeded.succeededNumber,
+                    finishedAt: succeeded.finishedAt,
+                    releaseId: succeeded.releaseId,
+                    releaseRevision: succeeded.releaseRevision,
+                    tag: release.tag,
+                    version: release.version,
+                    newestId: newest.id,
+                    newestNumber: newest.number,
+                    status: newest.status,
+                    createdAt: newest.createdAt
+                })
+                .from(place)
+                .leftJoinLateral(succeeded, sql`true`)
+                // A place with no run has no row.
+                .crossJoinLateral(newest)
+                .leftJoin(release, and(eq(release.id, succeeded.releaseId), eq(release.orgId, orgId)))
+
+            return rows.map((row) => ({
+                projectId: row.projectId,
+                environmentId: row.environmentId,
+                lastSucceeded: row.succeededId
+                    ? {
+                          run: {
+                              id: row.succeededId,
+                              number: row.succeededNumber as number,
+                              finishedAt: row.finishedAt as Date,
+                              releaseRevision: row.releaseRevision
+                          },
+                          release: {
+                              id: row.releaseId as string,
+                              tag: row.tag,
+                              version: (row.version as { raw: string } | null)?.raw ?? null
+                          }
+                      }
+                    : null,
+                newest: {
+                    id: row.newestId,
+                    number: row.newestNumber,
+                    status: row.status as RunStatus,
+                    createdAt: row.createdAt
+                }
+            }))
         },
 
         async listRequesters({ orgId }, projectId, bounds) {

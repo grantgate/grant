@@ -165,6 +165,76 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         expect(await ids('no-release')).toEqual([])
     })
 
+    it('lists the runs that go on in the organization, newest first, but none of an archived project', async () => {
+        const other = await project('api')
+        const ours = async (status: 'queued' | 'running' | 'succeeded', inProject = projectId) => {
+            const itsRelease = inProject === projectId ? releaseId : await release(inProject)
+            const id = await run({ status: 'queued', projectId: inProject, releaseId: itsRelease })
+            await execute(sql`UPDATE run SET status = ${status} WHERE id = ${id}`)
+            return id
+        }
+        await ours('succeeded')
+        const queued = await ours('queued')
+        const elsewhere = await ours('running', other)
+        const away = await project('old')
+        await ours('running', away)
+        await store.setProjectArchived(orgId, away, true, clock.now())
+        const found = async (org = scope(), limit = 10) =>
+            (await store.listActiveRuns(org, limit)).map(({ id }) => id)
+
+        expect(await found()).toEqual([elsewhere, queued])
+        expect(await found(scope(), 1)).toEqual([elsewhere])
+        expect(await found({ orgId: await organization() })).toEqual([])
+    })
+
+    it('says of each place what succeeded there last and which run was asked for last', async () => {
+        const other = await project('api')
+        const theirs = await release(other, 'v2.0.0')
+        /** A run that ended so, `after` seconds past the hour. */
+        const ran = async (over: Partial<NewRun>, status: string, after?: number) => {
+            const id = await run(over)
+            const at = after === undefined ? null : new Date(clock.now().getTime() + after * 1000)
+            await execute(sql`UPDATE run SET status = ${status}, finished_at = ${at?.toISOString() ?? null}
+                WHERE id = ${id}`)
+            return id
+        }
+        const staging = { environmentId: 'staging' }
+        // Asked for first, and yet the one that ended last.
+        const slow = await ran(staging, 'succeeded', 600)
+        await ran(staging, 'succeeded', 60)
+        const failed = await ran(staging, 'failed', 90)
+        const waiting = await run({ environmentId: 'production' })
+        const api = await ran({ ...staging, projectId: other, releaseId: theirs }, 'succeeded', 5)
+        await run()
+        const places = (
+            [
+                [projectId, 'staging'],
+                [projectId, 'production'],
+                [projectId, 'never'],
+                [other, 'staging']
+            ] as const
+        ).map(([projectId, environmentId]) => ({ projectId, environmentId }))
+
+        const found = await store.listPlaceRuns(scope(), places)
+        const said = Object.fromEntries(
+            found.map((each) => [
+                `${each.projectId === other ? 'api' : 'web'}/${each.environmentId}`,
+                [each.lastSucceeded?.run.id ?? null, each.newest?.id, each.newest?.status]
+            ])
+        )
+
+        expect(said).toEqual({
+            'web/staging': [slow, failed, 'failed'],
+            'web/production': [null, waiting, 'awaiting_approval'],
+            'api/staging': [api, api, 'succeeded']
+        })
+        const [last] = found.filter((each) => each.projectId === other)
+        expect(last?.lastSucceeded?.release).toEqual({ id: theirs, tag: 'v2.0.0', version: '2.0.0' })
+        expect(last?.newest?.createdAt).toBeInstanceOf(Date)
+        expect(await store.listPlaceRuns({ orgId: await organization() }, places)).toEqual([])
+        expect(await store.listPlaceRuns(scope(), [])).toEqual([])
+    })
+
     it('lists a project’s runs newest first, with its names and approvals counted', async () => {
         const first = await run({ actorId: 'user:alex', environmentId: 'prod' })
         const second = await run()

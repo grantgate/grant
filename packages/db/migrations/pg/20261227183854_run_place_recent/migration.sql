@@ -1,0 +1,1 @@
+CREATE INDEX "run_place_recent" ON "run" ("project_id","environment_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);

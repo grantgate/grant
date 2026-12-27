@@ -131,6 +131,8 @@ export const run = pgTable(
         index('run_succeeded')
             .on(t.projectId, t.environmentId, t.finishedAt, t.number)
             .where(sql`status = 'succeeded' AND finished_at IS NOT NULL`),
+        // The run asked for last in an environment, for the front page. SQLite reads a project's runs.
+        index('run_place_recent').on(t.projectId, t.environmentId, t.createdAt.desc(), t.id.desc()),
         index('run_waiting')
             .on(t.orgId, t.createdAt.desc())
             .where(sql`status = 'awaiting_approval' AND expires_at IS NOT NULL`),

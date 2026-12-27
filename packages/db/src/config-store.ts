@@ -370,6 +370,14 @@ export const PROJECTION_TABLES = [
  */
 export const CLOCK_SKEW_SECONDS = 15
 
+export interface ProjectEnvironmentRow {
+    projectId: string
+    id: string
+    name: string
+    color: string | null
+    protected: boolean
+}
+
 export interface ConfigStore {
     createProject(project: NewProject): Promise<void>
     getProject(id: string): Promise<ProjectRow | undefined>
@@ -391,6 +399,8 @@ export interface ConfigStore {
         channel: { connectionId: string; target: string },
         limit: number
     ): Promise<ProjectRow[]>
+    /** The published environments of these projects of the organization, each project's in its order. */
+    listEnvironments(scope: OrgScope, projectIds: readonly string[]): Promise<ProjectEnvironmentRow[]>
     /** A project of the organization, by id or slug (09 D-09.7). */
     findProject(orgId: string, ref: string): Promise<ProjectRow | undefined>
     /**

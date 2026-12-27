@@ -38,6 +38,7 @@ import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.t
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { openapiDocument } from './openapi.ts'
+import { type OverviewOptions, overviewRoutes } from './overview.ts'
 import { problem } from './problem.ts'
 import { type ProjectAccessOptions, projectAccessRoutes } from './project-access.ts'
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
@@ -115,6 +116,8 @@ export interface AppOptions {
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** What each rule of a draft says of the latest releases. */
         ruleTest?: Omit<RuleTestOptions, 'auth'>
+        /** The front page of an organization. */
+        overview?: Omit<OverviewOptions, 'auth'>
         /** What a project still needs before its buttons work. */
         setupChecklist?: Omit<SetupChecklistOptions, 'auth' | 'checks' | 'lists'>
         /** Reading runs (09 §13.4). */
@@ -427,6 +430,10 @@ export function createApp(options: AppOptions): Hono {
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.
         if (identity.runReads) {
             app.route('/api/v1', runReadRoutes({ auth: identity.auth, ...identity.runReads }))
+        }
+
+        if (identity.overview) {
+            app.route('/api/v1/overview', overviewRoutes({ auth: identity.auth, ...identity.overview }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer this path.
