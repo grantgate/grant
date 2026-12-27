@@ -489,7 +489,8 @@ export interface ActionOffer {
 
 /** The run that succeeded and ended last in an environment, of any release. Not what is deployed there. */
 export interface LastSucceeded {
-    run: { id: string; number: number; finishedAt: string }
+    /** `releaseRevision` is the build of its release it was of; null for a run that kept none. */
+    run: { id: string; number: number; finishedAt: string; releaseRevision: number | null }
     /** `tag` and `version` are null where Grant does not have the release. */
     release: { id: string; tag: string | null; version: string | null }
 }
@@ -526,6 +527,8 @@ export interface ListedRun {
     status: RunStatus
     action: { id: string; label: string }
     environment: { id: string; name: string } | null
+    /** The `revision` of the release it was admitted for; null for a run that kept none. */
+    releaseRevision: number | null
     requester: { id: string; name: string | null }
     createdAt: string
     /** Where it is at its provider, once sent. */

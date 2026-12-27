@@ -42,6 +42,8 @@ export interface ListedRun {
     environmentId: string | null
     /** `tag` and `version` are null when Grant does not have the release. */
     release: { id: string; tag: string | null; version: string | null }
+    /** Of the release, when the run was admitted: the build it is of. Null for a run that kept none. */
+    releaseRevision: number | null
     /** `user:<id>`, or another actor. */
     actorId: string
     source: RunSource
@@ -62,8 +64,6 @@ export interface ListedRun {
 
 /** One run with what its page is built from. Whoever answers with it picks what goes out. */
 export interface ViewedRun extends ListedRun {
-    /** Of the release, when the run was admitted. */
-    releaseRevision: number | null
     /** Of the release now: another one once it was rebuilt, and then approving is refused. */
     currentReleaseRevision: number | null
     commitSha: string | null

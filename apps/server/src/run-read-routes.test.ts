@@ -86,6 +86,7 @@ describe('GET /api/v1/runs', () => {
             action: { id: 'ship', label: 'Ship' },
             environment: { id: 'staging', name: 'Staging' },
             release: { id: releaseId, tag: 'v1.2.0', version: expect.stringContaining('1.2.0') },
+            releaseRevision: 1,
             requester: { id: requester, name: 'A' },
             source: 'web',
             createdAt: expect.any(String),

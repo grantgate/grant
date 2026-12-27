@@ -32,6 +32,12 @@ export const listedRun = z.strictObject({
     environment: z.strictObject({ id: z.string(), name: z.string() }).nullable(),
     // `tag` and `version` are null when Grant does not have the release.
     release: z.strictObject({ id: z.string(), tag: z.string().nullable(), version: z.string().nullable() }),
+    releaseRevision: z
+        .int()
+        .nullable()
+        .describe(
+            'The `revision` of the release the run was admitted for: an earlier one once the release was built again. Null for a run that kept none.'
+        ),
     requester: person,
     source,
     createdAt: z.iso.datetime(),
@@ -62,7 +68,6 @@ export const shownRun = listedRun.extend({
             })
         )
         .nullable(),
-    releaseRevision: z.int().nullable(),
     releaseChanged: z.boolean(),
     executor: z.enum(EXECUTOR_KINDS).nullable(),
     resultMode: z.enum(RESULT_MODES).nullable(),

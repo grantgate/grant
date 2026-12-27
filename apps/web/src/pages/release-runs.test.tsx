@@ -26,6 +26,7 @@ const listed = (number: number, status: ListedRun['status'], patch: Partial<List
     status,
     action: { id: 'ship', label: 'Ship' },
     environment: { id: 'production', name: 'Production' },
+    releaseRevision: 1,
     requester: { id: 'u-1', name: 'Alice' },
     // A later number was asked for later, which the list's order follows.
     createdAt: `2026-12-10T09:${String(number).padStart(2, '0')}:00.000Z`,

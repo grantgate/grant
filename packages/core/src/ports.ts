@@ -170,7 +170,8 @@ export interface RunRepository {
  */
 export interface LastSucceededRun {
     environmentId: string
-    run: { id: string; number: number; finishedAt: Date }
+    /** `releaseRevision` is the build of its release it was of; null for a run that kept none. */
+    run: { id: string; number: number; finishedAt: Date; releaseRevision: number | null }
     /** `tag` and `version` are null where Grant does not have the release. */
     release: { id: string; tag: string | null; version: string | null }
 }
