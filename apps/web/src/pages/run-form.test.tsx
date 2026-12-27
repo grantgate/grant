@@ -489,7 +489,8 @@ describe('a press whose answer was lost', () => {
 
         expect(bodies[1]).toBe(bodies[0])
         expect(sent[1]).toEqual(sent[0])
-        expect(container.textContent).toContain('Your press started run #7. Status: queued.')
+        expect(container.textContent).toContain('Your press started run #7.')
+        expect(container.textContent).not.toMatch(/queued/i)
         expect(alerts()).toEqual([])
     })
 

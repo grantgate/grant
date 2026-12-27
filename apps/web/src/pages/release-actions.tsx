@@ -451,6 +451,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                                 : 'run.unavailable'
                     }
                     readAt={dataUpdatedAt}
+                    statusOf={(id) => runs?.items.find((run) => run.id === id)?.status}
                     onUnsure={(unsure) => {
                         const action = actionAt(environment, pressed.id)
                         setLost((held) => {

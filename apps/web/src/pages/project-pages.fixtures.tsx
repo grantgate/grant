@@ -214,7 +214,7 @@ export const server = {
     }>
 }
 
-/** A release of project web, as the server shows it. */
+/** Where a release ran that has had no run. */
 export const NEVER_RAN: ListedRelease['ran'] = {
     runs: [],
     onlyWithoutEnvironment: false,
@@ -222,6 +222,7 @@ export const NEVER_RAN: ListedRelease['ran'] = {
     olderRunsNotRead: false
 }
 
+/** A release of project web, as the server shows it. */
 export const releaseAt = (tag: string, overrides: Partial<ListedRelease> = {}): ReleaseView => ({
     id: `rel-${tag}`,
     projectId: 'p-1',

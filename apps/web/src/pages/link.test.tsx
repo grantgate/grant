@@ -237,9 +237,24 @@ describe('confirming a chat link', () => {
                 }
             }
         ])
-        expect(container.textContent).toContain('Run #7 was created. Status: queued.')
+        // Nothing here reads the run again, so no state of it is said.
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Run #7 was created.')
+        expect(container.textContent).not.toMatch(/queued/i)
         expect(button('Run Ship')).toBeUndefined()
         expect(container.querySelector('a[href="/projects/web/releases/r-1"]')).not.toBeNull()
+    })
+
+    it('says of a run that had to be approved that it did, which stays so', async () => {
+        server.runs = [
+            { status: 201, body: { run: { id: 'run-1', number: 7, status: 'awaiting_approval' } } }
+        ]
+        await render()
+        await press('Run Ship')
+
+        expect(container.querySelector('[role="status"]')?.textContent).toBe(
+            'Run #7 was created. It needed an approval before it could run.'
+        )
+        expect(container.textContent).not.toMatch(/awaiting/i)
     })
 
     it('heads the page with what was pressed, in the colour of the environment', async () => {
