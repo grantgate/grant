@@ -10,6 +10,7 @@ import type { Located } from '../draft-issues.ts'
 import { readersOf } from '../input-readers.ts'
 import type { SectionForm } from './action-basics.tsx'
 import { ExpressionField } from './expression-field.tsx'
+import { InputDefault } from './input-default.tsx'
 import { Labelled } from './labelled.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -50,7 +51,7 @@ const types = (written?: InputType) =>
     ))
 
 /** The fields of an input that have a control here, which says what is wrong with it. */
-const CONTROLS = ['key', 'label', 'type', 'required', 'help', 'visibleWhen']
+const CONTROLS = ['key', 'label', 'type', 'required', 'help', 'default', 'visibleWhen']
 
 /** Whether the rows here say a problem themselves: `path` is where it stands in the action. */
 export function saidByInputs(path: readonly Step[], _code: string, action: Item) {
@@ -261,6 +262,12 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
     const rest = found.filter((issue) => !CONTROLS.includes(String(issue.at[4])))
     const type = input.type as InputType
     const when = input.visibleWhen
+    const changeType = (next: InputType) => {
+        put('type', next, 'choice')
+        // A value of one type is none of another; an expression stays, but for a secret, which has none.
+        const worked = isObject(input.default) && next !== 'secret'
+        if (input.default !== undefined && !worked) put('default', undefined, 'choice')
+    }
 
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
@@ -282,7 +289,7 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                         {...tied}
                         className="input"
                         value={INPUT_TYPES.includes(type) ? type : ''}
-                        onChange={(event) => put('type', event.target.value, 'choice')}
+                        onChange={(event) => changeType(event.target.value as InputType)}
                     >
                         {!INPUT_TYPES.includes(type) && (
                             <option value="" disabled>
@@ -323,6 +330,7 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                     />
                 )}
             </Labelled>
+            <InputDefault input={input} live={live} found={at('default')} put={put} />
             <ExpressionField
                 label="Asked only when"
                 context="input.visibleWhen"
