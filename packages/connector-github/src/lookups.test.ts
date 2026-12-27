@@ -73,7 +73,8 @@ describe('the lists a GitHub connection offers', () => {
             { resource: 'repos' },
             { resource: 'workflows', params: ['repo'] },
             { resource: 'branches', params: ['repo'] },
-            { resource: 'tags', params: ['repo'] }
+            { resource: 'tags', params: ['repo'] },
+            { resource: 'workflow_inputs', params: ['repo', 'workflow'], optional: ['ref'] }
         ])
     })
 })
@@ -615,5 +616,311 @@ describe('the lists of one repository', () => {
             'Listing a repository’s branches got an answer without what Grant needs from it.'
         )
         expect(`${error.message} ${error.options.hint}`).not.toContain('please sign in')
+    })
+})
+
+describe('the inputs a workflow declares', () => {
+    const app = (content: string | ((ref: string) => string), more: Partial<FakeRepo> = {}) => ({
+        'acme/shop': repo(41, { workflows: { 'deploy.yml': { content } }, ...more })
+    })
+    const asked = { repo: 'acme/shop', workflow: 'deploy.yml' }
+    const read = async (content: string) => {
+        const { lookup } = await connected({ repos: app(content) })
+
+        return lookup('workflow_inputs', asked)
+    }
+    /** A workflow that is dispatched with these lines under `inputs`. */
+    const taking = (...lines: string[]) =>
+        ['on:', '  workflow_dispatch:', '    inputs:', ...lines.map((line) => `      ${line}`)].join('\n')
+
+    it('are offered in the file’s order, each with what it asks', async () => {
+        const found = await read(
+            taking(
+                'tag: { description: The release, required: true, type: string }',
+                'dry: { type: boolean, default: false }',
+                'count: { type: number, default: 2 }',
+                'region: { type: choice, default: eu, options: [eu, us] }',
+                'place: { type: environment }',
+                'bare:'
+            )
+        )
+
+        expect(found).toEqual({
+            incomplete: false,
+            items: [
+                {
+                    value: 'tag',
+                    label: 'tag',
+                    description: 'The release',
+                    input: { type: 'text', required: true }
+                },
+                { value: 'dry', label: 'dry', input: { type: 'boolean', required: false, default: 'false' } },
+                { value: 'count', label: 'count', input: { type: 'number', required: false, default: '2' } },
+                {
+                    value: 'region',
+                    label: 'region',
+                    input: { type: 'choice', required: false, default: 'eu', options: ['eu', 'us'] }
+                },
+                { value: 'place', label: 'place', input: { type: 'text', required: false } },
+                { value: 'bare', label: 'bare', input: { type: 'text', required: false } }
+            ]
+        })
+    })
+
+    it('are read with a token for that repository’s contents, on its default branch', async () => {
+        const { lookup, sent, tokens } = await connected({ repos: app(taking('tag:')) })
+
+        await lookup('workflow_inputs', asked)
+
+        expect(tokens()).toEqual([{ repositories: ['shop'], permissions: { contents: 'read' } }])
+        expect(sent().at(-1)).toBe('/repos/acme/shop/contents/.github/workflows/deploy.yml')
+    })
+
+    it('are read on the ref given', async () => {
+        const { lookup, sent } = await connected({
+            repos: app((ref) => taking(`on_${ref.replace('/', '_')}:`), { branches: ['next/one'] })
+        })
+
+        const found = await lookup('workflow_inputs', { ...asked, ref: 'next/one' })
+
+        expect(values(found)).toEqual(['on_next_one'])
+        expect(sent().at(-1)).toContain('?ref=next%2Fone')
+    })
+
+    it.each([
+        ['on: workflow_dispatch'],
+        ['on: [push, workflow_dispatch]'],
+        ['on:\n  workflow_dispatch:\n  push:'],
+        ['on:\n  workflow_dispatch: {}']
+    ])('are none for %j', async (content) => {
+        expect(await read(content)).toEqual({ items: [], incomplete: false })
+    })
+
+    it.each([['on: push'], ['on: [push]'], ['on:\n  push:'], ['name: CI'], ['']])(
+        'cannot be listed for %j, which cannot be dispatched',
+        async (content) => {
+            expect(await read(content)).toEqual({
+                items: [],
+                incomplete: false,
+                unusable:
+                    'deploy.yml on its default branch has no workflow_dispatch trigger, so Grant cannot start it. Add `on: workflow_dispatch` to the workflow.'
+            })
+        }
+    )
+
+    it.each([
+        ['is not YAML', 'on: [workflow_dispatch'],
+        ['has an alias of nothing', 'on: workflow_dispatch\nx: *gone'],
+        ['is nested too deep', `on: workflow_dispatch\ndeep: ${'['.repeat(20_000)}${']'.repeat(20_000)}`]
+    ])('cannot be listed for a file that %s', async (_case, content) => {
+        expect(await read(content)).toEqual({
+            items: [],
+            incomplete: false,
+            unusable:
+                'deploy.yml on its default branch is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.'
+        })
+    })
+
+    it('takes no tag of the file’s own for anything but text', async () => {
+        const found = await read(taking('tag: { description: !include secrets.txt, default: !env TOKEN }'))
+
+        expect(found.items).toEqual([
+            {
+                value: 'tag',
+                label: 'tag',
+                description: 'secrets.txt',
+                input: { type: 'text', required: false, default: 'TOKEN' }
+            }
+        ])
+    })
+
+    it('are not read from a file over the size a workflow has', async () => {
+        const found = await read(`on: workflow_dispatch\n#${'x'.repeat(64 * 1024)}`)
+
+        expect(found).toMatchObject({ items: [], unusable: expect.stringContaining('over 64 KB') })
+    })
+
+    it('are cut and cleaned, and what would be another value when cut is left out', async () => {
+        const long = 'x'.repeat(300)
+        const found = await read(
+            taking(
+                `ok: { description: "${long}", default: "${long}", type: choice, options: [a, "${long}", b] }`,
+                `"${long}":`,
+                '"{{ secrets.TOKEN }}":',
+                '"tab\\tbed":'
+            )
+        )
+
+        expect(found.incomplete).toBe(true)
+        expect(found.items).toEqual([
+            {
+                value: 'ok',
+                label: 'ok',
+                description: 'x'.repeat(200),
+                input: { type: 'choice', required: false, options: ['a', 'b'] }
+            }
+        ])
+    })
+
+    it('follow the file’s aliases', async () => {
+        const found = await read(
+            [
+                'x-places: &places [eu, us]',
+                'x-dispatch: &dispatch',
+                '  inputs:',
+                '    region: &region { type: choice, default: &first eu, options: *places }',
+                '    again: *region',
+                '    one: { default: *first }',
+                'on: { workflow_dispatch: *dispatch }'
+            ].join('\n')
+        )
+        const region = { type: 'choice', required: false, default: 'eu', options: ['eu', 'us'] }
+
+        expect(found.incomplete).toBe(false)
+        expect(found.items.map(({ input }) => input)).toEqual([
+            region,
+            region,
+            { type: 'text', required: false, default: 'eu' }
+        ])
+    })
+
+    // GitHub documents none of these: its own parser reads `1.10` as `1.1`, and `007` as `7`.
+    it.each(['1.10', '007', '1.0', '0x1F', '1e3', '12345678901234567890', '-0', '.inf', 'True'])(
+        'do not offer %s unquoted, which GitHub may read as other text',
+        async (scalar) => {
+            const found = await read(
+                taking(`v: { type: choice, default: ${scalar}, options: [${scalar}, a] }`)
+            )
+
+            expect(found.incomplete).toBe(true)
+            expect(found.items[0]?.input).toEqual({ type: 'choice', required: false, options: ['a'] })
+        }
+    )
+
+    it('give as written what reads the same either way, and what is quoted', async () => {
+        const options = '[5, 3.5, true, \'1.10\', "007", !!str 1.0]'
+        const found = await read(taking(`v: { type: choice, default: '1.10', options: ${options} }`))
+
+        expect(found.incomplete).toBe(false)
+        expect(found.items[0]?.input).toEqual({
+            type: 'choice',
+            required: false,
+            default: '1.10',
+            options: ['5', '3.5', 'true', '1.10', '007', '1.0']
+        })
+    })
+
+    it.each([
+        ['an empty text', "default: ''", { default: '' }, false],
+        ['no value', 'default:', {}, false],
+        ['null', 'default: ~', {}, false],
+        ['a list', 'default: [a]', {}, true],
+        ['a template', "default: '{{ a }}'", {}, true],
+        ['two lines', 'default: "a\\nb"', {}, true]
+    ])('take a default of %s for what it is', async (_case, line, preset, incomplete) => {
+        const found = await read(taking('v:', `  ${line}`))
+
+        expect(found.incomplete).toBe(incomplete)
+        expect(found.items[0]?.input).toEqual({ type: 'text', required: false, ...preset })
+    })
+
+    it.each(['constructor', 'toString', '__proto__'])('take the type %s for text', async (type) => {
+        const found = await read(taking(`v: { type: ${type} }`))
+
+        expect(found.items[0]?.input).toEqual({ type: 'text', required: false })
+    })
+
+    it('keep the words of a description apart', async () => {
+        const found = await read(taking('v:', '  description: |', '    Which release', '    to\tship.'))
+
+        expect(found.items[0]?.description).toBe('Which release to ship.')
+    })
+
+    it('are no more than a hundred, and say when there were more', async () => {
+        const found = await read(taking(...Array.from({ length: 101 }, (_, at) => `i${at}:`)))
+
+        expect(found.items).toHaveLength(100)
+        expect(found.incomplete).toBe(true)
+    })
+
+    it.each([
+        ['another file', { workflow: 'other.yml' }, 'its default branch'],
+        ['a ref there is none of', { ref: 'gone' }, 'gone']
+    ])('says where it looked for %s', async (_case, other, where) => {
+        const { lookup } = await connected({ repos: app(taking('tag:')) })
+        const params = { ...asked, ...other }
+
+        const error = await refusal(lookup('workflow_inputs', params))
+
+        expect(error).toMatchObject({
+            code: 'not_found',
+            message: `GitHub found no .github/workflows/${params.workflow} in acme/shop on ${where}.`,
+            options: { hint: expect.stringContaining('Check the file name and the branch') }
+        })
+    })
+
+    it('says which permission to give where the App may not read files', async () => {
+        const { lookup } = await connected({
+            repos: app(taking('tag:'), { granted: { actions: 'write', metadata: 'read' } })
+        })
+
+        const error = await refusal(lookup('workflow_inputs', asked))
+
+        expect(error).toMatchObject({
+            message: 'The GitHub App may not read the files of acme/shop.',
+            options: { hint: expect.stringContaining('Contents: Read-only') }
+        })
+    })
+
+    it.each([
+        [{ workflow: '' }, /by its file/],
+        [{ workflow: '../secrets.yml' }, /by its file/],
+        [{ workflow: '12345' }, /by its file/],
+        [{ ref: '{{ release.tag }}' }, /written as a template/],
+        [{ workflow: '{{ inputs.file }}.yml' }, /written as a template/],
+        [{ workflow: '{{ inputs.file }}' }, /written as a template/]
+    ])('asks GitHub nothing for %j', async (other, message) => {
+        const { lookup, sent } = await connected({ repos: app(taking('tag:')) })
+
+        const error = await refusal(lookup('workflow_inputs', { ...asked, ...other }))
+
+        expect(error).toMatchObject({ code: 'invalid_request', options: { sentToProvider: 'no' } })
+        expect(error.message).toMatch(message)
+        expect(sent()).toEqual([])
+    })
+
+    it('asks for a new token once GitHub refuses the one it had', async () => {
+        const { fake, lookup } = await connected({ repos: app(taking('tag:')) })
+        fake.failNext('contents', { status: 401 })
+
+        const error = await refusal(lookup('workflow_inputs', asked))
+
+        expect(error).toMatchObject({ options: { retryable: true } })
+        expect(values(await lookup('workflow_inputs', asked))).toEqual(['tag'])
+    })
+
+    it.each([
+        ['a directory', [{ type: 'file' }]],
+        ['a link', { type: 'symlink', size: 3, target: 'x' }],
+        ['content in another encoding', { type: 'file', size: 3, encoding: 'none', content: '' }]
+    ])('are not read from %s', async (_case, body) => {
+        const { fake, lookup } = await connected({ repos: app(taking('tag:')) })
+        fake.failNext('contents', { status: 200, body })
+
+        expect(await lookup('workflow_inputs', asked)).toMatchObject({
+            unusable: expect.stringContaining('is not a file Grant can read')
+        })
+    })
+
+    it('are not read from bytes that are no text', async () => {
+        const { fake, lookup } = await connected({ repos: app(taking('tag:')) })
+        fake.failNext('contents', {
+            status: 200,
+            body: { type: 'file', size: 2, encoding: 'base64', content: btoa('\xff\xfe') }
+        })
+
+        expect(await lookup('workflow_inputs', asked)).toMatchObject({
+            unusable: expect.stringContaining('not UTF-8 text')
+        })
     })
 })

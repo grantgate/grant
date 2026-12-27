@@ -10,7 +10,8 @@ GitHub App that you own.
 ## The GitHub App
 
 - Give it the repository permission **Actions: Read and write**. GitHub adds **Metadata: Read-only** itself.
-  **Contents: Read-only** is needed for one thing alone: the [list](#lists-to-choose-from) of branches.
+  **Contents: Read-only** is needed for two [lists](#lists-to-choose-from) alone: of branches, and of the
+  inputs a workflow declares.
 - Install it on every repository whose workflow Grant is to run. A permission added later has to be accepted
   on each installation.
 - It needs no webhook. Grant receives none from GitHub: it asks GitHub for a run's status.
@@ -43,12 +44,13 @@ sends them. Until then the installation keeps what it had.
 The API lists what a connection reaches, for a form to offer instead of free text:
 `GET /api/v1/connections/{id}/lookup/{list}`. The dashboard does not use it yet.
 
-| List        | What it holds                                   | Permission of the App   | Who may read it                           |
-| ----------- | ----------------------------------------------- | ----------------------- | ----------------------------------------- |
-| `repos`     | repositories of every installation              | **Metadata: Read-only** | the organization's owners and admins      |
-| `workflows` | the workflows of `?repo=owner/name` that are on | **Actions: Read-only**  | also who configures the `?project=` named |
-| `branches`  | its branches                                    | **Contents: Read-only** | the same                                  |
-| `tags`      | its tags                                        | **Metadata: Read-only** | the same                                  |
+| List              | What it holds                                   | Permission of the App   | Who may read it                           |
+| ----------------- | ----------------------------------------------- | ----------------------- | ----------------------------------------- |
+| `repos`           | repositories of every installation              | **Metadata: Read-only** | the organization's owners and admins      |
+| `workflows`       | the workflows of `?repo=owner/name` that are on | **Actions: Read-only**  | also who configures the `?project=` named |
+| `branches`        | its branches                                    | **Contents: Read-only** | the same                                  |
+| `tags`            | its tags                                        | **Metadata: Read-only** | the same                                  |
+| `workflow_inputs` | the inputs `&workflow=deploy.yml` declares      | **Contents: Read-only** | the same                                  |
 
 `repos` shows the names of **every repository of every installation of the App, private ones too**. A GitHub
 App that is **public** can be installed by anyone, and the repositories of those strangers' accounts are in the
@@ -58,6 +60,17 @@ list that repository's workflows, branches and tags.
 A list may say it is `incomplete`. `?q=` searches only what Grant has read, so a value it does not find may
 still be there: type it. A workflow is listed whether or not it declares `workflow_dispatch`. Grant keeps a
 list for a minute, and reads at most ten lists a minute from GitHub for a connection.
+
+`workflow_inputs` reads the workflow file in `.github/workflows` on `&ref=`, a branch or tag, or else on the
+default branch. Each item is an input, with its `type` (`text`, `number`, `boolean` or `choice`), whether it is
+`required`, and its `default` and the `options` of a choice where it has them. Where there is nothing to read it
+from, the list is empty and `unusable` says why: the file has no `workflow_dispatch` trigger, is not UTF-8 or
+YAML, or is over 64 KB.
+
+A `default` or option is given as the file writes it, an empty `default` too. It is left out, and the list is
+`incomplete`, where Grant cannot give it so: it is over 255 characters or holds `{{` or a hidden character, or it
+is a number or a boolean left unquoted that could be read two ways, such as `1.10`, `007` or `True`. GitHub does
+not say which it takes, so quote such a value in the workflow. An input with such a name is left out as well.
 
 ## Action settings
 

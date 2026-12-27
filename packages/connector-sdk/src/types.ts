@@ -95,6 +95,12 @@ export interface MappingSpec {
     /** Including `grant_context` where the executor adds it. */
     maxKeys?: number
     secretsAllowed: 'none' | 'headers_auth'
+    /**
+     * The list of the connector's `lookups` that offers the keys the target takes, for a form to suggest them
+     * and to check a mapping against them. `params` says, as for a setting's `lookup`, which setting of the
+     * executor each of its params, needed or optional, is.
+     */
+    lookup?: { resource: string; params?: Readonly<Record<string, string>> }
 }
 
 /**
@@ -167,6 +173,8 @@ export interface LookupManifest {
     resource: string
     /** What the list is of, such as `repo`: each is needed to read it. */
     params?: readonly string[]
+    /** What may say more of it, such as `ref`: passed on where the caller gives it. */
+    optional?: readonly string[]
 }
 
 /**
@@ -180,12 +188,28 @@ export interface LookupItem {
     value: string
     label: string
     description?: string
+    /** Of a list of what a target takes, such as a workflow's inputs: what it asks of this one. */
+    input?: LookupInput
+}
+
+export interface LookupInput {
+    type: 'text' | 'number' | 'boolean' | 'choice'
+    required: boolean
+    /** What the target takes where nothing is sent. */
+    default?: string
+    /** The values a `choice` takes. */
+    options?: string[]
 }
 
 export interface LookupResult {
     items: LookupItem[]
     /** Some may be missing: a limit was reached, or a part could not be read. */
     incomplete: boolean
+    /**
+     * Why what the list is of cannot be used at all, and what to do, in the connector's words: a workflow
+     * that cannot be started, say. The list is then empty.
+     */
+    unusable?: string
 }
 
 // ── Context ───────────────────────────────────────────────────────────────────────────────────────────

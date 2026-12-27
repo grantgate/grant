@@ -156,7 +156,7 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
 }
 
 /** What of a list holds `query`, as much of it as is answered at once. */
-function matching({ items, incomplete }: LookupResult, query: string): LookupResult {
+function matching({ items, incomplete, unusable }: LookupResult, query: string): LookupResult {
     const wanted = query.toLowerCase()
     const found = wanted
         ? items.filter(
@@ -164,7 +164,11 @@ function matching({ items, incomplete }: LookupResult, query: string): LookupRes
           )
         : items
 
-    return { items: found.slice(0, MAX_ITEMS), incomplete: incomplete || found.length > MAX_ITEMS }
+    return {
+        items: found.slice(0, MAX_ITEMS),
+        incomplete: incomplete || found.length > MAX_ITEMS,
+        ...(unusable !== undefined && { unusable })
+    }
 }
 
 /** The answer to a connector's refusal, in its own words: never the provider's. */
@@ -308,15 +312,22 @@ export function lookupRoutes(
         const params: Record<string, string> = {}
         const query = c.req.query('q') ?? ''
 
-        for (const name of declared.params ?? []) {
+        const needed = declared.params ?? []
+
+        for (const name of [...needed, ...(declared.optional ?? [])]) {
             const value = c.req.query(name) ?? ''
+
+            // What may be left out is left out of what the connector is asked, too.
+            if (!value && !needed.includes(name)) continue
 
             if (!value || value.length > MAX_PARAM) {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
                     title: 'Invalid request',
-                    detail: `Say which ${name} the list is of with ?${name}=, at most ${MAX_PARAM} characters.`
+                    detail: needed.includes(name)
+                        ? `Say which ${name} the list is of with ?${name}=, at most ${MAX_PARAM} characters.`
+                        : `?${name}= is at most ${MAX_PARAM} characters.`
                 })
             }
 

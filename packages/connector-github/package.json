@@ -25,7 +25,8 @@
     },
     "dependencies": {
         "@grantgate/card-model": "workspace:*",
-        "@grantgate/connector-sdk": "workspace:*"
+        "@grantgate/connector-sdk": "workspace:*",
+        "yaml": "2.9.1"
     },
     "publishConfig": {
         "access": "public",

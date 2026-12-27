@@ -105,7 +105,8 @@ const PATH_PARAMETERS: Record<string, string> = {
     runId: 'The id of a run.',
     token: 'What the link in a chat card ends with.',
     number: 'The number of a run in its project.',
-    resource: 'The list to read: of a GitHub connection, repos, workflows, branches or tags.',
+    resource:
+        'The list to read: of a GitHub connection, repos, workflows, branches, tags or workflow_inputs.',
     id: 'The id of what the path names.'
 }
 

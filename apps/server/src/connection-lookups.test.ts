@@ -465,7 +465,7 @@ describe('a connection’s lists over HTTP', () => {
         expect(await refusal(await list(owner, id, 'secrets?repo=acme/shop'))).toMatchObject({
             status: 404,
             code: 'lookup.unsupported',
-            hint: 'They offer repos, workflows, branches, tags.'
+            hint: 'They offer repos, workflows, branches, tags, workflow_inputs.'
         })
 
         const other = await call(owner, 'POST', '/connections', {
@@ -536,8 +536,35 @@ describe('a connection’s lists over HTTP', () => {
         expect(await some.json()).toEqual({ items: [{ value: 'Main', label: 'Main' }], incomplete: false })
     })
 
+    it('lists the inputs a workflow declares, on the ref asked for or else the default branch', async () => {
+        const inputs = (ref: string) =>
+            `on:\n  workflow_dispatch:\n    inputs:\n      on_${ref}: { required: true }`
+        const workflows = { 'deploy.yml': { content: inputs }, 'broken.yml': { content: 'on: [' } }
+        await start({ 'acme/shop': repo({ branches: ['main', 'next'], workflows }) })
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const of = (workflow: string, more = '') =>
+            list(owner, id, `workflow_inputs?repo=acme/shop&workflow=${workflow}${more}`)
+
+        expect(await (await of('deploy.yml')).json()).toEqual({
+            items: [{ value: 'on_main', label: 'on_main', input: { type: 'text', required: true } }],
+            incomplete: false
+        })
+        expect(await values(await of('deploy.yml', '&ref=next'))).toEqual(['on_next'])
+        // An empty one names none.
+        expect(await values(await of('deploy.yml', '&ref='))).toEqual(['on_main'])
+        expect(await (await of('broken.yml')).json()).toEqual({
+            items: [],
+            incomplete: false,
+            unusable: expect.stringContaining('broken.yml')
+        })
+    })
+
     it.each<[string, number, string]>([
         ['secrets?repo=acme/shop', 404, 'lookup.unsupported'],
+        ['workflow_inputs?repo=acme/shop', 422, 'validation.failed'],
+        [`workflow_inputs?repo=acme/shop&workflow=a.yml&ref=${'x'.repeat(201)}`, 422, 'validation.failed'],
+        ['workflow_inputs?repo=acme/shop&workflow=absent.yml', 422, 'lookup.not_found'],
         ['branches', 422, 'validation.failed'],
         [`branches?repo=acme/${'x'.repeat(200)}`, 422, 'validation.failed'],
         [`repos?q=${'x'.repeat(101)}`, 422, 'validation.failed'],

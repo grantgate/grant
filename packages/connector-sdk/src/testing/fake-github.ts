@@ -17,6 +17,8 @@ export interface FakeWorkflow {
     name?: string
     /** `active` unless given. */
     state?: string
+    /** The file's text on a ref, or on any; one that declares `inputs` unless given. */
+    content?: string | ((ref: string) => string)
 }
 
 export interface FakeRepo {
@@ -79,6 +81,7 @@ export type FakeRoute =
     | 'cancel'
     | 'installationRepositories'
     | 'workflows'
+    | 'contents'
     | 'branches'
     | 'tags'
 
@@ -100,6 +103,15 @@ export interface FakeGitHub extends FakeServer {
     webhook(event: string, payload: unknown, secret: string, deliveryId?: string): Promise<Request>
     workflowRunPayload(run: FakeRun, action: 'requested' | 'in_progress' | 'completed'): unknown
 }
+
+/** The workflow file of one that gives no text of its own. */
+const fileOf = ({ inputs = [], required = [] }: FakeWorkflow) =>
+    [
+        'on:',
+        '  workflow_dispatch:',
+        ...(inputs.length > 0 ? ['    inputs:'] : []),
+        ...inputs.map((input) => `      ${input}: { required: ${required.includes(input)} }`)
+    ].join('\n')
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
@@ -365,6 +377,40 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
         return json(page.items, 200, page.headers)
     }
 
+    /** A workflow file as the contents API gives it: base64 in lines of 60. */
+    function contents(request: Request, name: string, file: string, failure?: FakeFailure) {
+        if (failure) return fail(failure)
+
+        const denied = authorize(request, name, 'read', 'contents')
+
+        if (denied) return denied
+
+        const repo = repos[name] as FakeRepo
+        const branch = repo.defaultBranch ?? 'main'
+        const ref = new URL(request.url).searchParams.get('ref') ?? branch
+        const refs = [
+            branch,
+            ...(repo.branches ?? []).map((each) => (typeof each === 'string' ? each : each.name)),
+            ...(repo.tags ?? [])
+        ]
+        const workflow = repo.workflows[file]
+
+        if (!workflow || !refs.includes(ref)) return notFound()
+
+        const { content = fileOf(workflow) } = workflow
+        const bytes = new TextEncoder().encode(typeof content === 'function' ? content(ref) : content)
+        const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
+
+        return json({
+            type: 'file',
+            name: file,
+            path: `.github/workflows/${file}`,
+            size: bytes.length,
+            encoding: 'base64',
+            content: base64.replace(/.{60}/g, '$&\n')
+        })
+    }
+
     function runJson(run: FakeRun) {
         return {
             id: run.id,
@@ -506,6 +552,7 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
         const dispatchMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/dispatches$/.exec(path)
         const runsMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs$/.exec(path)
         const runMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)(\/cancel)?$/.exec(path)
+        const contentsMatch = /^\/repos\/([^/]+\/[^/]+)\/contents\/\.github\/workflows\/([^/]+)$/.exec(path)
         const listMatch = /^\/repos\/([^/]+\/[^/]+)\/(actions\/workflows|branches|tags)$/.exec(path)
 
         if (request.headers.get('x-github-api-version') !== '2022-11-28') {
@@ -651,6 +698,12 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             const what = list === 'actions/workflows' ? 'workflows' : (list as 'branches' | 'tags')
 
             return repositoryList(request, repo, what, route(what))
+        }
+
+        if (contentsMatch && request.method === 'GET') {
+            const [, repo = '', file = ''] = contentsMatch
+
+            return contents(request, repo, decodeURIComponent(file), route('contents'))
         }
 
         if (dispatchMatch && request.method === 'POST') {

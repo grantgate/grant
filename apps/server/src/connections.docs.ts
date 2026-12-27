@@ -51,7 +51,13 @@ const executor = z.strictObject({
             .describe(
                 'The most keys sent, among them `grant_context`, which Grant adds to the mapping where the kind declares an `includeGrantContext` setting and the action does not turn it off.'
             ),
-        secretsAllowed: z.enum(['none', 'headers_auth'])
+        secretsAllowed: z.enum(['none', 'headers_auth']),
+        lookup: z
+            .strictObject({ resource: z.string(), params: z.record(z.string(), z.string()).optional() })
+            .optional()
+            .describe(
+                'The lookup of the connection that offers the keys the target takes, to suggest them and to check a mapping against. `params` names, for each of its params, needed or optional, the setting it is.'
+            )
     }),
     resultModes: z.array(z.enum(RESULT_MODES)),
     defaultResultMode: z.enum(RESULT_MODES),

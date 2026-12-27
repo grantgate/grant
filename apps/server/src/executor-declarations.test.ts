@@ -293,6 +293,22 @@ describe.each(EXECUTORS.map((executor) => [executor.kind, executor] as const))('
         }
     })
 
+    it('names a list of the target’s keys only where the connector has it, by settings it declares', () => {
+        const named = executor.mapping.lookup
+        if (!named) return
+
+        const lookup = connectorOf(executor)?.lookups?.find(({ resource }) => resource === named.resource)
+
+        expect(lookup).toBeDefined()
+        expect(Object.keys(named.params ?? {})).toEqual([
+            ...(lookup?.params ?? []),
+            ...(lookup?.optional ?? [])
+        ])
+        for (const key of Object.values(named.params ?? {})) {
+            expect(settings.map((each) => each.key)).toContain(key)
+        }
+    })
+
     it('takes a config written from the declaration', () => {
         for (const config of [...variants(settings), written(settings, {}, 'required')]) {
             expect(checked(executor, config), JSON.stringify(config)).toEqual([])
