@@ -8,7 +8,7 @@ import { Button } from '@grantgate/ui'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { ApiError, apiFor, pastClockSkew, type RunBlocked, type RunDetail, type RunPress } from '../api.ts'
-import type { PinnedOrganization } from '../org-gate.tsx'
+import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { type ProjectAccess, useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
@@ -19,16 +19,19 @@ import { timeText } from './shown.ts'
 /** The longest comment the server keeps. */
 const MAX_COMMENT = 2000
 
-const RECORDED = {
-    approve: 'Your approval is recorded.',
-    reject: 'The run is rejected.',
-    cancel: 'The run is cancelled.'
+/** Said where nothing can be sent any more. */
+export const STOPPED = 'This page stopped, so nothing can be sent from it.'
+
+export function recorded(sent: RunPress) {
+    if (sent.kind === 'approve') return 'Your approval is recorded.'
+    if (sent.kind === 'reject') return 'The run is rejected.'
+    if (sent.kind === 'cancel') return 'The run is cancelled.'
+    if (sent.kind === 'finish') return `The run is recorded as ${sent.status}.`
+
+    return sent.checked ? 'The step is ticked.' : 'The step is unticked.'
 }
 
 const STEP_UP = 'auth.step_up_required'
-
-/** Refusals of an approval alone: a rejection is judged without them. */
-const APPROVE_ONLY = ['project.archived', 'run.unavailable', 'run.freeze_active', 'run.policy_unavailable']
 
 /**
  * Whether the person may cancel this run now. The answer has no word on it, so this is the server's rule by the
@@ -54,25 +57,37 @@ const cancellable = ({ status }: RunDetail) =>
 export const withdraws = (run: RunDetail, viewer: string) =>
     run.status === 'awaiting_approval' && run.requester.id === viewer
 
+type PressOptions = {
+    onDone?: (sent: RunPress) => void
+    /** Presses of one scope are sent in turn. */
+    scope?: string
+}
+
 /** One press at a time: what was sent, what came of it, and the ways on from a refusal. */
-function usePress(run: RunDetail, organization: PinnedOrganization, onDone?: () => void) {
+export function usePress(
+    run: RunDetail,
+    organization: PinnedOrganization,
+    { onDone, scope }: PressOptions = {}
+) {
     const queryClient = useQueryClient()
     const shown = useShown()
+    const askAgain = useAskAgainWhenRefused()
     const press = useMutation({
+        ...(scope && { scope: { id: scope } }),
         mutationFn: ({ sent, confirmed }: { sent: RunPress; confirmed?: boolean }) => {
             const client = apiFor(organization.id, organization.viewer)
             const send = () => client.decideRun(run.id, sent)
 
             return confirmed ? pastClockSkew(send, () => shown.current) : send()
         },
-        onSuccess: onDone,
-        // Whatever came of it: a refusal says that the run is not as the page has it.
-        onSettled: () =>
-            Promise.all(
-                ['run', 'runs'].map((key) =>
-                    queryClient.invalidateQueries({ queryKey: [key, organization.id] })
-                )
-            )
+        onSuccess: (_, { sent }) => onDone?.(sent),
+        onError: (error) => askAgain(error),
+        // Whatever came of it: a refusal says that the run is not as the page has it. Not waited for, so that
+        // what came of the press is said however long the read takes.
+        onSettled: () => {
+            for (const key of ['run', 'runs'])
+                void queryClient.invalidateQueries({ queryKey: [key, organization.id] })
+        }
     })
 
     return press
@@ -80,40 +95,56 @@ function usePress(run: RunDetail, organization: PinnedOrganization, onDone?: () 
 
 type Press = ReturnType<typeof usePress>
 
+type RefusalProps = {
+    press: Press
+    organization: PinnedOrganization
+    /** False where the person has put the press away: what came of it is still said. */
+    mayResend?: boolean
+}
+
+/** A refused press, and the ways on from it. */
+export function Refusal({ press, organization, mayResend = true }: RefusalProps) {
+    const { error, variables } = press
+    const { viewer, stopped } = organization
+    // Unheard, or not finished: sending the same again never records it twice.
+    const again = error && (!(error instanceof ApiError) || error.status >= 500)
+    const begin = () => (confirmed: boolean) => {
+        if (confirmed && variables) press.mutate({ ...variables, confirmed: true })
+    }
+
+    return (
+        <ErrorNote error={error} confirm={stopped ? undefined : { userId: viewer, begin }}>
+            {again && mayResend && variables && (
+                <p>
+                    <Button
+                        size="s"
+                        disabled={press.isPending || stopped}
+                        onClick={() => press.mutate(variables)}
+                    >
+                        Send again
+                    </Button>
+                </p>
+            )}
+        </ErrorNote>
+    )
+}
+
 /** What came of a press. A refusal stays, though the run read again may no longer offer the button. */
-function Outcome({ press, organization }: { press: Press; organization: PinnedOrganization }) {
+export function Outcome(props: RefusalProps) {
     const said = useRef<HTMLParagraphElement>(null)
-    const { error, variables, isSuccess } = press
+    const { variables, isSuccess } = props.press
     // The buttons that held the focus are gone, or about to be.
     useEffect(() => {
         if (isSuccess) said.current?.focus()
     }, [isSuccess])
-    // Unheard, or not finished: sending the same again never records it twice.
-    const again = error && (!(error instanceof ApiError) || error.status >= 500)
 
     return (
         <>
             {/* Always there, so that what appears in it is read out. */}
             <p ref={said} tabIndex={-1} role="status">
-                {press.isSuccess && variables && RECORDED[variables.sent.kind]}
+                {isSuccess && variables && recorded(variables.sent)}
             </p>
-            <ErrorNote
-                error={error}
-                confirm={{
-                    userId: organization.viewer,
-                    begin: () => (confirmed) => {
-                        if (confirmed && variables) press.mutate({ ...variables, confirmed: true })
-                    }
-                }}
-            >
-                {again && variables && (
-                    <p>
-                        <Button size="s" disabled={press.isPending} onClick={() => press.mutate(variables)}>
-                            Send again
-                        </Button>
-                    </p>
-                )}
-            </ErrorNote>
+            <Refusal {...props} />
         </>
     )
 }
@@ -174,10 +205,18 @@ export function Decide({ run, organization }: DecideProps) {
     const blocked = mine?.blocked
     // Refused for want of a fresh passkey only: the press asks for it.
     const stepUp = blocked?.code === STEP_UP
-    const decided = blocked?.code === 'approval.duplicate'
-    // `blocked` tells why approving is refused. Where that does not bear on rejecting, `canReject` may be false
-    // for want of a fresh passkey alone, which the press asks for: the server judges it.
-    const mayReject = mine?.canReject || stepUp || APPROVE_ONLY.includes(blocked?.code ?? '')
+    // Also what was just sent: the run read before it may still offer the buttons.
+    const decided = blocked?.code === 'approval.duplicate' || press.isSuccess
+    const held = organization.stopped
+    const rejectBlocked = mine?.rejectBlocked
+    const rejectStepUp = rejectBlocked?.code === STEP_UP
+    const mayReject = mine?.canReject || rejectStepUp
+    const reasons = held ? STOPPED : blocked && !stepUp ? why(blocked) : undefined
+    // Rejecting's own reason, where it is not the one said already.
+    const alsoWhy =
+        !held && !mayReject && rejectBlocked && rejectBlocked.code !== blocked?.code
+            ? rejectBlocked
+            : undefined
     const have = approval ? (approval.counting ?? run.approvals.recorded) : 0
     const approvers = approval?.approvers && approversText(approval.approvers)
     const busy = press.isPending
@@ -196,8 +235,11 @@ export function Decide({ run, organization }: DecideProps) {
                         Your decision
                     </h2>
                     {approvers && <p className="text-ink-soft">{approvers}</p>}
-                    {blocked && !stepUp && <p id="why">{why(blocked)}</p>}
-                    {stepUp && <p>You are asked to confirm with your passkey when you press.</p>}
+                    {reasons && <p id="why">{reasons}</p>}
+                    {alsoWhy && <p id="why-reject">{why(alsoWhy)}</p>}
+                    {!held && !decided && (stepUp || rejectStepUp) && (
+                        <p>You are asked to confirm with your passkey when you press.</p>
+                    )}
                     {!decided && !rejecting && (
                         <>
                             {(mine.canApprove || stepUp) && (
@@ -218,8 +260,10 @@ export function Decide({ run, organization }: DecideProps) {
                                     ref={rejectButton}
                                     type="button"
                                     className="btn"
-                                    disabled={busy || !mayReject}
-                                    aria-describedby={!mayReject ? 'why' : undefined}
+                                    disabled={busy || held || !mayReject}
+                                    aria-describedby={
+                                        held || !mayReject ? (alsoWhy ? 'why-reject' : 'why') : undefined
+                                    }
                                     onClick={() => setRejecting(true)}
                                 >
                                     Reject…
@@ -227,8 +271,8 @@ export function Decide({ run, organization }: DecideProps) {
                                 <Button
                                     variant="main"
                                     busy={busy}
-                                    disabled={!(mine.canApprove || stepUp)}
-                                    aria-describedby={blocked && !stepUp ? 'why' : undefined}
+                                    disabled={held || !(mine.canApprove || stepUp)}
+                                    aria-describedby={reasons ? 'why' : undefined}
                                     onClick={approve}
                                 >
                                     {have + 1 >= approval.required
@@ -265,7 +309,8 @@ export function Decide({ run, organization }: DecideProps) {
                                     type="submit"
                                     variant="danger-main"
                                     busy={busy}
-                                    disabled={!reason.trim()}
+                                    disabled={held || !reason.trim()}
+                                    aria-describedby={held ? 'why' : undefined}
                                 >
                                     Reject
                                 </Button>
@@ -280,6 +325,8 @@ export function Decide({ run, organization }: DecideProps) {
 }
 
 type CancelProps = DecideProps & {
+    /** The person asked for the form, and has not put it away. */
+    asked: boolean
     open: boolean
     onClose: () => void
     roles: ProjectAccess | undefined
@@ -288,10 +335,21 @@ type CancelProps = DecideProps & {
 }
 
 /** The press that cancels, asked for in the head. It stays mounted, to say what came of it. */
-export function Cancel({ run, organization, open, onClose, roles, inFlight }: CancelProps) {
-    const press = usePress(run, organization, onClose)
+export function Cancel({ run, organization, asked, open, onClose, roles, inFlight }: CancelProps) {
+    const press = usePress(run, organization, { onDone: onClose })
     const [comment, setComment] = useState('')
     const [confirmed, setConfirmed] = useState(false)
+    // Put away, what was ticked and a failure already shown go with it: neither is to be sent later. What
+    // comes of a press still on its way is said.
+    const { isError, reset } = press
+    const wasAsked = useRef(asked)
+    useEffect(() => {
+        const putAway = wasAsked.current && !asked
+        wasAsked.current = asked
+        if (!putAway) return
+        setConfirmed(false)
+        if (isError) reset()
+    }, [asked, isError, reset])
     const heading = useRef<HTMLHeadingElement>(null)
     useEffect(() => {
         if (open) heading.current?.focus()
@@ -354,21 +412,24 @@ export function Cancel({ run, organization, open, onClose, roles, inFlight }: Ca
                             Grant may still be sending it. If cancelling is refused, try again in a moment.
                         </p>
                     )}
+                    {organization.stopped && <p id="held">{STOPPED}</p>}
                     <div className="press__buttons">
                         <Button onClick={onClose}>Keep it</Button>
                         <Button
                             type="submit"
                             variant="danger-main"
                             busy={press.isPending}
-                            disabled={unsure && !confirmed}
-                            aria-describedby={unsure && inFlight ? 'in-flight' : undefined}
+                            disabled={organization.stopped || (unsure && !confirmed)}
+                            aria-describedby={
+                                organization.stopped ? 'held' : unsure && inFlight ? 'in-flight' : undefined
+                            }
                         >
                             {withdraw ? 'Withdraw request' : 'Cancel run'}
                         </Button>
                     </div>
                 </form>
             )}
-            <Outcome press={press} organization={organization} />
+            <Outcome press={press} organization={organization} mayResend={asked} />
         </div>
     )
 }

@@ -52,6 +52,17 @@
         margin-top: var(--s-5);
     }
 
+    /* A long address in what a person wrote breaks, and does not widen the page. */
+    .decide section {
+        overflow-wrap: anywhere;
+    }
+
+    .decide ul {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--s-3);
+    }
+
     .decide .check {
         display: flex;
         align-items: flex-start;

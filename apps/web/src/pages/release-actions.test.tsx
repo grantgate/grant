@@ -1954,16 +1954,68 @@ describe('what the places say of the runs', () => {
 describe('a release page asked to open an action', () => {
     const asked = '/projects/web/releases/rel-v1.2.0?action=ship&environment=production'
 
-    it('opens its form once, as a press would, and sends nothing', async () => {
+    it('opens its form once, as a press would, sends nothing and leaves the address', async () => {
         api.actions = offered([place(production, offer('ship', 'Ship'))])
-        await render(asked)
+        const router = await render(asked)
 
         expect(button('Run Ship')).toBeDefined()
+        expect(router.state.location.searchStr).toBe('')
         await press('Close')
         await act(async () => queries.invalidateQueries({ queryKey: ['release-actions'] }))
         await settle()
         expect(button('Run Ship')).toBeUndefined()
         expect(posts()).toEqual([])
+    })
+
+    const told = () => container.querySelector('[aria-label="Actions"] [role="status"].note')?.textContent
+
+    it('waits to open it until the actions and the release are of one build', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))], { releaseRevision: 2 })
+        const router = await render(asked)
+        expect(button('Run Ship')).toBeUndefined()
+        expect(router.state.location.searchStr).not.toBe('')
+
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        await act(async () => queries.invalidateQueries({ queryKey: ['release-actions'] }))
+        await settle()
+        expect(button('Run Ship')).toBeDefined()
+    })
+
+    it.each([
+        ['that is not offered there', null, 'is not offered there for this release any more'],
+        ['that could not be listed', 'Some are not shown.', 'could not list every action']
+    ])('says so of an action %s', async (_name, incomplete, words) => {
+        api.actions = offered([place(production, offer('rollback', 'Roll back'))], { incomplete })
+        await render(asked)
+
+        expect(told()).toContain(words)
+        expect(button('Run Ship')).toBeUndefined()
+    })
+
+    it('says nothing against an action whose place is shut for now, which says why itself', async () => {
+        const reason = { code: 'run.policy_unavailable' as const, title: 'Policy unread', detail: 'Later.' }
+        api.actions = offered([{ ...place(production), blocked: reason }])
+        await render(asked)
+
+        expect(told()).toBeUndefined()
+        expect(container.textContent).toContain('Policy unread.')
+    })
+
+    it.each([
+        ['the action is offered after all', offer('ship', 'Ship')],
+        ['another form is opened', offer('rollback', 'Roll back')]
+    ])('takes back that it is not offered once %s', async (_name, later) => {
+        api.actions = offered([place(production, offer('rollback', 'Roll back'))])
+        await render(asked)
+        expect(told()).toBeDefined()
+
+        if (later.id === 'rollback') await press('Roll back')
+        else {
+            api.actions = offered([place(production, later)])
+            await act(async () => queries.invalidateQueries({ queryKey: ['release-actions'] }))
+            await settle()
+        }
+        expect(told()).toBeUndefined()
     })
 
     it.each([
@@ -1972,8 +2024,7 @@ describe('a release page asked to open an action', () => {
             offer('ship', 'Ship', {
                 blocked: { code: 'run.rule_blocked', title: 'Blocked', detail: 'Not now.', reasons: [] }
             })
-        ],
-        ['that is not offered', offer('rollback', 'Roll back')]
+        ]
     ])('opens nothing for one %s', async (_name, each) => {
         api.actions = offered([place(production, each)])
         await render(asked)

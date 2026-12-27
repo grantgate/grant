@@ -5,7 +5,7 @@
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { InfoIcon, Note, Places, Stations, StatusStamp, Trail, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
     type ActionOffer,
@@ -351,20 +351,38 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     const selected = here(chosen) ? chosen : first
     // Nor does it move once the person has chosen a place or opened a form.
     const hold = () => setAnchor((held) => held ?? first)
-    // Asked for by the link that brought the person here, as "Run again" does: taken up once, by the first
-    // read of the actions. It opens the form as a press would, and sends nothing.
+    // Asked for by the link that brought the person here, as "Run again" does: taken up once, when the page
+    // shows what a press would act on. It opens the form as a press would, and sends nothing.
     const asked = useSearch({ strict: false }) as ReleasePress
+    const navigate = useNavigate()
     const takenUp = useRef(false)
+    const [missing, setMissing] = useState<ReleasePress & { words: string }>()
+    const found = data?.places.some(
+        ({ environment, actions }) =>
+            environment?.id === missing?.environment && actions.some(({ id }) => id === missing?.action)
+    )
+    if (missing && found) setMissing(undefined)
     useEffect(() => {
-        if (takenUp.current || !asked.action || !data || !actionsRead) return
+        if (takenUp.current || !asked.action || !data || !actionsRead || !runsRead) return
+        if (behind || organization.stopped) return
         takenUp.current = true
+        // Out of the address, so that going back or a reload does not open the form again.
+        void navigate({ to: '.', search: {}, replace: true, resetScroll: false })
         const place = data.places.find(({ environment }) => environment?.id === asked.environment)
         const offer = place?.actions.find(({ id }) => id === asked.action)
-        if (!place || !offer) return
-        // A button that cannot be pressed is brought into view, with its reason under it.
-        if (offer.blocked) setChosen(asked.environment)
-        else press(place, offer)
         panel.current?.focus()
+        if (place?.blocked || offer?.blocked) {
+            // Brought into view, with the reason under it, of the whole place or of the button.
+            setChosen(asked.environment)
+        } else if (place && offer) {
+            press(place, offer)
+        } else {
+            const words =
+                data.incomplete === null
+                    ? 'The action you asked for is not offered there for this release any more.'
+                    : 'Grant could not list every action this time. Press Read again, then the action’s button.'
+            setMissing({ ...asked, words })
+        }
     })
     // The column a form is open in takes the room. A place beside an upright line has it already.
     const openAt = placed.findIndex(
@@ -559,6 +577,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     function press(place: ActionPlace, offer: ActionOffer) {
         if (!data) return
         hold()
+        setMissing(undefined)
         // What has no environment is beside the line, and leaves the station as it was chosen.
         if (place.environment) setChosen(place.environment.id)
         setSeen({ place, at: data.places.indexOf(place) })
@@ -662,6 +681,10 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                 </button>
             </div>
             {!data && !error && !organization.stopped && <p>Reading what can be run…</p>}
+            {/* Always there, so that what appears in it is read out. */}
+            <p role="status" className={missing ? 'note note--care' : 'sr'}>
+                {missing?.words}
+            </p>
             <ErrorNote error={error} />
             <ErrorNote error={releaseError} />
             {behind && (

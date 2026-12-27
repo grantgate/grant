@@ -327,7 +327,7 @@ such a run is `timed_out`, neither a person nor a report can finish it, though a
 next 15 minutes is still noted. Project configuration approval is already available; it is separate from
 approving a run.
 
-A person does their part of a running run over HTTP.
+A person does their part of a running run on its page in the dashboard, or over HTTP.
 `POST /api/v1/runs/{runId}/checklist` with `{"itemId": "…", "checked": true}` ticks an item of a
 `manual.checklist` run, or unticks it with `false`, and records who did it and when.
 `POST /api/v1/runs/{runId}/finish` with `{"status": "succeeded"}` or `"failed"`, and an optional `"note"` of 1
