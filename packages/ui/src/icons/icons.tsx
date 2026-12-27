@@ -135,6 +135,20 @@ export const SwitchIcon = () => (
     </Icon>
 )
 
+export const ApprovalsIcon = () => (
+    <Icon>
+        <path d="m21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284" />
+        <path d="M3 21h18" />
+    </Icon>
+)
+
+export const LockIcon = () => (
+    <Icon>
+        <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </Icon>
+)
+
 /** Grant's own mark: a gate drawn as a G. */
 export const MarkIcon = () => (
     <svg className="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
