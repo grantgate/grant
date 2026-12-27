@@ -2,8 +2,8 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Offer, PlaceBox, PlaceField, Places } from './index.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Offer, PlaceBox, PlaceField, Places, Stations } from './index.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -131,6 +131,23 @@ describe('the panel of places', () => {
             ['2', '2 / -1', true, true, true]
         ])
     })
+
+    it('keeps a place where it is when the shape changes, so that what was typed in it stays', async () => {
+        const panel = (shape: 'row' | 'upright') => (
+            <Places shape={shape} columns={1} stations={shape === 'upright' ? <ol /> : null}>
+                <PlaceBox key="a" name="Staging" color="teal">
+                    <input />
+                </PlaceBox>
+            </Places>
+        )
+        await render(panel('row'))
+        const typed = one<HTMLInputElement>('input')
+
+        await render(panel('upright'))
+
+        expect(one('.upright')).not.toBeNull()
+        expect(one('input')).toBe(typed)
+    })
 })
 
 describe('Offer', () => {
@@ -172,5 +189,43 @@ describe('Offer', () => {
         )
 
         expect(container.querySelector('.offer__why')).toBeNull()
+    })
+})
+
+describe('Stations', () => {
+    it('is a button for each place, with the chosen one current', async () => {
+        const choose = vi.fn()
+        await render(
+            <Stations
+                label="Places"
+                stations={[
+                    {
+                        id: 'dev',
+                        name: 'Development',
+                        color: 'gray',
+                        status: 'Succeeded',
+                        selected: false
+                    },
+                    {
+                        id: 'qa',
+                        name: 'Quality',
+                        color: 'teal',
+                        status: 'Next',
+                        selected: true,
+                        gate: { state: 'approval', title: 'Needs 1 approval' }
+                    }
+                ]}
+                onChoose={choose}
+            />
+        )
+
+        const buttons = all('button')
+        expect(buttons.map((button) => button.textContent)).toEqual(['DevelopmentSucceeded', 'QualityNext'])
+        expect(buttons.map((button) => button.getAttribute('aria-current'))).toEqual([null, 'true'])
+        expect(all('.station__gate').map((gate) => gate.title)).toEqual(['Needs 1 approval'])
+        expect(one('ol').getAttribute('aria-label')).toBe('Places')
+
+        await act(async () => buttons[0]?.click())
+        expect(choose).toHaveBeenCalledWith('dev')
     })
 })
