@@ -6,12 +6,21 @@ import { Button, Field } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useState } from 'react'
-import { actionsOf, afterSaid, capital, type Executor, environmentsOf, summaryOf } from '../action-facts.ts'
+import {
+    actionsOf,
+    afterSaid,
+    capital,
+    type Executor,
+    environmentsOf,
+    releaseTypesOf,
+    summaryOf
+} from '../action-facts.ts'
 import { asked, choicesOf, initial, newAction, readSetting, type Setting } from '../action-new.ts'
 import { Dialog } from '../dialog.tsx'
-import { isItemList, member } from '../draft-document.ts'
 import { ErrorNote } from '../ui.tsx'
+import { Choices } from './choices.tsx'
 import type { Builder } from './configure.tsx'
+import { Labelled } from './labelled.tsx'
 
 type Answer = string | boolean
 
@@ -31,14 +40,11 @@ export function NewAction({
         queryKey: ['connections', organization],
         queryFn: () => client.connections()
     })
-    const releaseTypes = member(draft, 'releaseTypes')
-    const types = isItemList(releaseTypes) ? releaseTypes : []
+    const types = releaseTypesOf(draft)
     const environments = environmentsOf(draft)
     const [label, setLabel] = useState('')
     // The only kind of release there is needs no choosing.
-    const [chosenTypes, setTypes] = useState<string[]>(() =>
-        types.length === 1 ? [String(types[0]?.id)] : []
-    )
+    const [chosenTypes, setTypes] = useState<string[]>(() => (types.length === 1 ? [types[0]?.id ?? ''] : []))
     const [places, setPlaces] = useState<string[]>([])
     const [runs, setRuns] = useState('')
     const [answers, setAnswers] = useState<Record<string, Answer>>({})
@@ -116,10 +122,7 @@ export function NewAction({
                 />
                 <Choices
                     legend="Kinds of release it is for"
-                    options={types.map((type) => ({
-                        id: String(type.id),
-                        name: String(type.name ?? type.id)
-                    }))}
+                    options={types}
                     chosen={chosenTypes}
                     onChoose={setTypes}
                     error={tried ? missing.types : undefined}
@@ -193,88 +196,6 @@ function Guarded({ draft, places }: { draft: unknown; places: string[] }) {
                 ? `A run of it will start after ${afterSaid(before)}. ${capital(others)} may ask for more.`
                 : `Nobody will have to confirm or approve a run of it, though ${others} may ask for it.`}
         </p>
-    )
-}
-
-function Choices({
-    legend,
-    options,
-    chosen,
-    onChoose,
-    error
-}: {
-    legend: string
-    options: ReadonlyArray<{ id: string; name: string }>
-    chosen: string[]
-    onChoose: (chosen: string[]) => void
-    error?: string
-}) {
-    return (
-        <fieldset className="control">
-            <legend className="label">{legend}</legend>
-            <div className="choices">
-                {options.map((option) => (
-                    <label key={option.id} className="check">
-                        <input
-                            type="checkbox"
-                            checked={chosen.includes(option.id)}
-                            onChange={(event) =>
-                                onChoose(
-                                    options
-                                        .map((each) => each.id)
-                                        .filter((id) =>
-                                            id === option.id ? event.target.checked : chosen.includes(id)
-                                        )
-                                )
-                            }
-                        />
-                        {option.name}
-                    </label>
-                ))}
-            </div>
-            {error && <p className="fault">{error}</p>}
-        </fieldset>
-    )
-}
-
-interface Tied {
-    id: string
-    'aria-invalid'?: boolean
-    'aria-describedby'?: string
-}
-
-/** A control of its own kind with its label, what helps and what is wrong, as `Field` has them. */
-function Labelled({
-    label,
-    help,
-    error,
-    children
-}: {
-    label: string
-    help?: string
-    error?: string
-    children: (tied: Tied) => React.ReactNode
-}) {
-    const id = useId()
-    const by = [help && `${id}-help`, error && `${id}-error`].filter(Boolean).join(' ')
-
-    return (
-        <div className="control">
-            <label className="label" htmlFor={id}>
-                {label}
-            </label>
-            {children({ id, 'aria-invalid': error ? true : undefined, 'aria-describedby': by || undefined })}
-            {help && (
-                <p className="help" id={`${id}-help`}>
-                    {help}
-                </p>
-            )}
-            {error && (
-                <p className="fault" id={`${id}-error`}>
-                    {error}
-                </p>
-            )}
-        </div>
     )
 }
 

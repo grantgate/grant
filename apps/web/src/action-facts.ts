@@ -12,10 +12,11 @@ const itemsAt = (value: unknown, name: string): Item[] => {
 
     return isItemList(list) ? list : []
 }
-const strings = (value: unknown) =>
+export const strings = (value: unknown) =>
     Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
 const count = (value: unknown) => (typeof value === 'number' ? value : 0)
+const nameOf = (item: Item) => text(item.name) ?? text(item.id) ?? 'without a name'
 
 export const actionsOf = (document: unknown) => itemsAt(document, 'actions')
 
@@ -29,6 +30,10 @@ export const capital = (text: string) => `${text.slice(0, 1).toUpperCase()}${tex
 /** "a confirm on A, and after a passkey on B": what runs start after, for a sentence to hold. */
 export const afterSaid = (before: ReadonlyArray<{ what: string; on: readonly string[] | null }>) =>
     before.map(({ what, on }) => (on ? `${what} on ${listed(on)}` : what)).join(', and after ')
+
+/** The kinds of release of the document, as they are written. */
+export const releaseTypesOf = (document: unknown) =>
+    itemsAt(document, 'releaseTypes').map((type) => ({ id: text(type.id) ?? '', name: nameOf(type) }))
 
 /** As publishing orders them: by `order`, and by the place in the list where that says nothing (03). */
 export function inShownOrder(actions: readonly Item[]) {
@@ -110,8 +115,6 @@ export interface Referrer {
     kind: 'rule' | 'card' | 'route'
     name: string
 }
-
-const nameOf = (item: Item) => text(item.name) ?? text(item.id) ?? 'without a name'
 
 const ruleNames = (then: unknown, id: string) =>
     member(then, 'recommend') === id ||
