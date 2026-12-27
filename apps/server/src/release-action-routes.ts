@@ -23,7 +23,8 @@ import { rateLimit } from './rate-limit.ts'
 import * as api from './release-action-routes.docs.ts'
 import { type Answer, type Blocked, type Offer, releaseOffers } from './release-offers.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
-import { inRunList, liveRoles, mayCancel, projectRolesOf } from './run-shared.ts'
+import { hasCalendarPolicy, inRunList, liveRoles, mayCancel, projectRolesOf } from './run-shared.ts'
+import { shortCache } from './short-cache.ts'
 
 export interface ReleaseActionOptions {
     auth: OrgAuth
@@ -44,6 +45,12 @@ const UNEVALUATED =
     'An action is not shown because its condition could not be evaluated. A project builder can correct it.'
 
 type Action = ProjectConfig['actions'][number]
+
+/** The database's time, and the app's clock as it stood just before the database was asked. */
+interface Clocks {
+    asked: number
+    databaseNow: Date
+}
 
 /** What the person asking holds in the project. */
 interface Person {
@@ -105,6 +112,8 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
         'Published configuration is invalid',
         'Ask a project builder to fix and publish the configuration before running an action.'
     )
+    // Only what is the same for everyone: who asks, their roles and the runs are read anew each time.
+    const kept = shortCache<Awaited<ReturnType<typeof judgeRevision>>['value']>(clock)
 
     const notFound = (c: Context) =>
         problem(c, {
@@ -129,7 +138,7 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
      * What the release offers by the project's published configuration, or why that cannot be said; null
      * where the revision the project points at is not the published one.
      */
-    async function judge(release: ReleaseRecord, project: ProjectRow, databaseNow: Date) {
+    async function judge(release: ReleaseRecord, project: ProjectRow, time: Clocks) {
         if (project.archived) {
             return conflict(
                 'project.archived',
@@ -145,14 +154,39 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
                 `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
             )
         }
+        // Every write to a release raises its row version, and every publish makes a new revision.
+        const key = [project.orgId, release.id, release.rowVersion, revisionId].join(' ')
+
+        return kept(key, () => judgeRevision(release, project, revisionId, time))
+    }
+
+    /** The judgement of one revision, and until when it holds: 0 where there is none to keep. */
+    async function judgeRevision(
+        release: ReleaseRecord,
+        project: ProjectRow,
+        revisionId: string,
+        { asked, databaseNow }: Clocks
+    ) {
         const scope = { orgId: project.orgId, projectId: project.id, exactId: true }
         const revision = await store.getRevision(revisionId, scope)
-        if (revision?.status !== 'published') return null
+        if (revision?.status !== 'published') return { value: null, until: 0 }
         const config = matchesRevisionHash(revision) ? parseConfig(revision.document).config : undefined
-        if (!config) return INVALID
+        if (!config) return { value: INVALID, until: 0 }
         const now = clock.now()
+        const offers = releaseOffers({ release, config, project, now, calendarNow: databaseNow })
+        // Only under a calendar policy does the judgement stop holding at a time of its own, which the
+        // database's clock tells: what is left of it is counted on the app's.
+        const until = config.environments.some(hasCalendarPolicy)
+            ? asked + (offers.validUntil - databaseNow.getTime())
+            : Number.MAX_SAFE_INTEGER
 
-        return { revisionId, ...releaseOffers({ release, config, project, now, calendarNow: databaseNow }) }
+        return { value: { revisionId, ...offers }, until }
+    }
+
+    async function readClocks(): Promise<Clocks> {
+        const asked = clock.now().getTime()
+
+        return { asked, databaseNow: await store.databaseTime() }
     }
 
     async function answer(c: Context, orgId: string, userId: string, releaseId: string) {
@@ -161,9 +195,9 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
         const project = release && (await store.getProject(release.projectId))
         if (!release || !project || project.orgId !== orgId) return notFound(c)
         // The database's clock judges the calendars and the overdue approvals, as when a run starts.
-        const databaseNow = await store.databaseTime()
+        let time = await readClocks()
         let read = project
-        let judged = await judge(release, read, databaseNow)
+        let judged = await judge(release, read, time)
         // A publish between the reads leaves the revision that was read superseded: the project is read again.
         for (let again = 1; !judged; again++) {
             const latest = await store.getProject(project.id)
@@ -173,7 +207,8 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
             else if (again > 1) return unread(c)
             else {
                 read = latest
-                judged = await judge(release, read, databaseNow)
+                time = await readClocks()
+                judged = await judge(release, read, time)
             }
         }
         if ('refusal' in judged) return problem(c, judged.refusal)
@@ -225,7 +260,7 @@ export function releaseActionRoutes({ auth, store, clock, log }: ReleaseActionOp
                   projectId: project.id,
                   releaseId: release.id,
                   releaseRevision: release.revision,
-                  now: databaseNow,
+                  now: time.databaseNow,
                   targets: open.map(({ target }) => target)
               })
             : []

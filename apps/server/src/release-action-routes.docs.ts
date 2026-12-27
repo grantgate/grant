@@ -80,7 +80,7 @@ export const releaseActionsAnswer = z.strictObject({
 export const releaseActions: RouteDoc = {
     id: 'getReleaseActions',
     summary:
-        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says.',
+        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says. The configuration, the rules and the calendar are judged once for all who read a release, and kept for ten seconds after it is judged; roles and runs are read anew.',
     caller: 'member',
     answers: { 200: releaseActionsAnswer },
     errors: {
