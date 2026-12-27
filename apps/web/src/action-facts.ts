@@ -23,6 +23,9 @@ export const actionsOf = (document: unknown) => itemsAt(document, 'actions')
 export const listed = (names: readonly string[]) =>
     names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('')
 
+/** As a sentence starts. */
+export const capital = (text: string) => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`
+
 /** "a confirm on A, and after a passkey on B": what runs start after, for a sentence to hold. */
 export const afterSaid = (before: ReadonlyArray<{ what: string; on: readonly string[] | null }>) =>
     before.map(({ what, on }) => (on ? `${what} on ${listed(on)}` : what)).join(', and after ')
@@ -77,7 +80,7 @@ function cut(label: string, length: number) {
 }
 
 /** `base` with `suffix`, or with a number after it while another has that id. */
-function freeId(base: string, suffix: string, taken: ReadonlySet<unknown>) {
+export function freeId(base: string, suffix: string, taken: ReadonlySet<unknown>) {
     for (let n = 1; ; n += 1) {
         const end = n === 1 ? suffix : `${suffix}-${n}`
         const id = `${base.slice(0, ID_LENGTH - end.length)}${end}`

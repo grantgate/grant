@@ -171,6 +171,13 @@ export const ActionsIcon = () => (
     </Icon>
 )
 
+export const PlusIcon = () => (
+    <Icon>
+        <path d="M5 12h14" />
+        <path d="M12 5v14" />
+    </Icon>
+)
+
 export const UpIcon = () => (
     <Icon>
         <path d="m5 12 7-7 7 7" />

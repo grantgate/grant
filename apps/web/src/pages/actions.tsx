@@ -2,13 +2,23 @@
 // The buttons of a project's releases, in the order people see them (04 §9): what each does in one line, how
 // much of it is wrong, and the way to reorder, copy and delete them.
 
-import { ActionsIcon, Button, DownIcon, ErrorIcon, PlaceFlag, UpIcon, WarnIcon } from '@grantgate/ui'
+import {
+    ActionsIcon,
+    Button,
+    DownIcon,
+    ErrorIcon,
+    PlaceFlag,
+    PlusIcon,
+    UpIcon,
+    WarnIcon
+} from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import {
     actionsOf,
     afterSaid,
+    capital,
     changeOf,
     duplicated,
     type Executor,
@@ -21,6 +31,7 @@ import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { ErrorNote } from '../ui.tsx'
+import { NewAction } from './action-new.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
 
 type Action = ReturnType<typeof actionsOf>[number]
@@ -48,9 +59,11 @@ export function ProjectActions() {
     const written = member(draft, 'actions')
     const unreadable = written !== undefined && !isItemList(written)
     const [removing, setRemoving] = useState<string | null>(null)
+    const [adding, setAdding] = useState(false)
     const [refused, setRefused] = useState<string | undefined>()
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
+    const toolbar = useRef<HTMLDivElement>(null)
     // Where the keyboard goes once the list is drawn again, what it was on having moved or gone.
     const focus = useRef<(() => HTMLElement | null | undefined) | null>(null)
 
@@ -87,13 +100,20 @@ export function ProjectActions() {
         if (next) change(['actions'], next)
     }
     const doomed = actions.find((action) => keyOf(action) === removing)
+    const add = canEdit && !unreadable && (
+        <Button variant="main" className="edits" onClick={() => setAdding(true)}>
+            <PlusIcon />
+            New action
+        </Button>
+    )
 
     return (
         <div className="space-y-4">
-            <div className="toolbar">
+            <div className="toolbar" ref={toolbar}>
                 <h1 className="title" ref={heading} tabIndex={-1}>
                     Actions
                 </h1>
+                {add}
             </div>
             <p className="lede">The buttons on a release, in the order people see them.</p>
             {canEdit && (
@@ -137,6 +157,7 @@ export function ProjectActions() {
                         An action runs a workflow you already have, calls a service, or walks people through a
                         checklist.
                     </p>
+                    {add}
                 </div>
             ) : (
                 <ol className="actrows" ref={list}>
@@ -193,6 +214,17 @@ export function ProjectActions() {
                         )
                     })}
                 </ol>
+            )}
+            {adding && !unreadable && (
+                <NewAction
+                    builder={builder}
+                    onClose={() => setAdding(false)}
+                    onMade={() => {
+                        setAdding(false)
+                        // The button in the empty list, which may have opened this, is gone by now.
+                        focus.current = () => toolbar.current?.querySelector('button')
+                    }}
+                />
             )}
             {doomed && (
                 <Remove
@@ -279,8 +311,6 @@ function What({
         </div>
     )
 }
-
-const capital = (text: string) => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`
 
 const NAMED = { rule: 'The rule', card: 'The card for', route: 'The notification route' }
 
