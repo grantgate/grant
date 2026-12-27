@@ -187,6 +187,42 @@ describe('starting', () => {
         expect(errorsLogged()).toEqual([{ level: 50, ...DRIVER, code: '57P01', msg: 'postgres pool error' }])
     })
 
+    it('warns that it waits for another server to migrate Postgres', async () => {
+        process.env.GRANT_DATABASE_URL = `postgres://grant:${SECRET}@db.invalid/grant`
+        state.openPg = async (_url, options) => {
+            options.onMigrationWait('waiting for another server')
+            return store()
+        }
+
+        await start()
+
+        expect(logged()).toContainEqual({ level: 40, msg: 'waiting for another server' })
+    })
+
+    it.each(['SIGTERM', 'SIGINT'])(
+        'stops at once on %s while Postgres is not yet open',
+        async (signal) => {
+            process.env.GRANT_DATABASE_URL = `postgres://grant:${SECRET}@db.invalid/grant`
+            state.openPg = () => new Promise(() => {})
+            const listeners = () => process.listenerCount(signal)
+            const before = listeners()
+            const raised: (() => void)[] = []
+            vi.spyOn(process, 'once').mockImplementation((event, listener) => {
+                if (event === signal) raised.push(() => listener(signal))
+                return process
+            })
+
+            void start()
+            await vi.waitFor(() => expect(raised).toHaveLength(1), { timeout: 30_000 })
+
+            expect(raised[0]).toThrow(Exit)
+            expect(exits).toEqual([0])
+            expect(logged()).toContainEqual({ level: 30, signal, msg: 'stopping' })
+            expect(listeners()).toBe(before)
+        },
+        30_000
+    )
+
     it('says when the master keys cannot be read', async () => {
         state.openSqlite = () => store({ secretKekIds: () => Promise.reject(driverError('SQLITE_CORRUPT')) })
 
