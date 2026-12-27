@@ -2,11 +2,10 @@
 // Basics (04 §10.2): what the button says and how it looks, and the id it is known by.
 
 import { ACTION_STYLES } from '@grantgate/config-model'
-import { Field } from '@grantgate/ui'
 import { useEffect, useId, useState } from 'react'
 import { actionsOf } from '../action-facts.ts'
 import { idHeld, idProblem } from '../action-id.ts'
-import { member } from '../draft-document.ts'
+import { member, type Path, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { Labelled } from './labelled.tsx'
 
@@ -24,9 +23,9 @@ export interface SectionForm {
     published: unknown
     canEdit: boolean
     /** What is wrong at the field of the action named by `path`. */
-    found: (path: readonly string[]) => Located[]
+    found: (path: Path) => Located[]
     /** Writes `value` at the field of the action named by `path`. */
-    put: (path: readonly string[], value: unknown, kind?: 'typing' | 'choice') => void
+    put: (path: Path, value: unknown, kind?: 'typing' | 'choice') => void
 }
 
 /**
@@ -40,20 +39,32 @@ export function emptied(action: Action, published: unknown, path: readonly strin
     return was === '' || was === null ? was : undefined
 }
 
-export function Basics({ action, document, published, canEdit, put }: SectionForm) {
+/** The fields here that say what is wrong with them. */
+const SAYS = ['label', 'id', 'description']
+
+export function saidByBasics(path: readonly Step[]) {
+    return path.length === 1 && SAYS.includes(String(path[0]))
+}
+
+export function Basics({ action, document, published, canEdit, found, put }: SectionForm) {
     const styles = useId()
     const style = String(action.style ?? 'default')
 
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
-            <Field
-                label="What the button says"
-                value={String(action.label ?? '')}
-                maxLength={60}
-                onChange={(event) => put(['label'], event.target.value)}
-            />
-            <IdField action={action} document={document} published={published} put={put} />
-            <Labelled label="Description" help="More about what it does.">
+            <Labelled label="What the button says" found={found(['label'])}>
+                {(tied) => (
+                    <input
+                        {...tied}
+                        className="input"
+                        value={String(action.label ?? '')}
+                        maxLength={60}
+                        onChange={(event) => put(['label'], event.target.value)}
+                    />
+                )}
+            </Labelled>
+            <IdField action={action} document={document} published={published} found={found} put={put} />
+            <Labelled label="Description" help="More about what it does." found={found(['description'])}>
                 {(tied) => (
                     <textarea
                         {...tied}
@@ -92,7 +103,7 @@ export function Basics({ action, document, published, canEdit, put }: SectionFor
 }
 
 /** Written when it is left, as what is half typed is no id to know the action by. */
-function IdField({ action, document, published, put }: Omit<SectionForm, 'canEdit' | 'found'>) {
+function IdField({ action, document, published, found, put }: Omit<SectionForm, 'canEdit'>) {
     const id = String(action.id ?? '')
     const [typed, setTyped] = useState(id)
     useEffect(() => setTyped(id), [id])
@@ -105,16 +116,24 @@ function IdField({ action, document, published, put }: Omit<SectionForm, 'canEdi
     }
 
     return (
-        <Field
+        <Labelled
             label="ID"
-            value={typed}
-            readOnly={held !== undefined}
-            spellCheck={false}
-            hint={held ?? 'Runs and rules refer to it, and it stays once published.'}
+            help={held ?? 'Runs and rules refer to it, and it stays once published.'}
             error={problem}
-            onChange={(event) => setTyped(event.target.value)}
-            onBlur={write}
-            onKeyDown={(event) => event.key === 'Enter' && write()}
-        />
+            found={found(['id'])}
+        >
+            {(tied) => (
+                <input
+                    {...tied}
+                    className="input"
+                    value={typed}
+                    readOnly={held !== undefined}
+                    spellCheck={false}
+                    onChange={(event) => setTyped(event.target.value)}
+                    onBlur={write}
+                    onKeyDown={(event) => event.key === 'Enter' && write()}
+                />
+            )}
+        </Labelled>
     )
 }

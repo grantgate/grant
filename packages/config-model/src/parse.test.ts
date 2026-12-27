@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { documentHash } from './canonical.ts'
 import { EXAMPLES, minimal } from './examples.fixtures.ts'
+import { inputKey } from './index.ts'
 import { parseConfig } from './parse.ts'
 import { MAX_RUN_APPROVALS, projectConfigSchema } from './schema.ts'
 
@@ -385,5 +386,14 @@ describe('JSON Schema', () => {
         }
 
         expect(parseConfig(document).issues.map((issue) => issue.code)).not.toContain('CFG-407')
+    })
+})
+
+describe('the key of an input', () => {
+    it('is exported for a form to check before it writes one', () => {
+        expect(inputKey.safeParse('ring_2').success).toBe(true)
+        for (const key of ['Ring', '2nd', 'a-b', 'grant_context', 'x'.repeat(41)]) {
+            expect(inputKey.safeParse(key).success).toBe(false)
+        }
     })
 })

@@ -12,7 +12,7 @@ import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
-import { Basics, type SectionForm } from './action-basics.tsx'
+import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
 import { Problems } from './problems.tsx'
@@ -26,7 +26,7 @@ interface Fields {
 
 /** The sections with a form of their own; the others say what they hold. */
 const FORMS: Partial<Record<SectionName, Fields>> = {
-    basics: { Form: Basics },
+    basics: { Form: Basics, says: saidByBasics },
     availability: { Form: Availability, says: saidByAvailability }
 }
 
