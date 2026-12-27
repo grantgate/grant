@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: Apache-2.0
+// The room the builder's pages share (04 §3): one draft, saved by itself, under the bar that says where it
+// stands. The pages under /projects/$project/configure read and change it through `useBuilder`.
+
+import { useQueryClient } from '@tanstack/react-query'
+import { Link, Outlet, useBlocker, useNavigate, useParams } from '@tanstack/react-router'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ApiError, type ConfigCheck, type Me } from '../api.ts'
+import { startingDocument, useProjectDraft } from '../draft-data.ts'
+import { browserCheck, type Located, located } from '../draft-issues.ts'
+import { type DraftPorts, DraftSaver, type DraftState, documentOf, type Stored } from '../draft-saver.ts'
+import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { AccessNote } from '../project-access-note.tsx'
+import { ErrorNote } from '../ui.tsx'
+import { DraftBar, why } from './draft-bar.tsx'
+
+/** What a check of the stored draft answers when that version is not the open one any more. */
+const NOT_THAT_DRAFT = [
+    'config.draft_conflict',
+    'config.draft_discarded',
+    'config.draft_published',
+    'config.no_draft'
+]
+
+const versionOf = (stored: Stored) => (stored.draft ? stored.etag : stored.revisionId)
+
+export interface Builder {
+    /** The configuration as the person sees it: the draft with what is not saved yet. */
+    document: unknown
+    /** What is published, to mark what differs; undefined before the first publish. */
+    published: unknown
+    canEdit: boolean
+    /** Of the server's last check while nothing changed since it, else of the browser's. */
+    issues: Located[]
+    edit: DraftSaver['edit']
+}
+
+const BuilderContext = createContext<Builder | null>(null)
+
+export function useBuilder() {
+    const builder = useContext(BuilderContext)
+    if (!builder) throw new Error('useBuilder is for the pages under /projects/$project/configure')
+    return builder
+}
+
+export function ConfigureLayout() {
+    const { project } = useParams({ strict: false }) as { project: string }
+
+    return (
+        <OrgGate title={`Project ${project}`} wide ownHeading>
+            {(me, organization) => (
+                <DraftRoom key={project} project={project} me={me} organization={organization} />
+            )}
+        </OrgGate>
+    )
+}
+
+interface RoomProps {
+    project: string
+    me: Me
+    organization: PinnedOrganization
+}
+
+/** Reads what the saver starts from, once for each visit. */
+function DraftRoom(props: RoomProps) {
+    const data = useProjectDraft(props.project, props.me, props.organization)
+    const { access, canConfigure, meta, projects, published, open, found } = data
+    const [start, setStart] = useState<Stored | null>(null)
+    const unpublished = (now: typeof published.data): Stored => {
+        const project = found ?? { slug: props.project, name: props.project }
+        const document =
+            now || canConfigure
+                ? startingDocument(now, meta.data?.configSchemaVersion as number, project)
+                : undefined
+
+        return { draft: null, document, revisionId: now?.revisionId ?? null }
+    }
+    // Read for this visit: an answer kept from an earlier one may be of a draft changed since.
+    const read =
+        access.state === 'known' &&
+        published.isFetchedAfterMount &&
+        published.isSuccess &&
+        (!canConfigure || (open.isFetchedAfterMount && open.isSuccess))
+    // The starter a draft may have been made on needs both, published or not.
+    const ready = read && meta.isSuccess && projects.isSuccess
+    const failed = published.error ?? meta.error ?? projects.error ?? (canConfigure ? open.error : null)
+    const draft = canConfigure ? open.data : null
+    // Nothing to start from: nothing published to look at, or no project to name a first draft after.
+    const nothing = ready && !draft && !published.data && (!canConfigure || !found)
+
+    // Once started it stays, whatever changes: what was typed is in it.
+    if (!start && ready && !nothing) setStart(draft || unpublished(published.data))
+
+    if (!start) {
+        return (
+            <>
+                <h1 className="title">Configuration</h1>
+                <AccessNote
+                    access={access}
+                    unknown="Without your roles in this project, its configuration cannot be opened."
+                    besides={failed}
+                />
+                {failed ? (
+                    <ErrorNote error={failed}>
+                        <button
+                            type="button"
+                            className="underline"
+                            onClick={() => {
+                                void published.refetch()
+                                void meta.refetch()
+                                void projects.refetch()
+                                if (canConfigure) void open.refetch()
+                            }}
+                        >
+                            Try again
+                        </button>
+                    </ErrorNote>
+                ) : !nothing ? (
+                    (access.state === 'loading' || access.state === 'known') && <p>Loading…</p>
+                ) : canConfigure ? (
+                    <p>
+                        This project is not in the organization's list, so a first draft cannot be named after
+                        it. Open it from{' '}
+                        <Link to="/projects" className="underline">
+                            Projects
+                        </Link>
+                        .
+                    </p>
+                ) : (
+                    <p>
+                        Nothing is published for this project yet, and your role can't change its
+                        configuration.
+                    </p>
+                )}
+            </>
+        )
+    }
+
+    return <Room {...props} data={data} start={start} unpublished={unpublished} />
+}
+
+type Data = ReturnType<typeof useProjectDraft>
+
+function Room({
+    start,
+    data,
+    unpublished,
+    ...props
+}: RoomProps & {
+    start: Stored
+    data: Data
+    unpublished: (published: Data['published']['data']) => Stored
+}) {
+    const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
+    const { client, configKey, keep } = data
+    const [saver, setSaver] = useState<DraftSaver | null>(null)
+    // As it is now, for the ports: a role can be given or taken while the room is open.
+    const canConfigure = useRef(data.canConfigure)
+    canConfigure.current = data.canConfigure
+
+    // Made once: what the ports use of the page does not change while it is open.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a saver per room, from what it started on
+    useEffect(() => {
+        const ports: DraftPorts = {
+            save: (document, from) =>
+                client.saveDraft(props.project, document, from).catch((error: unknown) => {
+                    askAgain(error)
+                    throw error
+                }),
+            // Someone who may only look is refused the draft, so it is not asked for.
+            open: async () => (canConfigure.current ? client.draft(props.project) : null),
+            published: async () => {
+                const now = await client.config(props.project)
+                queryClient.setQueryData(configKey, now)
+                return unpublished(now)
+            },
+            madeOn: async (id) =>
+                id === null
+                    ? documentOf(unpublished(null))
+                    : (await client.revisionDocument(props.project, id)).document,
+            fate: (id) =>
+                client.revisionDocument(props.project, id).then(
+                    () => 'published' as const,
+                    (error: unknown) => {
+                        if (error instanceof ApiError && error.code === 'not_found') return 'discarded'
+                        throw error
+                    }
+                ),
+            holds: (stored) => void keep(stored.draft ? stored : null),
+            now: () => Date.now()
+        }
+        const made = new DraftSaver(start, ports)
+
+        setSaver(made)
+        return () => made.dispose()
+    }, [])
+
+    return saver ? <Live {...props} data={data} saver={saver} unpublished={unpublished} /> : null
+}
+
+function Live({
+    project,
+    organization,
+    data,
+    saver,
+    unpublished
+}: RoomProps & {
+    data: Data
+    saver: DraftSaver
+    unpublished: (published: Data['published']['data']) => Stored
+}) {
+    const navigate = useNavigate()
+    const askAgain = useAskAgainWhenRefused()
+    const { canConfigure, client, open, published } = data
+    const state: DraftState = useSyncExternalStore(saver.subscribe, () => saver.state)
+    const [checked, setChecked] = useState<{ etag: string; result: ConfigCheck } | null>(null)
+    const [busy, setBusy] = useState(false)
+    // What is typed while the server checks would not be in what it found.
+    const [reviewing, setReviewing] = useState(false)
+    const [failure, setFailure] = useState<{ error: unknown; version: unknown } | null>(null)
+
+    // A save that waits for typing to stop goes now. Only what still cannot be saved is asked about.
+    useBlocker({
+        shouldBlockFn: async ({ next }) => {
+            const room = `/projects/${project}/configure`
+            const stays = next.pathname === room || next.pathname.startsWith(`${room}/`)
+            if (!saver.state.unsaved || stays) return false
+
+            return (
+                !(await saver.flush()) && !window.confirm('Leave this page? Changes not saved yet are lost.')
+            )
+        },
+        enableBeforeUnload: () => saver.state.unsaved
+    })
+
+    // What the queries read in the background goes to the saver, which decides what it says.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: on a new read of the draft, with what is so then
+    useEffect(() => {
+        if (canConfigure && open.data) saver.adopt(open.data)
+        else if (canConfigure && saver.state.stored.draft) saver.adopt(unpublished(published.data))
+    }, [open.data, saver])
+    // biome-ignore lint/correctness/useExhaustiveDependencies: on a new read of what is published
+    useEffect(() => {
+        if (!saver.state.stored.draft) saver.adopt(unpublished(published.data))
+    }, [published.data, saver])
+
+    const { stored, held } = state
+    const fresh = !state.unsaved && checked && stored.draft && checked.etag === stored.etag
+    const result = fresh ? checked.result : null
+    const local = useMemo(() => browserCheck(state.document), [state.document])
+    const issues = useMemo(
+        () => located(state.document, result ? [...result.errors, ...result.warnings] : local),
+        [state.document, result, local]
+    )
+    const canEdit =
+        canConfigure &&
+        !organization.stopped &&
+        !state.busy &&
+        !reviewing &&
+        held !== 'pending_approval' &&
+        held !== 'forbidden'
+    const builder: Builder = {
+        document: state.document,
+        published: published.data?.document,
+        canEdit,
+        issues,
+        edit: (...change) => saver.edit(...change)
+    }
+
+    // Said until something else is done, or the saver holds another version than it was about.
+    const error = failure && failure.version === versionOf(stored) ? failure.error : null
+    const fail = (error: unknown) => setFailure({ error, version: versionOf(saver.state.stored) })
+    /** One thing asked for from the bar at a time, and what it failed with said there. */
+    const act = (step: () => Promise<unknown>) => async () => {
+        setBusy(true)
+        setFailure(null)
+
+        try {
+            await step()
+        } catch (caught) {
+            fail(caught)
+            askAgain(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+    /** The server's check of the draft as it stands, once everything is saved. */
+    const check = async (again = true) => {
+        const all = await saver.flush()
+        const now = saver.state.stored
+        if (!all || !now.draft) return null
+
+        try {
+            const answer = await client.checkStoredDraft(project, now.etag)
+            setChecked({ etag: now.etag, result: answer })
+            return { draft: now.draft, result: answer }
+        } catch (caught) {
+            const moved = caught instanceof ApiError && NOT_THAT_DRAFT.includes(caught.code)
+            if (!again || !moved) throw caught
+
+            await saver.reread()
+            // With no draft left to check, why is what to say.
+            if (!saver.state.stored.draft) throw caught
+            return check(false)
+        }
+    }
+    const review = async () => {
+        setReviewing(true)
+        await publishing().finally(() => setReviewing(false))
+    }
+    const publishing = async () => {
+        if (!(await saver.flush())) return
+
+        // Publishing checks again, so a check that cannot be had now does not keep anyone from it.
+        const found = await check().then(
+            (checkedNow) =>
+                checkedNow && {
+                    notice: 'The server checked this draft before review.',
+                    findings: {
+                        draftId: checkedNow.draft.id,
+                        draftVersion: checkedNow.draft.draftVersion,
+                        errors: checkedNow.result.errors,
+                        warnings: checkedNow.result.warnings
+                    }
+                },
+            (caught: unknown) => {
+                // Gone meanwhile: there is nothing to go and publish.
+                if (!saver.state.stored.draft) throw caught
+                return { notice: `The server could not check the draft just now: ${why(caught)}` }
+            }
+        )
+
+        await navigate({ to: '/projects/$project', params: { project }, state: found ?? {} })
+    }
+    const remove = (etag: string) =>
+        client.discardDraft(project, etag).catch(async (caught: unknown) => {
+            const code = caught instanceof ApiError ? caught.code : undefined
+            // Discarded already is what was asked for, unless another has been opened since.
+            const gone = code === 'config.no_draft' || code === 'config.draft_discarded'
+            if (!gone || (await client.draft(project))) throw caught
+        })
+    const discard = async () => {
+        // As on the screen when the question is asked: nobody's later work is thrown away unseen.
+        const asked = saver.state
+        const question = asked.stored.draft
+            ? 'Discard the draft, with everyone’s edits in it?'
+            : 'Throw away the changes that are not saved?'
+        if (!window.confirm(question)) return
+
+        await saver
+            .drop(async (now) => {
+                // A save of our own that was on its way goes with the rest.
+                const seen = asked.status === 'saving' ? now : asked.stored
+                if (seen.draft) await remove(seen.etag)
+            })
+            .catch(async (caught: unknown) => {
+                // Changed meanwhile: it is read, to be looked at before it is discarded.
+                await saver.reread()
+                throw caught
+            })
+    }
+
+    return (
+        <BuilderContext.Provider value={builder}>
+            <DraftBar
+                project={project}
+                state={state}
+                published={published.data ?? null}
+                canConfigure={canConfigure}
+                stopped={organization.stopped}
+                check={result}
+                local={local}
+                busy={busy || state.busy}
+                error={error}
+                onRetry={() => {
+                    setFailure(null)
+                    void saver.retry()
+                }}
+                onCheck={act(() => check())}
+                onDiscard={act(discard)}
+                onReview={act(review)}
+                onReopen={act(async () => saver.reopen())}
+                onDrop={act(async () => saver.drop())}
+                onTake={(conflict) => {
+                    const refused = saver.take(conflict)
+                    if (refused === undefined) setFailure(null)
+                    else fail(new Error(refused))
+                }}
+                onDismiss={(conflict) => {
+                    setFailure(null)
+                    saver.dismiss(conflict)
+                }}
+            />
+            <Outlet />
+        </BuilderContext.Provider>
+    )
+}

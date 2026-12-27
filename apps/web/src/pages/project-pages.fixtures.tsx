@@ -23,10 +23,12 @@ import type {
     ReleaseEventView,
     ReleaseView
 } from '../api.ts'
+import { valueAt } from '../draft-document.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
+import { type Builder, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
@@ -168,6 +170,10 @@ export const server = {
     configFailures: 0,
     /** Holds a check of the document, answered when released. */
     holdCheck: null as Promise<void> | null,
+    /** Holds the answer to discarding the draft, which is gone already, until released. */
+    holdDiscard: null as Promise<void> | null,
+    /** Holds the answer to a write of the draft, which is made already, until released. */
+    holdSave: null as Promise<void> | null,
     /** What the next change (not a read) answers instead, once. */
     once: null as Problem | null,
     /** Whether the signed-in person belongs to any organization. */
@@ -488,6 +494,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             hint: 'Write one with PUT …/config/draft.'
         })
 
+    // As the server answers with no draft open: a request that names one is told what became of it.
+    const noOpenDraft = () =>
+        ifMatch
+            ? json(412, { code: 'config.draft_discarded', detail: 'The draft you read was discarded.' })
+            : noDraft()
+
     if (url === '/api/auth/sign-out') {
         if (server.signOut !== 200) {
             return json(server.signOut, { code: 'rate_limited', detail: 'Too many requests.' })
@@ -697,6 +709,11 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     if (url === `${config}/draft` && method === 'PUT') {
         const { document, baseRevisionId } = body as { document: unknown; baseRevisionId?: string | null }
 
+        // A write over a version of a draft that is not open any more.
+        if (!draft && ifMatch) {
+            return json(412, { code: 'config.draft_discarded', detail: 'The draft you read was discarded.' })
+        }
+
         if (!draft) {
             server.draft = {
                 id: 'r-1',
@@ -718,22 +735,30 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             server.draft = { ...draft, document, draftVersion: draft.draftVersion + 1 }
         }
 
-        return json(200, server.draft, { etag: etagOf(server.draft as OpenRevision) })
+        const written = json(200, server.draft, { etag: etagOf(server.draft as OpenRevision) })
+        const waits = server.holdSave
+
+        server.holdSave = null
+        return waits ? waits.then(() => written) : written
     }
 
     if (url === `${config}/draft` && method === 'DELETE') {
-        const refused = draft ? stale() : noDraft()
+        const refused = draft ? stale() : noOpenDraft()
 
         if (refused) {
             return refused
         }
 
         server.draft = null
-        return new Response(null, { status: 204 })
+        const gone = new Response(null, { status: 204 })
+        const held = server.holdDiscard
+
+        server.holdDiscard = null
+        return held ? held.then(() => gone) : gone
     }
 
     if (url === `${config}/validate`) {
-        if (ifMatch && !draft) return noDraft()
+        if (ifMatch && !draft) return noOpenDraft()
         if (ifMatch && draft && ifMatch !== etagOf(draft))
             return json(412, { code: 'config.draft_conflict', detail: 'The draft changed.' })
         return json(200, server.check)
@@ -904,10 +929,34 @@ let endTest: () => void
 /** The wait whose `act` scope may still be open. */
 let waiting: Promise<void> = Promise.resolve()
 
+/** What the pages of the builder are given, for a test to change the draft as they do. */
+export const builder = { current: null as Builder | null }
+
+/** Stands for a page of the builder: one field of the draft, changed as those pages change it. */
+function BuilderProbe() {
+    builder.current = useBuilder()
+    const { document: draft, canEdit, edit } = builder.current
+    const at = ['project', 'name']
+
+    return (
+        <input
+            aria-label="Project name"
+            value={String(valueAt(draft, at) ?? '')}
+            disabled={!canEdit}
+            onChange={(event) => edit(at, event.target.value)}
+        />
+    )
+}
+
 /** `framed`: inside the menu of the app, for a test that moves about by it. */
 export async function render(path: string, framed = false) {
     const page = container
     const rootRoute = createRootRoute(framed ? { component: Frame } : {})
+    const configure = createRoute({
+        getParentRoute: () => rootRoute,
+        path: '/projects/$project/configure',
+        component: ConfigureLayout
+    })
     const router = createRouter({
         parseSearch: parsePlainSearch,
         stringifySearch: stringifyPlainSearch,
@@ -973,7 +1022,10 @@ export async function render(path: string, framed = false) {
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project/export',
                 component: ExportProject
-            })
+            }),
+            configure.addChildren([
+                createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe })
+            ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
@@ -1138,6 +1190,7 @@ export function scriptedPages() {
             memberOf: ['o-1', 'o-2'],
             passkey: false,
             holdDraftGet: null,
+            holdSave: null,
             exportAnswer: null,
             holdExport: null,
             holdAccessGet: null,
