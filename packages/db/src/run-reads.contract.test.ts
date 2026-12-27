@@ -230,6 +230,35 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         expect(await listed({ environmentId: 'staging\u0000' })).toEqual([])
     })
 
+    it('filters by release, with the other filters and a page at a time', async () => {
+        const second = await release(projectId, 'v2.0.0')
+        const first = await run()
+        const other = await run({ releaseId: second })
+        const last = await run({ status: 'queued' })
+
+        expect(await listed({ releaseId })).toEqual([last, first])
+        expect(await listed({ releaseId: second })).toEqual([other])
+        expect(await listed({ releaseId: releaseId.toUpperCase() })).toEqual([last, first])
+        expect(await listed({ releaseId, statuses: ['queued'] })).toEqual([last])
+        expect(await listed({ releaseId, limit: 1 })).toEqual([last])
+        const [newest] = await store.listRuns(scope(), { projectId, releaseId, limit: 1 })
+        expect(await listed({ releaseId, after: newest as { createdAt: Date; id: string } })).toEqual([first])
+    })
+
+    it('finds no run by a release of another project or organization, or by text that names none', async () => {
+        await run()
+        const api = await project('api')
+        await run({ projectId: api, releaseId: await release(api) })
+        const elsewhere = await organization()
+
+        expect(await listed({ projectId: api, releaseId })).toEqual([])
+        expect(await store.listRuns({ orgId: elsewhere }, { projectId, releaseId, limit: 50 })).toEqual([])
+        expect(await listed({ releaseId: ids.next() })).toEqual([])
+        // Text no dialect can be asked for, rather than an error on one and nothing on the others.
+        expect(await listed({ releaseId: 'no-release' })).toEqual([])
+        expect(await listed({ releaseId: `${releaseId}\u0000` })).toEqual([])
+    })
+
     it('lists the runs of every project that wait for approval, and no others', async () => {
         const here = await run()
         await run({ status: 'queued' })

@@ -57,18 +57,23 @@ const FILTER_NAMES: Record<string, string> = {
     '/status': 'Status',
     '/actionId': 'Action',
     '/environmentId': 'Environment',
+    '/releaseId': 'Release',
     '/limit': 'limit',
     '/cursor': 'cursor'
 }
 
 const WAITING = 'awaiting_approval'
 
-/** `?projectId=`, `?status=failed,timed_out`, `?actionId=` and `?environmentId=`, and what is wrong. */
+/**
+ * `?projectId=`, `?status=failed,timed_out`, `?actionId=`, `?environmentId=` and `?releaseId=`, and what is
+ * wrong with them.
+ */
 function readFilter(c: Context) {
     const projectId = c.req.query('projectId')
     const status = c.req.query('status')
     const actionId = c.req.query('actionId')
     const environmentId = c.req.query('environmentId')
+    const releaseId = c.req.query('releaseId')
     const statuses = status === undefined ? undefined : (status.split(',') as RunStatus[])
     const errors: FilterError[] = []
     const refuse = (pointer: string, message: string) => errors.push({ pointer, code: 'invalid', message })
@@ -78,7 +83,8 @@ function readFilter(c: Context) {
     for (const [pointer, value] of [
         ['/projectId', projectId],
         ['/actionId', actionId],
-        ['/environmentId', environmentId]
+        ['/environmentId', environmentId],
+        ['/releaseId', releaseId]
     ] as const) {
         if (value !== undefined && (!value || value.length > MAX_ID || UNSTORABLE.test(value)))
             refuse(pointer, `An id of 1 to ${MAX_ID} characters.`)
@@ -90,9 +96,10 @@ function readFilter(c: Context) {
         if (actionId !== undefined) refuse('/actionId', 'Needs projectId: an action belongs to a project.')
         if (environmentId !== undefined)
             refuse('/environmentId', 'Needs projectId: an environment belongs to a project.')
+        if (releaseId !== undefined) refuse('/releaseId', 'Needs projectId: a release belongs to a project.')
     }
 
-    return { errors, projectId, statuses, actionId, environmentId }
+    return { errors, projectId, statuses, actionId, environmentId, releaseId }
 }
 
 const notFound = (c: Context, detail: string) =>
@@ -282,7 +289,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         }
 
         const orgId = allowed.access.orgId
-        const { projectId, statuses, actionId, environmentId } = filter
+        const { projectId, statuses, actionId, environmentId, releaseId } = filter
         const paged = { limit: page.limit + 1, ...(page.after && { after: page.after }) }
         let query: RunListQuery = { ...paged, statuses: [WAITING] as const }
         if (projectId !== undefined) {
@@ -293,7 +300,8 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
                 projectId: project.id,
                 ...(statuses && { statuses }),
                 ...(actionId !== undefined && { actionId }),
-                ...(environmentId !== undefined && { environmentId })
+                ...(environmentId !== undefined && { environmentId }),
+                ...(releaseId !== undefined && { releaseId })
             }
         }
 
