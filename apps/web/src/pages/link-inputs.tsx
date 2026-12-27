@@ -17,7 +17,7 @@ export interface InputIssue {
 /** The types this page has a control for. */
 const DRAWN = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
 const CHOICES = new Set(['select', 'multiselect'])
-const BOX = 'mt-1 w-full rounded-md border px-2 py-1'
+const BOX = 'input mt-1'
 
 /** Whether the page has something to fill the field with. */
 const drawn = (field: LinkInput) =>
@@ -201,7 +201,7 @@ export function InputFields({
 
         return (
             <div key={field.key} className="text-sm">
-                <label htmlFor={controlId} className="block">
+                <label htmlFor={controlId} className="label block">
                     {name}
                 </label>
                 {field.type === 'textarea' ? (

@@ -3,7 +3,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Offer, PlaceBox, PlaceField, Places, Stations } from './index.ts'
+import { Offer, PlaceBox, PlaceField, Places, Stations, Trail } from './index.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -132,6 +132,19 @@ describe('the panel of places', () => {
         ])
     })
 
+    it('gives the room to the column with a form open in it', async () => {
+        await render(
+            <Places shape="row" columns={3} open={2}>
+                <span />
+            </Places>
+        )
+
+        expect(one('.places').classList.contains('places--open')).toBe(true)
+        expect(one('.places').style.getPropertyValue('--open-columns')).toBe(
+            'minmax(9.25rem, 1fr) minmax(0, 6fr) minmax(9.25rem, 1fr)'
+        )
+    })
+
     it('keeps a place where it is when the shape changes, so that what was typed in it stays', async () => {
         const panel = (shape: 'row' | 'upright') => (
             <Places shape={shape} columns={1} stations={shape === 'upright' ? <ol /> : null}>
@@ -147,6 +160,26 @@ describe('the panel of places', () => {
 
         expect(one('.upright')).not.toBeNull()
         expect(one('input')).toBe(typed)
+    })
+})
+
+describe('Trail', () => {
+    it('is a step after another, each with what there is to say of it', async () => {
+        await render(
+            <Trail
+                label="What happens next"
+                steps={[
+                    { key: 'a', name: 'One approval is given', detail: 'Nothing runs until then' },
+                    { key: 'b', name: 'The action runs' }
+                ]}
+            />
+        )
+
+        expect(all('ol > li').map((step) => step.textContent)).toEqual([
+            'One approval is givenNothing runs until then',
+            'The action runs'
+        ])
+        expect(one('ol').getAttribute('aria-label')).toBe('What happens next')
     })
 })
 

@@ -39,6 +39,7 @@ export function Places({
     shape,
     columns,
     rows = 1,
+    open,
     stations,
     children
 }: {
@@ -46,15 +47,30 @@ export function Places({
     columns: number
     /** The most places in one step: a column of places is that many rows. */
     rows?: number
+    /** The column with a form open in it, which takes the room: the others keep their name and how they stand. */
+    open?: number
     stations?: ReactNode
     children: ReactNode
 }) {
+    const widths = Array.from({ length: columns }, (_, at) =>
+        at + 1 === open ? 'minmax(0, 6fr)' : 'minmax(9.25rem, 1fr)'
+    )
+    const classes = [
+        shape === 'upright' ? 'upright' : 'places',
+        (shape === 'one' || shape === 'fork') && `places--${shape}`,
+        open !== undefined && shape !== 'upright' && 'places--open'
+    ]
+
     return (
         <div
-            className={
-                shape === 'row' ? 'places' : shape === 'upright' ? 'upright' : `places places--${shape}`
+            className={classes.filter(Boolean).join(' ')}
+            style={
+                {
+                    '--places': columns,
+                    '--rows': rows,
+                    ...(open !== undefined && { '--open-columns': widths.join(' ') })
+                } as CSSProperties
             }
-            style={{ '--places': columns, '--rows': rows } as CSSProperties}
         >
             {stations}
             {children}

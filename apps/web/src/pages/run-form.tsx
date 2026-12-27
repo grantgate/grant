@@ -3,10 +3,12 @@
 // a passkey confirmation and what a refusal says. The chat link and the release page use it. The run starts
 // through `POST /runs`, which decides; nothing is sent until the person presses.
 
+import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
+import { Button, Note, StatusStamp, WarnIcon } from '@grantgate/ui'
 import { useMutation } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { ApiError, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
-import { Button, ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
+import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
     blocking,
     type Filled,
@@ -52,10 +54,6 @@ interface Typed {
     headerValue: string
     warnings?: Array<{ ruleId: string; reason: string }>
 }
-
-/** A dangerous action must not look like the main one. */
-export const DANGER_BUTTON =
-    'w-full rounded-md border border-fail px-4 py-2 font-medium text-fail disabled:opacity-50'
 
 /** The shortest reason `POST /runs` takes where one is required. */
 const REASON_MIN = 10
@@ -314,7 +312,10 @@ export function RunForm({
     onRefused,
     onStarted,
     onBusy,
-    onClose
+    onClose,
+    lead,
+    next,
+    note
 }: {
     asking: Asking
     /** Why nothing can be run any more, shown in place of the form. */
@@ -338,6 +339,12 @@ export function RunForm({
     onBusy?: (busy: boolean) => void
     /** Where the form can be put away: not while a press is on its way. */
     onClose?: () => void
+    /** Said above the fields, in the column of the form. */
+    lead?: ReactNode
+    /** What happens after the press: beside the form, until a run is made. */
+    next?: ReactNode
+    /** Said by the button. */
+    note?: ReactNode
 }) {
     // What the server asked for in answer to a press: words to type, or a plain yes. It stands while the page
     // passes the same confirmation as at that press: what the page reads later is newer than the answer.
@@ -366,6 +373,7 @@ export function RunForm({
     const unread = unreadable(fields, filled)
 
     const shown = useShown()
+    const formId = useId()
     const [confirming, setConfirming] = useState(false)
     const { organizationId, viewerId, viewerEmail } = asking
     const holds = JSON.stringify([
@@ -484,168 +492,218 @@ export function RunForm({
         })
     }
 
+    // While a confirmation is under way it stays, to send what was confirmed.
+    const stepUp =
+        refused?.code === 'auth.step_up_required' &&
+        run.variables?.holds === holds &&
+        (confirming || !blockedWhy)
+    const gone = Boolean(unavailable) && !lost
+    const status = run.data?.run.status
+    // What comes next is said until a run is made, or nothing can be.
+    const coming = !run.data && !gone && next
+
     return (
-        <>
-            {run.data ? (
-                <p role="status">
-                    {run.variables.check
-                        ? `Your press started run #${run.data.run.number}.`
-                        : `Run #${run.data.run.number} was created.`}{' '}
-                    Status: {run.data.run.status.replaceAll('_', ' ')}.
-                </p>
-            ) : unavailable && !lost ? (
-                <p role="alert">{unavailable}</p>
-            ) : (
-                <form onSubmit={submit}>
-                    <fieldset disabled={held || lost !== null} className="space-y-3">
-                        {warnings.map(([key, warning]) => (
-                            <p key={key} className="text-sm font-medium">
-                                Warning: {warning.reason}
-                            </p>
-                        ))}
-                        <InputFields
-                            fields={fields}
-                            filled={filled}
-                            issues={[...issues, ...unread]}
-                            onFill={(key, value) => setTouched((now) => ({ ...now, [key]: value }))}
-                        />
-                        {typed && (
-                            <label className="block text-sm">
-                                Type <strong className="whitespace-pre-wrap">{typed.expected}</strong> to
-                                confirm
-                                <input
-                                    name="confirm"
-                                    value={words}
-                                    onChange={(event) => setWords(event.target.value)}
-                                    autoComplete="off"
-                                    className="mt-1 w-full rounded-md border px-2 py-1"
+        <div className={coming ? 'press press--beside' : 'press'}>
+            <div className="press__form">
+                {lead}
+                {run.data ? (
+                    <>
+                        {(RUN_STATUSES as readonly string[]).includes(status ?? '') && (
+                            <StatusStamp run={status as RunStatus} />
+                        )}
+                        <p role="status">
+                            {run.variables.check
+                                ? `Your press started run #${run.data.run.number}.`
+                                : `Run #${run.data.run.number} was created.`}{' '}
+                            Status: {run.data.run.status.replaceAll('_', ' ')}.
+                        </p>
+                    </>
+                ) : gone ? (
+                    <p role="alert" className="note note--care">
+                        <WarnIcon />
+                        <span>{unavailable}</span>
+                    </p>
+                ) : (
+                    <form id={formId} onSubmit={submit}>
+                        <fieldset disabled={held || lost !== null} className="space-y-4">
+                            {warnings.map(([key, warning]) => (
+                                <p key={key} className="note note--care">
+                                    <WarnIcon />
+                                    <span>Warning: {warning.reason}</span>
+                                </p>
+                            ))}
+                            <InputFields
+                                fields={fields}
+                                filled={filled}
+                                issues={[...issues, ...unread]}
+                                onFill={(key, value) => setTouched((now) => ({ ...now, [key]: value }))}
+                            />
+                            {typed && (
+                                <label className="control">
+                                    <span className="label">
+                                        Type <strong className="whitespace-pre-wrap">{typed.expected}</strong>{' '}
+                                        to confirm
+                                    </span>
+                                    <input
+                                        name="confirm"
+                                        value={words}
+                                        onChange={(event) => setWords(event.target.value)}
+                                        autoComplete="off"
+                                        className="input"
+                                    />
+                                </label>
+                            )}
+                            <label className="control">
+                                <span className="label">
+                                    {asking.reasonRequired
+                                        ? `Reason (required: at least ${REASON_MIN} characters)`
+                                        : 'Reason (some actions require one)'}
+                                </span>
+                                <textarea
+                                    name="reason"
+                                    value={reason}
+                                    maxLength={1000}
+                                    onChange={(event) => setReason(event.target.value)}
+                                    className="input"
                                 />
                             </label>
-                        )}
-                        <label className="block text-sm">
-                            {asking.reasonRequired
-                                ? `Reason (required: at least ${REASON_MIN} characters)`
-                                : 'Reason (some actions require one)'}
-                            <textarea
-                                name="reason"
-                                value={reason}
-                                maxLength={1000}
-                                onChange={(event) => setReason(event.target.value)}
-                                className="mt-1 w-full rounded-md border px-2 py-1"
-                            />
-                        </label>
-                        {blocked.length > 0 && (
-                            <p role="alert" className="text-sm">
-                                This action cannot be run yet: Grant cannot take{' '}
-                                {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project builder
-                                to change the action.
-                            </p>
-                        )}
-                        {blockedWhy}
-                        {lost && unavailable && <p role="alert">{unavailable}</p>}
-                        {!lost && (
-                            <PressButton
-                                danger={asking.danger}
-                                disabled={
-                                    run.isPending ||
-                                    Boolean(blockedWhy) ||
-                                    blocked.length > 0 ||
-                                    unread.length > 0 ||
-                                    reasonShort ||
-                                    (typed !== null && words.trim() !== typed.expected)
-                                }
-                            >
-                                Run {label}
-                            </PressButton>
-                        )}
-                    </fieldset>
-                </form>
-            )}
-
-            {lost && !run.data && (
-                <div className="space-y-2">
-                    <ErrorNote
-                        error={{ message: 'The run may have started: Grant could not confirm the press.' }}
-                    />
-                    <p className="text-sm">If it did not arrive, this sends it now.</p>
-                    {/* What was pressed, whatever the form and the page show by now. */}
-                    <PressButton
-                        danger={asking.danger}
-                        disabled={run.isPending}
-                        onClick={() => run.mutate({ ...lost, check: true })}
-                    >
-                        Check what became of it
-                    </PressButton>
-                </div>
-            )}
-
-            {refused?.code === 'idempotency.mismatch' ? (
-                <p role="alert" className="text-sm">
-                    {mismatch}
-                </p>
-            ) : (
-                <ErrorNote error={said} />
-            )}
-            {elsewhere.map((issue) => (
-                <p key={issue.pointer + issue.message} className="text-sm">
-                    <code>{issue.pointer}</code> {issue.message}
-                </p>
-            ))}
-            {/* Sent as refused, under the form's own idempotency key, so it cannot run twice. Not offered, nor
-                sent, once the page shows something else. */}
-            {refused?.code === 'auth.step_up_required' &&
-                run.variables?.holds === holds &&
-                // While a confirmation is under way it stays, to send what was confirmed.
-                (confirming || !blockedWhy) && (
-                    <ConfirmWithPasskey
-                        userId={viewerId}
-                        begin={() => {
-                            const sent = run.variables as Press
-                            setConfirming(true)
-
-                            return (confirmed) => {
-                                setConfirming(false)
-                                if (!confirmed) return
-                                onPress?.()
-                                run.mutate({ ...sent, confirmed: true })
-                            }
-                        }}
-                    />
+                            {blocked.length > 0 && (
+                                <p role="alert" className="note note--care">
+                                    <WarnIcon />
+                                    <span>
+                                        This action cannot be run yet: Grant cannot take{' '}
+                                        {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project
+                                        builder to change the action.
+                                    </span>
+                                </p>
+                            )}
+                            {blockedWhy}
+                            {lost && unavailable && <p role="alert">{unavailable}</p>}
+                        </fieldset>
+                    </form>
                 )}
-            {onClose && (
-                <button
-                    type="button"
-                    disabled={run.isPending || confirming}
-                    onClick={onClose}
-                    className="rounded-md border px-3 py-2 text-sm disabled:opacity-50"
-                >
-                    Close
-                </button>
-            )}
-        </>
+            </div>
+            {coming && <div className="press__next">{next}</div>}
+
+            <div className="press__foot">
+                {lost && !run.data && (
+                    <div className="space-y-2">
+                        <ErrorNote
+                            error={{
+                                message: 'The run may have started: Grant could not confirm the press.'
+                            }}
+                        />
+                        <p className="text-sm">
+                            If it did not arrive, this sends it now. Keep this page open until you know.
+                        </p>
+                    </div>
+                )}
+
+                {refused?.code === 'idempotency.mismatch' ? (
+                    <p role="alert" className="note note--care">
+                        <WarnIcon />
+                        <span>{mismatch}</span>
+                    </p>
+                ) : (
+                    <ErrorNote error={said} />
+                )}
+                {elsewhere.map((issue) => (
+                    <p key={issue.pointer + issue.message} className="text-sm">
+                        <code>{issue.pointer}</code> {issue.message}
+                    </p>
+                ))}
+                {confirming && (
+                    <Note title="Confirm it is you">
+                        Your device is asking for your passkey. Nothing has been sent.
+                    </Note>
+                )}
+                {/* Sent as refused, under the form's own idempotency key, so it cannot run twice. Not
+                    offered, nor sent, once the page shows something else. */}
+                {stepUp && (
+                    <div className="press__buttons">
+                        <ConfirmWithPasskey
+                            userId={viewerId}
+                            begin={() => {
+                                const sent = run.variables as Press
+                                setConfirming(true)
+
+                                return (confirmed) => {
+                                    setConfirming(false)
+                                    if (!confirmed) return
+                                    onPress?.()
+                                    run.mutate({ ...sent, confirmed: true })
+                                }
+                            }}
+                        />
+                    </div>
+                )}
+                <div className="press__buttons">
+                    {lost && !run.data && (
+                        // What was pressed, whatever the form and the page show by now.
+                        <PressButton
+                            danger={asking.danger}
+                            disabled={run.isPending}
+                            onClick={() => run.mutate({ ...lost, check: true })}
+                        >
+                            Check what became of it
+                        </PressButton>
+                    )}
+                    {!run.data && !gone && !lost && (
+                        <PressButton
+                            danger={asking.danger}
+                            quiet={stepUp}
+                            form={formId}
+                            disabled={
+                                held ||
+                                run.isPending ||
+                                Boolean(blockedWhy) ||
+                                blocked.length > 0 ||
+                                unread.length > 0 ||
+                                reasonShort ||
+                                (typed !== null && words.trim() !== typed.expected)
+                            }
+                        >
+                            Run {label}
+                        </PressButton>
+                    )}
+                    {onClose && (
+                        <Button variant="quiet" disabled={run.isPending || confirming} onClick={onClose}>
+                            Close
+                        </Button>
+                    )}
+                    {!run.data && !gone && !lost && note && <p className="text-s text-ink-soft">{note}</p>}
+                </div>
+            </div>
+        </div>
     )
 }
 
 /** A button that runs: without a click of its own it sends the form. */
 function PressButton({
     danger,
+    quiet,
     disabled,
+    form,
     onClick,
     children
 }: {
     danger: boolean | undefined
+    /** Another button is the one to press now. */
+    quiet?: boolean
     disabled: boolean
+    /** The form it sends, where it has no click of its own. */
+    form?: string
     onClick?: () => void
     children: ReactNode
 }) {
-    const type = onClick ? 'button' : 'submit'
-
-    return danger ? (
-        <button type={type} disabled={disabled} onClick={onClick} className={DANGER_BUTTON}>
-            {children}
-        </button>
-    ) : (
-        <Button type={type} disabled={disabled} onClick={onClick}>
+    return (
+        <Button
+            variant={danger ? 'danger' : quiet ? 'default' : 'main'}
+            type={onClick ? 'button' : 'submit'}
+            form={onClick ? undefined : form}
+            disabled={disabled}
+            onClick={onClick}
+        >
             {children}
         </Button>
     )

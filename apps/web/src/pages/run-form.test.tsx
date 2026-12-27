@@ -153,6 +153,20 @@ describe('the run form, told before a press', () => {
         expect(button('Run Ship')?.classList.contains('btn--main')).toBe(false)
     })
 
+    it('says what comes next beside the form until a run is made, and nothing of it after', async () => {
+        await show({ lead: <p>Asked for.</p>, next: <p>Then this.</p>, note: 'Nothing runs yet.' })
+
+        expect(container.querySelector('.press--beside .press__next')?.textContent).toBe('Then this.')
+        expect(container.querySelector('.press__form')?.textContent).toContain('Asked for.')
+        expect(container.textContent).toContain('Nothing runs yet.')
+
+        await press('Run Ship')
+
+        expect(container.textContent).not.toContain('Then this.')
+        expect(container.textContent).not.toContain('Nothing runs yet.')
+        expect(container.textContent).toContain('Asked for.')
+    })
+
     it('says why it cannot be run, and waits', async () => {
         await show({ blockedWhy: <p>Another run holds the lock.</p> })
 
