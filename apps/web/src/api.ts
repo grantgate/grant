@@ -7,7 +7,8 @@ import type {
     ConfigIssue,
     Permission,
     ReleaseEventType,
-    ReleaseStatus
+    ReleaseStatus,
+    RunStatus
 } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
@@ -442,6 +443,19 @@ export interface RunSummary {
     status: string
 }
 
+/** A run in a list. */
+export interface ListedRun {
+    id: string
+    number: number
+    status: RunStatus
+    action: { id: string; label: string }
+    environment: { id: string; name: string } | null
+    requester: { id: string; name: string | null }
+    createdAt: string
+    /** Where it is at its provider, once sent. */
+    external: { id: string | null; url: string | null } | null
+}
+
 /** 4xx answers that may pass when asked again: a timeout, and too many requests. */
 const PASSING = [408, 429]
 
@@ -827,6 +841,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 }`
             ),
         openLink: (token: string) => call<LinkView>(`${API_BASE_PATH}/links/${encodeURIComponent(token)}`),
+        /** A release's newest runs; a `nextCursor` says there are older ones. */
+        releaseRuns: (projectId: string, releaseId: string) => {
+            const query = new URLSearchParams({ projectId, releaseId })
+
+            return call<{ items: ListedRun[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
+        },
         /** `key` stays the same for every try of one request, so that it starts one run. */
         startRun: (request: RunRequest, key: string, confirm: string) =>
             post<{ run: RunSummary }>(`${API_BASE_PATH}/runs`, request, {

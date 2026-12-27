@@ -7,7 +7,7 @@
 import type { Permission } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
-import { type ReactNode, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
@@ -35,6 +35,17 @@ export function useAskAgainWhenRefused() {
             void queryClient.invalidateQueries({ queryKey: [PROJECT_ACCESS] })
         }
     }
+}
+
+/** The same for what a read was refused with, once for each refusal. */
+export function useAskAgainOnError(error: Error | null) {
+    const askAgain = useAskAgainWhenRefused()
+    const ask = useRef(askAgain)
+    ask.current = askAgain
+
+    useEffect(() => {
+        if (error) ask.current(error)
+    }, [error])
 }
 
 /** The organization a page opened in, which it keeps working in. */

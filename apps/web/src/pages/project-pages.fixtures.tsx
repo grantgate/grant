@@ -836,6 +836,9 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         })
     }
 
+    // A release with no run yet; `release-runs.test.tsx` answers this itself.
+    if (url.startsWith('/api/v1/runs?')) return json(200, { items: [], nextCursor: null })
+
     if (url.startsWith('/api/v1/releases/') && method === 'GET') {
         const id = decodeURIComponent(url.slice('/api/v1/releases/'.length))
         const answer = () => {
