@@ -16,7 +16,6 @@ import {
     type Store
 } from '@grantgate/db'
 import { serve } from '@hono/node-server'
-import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
 import { startMaintenance } from './approval-expiry.ts'
@@ -35,6 +34,7 @@ import {
     testConnection
 } from './connector-runtime.ts'
 import { logExecutorChecksTo, MODULES } from './connectors.ts'
+import { serveDashboard } from './dashboard.ts'
 import { refusedDatabase } from './database-access.ts'
 import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
@@ -317,14 +317,12 @@ async function webApp() {
 // setup link, of which only the newest few work) to the replicas that serve people.
 const app = config.GRANT_ROLE === 'worker' ? probeApp() : await webApp()
 
-// The dashboard is a static SPA: serve its files, and fall back to index.html for client routes.
 const webRoot = process.env.GRANT_WEB_ROOT ?? new URL('../../web/dist', import.meta.url).pathname
 
 if (config.GRANT_ROLE === 'worker') {
     log.info({ role: config.GRANT_ROLE }, 'serving the probes only')
 } else if (existsSync(webRoot)) {
-    app.use('/*', serveStatic({ root: webRoot }))
-    app.get('*', serveStatic({ root: webRoot, path: 'index.html' }))
+    serveDashboard(app, webRoot)
 } else {
     log.warn({ webRoot }, 'dashboard build not found, serving the API only')
 }

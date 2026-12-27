@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The page of someone who is not in yet: what to do on one side, on the other the line of places with the
-// gate of the mark. On a phone the picture is a band above.
+// The page of someone who is not in yet: what to do on one side, on the other the places with the mark,
+// whose line runs across them. On a phone the picture is a band above.
 
-import { MarkIcon } from '@grantgate/ui'
+import { MARK_PATH, MarkIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { api } from './api.ts'
@@ -33,7 +33,7 @@ export function Door({ title, steps, children }: { title: string; steps?: ReactN
                 <div data-place="yellow">Staging</div>
                 <div data-place="orange">Production</div>
                 <svg className="door__mark" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M18 5.5V3.25H3.25v17.5H18V18.5M10 12h12.5" />
+                    <path d={MARK_PATH} />
                 </svg>
             </div>
         </main>

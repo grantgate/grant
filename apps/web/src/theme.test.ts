@@ -5,9 +5,10 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import page from '../index.html?raw'
 import script from '../public/theme.js?raw'
+import { chooseTheme } from './theme.ts'
 
 function load(getItem: (key: string) => string | null) {
     vi.stubGlobal('localStorage', { getItem })
@@ -46,6 +47,44 @@ describe('the theme script', () => {
             '',
             ''
         ])
+    })
+})
+
+describe('the colour of the bars of the browser', () => {
+    /** Which of the two theme colours of the page are in force: by their media queries. */
+    const media = () =>
+        [...document.querySelectorAll('meta[data-ground]')].map((meta) => meta.getAttribute('media'))
+    const device = ['(prefers-color-scheme: light)', '(prefers-color-scheme: dark)']
+
+    beforeEach(() => {
+        document.head.innerHTML = (page.match(/<meta name="theme-color"[^>]*>/g) as string[]).join('')
+    })
+
+    afterEach(() => {
+        document.head.innerHTML = ''
+    })
+
+    it('follows the device while no theme is chosen', () => {
+        load(() => null)
+
+        expect(media()).toEqual(device)
+    })
+
+    it.each([
+        ['light', ['all', 'not all']],
+        ['dark', ['not all', 'all']]
+    ] as const)('is that of the chosen theme from before the first paint: %s', (theme, expected) => {
+        load(() => theme)
+
+        expect(media()).toEqual(expected)
+    })
+
+    it('changes with a choice made in the page, and is the device’s again without one', () => {
+        chooseTheme('dark')
+        expect(media()).toEqual(['not all', 'all'])
+
+        chooseTheme('system')
+        expect(media()).toEqual(device)
     })
 })
 

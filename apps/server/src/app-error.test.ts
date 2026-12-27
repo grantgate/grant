@@ -4,13 +4,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { pino } from 'pino'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import type { AppOptions } from './app.ts'
 import { fakeAuth } from './auth.fixtures.ts'
+import { serveDashboard } from './dashboard.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
@@ -371,11 +371,16 @@ describe('what the handler leaves as it was', () => {
 
             const target = app()
             // As main.ts adds them.
-            target.use('/*', serveStatic({ root }))
-            target.get('*', serveStatic({ root, path: 'index.html' }))
+            serveDashboard(target, root)
 
             expect(await (await target.request('/app.js')).text()).toBe('script')
             expect(await (await target.request('/projects/web')).text()).toBe('<!doctype html>dashboard')
+
+            for (const path of ['/api/v1/nope', '/hooks/nope', '/internal/nope']) {
+                const nothing = await target.request(path)
+                expect([nothing.status, await nothing.text()]).toEqual([404, '404 Not Found'])
+            }
+
             expect(lines).toEqual([])
 
             await expectProblem(await send(target, 'GET', '/api/v1/me'), '/api/v1/me')

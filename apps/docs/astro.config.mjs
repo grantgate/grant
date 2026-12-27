@@ -28,6 +28,13 @@ export default defineConfig({
     integrations: [
         starlight({
             title: 'Grant',
+            // The wordmark stands for the title. favicon.svg in public/ is taken without being named.
+            logo: {
+                light: './src/assets/wordmark-light.svg',
+                dark: './src/assets/wordmark-dark.svg',
+                replacesTitle: true
+            },
+            head: [{ tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } }],
             defaultLocale: 'root',
             locales: {
                 root: { label: 'English', lang: 'en' },

@@ -66,15 +66,14 @@
         border-inline-start: 1px solid var(--ink);
     }
 
+    /* Placed by the columns: the line starts at the first border, the right side of the G at the second. */
     .door__mark {
         position: absolute;
         top: 50%;
-        left: -11.7%;
-        width: 90%;
+        left: -3.86%;
+        width: 89.5%;
         translate: 0 -54%;
-        fill: none;
-        stroke: var(--ink);
-        stroke-width: 3;
+        fill: var(--ink);
     }
 
     .or {

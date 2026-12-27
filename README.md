@@ -1,4 +1,9 @@
-# Grant
+<h1>
+    <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="apps/docs/src/assets/wordmark-dark.svg">
+        <img src="apps/docs/src/assets/wordmark-light.svg" alt="Grant" width="264" height="48">
+    </picture>
+</h1>
 
 A self-hosted dashboard for managing releases and deploys on top of your existing CI.
 
