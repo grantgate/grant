@@ -5,6 +5,7 @@
 import { type ColorToken, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { PlaceFlag, StatusStamp } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, isRefused, type ListedRun, type ReleaseActions, retryUnlessRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
@@ -108,6 +109,8 @@ export function ReleaseRuns({
     build: number
 }) {
     const { id: org, client, stopped } = organization
+    // As the address has it, so that the link to a run reads like this page's.
+    const { project } = useParams({ strict: false }) as { project?: string }
     /** After "too many requests" nothing reads before the wait is over, the focus and the network included. */
     const onReturn = (query: {
         state: { data?: { items: ListedRun[] }; error: Error | null; errorUpdatedAt: number }
@@ -167,7 +170,14 @@ export function ReleaseRuns({
                         <li key={run.id} className="space-y-1 py-3">
                             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                                 <span className="min-w-0 wrap-anywhere font-medium">
-                                    #{run.number} {run.action.label}
+                                    <Link
+                                        to="/projects/$project/runs/$number"
+                                        params={{ project: project ?? projectId, number: String(run.number) }}
+                                        className="underline"
+                                    >
+                                        #{run.number}
+                                    </Link>{' '}
+                                    {run.action.label}
                                     {otherBuild(run, build) !== undefined &&
                                         ` · of build ${run.releaseRevision}`}
                                 </span>

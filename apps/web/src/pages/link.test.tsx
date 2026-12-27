@@ -1269,15 +1269,30 @@ describe('signing in from a link', () => {
         })
     })
 
-    // Only a link's own page is returned to: the address bar is anyone's to write.
-    it.each(['https://evil.example/l/a.b', '//evil.example', '/projects', '/l/a.b/../../x', '/l/'])(
-        'does not follow %s after signing in',
-        async (next) => {
-            const router = await render(`/login?next=${encodeURIComponent(next)}`)
+    it('has a provider come back to a run, whose address Grant gives to CI', async () => {
+        await render(`/login?next=${encodeURIComponent('/projects/web/runs/7')}`)
+        await press('Continue with Acme SSO')
 
-            await press('Sign in with a passkey')
+        expect(server.requests.find((request) => request.url === '/api/auth/sign-in/social')?.body).toEqual(
+            expect.objectContaining({ callbackURL: '/projects/web/runs/7' })
+        )
+    })
 
-            expect(router.state.location.pathname).toBe('/')
-        }
-    )
+    // Only the pages Grant itself sends people to are returned to: the address bar is anyone's to write.
+    it.each([
+        'https://evil.example/l/a.b',
+        '//evil.example',
+        '/projects',
+        '/l/a.b/../../x',
+        '/l/',
+        '/projects/web/runs/0',
+        '/projects/web/runs/7/../../../tokens',
+        '/projects/a/b/runs/7'
+    ])('does not follow %s after signing in', async (next) => {
+        const router = await render(`/login?next=${encodeURIComponent(next)}`)
+
+        await press('Sign in with a passkey')
+
+        expect(router.state.location.pathname).toBe('/')
+    })
 })

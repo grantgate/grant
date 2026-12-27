@@ -61,6 +61,19 @@ export const InfoIcon = () => (
     </Icon>
 )
 
+export const ArrowIcon = () => (
+    <Icon>
+        <path d="M5 12h14m-7-7 7 7-7 7" />
+    </Icon>
+)
+
+/** For a link that leads away from Grant. */
+export const OutIcon = () => (
+    <Icon>
+        <path d="M7 7h10v10M7 17 17 7" />
+    </Icon>
+)
+
 export const RunsIcon = () => (
     <Icon>
         <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />

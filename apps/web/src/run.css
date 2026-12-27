@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The page of one run: its head on the field of its place, over the whole width of the page. */
+@layer components {
+    .runhead {
+        margin-inline: calc(-1 * var(--s-8));
+        padding: var(--s-6) var(--s-8);
+    }
+
+    .runhead:first-child {
+        margin-block-start: calc(-1 * var(--s-8));
+    }
+
+    .runhead__in {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: var(--s-6) var(--s-8);
+    }
+
+    .runhead__what,
+    .runhead__side {
+        display: grid;
+        align-content: start;
+        justify-items: start;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    .runhead__side {
+        justify-items: end;
+    }
+
+    .runhead__line {
+        grid-column: 1 / -1;
+    }
+
+    .runhead__state,
+    .runhead__to {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+        overflow-wrap: anywhere;
+    }
+
+    .runhead__to {
+        font-size: var(--size-xl);
+        font-stretch: var(--wide);
+        word-spacing: var(--gap-word-wide);
+    }
+
+    .runhead__clock {
+        font-size: var(--size-3xl);
+        font-weight: var(--weight-name);
+        font-stretch: var(--wide);
+        line-height: 1;
+        text-align: end;
+    }
+
+    .runhead__clock small {
+        display: block;
+        margin-top: var(--s-2);
+        font-size: var(--size-s);
+        font-weight: var(--weight-text);
+        font-stretch: 100%;
+        line-height: var(--lead-body);
+    }
+
+    /* A state's own colours read on the ground, not on a field. */
+    .plate {
+        display: inline-flex;
+        padding: var(--s-1) var(--s-3) var(--s-1) var(--s-2);
+        background: var(--ground);
+        color: var(--ink);
+    }
+
+    @media (max-width: 71.99rem) {
+        .runhead {
+            margin-inline: calc(-1 * var(--s-6));
+            padding-inline: var(--s-6);
+        }
+    }
+
+    @media (max-width: 47.99rem) {
+        .runhead {
+            margin-inline: calc(-1 * var(--s-4));
+            padding: var(--s-4);
+        }
+
+        .runhead:first-child {
+            margin-block-start: calc(-1 * var(--s-6));
+        }
+
+        .runhead__in {
+            grid-template-columns: minmax(0, 1fr);
+            gap: var(--s-4);
+        }
+
+        .runhead__side {
+            justify-items: start;
+        }
+
+        .runhead__clock {
+            text-align: start;
+        }
+    }
+}
