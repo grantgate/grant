@@ -199,8 +199,60 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             finishedAt: null,
             updatedAt: expect.any(Date),
             expiresAt: expect.any(Date),
-            externalRef: null
+            externalRef: null,
+            keepsToken: false,
+            errorCode: null,
+            errorStatus: null,
+            reportedBack: false
         })
+    })
+
+    it('reads of an ending only whether a token is kept, and its error’s code and status', async () => {
+        const read = async (result: object | null, token: string | null = null) => {
+            const id = await run()
+            const stored = result && JSON.stringify(result)
+            await execute(
+                sql`UPDATE run SET callback_token_hash = ${token}, result = ${stored} WHERE id = ${id}`
+            )
+            const [listed] = await store.listRuns(scope(), { projectId, limit: 1 })
+            const facts = [listed?.keepsToken, listed?.errorCode, listed?.errorStatus]
+            const viewed = await store.viewRun(scope(), { id })
+            expect([viewed?.keepsToken, viewed?.errorCode, viewed?.errorStatus]).toEqual(facts)
+            return facts
+        }
+        const none = [false, null, null]
+
+        expect(await read(null)).toEqual(none)
+        expect(await read({ conclusion: 'failed', providerStatus: 'completed/failure' })).toEqual(none)
+        const error = { code: 'invalid_request', message: 'No.', providerStatus: 422 }
+        expect(await read({ error }, 'h')).toEqual([true, 'invalid_request', 422])
+        // What is not the object, the text or the number it should be is as none.
+        expect(await read({ error: { providerStatus: '422' } })).toEqual(none)
+        expect(await read({ error: 'text' })).toEqual(none)
+    })
+
+    it('reads whether a report about a run is among its events', async () => {
+        const id = await run()
+        const event = (type: string) =>
+            execute(sql`INSERT INTO run_event (org_id, run_id, type, actor, created_at)
+                VALUES (${orgId}, ${id}, ${type}, 'run_token', ${now()})`)
+        const read = async () => {
+            const [listed] = await store.listRuns(scope(), { projectId, limit: 1 })
+            expect((await store.viewRun(scope(), { id }))?.reportedBack).toBe(listed?.reportedBack)
+            return listed?.reportedBack
+        }
+
+        await event('dispatch_attempt')
+        await event('dispatch_result')
+        expect(await read()).toBe(false)
+        await event('callback_event')
+        expect(await read()).toBe(true)
+
+        // What came after a cancellation is kept as a late update, and is as much a report.
+        const cancelled = await run()
+        await execute(sql`INSERT INTO run_event (org_id, run_id, type, actor, created_at)
+            VALUES (${orgId}, ${cancelled}, 'late_update', 'run_token', ${now()})`)
+        expect((await store.viewRun(scope(), { id: cancelled }))?.reportedBack).toBe(true)
     })
 
     it('keeps a run whose release Grant does not have', async () => {
@@ -408,7 +460,11 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             timeoutAt: new Date(at),
             externalRef: { id: '42', url: 'https://ci.acme.test/42', data: { repo: 'acme/web' } },
             result: { conclusion: 'success', note: 'Done' },
-            executorState: { ticks: {} }
+            executorState: { ticks: {} },
+            keepsToken: true,
+            errorCode: null,
+            errorStatus: null,
+            reportedBack: false
         })
         expect(await store.viewRun(scope(), { projectId, number: 1 })).toEqual(view)
         expect(await store.viewRun(scope(), { id: id.toUpperCase() })).toEqual(view)

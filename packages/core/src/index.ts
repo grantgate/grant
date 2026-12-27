@@ -279,6 +279,7 @@ export {
     runReleaseSnapshot,
     runReleaseSnapshotText
 } from './run-release-snapshot.ts'
+export { runUnstarted, type StoredRunStart } from './run-unstarted.ts'
 export {
     type CompleteSetupInput,
     checkSetupToken,

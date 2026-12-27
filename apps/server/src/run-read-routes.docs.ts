@@ -6,7 +6,8 @@ import {
     RESULT_MODES,
     RUN_EVENT_TYPES,
     RUN_SOURCES,
-    RUN_STATUSES
+    RUN_STATUSES,
+    RUN_UNSTARTED
 } from '@grantgate/config-model'
 import { z } from 'zod'
 import { paging, type RouteDoc } from './api-docs.ts'
@@ -43,6 +44,12 @@ export const listedRun = z.strictObject({
     source,
     createdAt: z.iso.datetime(),
     startedAt: z.iso.datetime().nullable(),
+    unstarted: z
+        .enum(RUN_UNSTARTED)
+        .nullable()
+        .describe(
+            'Of a run with no `startedAt`, and null for one that has it. `never`: it did not start and will not, as nothing was sent or the provider plainly refused the request. `not_yet`: it waits to be approved or sent. `not_known`: the provider may have run it, or may be running it: look there before running the action again.'
+        ),
     finishedAt: z.iso.datetime().nullable(),
     updatedAt: z.iso.datetime(),
     expiresAt: z.iso.datetime().nullable(),

@@ -92,6 +92,8 @@ describe('GET /api/v1/runs', () => {
             source: 'web',
             createdAt: expect.any(String),
             startedAt: null,
+            // No server path ends a run `failed` with no start; of one that reads so, nothing is claimed.
+            unstarted: 'not_known',
             finishedAt: null,
             updatedAt: expect.any(String),
             expiresAt: expect.any(String),
@@ -560,6 +562,7 @@ describe('GET /api/v1/runs/{runId}', () => {
                 source: 'web',
                 createdAt: expect.any(String),
                 startedAt: null,
+                unstarted: 'not_yet',
                 finishedAt: null,
                 updatedAt: expect.any(String),
                 expiresAt: expect.any(String),

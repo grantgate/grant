@@ -108,6 +108,13 @@ export interface ListedRun {
     expiresAt: Date | null
     /** Where the run is at its provider; `data` is the connector's own. */
     externalRef: ExternalRunRef | null
+    /** Whether it keeps the hash of its token, never the hash: with no start time, says it may have left. */
+    keepsToken: boolean
+    /** `result.error.code`, and the HTTP status a provider's answer left beside it. Nothing else of it. */
+    errorCode: string | null
+    errorStatus: number | null
+    /** Whether a report about it came back, with its token or by the older release route. */
+    reportedBack: boolean
 }
 
 /** One run with what its page is built from. Whoever answers with it picks what goes out. */
@@ -256,6 +263,20 @@ export const unfinishedOf = (status: AnyColumn | SQL.Aliased, releaseId: AnyColu
     sql`max(CASE WHEN ${status} IN ${TERMINAL_RUN_STATUSES} THEN 0 ELSE 1 END) OVER (PARTITION BY ${releaseId})`.mapWith(
         Number
     )
+
+/** Whether the run of the row keeps its token's hash. The same on every dialect. */
+export const keepsToken = sql`(run.callback_token_hash IS NOT NULL)`.mapWith(Boolean)
+
+/** Whether a report about the run of the row is among its events. The same on every dialect. */
+export const reportedBack = sql`EXISTS (SELECT 1 FROM run_event e
+    WHERE e.run_id = run.id AND e.type IN ('callback_event', 'late_update'))`.mapWith(Boolean)
+
+/** The two facts read of a run's stored error, where they are what they should be. */
+export const storedError = (code: unknown, status: unknown) => ({
+    errorCode: typeof code === 'string' ? code : null,
+    // SQLite's driver for Node gives an integer read out of JSON as a BigInt.
+    errorStatus: typeof status === 'number' || typeof status === 'bigint' ? Number(status) : null
+})
 
 /** Standard approvals given to the run of the row. The same on every dialect. */
 export const approvalsGiven = sql`(SELECT count(*) FROM approval a
