@@ -165,10 +165,9 @@ function useListedProject(project: string, organization: PinnedOrganization) {
     }
 }
 
-/** Where to go within a project, and what is to be known of it on each of its pages. */
-export function ProjectNav({
+/** What is to be known of a project on each of its pages. */
+export function ProjectNotes({
     project,
-    current,
     organization,
     saysAccess = true,
     focusNote = false,
@@ -176,7 +175,6 @@ export function ProjectNav({
     onRestored
 }: {
     project: string
-    current: 'releases' | 'configuration' | 'export'
     organization: PinnedOrganization
     /** Off on a page that says itself that the roles in the project could not be read. */
     saysAccess?: boolean
@@ -185,7 +183,6 @@ export function ProjectNav({
     onNoteFocused?: () => void
     onRestored?: () => void
 }) {
-    const item = (here: boolean) => (here ? 'font-semibold' : 'underline')
     const { found, unread, error } = useListedProject(project, organization)
     const [restored, setRestored] = useState(false)
     const toFocus = useRef(false)
@@ -201,37 +198,8 @@ export function ProjectNav({
         }
     }, [restored, archived])
 
-    const links = (
-        <nav aria-label="Project" className="flex gap-4 text-sm">
-            {/* The router marks the link of the page shown as current: exactly, but for a release's page,
-                which is among the releases. */}
-            <Link to="/projects" className="underline" activeOptions={{ exact: true }}>
-                All projects
-            </Link>
-            <Link
-                to="/projects/$project/releases"
-                params={{ project }}
-                className={item(current === 'releases')}
-            >
-                Releases
-            </Link>
-            <Link
-                to="/projects/$project"
-                params={{ project }}
-                className={item(current === 'configuration')}
-                activeOptions={{ exact: true }}
-            >
-                Configuration
-            </Link>
-            <Link to="/projects/$project/export" params={{ project }} className={item(current === 'export')}>
-                Export
-            </Link>
-        </nav>
-    )
-
     return (
         <>
-            {links}
             <ErrorNote error={error}>
                 {unread && <p>So this page cannot say whether the project is archived.</p>}
             </ErrorNote>
@@ -345,7 +313,7 @@ function ReleaseList({
 
     return (
         <>
-            <ProjectNav project={project} current="releases" organization={organization} saysAccess={false} />
+            <ProjectNotes project={project} organization={organization} saysAccess={false} />
             {creating.ready && creating.blocked === null && (
                 <p>
                     <Link to="/projects/$project/releases/new" params={{ project }} className="btn btn--main">
@@ -572,7 +540,7 @@ function ReleaseDetail({
     if (detail.isPending) {
         return (
             <>
-                <ProjectNav project={project} current="releases" organization={organization} />
+                <ProjectNotes project={project} organization={organization} />
                 <p>Loading the release…</p>
             </>
         )
@@ -581,7 +549,7 @@ function ReleaseDetail({
     if (!detail.data) {
         return (
             <>
-                <ProjectNav project={project} current="releases" organization={organization} />
+                <ProjectNotes project={project} organization={organization} />
                 {created?.releaseId === releaseId && <CreatedNote created={created} />}
                 <ErrorNote error={detail.error} />
             </>
@@ -614,7 +582,7 @@ function ReleaseDetail({
 
     return (
         <>
-            <ProjectNav project={project} current="releases" organization={organization} />
+            <ProjectNotes project={project} organization={organization} />
             <h2 className="font-mono text-2xl font-semibold">{release.tag}</h2>
             <p>
                 <span className="font-medium">{STATUS_TEXT[release.status]}</span> ·{' '}

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Icons are decoration: whatever one says is also said in words beside it. The outlines of the shield, the
-// snowflake and the three notice icons are from Lucide (ISC, LICENSE-lucide.txt); the gates and the stamp
-// glyphs are Grant's own.
+// Icons are decoration: whatever one says is also said in words beside it. The outlines are from Lucide
+// (ISC, LICENSE-lucide.txt), but for the mark, the gates and the stamp glyphs, which are Grant's own.
 
 import type { ReactNode } from 'react'
 
@@ -46,6 +45,91 @@ export const InfoIcon = () => (
         <circle cx="12" cy="12" r="10" />
         <path d="M12 16v-4m0-4h.01" />
     </Icon>
+)
+
+export const ProjectsIcon = () => (
+    <Icon>
+        <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+    </Icon>
+)
+
+export const ConnectionsIcon = () => (
+    <Icon>
+        <path d="M12 22v-5" />
+        <path d="M15 8V2" />
+        <path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z" />
+        <path d="M9 8V2" />
+    </Icon>
+)
+
+export const TokensIcon = () => (
+    <Icon>
+        <path d="M12.4 2.7a2.5 2.5 0 0 1 3.4 0l5.5 5.5a2.5 2.5 0 0 1 0 3.4l-3.7 3.7a2.5 2.5 0 0 1-3.4 0L8.7 9.8a2.5 2.5 0 0 1 0-3.4z" />
+        <path d="m14 7 3 3" />
+        <path d="m9.4 10.6-6.814 6.814A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814" />
+    </Icon>
+)
+
+export const PasskeyIcon = () => (
+    <Icon>
+        <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
+        <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
+        <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
+        <path d="M2 12a10 10 0 0 1 18-6" />
+        <path d="M2 16h.01" />
+        <path d="M21.8 16c.2-2 .131-5.354 0-6" />
+        <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
+        <path d="M8.65 22c.21-.66.45-1.32.57-2" />
+        <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
+    </Icon>
+)
+
+export const ReleasesIcon = () => (
+    <Icon>
+        <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+        <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+    </Icon>
+)
+
+export const ConfigureIcon = () => (
+    <Icon>
+        <path d="M10 5H3" />
+        <path d="M12 19H3" />
+        <path d="M14 3v4" />
+        <path d="M16 17v4" />
+        <path d="M21 12h-9" />
+        <path d="M21 19h-5" />
+        <path d="M21 5h-7" />
+        <path d="M8 10v4" />
+        <path d="M8 12H3" />
+    </Icon>
+)
+
+export const ExportIcon = () => (
+    <Icon>
+        <path d="M12 3v12" />
+        <path d="m17 8-5-5-5 5" />
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    </Icon>
+)
+
+export const SwitchIcon = () => (
+    <Icon>
+        <path d="m7 15 5 5 5-5" />
+        <path d="m7 9 5-5 5 5" />
+    </Icon>
+)
+
+/** Grant's own mark: a gate drawn as a G. */
+export const MarkIcon = () => (
+    <svg className="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path
+            d="M18 5.5V3.25H3.25v17.5H18V18.5M10 12h12.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+        />
+    </svg>
 )
 
 const GATES = {

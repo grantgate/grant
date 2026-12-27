@@ -18,7 +18,7 @@ import {
     stillFits,
     useCreating
 } from './release-form.ts'
-import { ProjectNav } from './releases.tsx'
+import { ProjectNotes } from './releases.tsx'
 
 export function CreateRelease() {
     const { project } = useParams({ from: '/projects/$project/releases/new' })
@@ -61,7 +61,7 @@ function CreatePage({ project, organization }: { project: string; organization: 
 
     return (
         <>
-            <ProjectNav project={project} current="releases" organization={organization} saysAccess={false} />
+            <ProjectNotes project={project} organization={organization} saysAccess={false} />
             {!creating.ready && creating.waiting && <p>Loading…</p>}
             {!creating.ready && <ErrorNote error={creating.error} />}
             {!built && latest?.blocked === null && !latest.fresh && <p>Loading…</p>}

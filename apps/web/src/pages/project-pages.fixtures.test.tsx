@@ -8,7 +8,7 @@ import { container, press, render, scriptedPages, settle, waitInAct } from './pr
 scriptedPages()
 
 const renders = async () => {
-    await render('/projects/web')
+    await render('/projects/web', true)
 
     expect(container.textContent).toContain('Configuration')
 }

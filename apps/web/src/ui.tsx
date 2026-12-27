@@ -9,7 +9,8 @@ import { signInWithPasskey } from './passkey.ts'
 
 export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
     return (
-        <main className={`mx-auto px-6 py-16 ${wide ? 'max-w-4xl' : 'max-w-md'}`}>
+        // Where the skip link of the frame lands.
+        <main id="main" tabIndex={-1} className={wide ? 'page page--wide' : 'page'}>
             <h1 className="title">{title}</h1>
             <div className="mt-6 space-y-4">{children}</div>
         </main>

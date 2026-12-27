@@ -12,7 +12,7 @@ import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org
 import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
-import { ProjectNav } from './releases.tsx'
+import { ProjectNotes } from './releases.tsx'
 
 export function ExportProject() {
     const { project } = useParams({ from: '/projects/$project/export' })
@@ -41,7 +41,7 @@ function ForConfigurers({ project, organization }: { project: string; organizati
     return (
         <>
             {/* In one place whatever follows, so that the focus on it stays. */}
-            <ProjectNav project={project} current="export" organization={organization} saysAccess={false} />
+            <ProjectNotes project={project} organization={organization} saysAccess={false} />
             <AccessNote access={access} unknown="So this page cannot say whether you may export it." />
             {may === false &&
                 (shown ? (

@@ -328,7 +328,7 @@ describe('exporting a project', () => {
 
     it('is not for someone who cannot see the configuration', async () => {
         server.permissions = ['project.create']
-        await render('/projects/web/export')
+        await render('/projects/web/export', true)
 
         expect(container.textContent).toContain('cannot see its configuration, so they cannot export it')
         expect(container.textContent).toContain(
@@ -360,7 +360,7 @@ describe('exporting a project', () => {
             // Every try of the read.
             times: 99
         }
-        await render('/projects/web/export')
+        await render('/projects/web/export', true)
 
         expect(alert()).toContain('Down for a moment.')
         expect(container.querySelector('form')).toBeNull()
@@ -378,7 +378,7 @@ describe('exporting a project', () => {
             body: { code: 'internal', detail: 'Down for a moment.' },
             times: 99
         }
-        await render('/projects/web/export')
+        await render('/projects/web/export', true)
         const link = container.querySelector('nav[aria-label="Project"] a') as HTMLAnchorElement
         link.focus()
 
