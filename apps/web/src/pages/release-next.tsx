@@ -29,7 +29,10 @@ function theRun(actionId: string, published: Published | null | undefined, revis
     const on = ref === undefined ? 'the default branch' : literal(ref)
     const where = [on && `On ${on}`, literal(repo) && `in ${literal(repo)}`].filter(Boolean).join(', ')
 
-    return step(`GitHub runs ${literal(workflow) ?? 'its workflow'}`, where || undefined)
+    // Whichever part is left to show begins the line.
+    const shown = where && `${where.charAt(0).toUpperCase()}${where.slice(1)}`
+
+    return step(`GitHub runs ${literal(workflow) ?? 'its workflow'}`, shown || undefined)
 }
 
 export function nextSteps(

@@ -238,6 +238,15 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     }, [brought])
     const [anchor, setAnchor] = useState<string>()
 
+    // Published since the configuration was read: it is read again, once for each revision the actions name,
+    // so that what happens next is said by the one they were offered by.
+    const outdated =
+        published && data && published.revisionId !== data.configRevisionId ? data.configRevisionId : null
+    useEffect(() => {
+        if (outdated === null) return
+        void queryClient.invalidateQueries({ queryKey: ['config', org, project.slug] })
+    }, [outdated, queryClient, org, project.slug])
+
     // What is pressed must be what the page shows: until the two reads are of one build, nothing is sent.
     const behind = data !== undefined && data.releaseRevision !== release.revision
     // Which of them is of the older build, and the build it is behind: each such pair is read at once, and
@@ -358,6 +367,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                     lead={
                         <>
                             <AskedFor
+                                headed
                                 action={now.label}
                                 environment={environment}
                                 release={release}
