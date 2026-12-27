@@ -164,6 +164,30 @@ export interface RunRepository {
     appendRunEvent(runId: string, event: NewRunEvent, now: Date): Promise<boolean>
 }
 
+/**
+ * Of the runs that succeeded in an environment of a project, the one that ended last, of any release and any
+ * action. It is only that: nothing says which action deploys, so it is not what is deployed there.
+ */
+export interface LastSucceededRun {
+    environmentId: string
+    run: { id: string; number: number; finishedAt: Date }
+    /** `tag` and `version` are null where Grant does not have the release. */
+    release: { id: string; tag: string | null; version: string | null }
+}
+
+/** What a project's runs have come to, for pages that show it (packages/db implements it). */
+export interface RunHistoryRepository {
+    /**
+     * Of each of these environments that has one, in no order. Of two that ended in the same instant, the one
+     * with the higher number.
+     */
+    findLastSucceeded(
+        scope: OrgScope,
+        projectId: string,
+        environmentIds: readonly string[]
+    ): Promise<LastSucceededRun[]>
+}
+
 /** Run tokens (.plan/12 §9). auth implements it; core never sees how they are made. */
 export interface RunTokens {
     /** A new token and the hash to store. */

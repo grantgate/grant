@@ -47,10 +47,17 @@ const offer = (id: string, label: string, patch: Partial<ActionOffer> = {}): Act
     ...patch
 })
 
-const production = { id: 'production', name: 'Production', protected: true }
-const staging = { id: 'staging', name: 'Staging', protected: false }
+const production = {
+    id: 'production',
+    name: 'Production',
+    protected: true,
+    color: 'amber' as const,
+    order: 1
+}
+const staging = { id: 'staging', name: 'Staging', protected: false, color: 'teal' as const, order: 0 }
 const place = (environment: ActionPlace['environment'], ...actions: ActionOffer[]): ActionPlace => ({
     environment,
+    lastSucceeded: null,
     blocked: null,
     actions
 })
@@ -724,7 +731,7 @@ describe('what a read is for', () => {
         api.actions = ship()
         await open()
         await press('Ship')
-        api.actions = offered([{ environment: production, blocked, actions: [] }])
+        api.actions = offered([{ environment: production, lastSucceeded: null, blocked, actions: [] }])
 
         await readAgain('release-actions')
 
@@ -921,6 +928,7 @@ describe('buttons blocked by what passes', () => {
         api.actions = offered([
             {
                 environment: production,
+                lastSucceeded: null,
                 blocked: { code: 'run.policy_unavailable', title: 'Cannot judge', detail: 'Try later.' },
                 actions: []
             }

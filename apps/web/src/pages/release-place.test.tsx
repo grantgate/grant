@@ -26,7 +26,8 @@ const offer = (id: string, patch: Partial<ActionOffer> = {}): ActionOffer => ({
     ...patch
 })
 const production = (...actions: ActionOffer[]): ActionPlace => ({
-    environment: { id: 'production', name: 'Production', protected: true },
+    environment: { id: 'production', name: 'Production', protected: true, color: 'amber', order: 1 },
+    lastSucceeded: null,
     blocked: null,
     actions
 })

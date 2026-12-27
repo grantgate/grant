@@ -449,4 +449,77 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         )
         expect(await store.listUserIdentities([])).toEqual([])
     })
+
+    describe('what succeeded last in an environment', () => {
+        const at = (day: number) => `2026-12-0${day}T00:00:00.000Z`
+        /** A run that came to `status` at `finishedAt`, whenever it was made. */
+        const ended = async (
+            environmentId: string | null,
+            finishedAt: string | null,
+            over: Partial<NewRun> = {},
+            status = 'succeeded'
+        ) => {
+            const id = await run({ status: 'queued', environmentId, ...over })
+            await execute(
+                sql`UPDATE run SET status = ${status}, finished_at = ${finishedAt} WHERE id = ${id}`
+            )
+            return id
+        }
+        const succeeded = async (environments: string[], inProject = projectId, org = scope()) =>
+            (await store.findLastSucceeded(org, inProject, environments)).toSorted((a, b) =>
+                a.environmentId.localeCompare(b.environmentId)
+            )
+
+        it('is the run that ended last there, of any release, one for each environment asked about', async () => {
+            const second = await release(projectId, 'v2.0.0')
+            const later = await ended('production', at(2), { releaseId: second })
+            // Made after it and ended before it, and one that ended after it and failed.
+            await ended('production', at(1))
+            await ended('production', at(3), {}, 'failed')
+            const staging = await ended('staging', at(1))
+            await ended('qa', at(5))
+            await ended(null, at(5))
+
+            expect(await succeeded(['production', 'staging', 'never'])).toEqual([
+                {
+                    environmentId: 'production',
+                    run: { id: later, number: 1, finishedAt: new Date(at(2)) },
+                    release: { id: second, tag: 'v2.0.0', version: '2.0.0' }
+                },
+                {
+                    environmentId: 'staging',
+                    run: { id: staging, number: 4, finishedAt: new Date(at(1)) },
+                    release: { id: releaseId, tag: 'v1.4.0', version: '1.4.0' }
+                }
+            ])
+        })
+
+        it('has the higher number of two that ended at once, and no name for a release Grant lacks', async () => {
+            const gone = ids.next()
+            await ended('production', at(1))
+            const second = await ended('production', at(1), { releaseId: gone })
+            // With no time it ended at, it cannot be told to be the last.
+            await ended('staging', null)
+
+            expect(await succeeded(['production', 'staging'])).toEqual([
+                {
+                    environmentId: 'production',
+                    run: { id: second, number: 2, finishedAt: new Date(at(1)) },
+                    release: { id: gone, tag: null, version: null }
+                }
+            ])
+        })
+
+        it('is of the one project of the one organization, and of the environments asked about', async () => {
+            const here = await ended('production', at(1))
+            const api = await project('api')
+            await ended('production', at(9), { projectId: api, releaseId: await release(api) })
+
+            expect((await succeeded(['production'])).map(({ run }) => run.id)).toEqual([here])
+            expect(await succeeded(['production'], projectId, { orgId: await organization() })).toEqual([])
+            expect(await succeeded(['production'], ids.next())).toEqual([])
+            expect(await succeeded(['Production'])).toEqual([])
+            expect(await succeeded([])).toEqual([])
+        })
+    })
 })

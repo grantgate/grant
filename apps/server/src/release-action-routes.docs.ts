@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { ACTION_STYLES, RUN_STATUSES } from '@grantgate/config-model'
+import { ACTION_STYLES, COLOR_TOKENS, RUN_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 import { input } from './link-routes.docs.ts'
@@ -57,15 +57,38 @@ const offer = z.strictObject({
     blocked: blocked.nullable()
 })
 
+const environment = z.strictObject({
+    id: z.string(),
+    name: z.string(),
+    protected: z.boolean(),
+    /** Where the configuration gives none, the one publishing chose. */
+    color: z.enum(COLOR_TOKENS),
+    /** What the places are sorted by: where the configuration gives none, its position in the document. */
+    order: z.int()
+})
+
+const lastSucceeded = z
+    .strictObject({
+        run: z.strictObject({ id: z.string(), number: z.int(), finishedAt: z.iso.datetime() }),
+        release: z.strictObject({
+            id: z.string(),
+            tag: z.string().nullable(),
+            version: z.string().nullable()
+        })
+    })
+    .nullable()
+    .describe(
+        'Of the runs that succeeded in this environment of the project, the one that ended last, of any release and any action; null where there is none, and for the place with no environment. It is not what is deployed there: the configuration does not say which action deploys. `tag` and `version` are null where Grant does not have the release.'
+    )
+
 export const releaseActionsAnswer = z.strictObject({
     releaseId: z.string(),
     releaseRevision: z.int(),
     configRevisionId: z.string(),
     places: z.array(
         z.strictObject({
-            environment: z
-                .strictObject({ id: z.string(), name: z.string(), protected: z.boolean() })
-                .nullable(),
+            environment: environment.nullable(),
+            lastSucceeded,
             blocked: z.strictObject({ ...said, code: z.literal('run.policy_unavailable') }).nullable(),
             actions: z.array(offer)
         })
@@ -80,7 +103,7 @@ export const releaseActionsAnswer = z.strictObject({
 export const releaseActions: RouteDoc = {
     id: 'getReleaseActions',
     summary:
-        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says. The configuration, the rules and the calendar are judged once for all who read a release, and kept for ten seconds after it is judged; roles and runs are read anew.',
+        'What you can run with a release now, by environment. It only advises: POST /api/v1/runs judges each start, and alone judges the input values, whether enough approvers exist, how fresh a step-up is and whether your account id can be used (run.unusable_id). What refuses the whole project is answered before anything about your role. Warnings are sent whatever `blocked` says. The configuration, the rules and the calendar are judged once for all who read a release, and kept for ten seconds after it is judged; roles and runs, `lastSucceeded` with them, are read anew.',
     caller: 'member',
     answers: { 200: releaseActionsAnswer },
     errors: {

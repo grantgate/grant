@@ -4,6 +4,7 @@
 
 import type {
     ChangeSummary,
+    ColorToken,
     ConfigIssue,
     Permission,
     ReleaseEventType,
@@ -486,8 +487,22 @@ export interface ActionOffer {
     hidden?: true
 }
 
+/** The run that succeeded and ended last in an environment, of any release. Not what is deployed there. */
+export interface LastSucceeded {
+    run: { id: string; number: number; finishedAt: string }
+    /** `tag` and `version` are null where Grant does not have the release. */
+    release: { id: string; tag: string | null; version: string | null }
+}
+
 export interface ActionPlace {
-    environment: { id: string; name: string; protected: boolean } | null
+    environment: {
+        id: string
+        name: string
+        protected: boolean
+        color: ColorToken
+        order: number
+    } | null
+    lastSucceeded: LastSucceeded | null
     /** Set when nothing can be offered here at all. */
     blocked: { code: 'run.policy_unavailable'; title: string; detail: string } | null
     /** Recommended first, then as the configuration orders them. */
