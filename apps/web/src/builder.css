@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The builder: the draft bar above its pages (04 §3.2). */
+
+@layer components {
+    /* Under the header and as wide as the page. Its line is dashed, as what is not live yet. */
+    .draftbar {
+        position: sticky;
+        top: var(--top);
+        z-index: 9;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-4);
+        min-height: 3.25rem;
+        margin: calc(-1 * var(--s-8)) calc(-1 * var(--s-8)) var(--s-6);
+        padding: var(--s-2) var(--s-8);
+        border-bottom: 1px dashed var(--ink);
+        background: var(--ground);
+    }
+
+    .draftbar__do {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+        margin-inline-start: auto;
+    }
+
+    @media (max-width: 71.99rem) {
+        .draftbar {
+            margin-inline: calc(-1 * var(--s-6));
+            padding-inline: var(--s-6);
+        }
+    }
+
+    /* A bar of several rows would take too much of a small screen with it down the page. */
+    @media (max-width: 63.99rem) {
+        .draftbar {
+            position: static;
+        }
+    }
+
+    @media (max-width: 47.99rem) {
+        .draftbar {
+            margin: calc(-1 * var(--s-6)) calc(-1 * var(--s-4)) var(--s-4);
+            padding-inline: var(--s-4);
+        }
+    }
+}
