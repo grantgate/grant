@@ -90,7 +90,22 @@ async function openStore(url: string): Promise<ServerStore> {
     }
 
     if (/^postgres(ql)?:\/\//.test(url)) {
-        return openPg(url, { onError: (error) => log.error(logFields(error), 'postgres pool error') })
+        // This can wait long for another server to migrate, with nothing yet under way. A signal ends the
+        // process at once, which node as PID 1 without an init does only where something listens.
+        const stop = (signal: string) => {
+            log.info({ signal }, 'stopping')
+            process.exit(0)
+        }
+        process.once('SIGTERM', stop).once('SIGINT', stop)
+
+        try {
+            return await openPg(url, {
+                onError: (error) => log.error(logFields(error), 'postgres pool error'),
+                onMigrationWait: (message) => log.warn(message)
+            })
+        } finally {
+            process.off('SIGTERM', stop).off('SIGINT', stop)
+        }
     }
 
     throw new ConfigError('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')

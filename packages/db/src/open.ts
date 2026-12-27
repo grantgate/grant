@@ -7,13 +7,13 @@ import Database from 'better-sqlite3'
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3'
 import { migrate as migrateSqlite } from 'drizzle-orm/better-sqlite3/migrator'
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
-import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Pool } from 'pg'
 import { createPgApiTokenStore } from './pg-api-token-store.ts'
 import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgLegacyShimStore } from './pg-legacy-shim-store.ts'
+import { migrateInTurn } from './pg-migrate.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgRunCardStore } from './pg-run-card-store.ts'
@@ -132,12 +132,20 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
 export interface PgOptions {
     /** Called when an idle pooled connection fails (for example the server restarts). Defaults to console.error. */
     onError?: (error: Error) => void
+    /**
+     * Called once this server has waited 10 s for another one to migrate the database, and every half minute
+     * after that. Defaults to console.warn.
+     */
+    onMigrationWait?: (message: string) => void
 }
 
 /** Node edition with Postgres, for multiple replicas. */
 export async function openPg(
     url: string,
-    { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
+    {
+        onError = (error) => console.error('postgres pool error', error),
+        onMigrationWait = (message) => console.warn(message)
+    }: PgOptions = {}
 ): Promise<GuardedCallbackResultStore & Store & RunDecisionStore & RunWorkStore> {
     const pool = new Pool({ connectionString: url, max: 10 })
 
@@ -146,7 +154,7 @@ export async function openPg(
 
     try {
         const db = drizzlePg({ client: pool })
-        await migratePg(db, { migrationsFolder: migrationsFolder('pg') })
+        await migrateInTurn(db, migrationsFolder('pg'), onMigrationWait)
 
         return {
             ...createPgStore(db),

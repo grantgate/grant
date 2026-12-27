@@ -157,10 +157,12 @@ become the instance admin.
 
 One process serves the API and the dashboard and runs background jobs, such as connection health checks. With
 Postgres you can run several replicas and split them with `GRANT_ROLE=web` and `GRANT_ROLE=worker`.
-When upgrading a shared Postgres database, start one replica of the new version and wait for it to
-finish starting before starting more new replicas. Startup migrations are not serialized across replicas.
+Replicas that share a Postgres database can start together, also for an upgrade: one applies the startup
+migrations under a Postgres advisory lock while the others wait, and say so in their log once they have waited
+10 seconds. Versions from before this do not take that lock. With one of those, start one replica and wait for
+it to finish starting before starting more.
 
-The first upgrade to a version that sends runs needs more. A new `all` replica sends runs at once, and an old
+The first upgrade to a version that sends runs needs more care. A new `all` replica sends runs at once, and an old
 one answers a workflow’s report with 401, so that report is lost. Stop the old `all` replicas before the first
 new one starts, or split into `web` and `worker` first and upgrade `web` first.
 
