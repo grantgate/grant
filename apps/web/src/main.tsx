@@ -11,6 +11,7 @@ import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { ImportProject } from './pages/import.tsx'
+import { RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
 import { OlderReleaseRoute } from './pages/older-release-route.tsx'
@@ -100,6 +101,12 @@ const actionRoute = createRoute({
     validateSearch: readActionSearch,
     component: ProjectAction
 })
+// Loaded by itself: reading conditions as rows brings the CEL library's parser.
+const rulesRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'rules',
+    component: RulesPage
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -156,7 +163,7 @@ const router = createRouter({
         projectsRoute,
         importRoute,
         projectRoute,
-        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute]),
+        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute, rulesRoute]),
         releasesRoute,
         createReleaseRoute,
         releaseRoute,

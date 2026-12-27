@@ -11,6 +11,7 @@ import {
     PasskeyIcon,
     ProjectsIcon,
     ReleasesIcon,
+    RulesIcon,
     RunsIcon,
     SwitchIcon,
     TokensIcon
@@ -150,6 +151,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                     {entry('/projects/$project/runs', <RunsIcon />, 'Runs', false)}
                     {entry('/projects/$project', <ConfigureIcon />, 'Configuration')}
                     {entry('/projects/$project/configure/actions', <ActionsIcon />, 'Actions', false)}
+                    {entry('/projects/$project/configure/rules', <RulesIcon />, 'Rules')}
                     {entry('/projects/$project/export', <ExportIcon />, 'Export')}
                 </nav>
             )}
@@ -187,6 +189,7 @@ const TRAILS: Record<string, Crumb[]> = {
         ['Actions', '/projects/$project/configure/actions'],
         ['Action']
     ],
+    '/projects/$project/configure/rules': [['Configuration', '/projects/$project'], ['Rules']],
     '/projects/$project/export': [['Export']],
     '/projects/$project/releases': [['Releases']],
     '/projects/$project/runs': [['Runs']],
