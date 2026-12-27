@@ -872,8 +872,14 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 export let container: HTMLDivElement
 let root: Root
 export let queries: QueryClient
+/** Resolves once the running test is over, and what resolves it. */
+let testOver: Promise<void>
+let endTest: () => void
+/** The wait whose `act` scope may still be open. */
+let waiting: Promise<void> = Promise.resolve()
 
 export async function render(path: string) {
+    const page = container
     const rootRoute = createRootRoute()
     const router = createRouter({
         parseSearch: parsePlainSearch,
@@ -942,16 +948,39 @@ export async function render(path: string) {
             </QueryClientProvider>
         )
     })
-    await settle()
+    await settle(page)
 
     return router
 }
 
-export async function settle() {
-    for (let round = 0; round < 10; round += 1) {
+/** Stops a helper whose test is over: Vitest does not cancel a test that ran out of time. */
+function stillOn(page: HTMLDivElement) {
+    if (!page.isConnected) {
+        throw new Error('This test is over: its page is gone.')
+    }
+}
+
+/**
+ * Waits inside `act`, so that React has done what the wait brought about by the time this returns. The wait
+ * also ends with its test: a scope still held by a test that ran out of time would overlap the next test's,
+ * and React would then render nothing for the rest of the file.
+ */
+export async function waitInAct(wait: () => unknown, page = container) {
+    stillOn(page)
+    const over = testOver
+    waiting = (async () => {
         await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 5))
+            await Promise.race([wait(), over])
         })
+    })()
+    await waiting
+    stillOn(page)
+}
+
+/** Each helper passes the page it started on: a test that is over must not go on to the next one's. */
+export async function settle(page = container) {
+    for (let round = 0; round < 10; round += 1) {
+        await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 5)), page)
     }
 }
 
@@ -961,6 +990,7 @@ export const button = (label: string) =>
         | undefined
 
 export async function press(label: string) {
+    const page = container
     const target = button(label)
 
     if (!target) {
@@ -968,11 +998,12 @@ export async function press(label: string) {
     }
 
     await act(async () => target.click())
-    await settle()
+    await settle(page)
 }
 
 /** Types into a field as a person would, so React sees the change. */
 export async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    const page = container
     await act(async () => {
         const prototype =
             field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -980,6 +1011,7 @@ export async function type(field: HTMLInputElement | HTMLTextAreaElement, value:
         Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
         field.dispatchEvent(new Event('input', { bubbles: true }))
     })
+    stillOn(page)
 }
 
 export const editor = () =>
@@ -999,17 +1031,19 @@ export const draftAt = (draftVersion: number, document: unknown = { v: draftVers
 })
 export const alert = () => container.querySelector('[role="alert"]')?.textContent ?? ''
 export const refetchDraft = async () => {
+    const page = container
     await act(async () => {
         void queries.invalidateQueries({ queryKey: ['draft'] })
     })
-    await settle()
+    await settle(page)
 }
 
 export const refetchRevisions = async () => {
+    const page = container
     await act(async () => {
         void queries.refetchQueries({ queryKey: ['revision-history'] })
     })
-    await settle()
+    await settle(page)
 }
 
 /** Gives each test of the calling file a fresh scripted server and page. */
@@ -1080,11 +1114,18 @@ export function scriptedPages() {
         container = document.createElement('div')
         document.body.append(container)
         root = createRoot(container)
+        testOver = new Promise((resolve) => {
+            endTest = resolve
+        })
     })
 
-    afterEach(() => {
-        act(() => root.unmount())
+    afterEach(async () => {
+        // First the page goes, so that what is left of a test that ran out of time goes no further. Then the
+        // `act` scope it may still hold is closed, before the next test opens one.
         container.remove()
+        endTest()
+        await waiting.catch(() => {})
+        act(() => root.unmount())
         vi.unstubAllGlobals()
     })
 }
