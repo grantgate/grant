@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// What a release offers, whoever asks (.plan/08 §4.9, 12 §13): for each environment the actions its card
+// would offer, as the configuration, the calendar and the rules have them at one moment. Who may press one,
+// and what other runs hold back, is not judged here: that is for each read anew.
+
+import type { Environment, ProjectConfig } from '@grantgate/config-model'
+import {
+    inOrder,
+    matchesActionTarget,
+    newWorkBudget,
+    placeActions,
+    type ReleasePlaces,
+    type ReleaseRecord,
+    redactSecrets,
+    releasePlaces,
+    runLocks,
+    TOO_MUCH_TOGETHER,
+    type TooLarge,
+    tooLargeSaid
+} from '@grantgate/core'
+import type { HoldTarget, ProjectRow } from '@grantgate/db'
+import type { z } from 'zod'
+import { field } from './link-routes.ts'
+import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
+import { recommendationReason } from './release-recommendations.ts'
+import { calendarHold, confirmationOf, needsStepUp, unavailableDetail } from './run-shared.ts'
+
+export type Answer = z.infer<typeof releaseActionsAnswer>
+export type Offer = Answer['places'][number]['actions'][number]
+export type Blocked = NonNullable<Offer['blocked']>
+type Action = ProjectConfig['actions'][number]
+type Found = ReturnType<typeof placeActions>[number]
+
+export interface JudgedAction {
+    action: Action
+    /** The offer but for `blocked`, which also depends on who asks and on other runs. */
+    offer: Omit<Offer, 'blocked'>
+    /** What refuses everyone: the action's own condition, a rule or the calendar. */
+    refused: Blocked | null
+    /** What a run of it would have to take. */
+    target: HoldTarget
+    /** Where its condition could not be evaluated for a value of the release that is too large to read. */
+    tooLarge?: TooLarge
+}
+
+export type JudgedPlace = Omit<Answer['places'][number], 'actions'> & { actions: JudgedAction[] }
+
+/** A rule's reason: whatever its writer, or a fact of the release it repeats, put there. */
+const said = ({ ruleId, reason }: { ruleId: string; reason: string }) => ({
+    ruleId,
+    reason: redactSecrets(reason)
+})
+
+/** What the action's condition, the rules or the calendar of the place refuse everyone with. */
+function refusedOf(
+    { effects, blocked, unevaluable }: Found,
+    { calendar }: ReleasePlaces[number]
+): Blocked | null {
+    if (unevaluable) {
+        return {
+            code: 'run.unavailable',
+            title: 'Action unavailable',
+            detail: unavailableDetail(unevaluable)
+        }
+    }
+    if (blocked) {
+        const tooLarge = effects.reasons.find((applied) => applied.tooLarge)?.tooLarge
+
+        return {
+            code: 'run.rule_blocked',
+            title: 'A project rule blocks this action',
+            detail: tooLarge
+                ? tooLargeSaid(tooLarge)
+                : 'Choose another action, or ask a project builder to review the matching rules.',
+            reasons: effects.reasons.map(said)
+        }
+    }
+    const hold = calendarHold(calendar)
+    if (!hold) return null
+
+    return {
+        code: 'run.freeze_active',
+        title: hold.title,
+        detail: hold.ends
+            ? 'Start the run after the freeze ends. Grant cannot override a freeze yet.'
+            : 'Start the run during the business hours of the environment. Grant cannot override them yet.',
+        // Whatever its writer put there.
+        freezeReason: hold.freezeReason && redactSecrets(hold.freezeReason),
+        freezeEndsAt: hold.ends?.toISOString() ?? null
+    }
+}
+
+/** What a run of the action would have to take, where it may not be there to be had. */
+function targetOf(action: Action, environment: Environment | null, projectId: string, releaseId: string) {
+    const target = { projectId, releaseId, actionId: action.id, environmentId: environment?.id ?? null }
+    // A lock by environment has nothing to name without one (CFG-211).
+    const byEnvironment = action.lock.scope === 'environment' || action.lock.scope === 'release_environment'
+    const locks =
+        byEnvironment && !environment
+            ? { lockKey: null, envKey: null, envExclusive: false }
+            : runLocks(action.lock, target)
+
+    return { actionId: target.actionId, environmentId: target.environmentId, ...locks, rerun: action.rerun }
+}
+
+/**
+ * The places of the project for a release, its environments in their order and then none, each with the
+ * actions that can be offered in it, the recommended first. `now` is what the conditions read, and the
+ * calendars are read at `calendarNow`.
+ */
+export function releaseOffers({
+    release,
+    config,
+    project,
+    now,
+    calendarNow
+}: {
+    release: ReleaseRecord
+    config: ProjectConfig
+    project: ProjectRow
+    now: Date
+    calendarNow: Date
+}): { places: JudgedPlace[]; incomplete: string | null } {
+    const work = newWorkBudget()
+    const judged = releasePlaces({ release, config, project, now, calendarNow, work })
+    let omitted = false
+    let unsaid = false
+
+    const offerOf = (found: Found, place: ReleasePlaces[number]): JudgedAction => {
+        const { action, effects, approvals } = found
+        const { environment } = place
+        const { confirm, reasonRequired } = confirmationOf(action, environment, effects, release.tag)
+        const refused = refusedOf(found, place)
+        const recommended = effects.recommended && !found.blocked && !found.unevaluable
+        const why = recommended ? recommendationReason(effects, action.id) : null
+        const offer: JudgedAction['offer'] = {
+            id: action.id,
+            label: action.label,
+            style: action.style,
+            dangerous: action.style === 'danger',
+            ...(effects.visibility === 'hidden' && { hidden: true as const }),
+            recommended,
+            recommendReason: why && redactSecrets(why),
+            warnings: effects.reasons.filter(({ outcomes }) => outcomes.warn.includes(action.id)).map(said),
+            inputs: action.inputs.map(field),
+            confirm,
+            reasonRequired,
+            stepUp: needsStepUp(action, environment),
+            approvalsRequired: approvals
+        }
+
+        const tooLarge = found.unevaluable?.tooLarge
+        const target = targetOf(action, environment, project.id, release.id)
+
+        return { action, offer, refused, target, ...(tooLarge && { tooLarge }) }
+    }
+    /**
+     * Whether a place shows no recommendation because a rule that may have made one found no room. Such a
+     * rule is among no action's reasons where it only recommends.
+     */
+    const unrecommended = ({ rules }: ReleasePlaces[number]) =>
+        rules.recommendedActionId === null &&
+        rules.applied.some(
+            ({ ruleId, together }) =>
+                together && config.rules.some((rule) => rule.id === ruleId && rule.then.recommend)
+        )
+    const actionsIn = (place: ReleasePlaces[number]) => {
+        const listed = placeActions(config.actions, place)
+        unsaid ||= listed.length > 0 && unrecommended(place)
+
+        return listed
+            .flatMap((found) => {
+                const { effects, unevaluable } = found
+                // What the budget of this read ran out on is not judged at all: a start has one of its own,
+                // and may well find the action open.
+                const starved =
+                    unevaluable?.detail === TOO_MUCH_TOGETHER ||
+                    effects.reasons.some(({ together }) => together)
+                omitted ||= starved
+
+                return starved ? [] : [offerOf(found, place)]
+            })
+            .sort((left, right) => Number(right.offer.recommended) - Number(left.offer.recommended))
+    }
+
+    const places = [...inOrder(config.environments), null].flatMap((environment): JudgedPlace[] => {
+        const place = judged.find((each) => each.environment?.id === environment?.id)
+        const actions = place ? actionsIn(place) : []
+        // The place with no environment is there only where it has something to show.
+        if (!environment) return actions.length ? [{ environment, blocked: null, actions }] : []
+        const shown = { id: environment.id, name: environment.name, protected: environment.protected }
+        // releasePlaces leaves out one whose calendar cannot be read: that matters where something would
+        // run in it.
+        const unread =
+            !place &&
+            config.actions.some((action) =>
+                matchesActionTarget(action, release.releaseTypeId, release.status, environment.id)
+            )
+        const blocked = unread
+            ? {
+                  code: 'run.policy_unavailable' as const,
+                  title: 'Calendar policy could not be evaluated',
+                  detail: 'Ask a Grant administrator to check the calendar of the environment, then try again.'
+              }
+            : null
+
+        return [{ environment: shown, blocked, actions }]
+    })
+
+    const missing = (omitted && 'Some actions are not shown') || (unsaid && 'A recommendation may be missing')
+
+    return {
+        places,
+        incomplete: missing
+            ? `${TOO_MUCH_TOGETHER} ${missing}: ask a project builder to simplify them.`
+            : null
+    }
+}
