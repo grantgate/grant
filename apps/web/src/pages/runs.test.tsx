@@ -171,12 +171,12 @@ describe('the runs of a project', () => {
         expect(took.map((each) => each?.textContent)).toEqual([
             'Never ran',
             'Not known. The provider may have run it.',
-            'Not known. It was sent and no answer came back.',
+            'Not known. The provider may have run it.',
             'Not yet',
             'Not timed. Grant did not see it run.',
             'Not known'
         ])
-        expect(took[2]?.getAttribute('title')).toBe('It was sent and no answer came back')
+        expect(took[2]?.getAttribute('title')).toBe('The provider may have run it')
     })
 
     it('shows no place as unprotected while the configuration is read', async () => {

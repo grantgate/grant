@@ -568,7 +568,7 @@ export interface RunRow extends ListedRun {
     finishedAt: string | null
     /** Of a run with no `startedAt`: whether it never ran, has not yet, or Grant does not know. */
     unstarted: RunUnstarted | null
-    /** It was sent and no answer came back, so the provider may be running it. */
+    /** It may have been sent, with no run yet to show for it. The events say how that went. */
     dispatchUncertain: boolean
     approvals: { required: number; recorded: number }
     /** `tag` is null when Grant does not have the release. */

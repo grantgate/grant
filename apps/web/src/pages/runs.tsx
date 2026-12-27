@@ -13,7 +13,7 @@ import { ErrorNote } from '../ui.tsx'
 import { type Place, placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, publishedName, Waiting } from './releases.tsx'
-import { isOver, whyNotKnown } from './run-outcome.ts'
+import { isOver } from './run-outcome.ts'
 import { Source, Who } from './run-who.tsx'
 import { dayText, durationText, timeText } from './shown.ts'
 
@@ -252,7 +252,7 @@ function Took({ run, now }: { run: RunRow; now: number }) {
 
     if (run.unstarted === 'never') return soft('Never ran')
 
-    return run.unstarted === 'not_yet' ? soft('Not yet') : soft('Not known', whyNotKnown(run))
+    return run.unstarted === 'not_yet' ? soft('Not yet') : soft('Not known', 'The provider may have run it')
 }
 
 /** Where it ran. A flag says whether a place is protected, so it waits for the configuration that knows. */
