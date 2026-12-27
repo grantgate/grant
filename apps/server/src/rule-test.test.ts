@@ -150,6 +150,38 @@ const saidBy = ({ releases }: Tested, ruleId: string) =>
 const patch = rule('patch', { recommend: 'native' }, 'release.version.patch == 0')
 
 describe('testing the rules of a draft', () => {
+    it('says what publishing would find wrong with each rule, with no release to try', async () => {
+        const document = await withRules([
+            patch,
+            rule('broken', { warn: ['ship'] }, 'release.tag =='),
+            rule('named', { warn: ['ship'] }, 'true', { reason: '{{ nothing.here }}' })
+        ])
+
+        const none = await tried({ document, releaseTypes: [] })
+        const some = await tried({ document })
+
+        expect([none.http, none.body.releases]).toEqual([200, []])
+        expect(none.body.rules).toEqual(some.body.rules)
+        expect(none.body.rules.map(({ ruleId, problems }) => [ruleId, problems.length > 0])).toEqual([
+            ['patch', false],
+            ['broken', true],
+            ['named', true]
+        ])
+        expect(none.body.rules[1]?.problems[0]).toMatchObject({
+            code: expect.stringMatching(/^EXP-/),
+            severity: 'error',
+            path: 'rules[broken].when',
+            pointer: ['rules', 1, 'when'],
+            range: { start: expect.any(Number), end: expect.any(Number) }
+        })
+        expect(none.body.rules[2]?.problems[0]?.pointer).toEqual(['rules', 2, 'reason'])
+        // The rules that read are still judged beside the one that does not.
+        expect([saidBy(some.body, 'patch'), saidBy(some.body, 'broken')]).toEqual([
+            [['matched:staging,production']],
+            [['not_judged:staging,production']]
+        ])
+    })
+
     it('says of each rule and release whether it matched, and what would be recommended', async () => {
         await announced('v1.3.1', 10)
         const revisionId = await draft([patch, rule('careful', { warn: ['ship'] })])
