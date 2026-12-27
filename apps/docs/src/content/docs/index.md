@@ -109,10 +109,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - See [runs in chat](/run-cards/): a run that waits for approval has a card of its own, and a run that is sent
   shows its start and end on its release's card.
 - Run an action on [GitHub Actions](/connectors/github/), as an [HTTP request](/connectors/http/) or as a
-  manual checklist. The ready card of a release has a button for each action that can be run for it, in the
-  channels a Google Chat app posts to; pressing one answers privately with a link to confirm in Grant. A
-  webhook channel's card has no buttons, as a press cannot come back from it, and neither has the card of a
-  connection without a signer, as Grant could not check a press.
+  manual checklist, from the release's page in the dashboard, which also lists the release's runs. The ready
+  card of a release has a button for each action that can be run for it too, in the channels a Google Chat app
+  posts to; pressing one answers privately with a link to confirm in Grant. A webhook channel's card has no
+  buttons, as a press cannot come back from it, and neither has the card of a connection without a signer, as
+  Grant could not check a press.
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
 - Have your editor check a project configuration as you write it, against its
   [JSON Schema](#editing-with-the-json-schema).
@@ -398,7 +399,7 @@ condition cannot fail.
 
 ## What isn't wired in yet
 
-Approving from chat: the card of a run that waits names the REST routes. Run action buttons and run pages in
-the dashboard; stopping a run at its provider; break-glass; and a project role management page.
+Approving from chat: the card of a run that waits names the REST routes. A page for a single run in the
+dashboard; stopping a run at its provider; break-glass; and a project role management page.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

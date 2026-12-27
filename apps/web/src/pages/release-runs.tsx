@@ -3,8 +3,8 @@
 // failed, and never while the tab is hidden.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError, isRefused, type ListedRun, retryUnlessRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -102,6 +102,23 @@ export function ReleaseRuns({
     })
     useAskAgainOnError(error)
     const items = data?.items
+
+    // A run that started or ended changes what may be pressed: a lock, or a second run of this build.
+    const queryClient = useQueryClient()
+    const standing = items?.map((run) => `${run.id} ${run.status}`).join()
+    const seen = useRef(standing)
+    useEffect(() => {
+        const before = seen.current
+        seen.current = standing
+        if (before === undefined || before === standing) return
+
+        const actions = { queryKey: ['release-actions', org, organization.viewer, releaseId] }
+        const state = queryClient.getQueryState(actions.queryKey)
+        // A read on its way may have left before the change: it is dropped, and one is made after it.
+        if (!state || !isWaiting(state)) {
+            void queryClient.cancelQueries(actions).then(() => queryClient.invalidateQueries(actions))
+        }
+    }, [standing, queryClient, org, organization.viewer, releaseId])
 
     return (
         <section aria-label="Runs for this release" className="space-y-2">

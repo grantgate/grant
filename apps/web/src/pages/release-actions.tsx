@@ -2,13 +2,23 @@
 // Running actions on a release (05 §6): what can be pressed in each environment and why not, and the form for
 // what was pressed. The list advises; `POST /runs` decides, and nothing is sent until Run is pressed there.
 
+import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { type ActionOffer, type ActionPlace, ApiError, apiFor, type Me } from '../api.ts'
+import {
+    type ActionOffer,
+    type ActionPlace,
+    ApiError,
+    apiFor,
+    type Blocked,
+    isRefused,
+    type Me,
+    type ReleaseActions
+} from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { isDanger, Notes, Place, Why } from './release-place.tsx'
-import { READ_EVERY, tryAgain, waitAsAsked } from './release-runs.tsx'
+import { isWaiting, READ_EVERY, READ_WAITING, tryAgain, waitAsAsked } from './release-runs.tsx'
 import { AskedFor, RunForm } from './run-form.tsx'
 
 /**
@@ -24,6 +34,38 @@ function newKey() {
     }).join('')
 
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** The longest wait for a freeze's end: a timer cannot hold a far longer one. */
+const LONGEST_WAIT = 3_600_000
+
+const FINISHED: readonly RunStatus[] = TERMINAL_RUN_STATUSES
+
+/** When to read again for what blocks a button, where that passes by itself. */
+function untilPassed(blocked: Blocked | null): number | false {
+    if (blocked?.code === 'run.lock_conflict') return READ_WAITING
+    // A rerun is barred for good by a run that has finished, and until it does by one that has not.
+    if (blocked?.code === 'run.rerun_not_allowed') {
+        return FINISHED.includes(blocked.blockedBy.status) ? false : READ_WAITING
+    }
+    if (blocked?.code !== 'run.freeze_active') return false
+
+    const left = blocked.freezeEndsAt === null ? 0 : Date.parse(blocked.freezeEndsAt) - Date.now()
+
+    // With no end, or one that should have passed, the freeze may be lifted at any time.
+    return left > 0 ? Math.min(Math.max(left + 1000, READ_EVERY), LONGEST_WAIT) : READ_WAITING
+}
+
+/** How long until the actions are to be read again by themselves. */
+function readAgainIn(data: ReleaseActions | undefined) {
+    const waits = (data?.places ?? [])
+        .flatMap<number | false>((place) => [
+            place.blocked ? READ_WAITING : false,
+            ...place.actions.map((offer) => untilPassed(offer.blocked))
+        ])
+        .filter((wait) => wait !== false)
+
+    return waits.length > 0 && Math.min(...waits)
 }
 
 interface Shown {
@@ -47,6 +89,10 @@ interface Open {
     started?: true
 }
 
+/** An action in its place, as the panel tells one from another. */
+const actionAt = (environment: ActionPlace['environment'], actionId: string) =>
+    `${environment?.id ?? ''}/${actionId}`
+
 const sameEnvironment = (a: ActionPlace['environment'], b: ActionPlace['environment']) =>
     (a?.id ?? null) === (b?.id ?? null)
 
@@ -60,17 +106,70 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
         enabled: !stopped,
         staleTime: READ_EVERY,
         retry: tryAgain,
-        refetchInterval: (query) => waitAsAsked(query.state.error)
+        refetchOnWindowFocus: (query) => !isWaiting(query.state),
+        refetchOnReconnect: (query) => !isWaiting(query.state),
+        // Skipped while the tab is hidden. While these are of an older build than the page, they are read
+        // until they are not, and a read that failed is tried again.
+        refetchInterval: (query) => {
+            if (isRefused(query.state.error)) return false
+            const older =
+                query.state.data !== undefined && query.state.data.releaseRevision < release.revision
+
+            return (
+                waitAsAsked(query.state.error) ||
+                (older && READ_EVERY) ||
+                (query.state.error !== null && READ_WAITING) ||
+                readAgainIn(query.state.data)
+            )
+        }
     })
     useAskAgainOnError(error)
+    // The page reads the release. This watches that read, to say why it fails, and to ask again while the
+    // release is the older of the two.
+    const releaseKey = ['release', org, pageId]
+    const releaseLags = data !== undefined && data.releaseRevision > release.revision
+    const { error: releaseError } = useQuery({
+        queryKey: releaseKey,
+        queryFn: () => organization.client.release(pageId),
+        enabled: !stopped,
+        staleTime: Number.POSITIVE_INFINITY,
+        retry: tryAgain,
+        refetchInterval: (query) =>
+            releaseLags && !isRefused(query.state.error) && (waitAsAsked(query.state.error) || READ_EVERY)
+    })
+    useAskAgainOnError(releaseError)
+    // Presses whose answers were lost, by the key each went under: until an answer under that key says what
+    // became of it, or a run of its action is created. Kept while the page is.
+    const [lost, setLost] = useState<Array<{ key: string; action: string }>>([])
+    const isLost = (key: string) => lost.some((mark) => mark.key === key)
+    // Such a run may be committed after the page has read, so the runs are read on while one is open.
+    const runsKey = ['release-runs', org, release.id]
+    useQuery({
+        queryKey: runsKey,
+        queryFn: () => organization.client.releaseRuns(project.id, release.id),
+        enabled: !stopped && lost.length > 0,
+        staleTime: Number.POSITIVE_INFINITY,
+        retry: tryAgain,
+        refetchOnWindowFocus: (query) => !isWaiting(query.state),
+        refetchOnReconnect: (query) => !isWaiting(query.state),
+        refetchInterval: (query) =>
+            !isRefused(query.state.error) && (waitAsAsked(query.state.error) || READ_WAITING)
+    })
     const queryClient = useQueryClient()
     const askAgain = useAskAgainWhenRefused()
-    const releaseKey = ['release', org, pageId]
     const readActions = () => void queryClient.invalidateQueries({ queryKey: actionsKey })
     const readRelease = () => void queryClient.invalidateQueries({ queryKey: releaseKey })
+    const readRuns = () => void queryClient.invalidateQueries({ queryKey: runsKey })
+    // At once, for a press left unsure: but not inside a wait the server asked for, after which the interval
+    // reads, nor once the read was refused.
+    const lookForRun = () => {
+        const state = queryClient.getQueryState(runsKey)
+        if (state && (isWaiting(state) || isRefused(state.error))) return
+        readRuns()
+    }
     const onChanged = () => {
         readActions()
-        void queryClient.invalidateQueries({ queryKey: ['release-runs', org, release.id] })
+        readRuns()
     }
     const [open, setOpen] = useState<Open | null>(null)
     // A form that is sending, or waits for a passkey, must not be taken away: the other buttons wait.
@@ -81,10 +180,11 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
 
     // What is pressed must be what the page shows: until the two reads are of one build, nothing is sent.
     const behind = data !== undefined && data.releaseRevision !== release.revision
-    // Which of them is of the older build, and the build it is behind: each such pair is read again once.
+    // Which of them is of the older build, and the build it is behind: each such pair is read at once, and
+    // then every while until they agree.
     const lagging = !behind
         ? null
-        : data.releaseRevision > release.revision
+        : releaseLags
           ? `release ${data.releaseRevision}`
           : `actions ${release.revision}`
     useEffect(() => {
@@ -177,7 +277,16 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                         )
                     }
                     mismatch="This form already asked for a run with what it held then. Look at the runs below, or close it and press the button again to ask for another."
+                    blockedCode={organization.stopped || behind ? undefined : now.blocked?.code}
                     readAt={dataUpdatedAt}
+                    onUnsure={(unsure) => {
+                        const action = actionAt(environment, pressed.id)
+                        setLost((held) => {
+                            const others = held.filter((mark) => mark.key !== key)
+
+                            return unsure ? [...others, { key, action }] : others
+                        })
+                    }}
                     onRefused={(refusal) => {
                         askAgain(refusal)
                         // Told to wait: only what the buttons need is read again.
@@ -190,10 +299,14 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                     }}
                     onStarted={() => {
                         setOpen((held) => held && { ...held, started: true })
+                        // The person has a run of this action: what came of an earlier press is asked no more.
+                        const action = actionAt(environment, pressed.id)
+                        setLost((held) => held.filter((mark) => mark.action !== action))
                         onChanged()
                     }}
                     onBusy={setBusy}
                     onClose={() => {
+                        if (isLost(key)) lookForRun()
                         setOpen(null)
                         // Back to the button that opened it, or to the panel where that one is not listed
                         // any more.
@@ -226,6 +339,7 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
             </div>
             {!data && !error && !organization.stopped && <p>Reading what can be run…</p>}
             <ErrorNote error={error} />
+            <ErrorNote error={releaseError} />
             {behind && (
                 <p role="status" className="text-sm">
                     The release on this page is another build than these actions are for. Buttons wait until
@@ -266,8 +380,13 @@ export function ActionPanel({ release, pageId, project, user, organization }: Sh
                                 : null
                         }
                         onFocused={() => setReturned(null)}
+                        unconfirmed={(actionId) =>
+                            lost.some((mark) => mark.action === actionAt(place.environment, actionId))
+                        }
                         onPress={(offer) => {
                             if (!data) return
+                            // The form this one takes the place of may have been the unsure one.
+                            if (open && isLost(open.key)) lookForRun()
                             // A focus still owed to a button is not to be taken from this form.
                             setReturned(null)
                             setOpen({

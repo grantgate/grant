@@ -4,7 +4,7 @@
 // runs and release routes do.
 
 import { act } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionOffer, ActionPlace, ListedRun, ReleaseActions } from '../api.ts'
 import {
     button,
@@ -63,6 +63,17 @@ const offered = (places: ActionPlace[], patch: Partial<ReleaseActions> = {}) =>
         ...patch
     })
 
+const listed = (number: number, status: ListedRun['status'], patch: Partial<ListedRun> = {}): ListedRun => ({
+    id: `run-${number}`,
+    number,
+    status,
+    action: { id: 'ship', label: 'Ship' },
+    environment: { id: 'production', name: 'Production' },
+    requester: { id: 'u-1', name: 'Alice' },
+    createdAt: '2026-12-10T09:00:00.000Z',
+    external: null,
+    ...patch
+})
 const runsAre = (...items: ListedRun[]) => ok({ items, nextCursor: null })
 const created: Answer = { status: 201, body: { run: { id: 'run-7', number: 7, status: 'queued' } } }
 
@@ -71,6 +82,8 @@ const api = {
     runs: runsAre(),
     /** What each `POST /runs` answers, in turn; the last one stays. */
     posts: [created] as Array<Answer | Promise<Answer>>,
+    /** What the release read answers in place of the release, where set. */
+    release: null as Answer | null,
     requests: [] as Array<{ method: string; url: string; headers: Record<string, string>; body: unknown }>
 }
 
@@ -87,6 +100,7 @@ beforeEach(() => {
         actions: offered([]),
         runs: runsAre(),
         posts: [created],
+        release: null,
         requests: []
     })
     server.releases = [releaseAt('v1.2.0', { revision: 3 })]
@@ -98,7 +112,13 @@ beforeEach(() => {
             const method = init.method ?? 'GET'
             const mine = url === '/api/v1/runs' || url.startsWith('/api/v1/runs?') || url.endsWith('/actions')
 
-            if (!mine) return rest(url, init)
+            if (url === '/api/v1/releases/rel-v1.2.0' && api.release) {
+                await rest(url, init)
+
+                return respond(api.release)
+            }
+            // As the server does, whose ids are read however they are written.
+            if (!mine) return rest(url.replace('REL-V1.2.0', 'rel-v1.2.0'), init)
 
             api.requests.push({
                 method,
@@ -128,6 +148,15 @@ const mainButtons = (name: string) =>
         .map((each) => each.textContent)
 const reasonBox = () => container.querySelector('textarea[name="reason"]') as HTMLTextAreaElement
 const wordsBox = () => container.querySelector('input[name="confirm"]') as HTMLInputElement
+/** Lets that much of fake time go by. */
+const pass = async (seconds: number) => {
+    await act(async () => vi.advanceTimersByTimeAsync(seconds * 1000))
+    await settle()
+}
+const visibility = async (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    await act(async () => window.dispatchEvent(new Event('visibilitychange')))
+}
 
 describe('what may be run on a release', () => {
     it('shows each environment in the order given, with one main button at most in each', async () => {
@@ -402,6 +431,42 @@ describe('the actions and the runs together', () => {
         expect(button('Ship')).toBeDefined()
         expect(alerts().join()).not.toContain('Actions cannot be read now.')
     })
+
+    it('reads the actions once more when a run changes while they are being read', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        api.runs = runsAre(listed(2, 'running'))
+        await open()
+        let answer = (_: Answer) => {}
+        api.actions = new Promise<Answer>((resolve) => (answer = resolve))
+        await act(async () => void queries.invalidateQueries({ queryKey: ['release-actions'] }))
+        await settle()
+        const read = actionReads().length
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        api.runs = runsAre(listed(2, 'failed'))
+
+        await act(async () => queries.invalidateQueries({ queryKey: ['release-runs'] }))
+        await settle()
+
+        expect(actionReads()).toHaveLength(read + 1)
+        await act(async () => answer(offered([])))
+        await settle()
+        expect(button('Ship')).toBeDefined()
+    })
+
+    it('reads the actions again when a run has started or ended', async () => {
+        api.runs = runsAre(listed(7, 'running'))
+        await open()
+        const read = actionReads().length
+        api.runs = runsAre(listed(7, 'succeeded'))
+
+        await act(async () => queries.invalidateQueries({ queryKey: ['release-runs'] }))
+        await settle()
+
+        expect(actionReads()).toHaveLength(read + 1)
+        await act(async () => queries.invalidateQueries({ queryKey: ['release-runs'] }))
+        await settle()
+        expect(actionReads()).toHaveLength(read + 1)
+    })
 })
 
 const releaseReads = () =>
@@ -450,6 +515,17 @@ describe('a release that changes while it is shown', () => {
         expect(posts()[0]?.body).toMatchObject({ releaseRevision: 4 })
     })
 
+    it('is read again where the page’s address writes its id in capitals', async () => {
+        api.actions = both()
+        await render('/projects/web/releases/REL-V1.2.0')
+        announced(4)
+        api.actions = offered([place(staging, offer('ship', 'Ship'))], { releaseRevision: 4 })
+
+        await readAgain('release-actions')
+
+        expect(button('Ship')?.disabled).toBe(false)
+    })
+
     it('reads the actions again when it is the release that is newer', async () => {
         api.actions = both()
         await open()
@@ -460,6 +536,75 @@ describe('a release that changes while it is shown', () => {
         await readAgain('release')
 
         expect(actionReads()).toHaveLength(read + 1)
+        expect(button('Ship')?.disabled).toBe(false)
+    })
+})
+
+describe('a side that stays behind', () => {
+    const ahead = () => offered([place(staging, offer('ship', 'Ship'))], { releaseRevision: 4 })
+    const pass = async (seconds: number) => {
+        await act(async () => vi.advanceTimersByTimeAsync(seconds * 1000))
+        await settle()
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('is read again every while when it is the release, until the two agree', async () => {
+        api.actions = both()
+        await open()
+        api.actions = ahead()
+        await readAgain('release-actions')
+        const read = releaseReads()
+
+        await pass(5)
+        expect(releaseReads()).toBe(read + 1)
+        expect(button('Ship')?.disabled).toBe(true)
+
+        announced(4)
+        await pass(5)
+        expect(button('Ship')?.disabled).toBe(false)
+        const reads = releaseReads()
+        await pass(30)
+        expect(releaseReads()).toBe(reads)
+    })
+
+    it('is read again every while when it is the actions, until the two agree', async () => {
+        api.actions = both()
+        await open()
+        announced(4)
+        await readAgain('release')
+        const read = actionReads().length
+
+        await pass(5)
+        expect(actionReads()).toHaveLength(read + 1)
+        expect(button('Publish')?.disabled).toBe(true)
+
+        api.actions = ahead()
+        await pass(5)
+        expect(button('Ship')?.disabled).toBe(false)
+        const reads = actionReads().length
+        await pass(30)
+        expect(actionReads()).toHaveLength(reads)
+    })
+
+    it('says why the release cannot be read', async () => {
+        api.actions = both()
+        await open()
+        api.release = problem(500, 'unexpected', 'Failed', 'The release cannot be read now.')
+        api.actions = ahead()
+
+        await readAgain('release-actions')
+
+        expect(section('Actions').textContent).toContain('The release cannot be read now.')
+        api.release = null
+        announced(4)
+        await pass(5)
+        expect(section('Actions').textContent).not.toContain('The release cannot be read now.')
         expect(button('Ship')?.disabled).toBe(false)
     })
 })
@@ -613,5 +758,363 @@ describe('leaving the form', () => {
 
         expect(text('Staging')).toContain('Run #7 was created.')
         expect(text('Actions')).not.toContain('has changed since you opened this')
+    })
+})
+
+describe('buttons blocked by what passes', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+        Reflect.deleteProperty(document, 'visibilityState')
+    })
+
+    const locked = () =>
+        offered([
+            place(
+                production,
+                offer('ship', 'Ship', {
+                    blocked: {
+                        code: 'run.lock_conflict',
+                        title: 'Another run holds the lock',
+                        detail: 'Wait until it ends.',
+                        holder: { id: 'h', number: 4, status: 'running' }
+                    }
+                })
+            )
+        ])
+    const frozen = (endsIn: number) =>
+        offered([
+            place(
+                production,
+                offer('ship', 'Ship', {
+                    blocked: {
+                        code: 'run.freeze_active',
+                        title: 'Releases are frozen',
+                        detail: 'Wait for the freeze to end.',
+                        freezeReason: null,
+                        freezeEndsAt: new Date(Date.now() + endsIn * 1000).toISOString()
+                    }
+                })
+            )
+        ])
+
+    it('are read again every 15 seconds while another run holds a lock, and no longer after', async () => {
+        api.actions = locked()
+        await open()
+
+        await pass(15)
+        expect(actionReads()).toHaveLength(2)
+
+        api.actions = both()
+        await pass(15)
+        expect(button('Ship')?.disabled).toBe(false)
+        const read = actionReads().length
+        await pass(60)
+        expect(actionReads()).toHaveLength(read)
+    })
+
+    it('are read again while the run that bars a rerun is under way, and not once it has finished', async () => {
+        const barred = (status: 'queued' | 'succeeded') =>
+            offered([
+                place(
+                    production,
+                    offer('ship', 'Ship', {
+                        blocked: {
+                            code: 'run.rerun_not_allowed',
+                            title: 'Already run',
+                            detail: 'Announce a new build.',
+                            blockedBy: { id: 'b', number: 2, status }
+                        }
+                    })
+                )
+            ])
+        api.actions = barred('queued')
+        await open()
+
+        await pass(15)
+        expect(actionReads()).toHaveLength(2)
+
+        api.actions = barred('succeeded')
+        await pass(15)
+        const read = actionReads().length
+        await pass(60)
+        expect(actionReads()).toHaveLength(read)
+    })
+
+    it('are read again when a freeze ends, and not before', async () => {
+        api.actions = frozen(100)
+        await open()
+
+        await pass(95)
+        expect(actionReads()).toHaveLength(1)
+        api.actions = both()
+        await pass(10)
+
+        expect(button('Ship')?.disabled).toBe(false)
+    })
+
+    it('are read again where a whole environment cannot be judged', async () => {
+        api.actions = offered([
+            {
+                environment: production,
+                blocked: { code: 'run.policy_unavailable', title: 'Cannot judge', detail: 'Try later.' },
+                actions: []
+            }
+        ])
+        await open()
+
+        await pass(15)
+
+        expect(actionReads()).toHaveLength(2)
+    })
+
+    it('are read again 15 seconds after a read that failed and may pass', async () => {
+        api.actions = problem(503, 'run.snapshot_unavailable', 'Unavailable', 'Load the release again.')
+        await open()
+        const read = actionReads().length
+        api.actions = both()
+
+        await pass(14)
+        expect(actionReads()).toHaveLength(read)
+        await pass(1)
+
+        expect(button('Publish')?.disabled).toBe(false)
+        expect(alerts()).toEqual([])
+    })
+
+    it('are not read again by themselves after a refusal', async () => {
+        api.actions = problem(409, 'project.archived', 'Project archived', 'Restore it first.')
+        await open()
+        const read = actionReads().length
+
+        await pass(60)
+
+        expect(actionReads()).toHaveLength(read)
+    })
+
+    it('are not read while the tab is hidden, and can always be read by hand', async () => {
+        api.actions = locked()
+        await open()
+
+        await visibility('hidden')
+        await pass(60)
+        expect(actionReads()).toHaveLength(1)
+
+        await press('Read again')
+        expect(actionReads()).toHaveLength(2)
+    })
+
+    it('are not read on reconnecting before a 429 wait is over', async () => {
+        api.actions = {
+            ...problem(429, 'rate_limited', 'Slow down', 'Too many reads.'),
+            headers: { 'retry-after': '30' }
+        }
+        await open()
+
+        await pass(10)
+        await act(async () => window.dispatchEvent(new Event('offline')))
+        await act(async () => window.dispatchEvent(new Event('online')))
+        await pass(1)
+
+        expect(actionReads()).toHaveLength(1)
+    })
+
+    it('are not read on coming back to the tab before a 429 wait is over', async () => {
+        api.actions = {
+            ...problem(429, 'rate_limited', 'Slow down', 'Too many reads.'),
+            headers: { 'retry-after': '30' }
+        }
+        await open()
+
+        await pass(10)
+        await visibility('hidden')
+        await visibility('visible')
+        await pass(1)
+
+        expect(actionReads()).toHaveLength(1)
+        await pass(20)
+        expect(actionReads()).toHaveLength(2)
+    })
+})
+
+describe('a press whose answer was lost, on the release page', () => {
+    const unconfirmed = () =>
+        problem(503, 'run.write_unconfirmed', 'Unconfirmed', 'The run may already exist.')
+    const line = 'An earlier press may have started a run. Look at the runs below before you press again.'
+    const check = 'Check what became of it'
+
+    const refused = () => problem(409, 'run.lock_conflict', 'Locked', 'Wait.')
+    const slowDown = () => ({
+        ...problem(429, 'rate_limited', 'Slow down', 'Too many reads.'),
+        headers: { 'retry-after': '30' }
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+        Reflect.deleteProperty(document, 'visibilityState')
+    })
+
+    it('leaves a line at that action until a run of it is created', async () => {
+        api.actions = both()
+        api.posts = [unconfirmed(), created, refused(), created]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+        await press('Close')
+        expect(text('Production')).toContain(line)
+        expect(text('Staging')).not.toContain(line)
+
+        // Neither a run of another action nor a refusal of another press says what became of it.
+        for (const label of ['Ship', 'Publish']) {
+            await press(label)
+            await press(`Run ${label}`)
+            await press('Close')
+            expect(text('Production')).toContain(line)
+        }
+        await press('Publish')
+        await press('Run Publish')
+        await press('Close')
+
+        expect(text('Production')).not.toContain(line)
+    })
+
+    it('takes it away once the check says that nothing was run', async () => {
+        api.actions = both()
+        api.posts = [unconfirmed(), refused()]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+
+        await press(check)
+        await press('Close')
+
+        expect(text('Production')).not.toContain(line)
+    })
+
+    it('reads the runs on meanwhile, and once when the unsure form is put away', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = both()
+        api.posts = [unconfirmed(), unconfirmed(), created]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+        let read = runReads().length
+
+        await pass(15)
+        expect(runReads()).toHaveLength(read + 1)
+        await press('Close')
+        expect(runReads()).toHaveLength(read + 2)
+        await pass(15)
+        expect(runReads()).toHaveLength(read + 3)
+
+        // A run of that action ends it.
+        await press('Publish')
+        await press('Run Publish')
+        await press('Check what became of it')
+        read = runReads().length
+        await pass(60)
+        expect(runReads()).toHaveLength(read)
+    })
+
+    it('does not read the runs inside a wait on coming back to the tab or the network', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = both()
+        api.posts = [unconfirmed()]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+        api.runs = slowDown()
+        await pass(15)
+        const read = runReads().length
+
+        await visibility('hidden')
+        await visibility('visible')
+        await act(async () => window.dispatchEvent(new Event('offline')))
+        await act(async () => window.dispatchEvent(new Event('online')))
+        await pass(1)
+
+        expect(runReads()).toHaveLength(read)
+        await pass(30)
+        expect(runReads().length).toBeGreaterThan(read)
+    })
+
+    it.each([
+        ['inside a wait the server asked for', slowDown()],
+        ['once the read was refused', problem(403, 'auth.forbidden', 'Forbidden', 'Not for you.')]
+    ])('does not read the runs for an unsure form put away %s', async (_, answer) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.actions = both()
+        api.posts = [unconfirmed()]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+        api.runs = answer
+        await pass(15)
+        let read = runReads().length
+
+        // Another form takes its place,
+        await press('Ship')
+        expect(runReads()).toHaveLength(read)
+        await press('Close')
+
+        // or it is closed.
+        await press('Publish')
+        await press('Run Publish')
+        read = runReads().length
+        await press('Close')
+
+        expect(runReads()).toHaveLength(read)
+    })
+
+    it('leaves it where another form takes the place of the one that is unsure', async () => {
+        api.actions = both()
+        api.posts = [unconfirmed()]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+        const read = runReads().length
+
+        await press('Ship')
+
+        expect(text('Production')).toContain(line)
+        expect(runReads()).toHaveLength(read + 1)
+    })
+
+    it('leaves none once the check has found the run', async () => {
+        api.actions = both()
+        api.posts = [unconfirmed(), created]
+        await open()
+        await press('Publish')
+        await press('Run Publish')
+
+        await press(check)
+        expect(text('Production')).toContain('Your press started run #7.')
+        await press('Close')
+
+        expect(text('Production')).not.toContain(line)
+    })
+
+    it('can be checked though the action is blocked, or gone, since', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        api.posts = [unconfirmed(), created]
+        await open()
+        await press('Ship')
+        const holder = { id: 'run-7', number: 7, status: 'running' as const }
+        const blocked = { code: 'run.lock_conflict' as const, title: 'Locked', detail: 'Wait.', holder }
+        api.actions = offered([place(production, offer('ship', 'Ship', { blocked }))])
+
+        await press('Run Ship')
+        expect(button(check)?.disabled).toBe(false)
+        expect(text('Production')).toContain('Locked. Wait.')
+        api.actions = offered([])
+        await readAgain('release-actions')
+        await press(check)
+
+        expect(posts()[1]?.body).toEqual(posts()[0]?.body)
+        expect(posts()[1]?.headers).toEqual(posts()[0]?.headers)
+        expect(text('Production')).toContain('Your press started run #7.')
     })
 })
