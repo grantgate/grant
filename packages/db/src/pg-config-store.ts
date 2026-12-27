@@ -61,6 +61,14 @@ const toRevision = (row: RevisionRecord): RevisionRow => {
     }
 }
 
+const environmentColumns = {
+    projectId: projectEnvironment.projectId,
+    id: projectEnvironment.environmentId,
+    name: projectEnvironment.name,
+    color: projectEnvironment.color,
+    protected: projectEnvironment.protected
+}
+
 const OPEN = ['draft', 'pending_approval']
 
 /** The revision's editors with `id` once, at the end. */
@@ -177,6 +185,17 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 )
                 .orderBy(slug)
                 .limit(limit)
+        },
+
+        async listEnvironments({ orgId }, projectIds) {
+            const ids = projectIds.filter(isUuid)
+            if (!isUuid(orgId) || !ids.length) return []
+
+            return db
+                .select(environmentColumns)
+                .from(projectEnvironment)
+                .where(and(eq(projectEnvironment.orgId, orgId), inArray(projectEnvironment.projectId, ids)))
+                .orderBy(projectEnvironment.projectId, projectEnvironment.orderIndex)
         },
 
         async listProjectsByChannel(orgId: string, { connectionId, target }, limit: number) {

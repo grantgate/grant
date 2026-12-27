@@ -13,6 +13,7 @@ import {
     gt,
     inArray,
     isNotNull,
+    isNull,
     lte,
     or,
     type SQL,
@@ -27,6 +28,7 @@ import {
     keepsToken,
     type ListedRun,
     namesNothing,
+    type PlaceRuns,
     pageStart,
     type RunDecisionRow,
     type RunListQuery,
@@ -44,6 +46,9 @@ import type { RunEventRow, RunSource } from './store.ts'
 
 /** D1 takes 100 bound values in a query. */
 const MAX_BOUND_IDS = 90
+/** The length of a time as it is kept, and of a run's number as the matrix pads it to order by both. */
+const TIME_CHARS = 24
+const NUMBER_DIGITS = 12
 
 const listed = {
     id: run.id,
@@ -213,6 +218,124 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                 .limit(query.limit)
 
             return rows.map(toListed)
+        },
+
+        async listActiveRuns({ orgId }, limit) {
+            const rows = await db
+                .select(listed)
+                .from(run)
+                // In this order: the few runs that go on first, not every run of each project.
+                .crossJoin(project)
+                .leftJoin(release, itsRelease)
+                .where(
+                    and(
+                        inItsProject,
+                        ofOrg(run.orgId, orgId),
+                        isNull(project.archivedAt),
+                        // Written out, so that the partial index `run_reconcile` serves it.
+                        sql`run.status IN ('queued', 'running')`
+                    )
+                )
+                .orderBy(desc(run.createdAt), desc(run.id))
+                .limit(limit)
+
+            return rows.map(toListed)
+        },
+
+        async listPlaceRuns({ orgId }, places) {
+            const found = new Map<string, PlaceRuns>()
+            const wanted = new Map(
+                places.map((place) => [`${place.projectId} ${place.environmentId}`, place])
+            )
+            const saidOf = (projectId: string, environmentId: string) => {
+                const key = `${projectId} ${environmentId}`
+                const place = wanted.get(key)
+                if (!place) return undefined
+                const said = found.get(key) ?? { ...place, lastSucceeded: null, newest: null }
+                found.set(key, said)
+                return said
+            }
+
+            const projects = [...new Set(places.map(({ projectId }) => projectId))]
+            const newest = new Set<string>()
+            const succeeded = new Set<string>()
+
+            // Both of every place from one read of each project's runs, as no index leads with the environment:
+            // a walk for each place would read them all again for one that never had a run. Each is the
+            // greatest of its time, what breaks a tie, and the id.
+            for (let from = 0; from < projects.length; from += MAX_BOUND_IDS) {
+                const rows = await db
+                    .select({
+                        newest: sql<string>`max(run.created_at || run.id)`,
+                        succeeded: sql<string | null>`max(CASE
+                            WHEN run.status = 'succeeded' AND run.finished_at IS NOT NULL
+                            THEN run.finished_at || printf('%012d', run.number) || run.id END)`
+                    })
+                    .from(run)
+                    .where(
+                        and(
+                            ofOrg(run.orgId, orgId),
+                            inArray(run.projectId, projects.slice(from, from + MAX_BOUND_IDS)),
+                            isNotNull(run.environmentId)
+                        )
+                    )
+                    .groupBy(run.projectId, run.environmentId)
+
+                for (const row of rows) {
+                    newest.add(row.newest.slice(TIME_CHARS))
+                    if (row.succeeded) succeeded.add(row.succeeded.slice(TIME_CHARS + NUMBER_DIGITS))
+                }
+            }
+
+            const picked = [...new Set([...newest, ...succeeded])]
+
+            for (let from = 0; from < picked.length; from += MAX_BOUND_IDS) {
+                const rows = await db
+                    .select({
+                        projectId: run.projectId,
+                        environmentId: run.environmentId,
+                        id: run.id,
+                        number: run.number,
+                        status: run.status,
+                        createdAt: run.createdAt,
+                        finishedAt: run.finishedAt,
+                        releaseId: run.releaseId,
+                        releaseRevision: run.releaseRevision,
+                        tag: release.tag,
+                        version: release.version
+                    })
+                    .from(run)
+                    .leftJoin(release, itsRelease)
+                    .where(inArray(run.id, picked.slice(from, from + MAX_BOUND_IDS)))
+
+                for (const row of rows) {
+                    const said = row.environmentId && saidOf(row.projectId, row.environmentId)
+                    if (!said) continue
+                    const { id, number, createdAt } = row
+
+                    if (newest.has(id)) {
+                        const status = row.status as RunStatus
+                        said.newest = { id, number, status, createdAt: new Date(createdAt) }
+                    }
+                    if (succeeded.has(id)) {
+                        said.lastSucceeded = {
+                            run: {
+                                id,
+                                number,
+                                finishedAt: new Date(row.finishedAt as string),
+                                releaseRevision: row.releaseRevision
+                            },
+                            release: {
+                                id: row.releaseId,
+                                tag: row.tag,
+                                version: json<{ raw: string }>(row.version)?.raw ?? null
+                            }
+                        }
+                    }
+                }
+            }
+
+            return [...found.values()]
         },
 
         async listRequesters({ orgId }, projectId, bounds) {

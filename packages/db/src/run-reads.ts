@@ -4,7 +4,13 @@
 // and its idempotency key.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import type { ExternalRunRef, OrgScope, RunHistoryRepository, RunResult } from '@grantgate/core'
+import type {
+    ExternalRunRef,
+    LastSucceededRun,
+    OrgScope,
+    RunHistoryRepository,
+    RunResult
+} from '@grantgate/core'
 import { type AnyColumn, type SQL, sql } from 'drizzle-orm'
 import type { RunEventRow, RunSource } from './store.ts'
 
@@ -179,8 +185,32 @@ export interface ReportableRunRow {
     createdAt: Date
 }
 
+/** A project's environment. */
+export interface Place {
+    projectId: string
+    environmentId: string
+}
+
+/** What a place's runs have come to. */
+export interface PlaceRuns extends Place {
+    /** As `findLastSucceeded` says it: by when it finished. */
+    lastSucceeded: Omit<LastSucceededRun, 'environmentId'> | null
+    /** The run asked for there last, whatever came of it. */
+    newest: { id: string; number: number; status: RunStatus; createdAt: Date } | null
+}
+
 export interface RunReadStore extends RunHistoryRepository {
     listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
+    /**
+     * The queued and running runs of the organization's projects that are not archived, newest first, at
+     * most `limit`. It reads the unfinished runs off their own index, never the history.
+     */
+    listActiveRuns(scope: OrgScope, limit: number): Promise<ListedRun[]>
+    /**
+     * Of each place that has had a run, in no order. On Postgres it reads two runs of a place off its
+     * indexes; SQLite has none that leads with the environment, and reads each named project's runs once.
+     */
+    listPlaceRuns(scope: OrgScope, places: readonly Place[]): Promise<PlaceRuns[]>
     /**
      * Who asked for the project's newest `look` runs, each once. It reads those runs off their index, however
      * many the project has.

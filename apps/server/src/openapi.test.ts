@@ -50,6 +50,7 @@ const identity: Everything = {
     ruleTest: { ...stores, roles: unused },
     setupChecklist: { ...stores, roles: unused },
     runReads: stores,
+    overview: stores,
     runDecisions: stores,
     runWork: stores,
     hooks: unused,

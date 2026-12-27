@@ -273,6 +273,7 @@ async function webApp() {
                 log
             },
             runReads: { store, clock, ids, log },
+            overview: { store, log },
             releaseActions: { store, clock, log },
             ruleTest: { store, roles: store, clock },
             setupChecklist: { store, roles: store, clock, log: connectorLog },

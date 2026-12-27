@@ -60,6 +60,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   counts as one of their 15 checks a minute, and with none left those steps are `not_known`. `?check=workflow`
   also reads the GitHub workflow files, waiting at most 5 seconds for them, and leaves some of a connection's
   reads to the lists you choose from.
+- What a front page needs, a route for each block: `GET /api/v1/overview/running` gives the runs queued or
+  running now, at most 50, and `GET /api/v1/overview/environments` each project’s published environments, a
+  page of projects at a time, with the last successful run’s release and the newest run in each.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
   the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
   Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where

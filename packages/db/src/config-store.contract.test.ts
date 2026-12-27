@@ -412,6 +412,19 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await archivedNow()).toBe(false)
     })
 
+    it('lists the published environments of the organization’s projects, each in its order', async () => {
+        await publishDocument(doc({ envs: ['zulu', 'alpha'] }))
+        const listed = (orgId: string, projectIds: string[]) => store.listEnvironments({ orgId }, projectIds)
+        const of = { projectId, color: expect.any(String) }
+
+        expect(await listed(org, [projectId, ids.next()])).toEqual([
+            { ...of, id: 'zulu', name: 'ZULU', protected: false },
+            { ...of, id: 'alpha', name: 'ALPHA', protected: true }
+        ])
+        expect(await listed(ids.next(), [projectId])).toEqual([])
+        expect(await listed(org, [])).toEqual([])
+    })
+
     it('reports a stale base before returning a draft based on a later publication', async () => {
         const first = await publishDocument(doc({ name: 'First' }))
         const current = await publishDocument(doc({ name: 'Current' }))

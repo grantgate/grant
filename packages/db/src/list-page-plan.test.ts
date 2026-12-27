@@ -227,6 +227,24 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         )
     })
 
+    it('the runs that go on: only those are read', async () => {
+        // One queued run in each of the two projects, among all the others. A bitmap scan names no index.
+        expect(await readsOf('run', () => store.listActiveRuns({ orgId }, PAGE), 2)).toMatchObject([
+            { rows: 2 }
+        ])
+    })
+
+    it('what is in an environment: its last success and its newest run come off their indexes', async () => {
+        await execute(sql`UPDATE run SET finished_at = created_at WHERE status = 'succeeded'`)
+        await execute(sql`ANALYZE run`)
+        const places = [{ projectId, environmentId: 'prod' }]
+
+        expect(await readsOf('run', () => store.listPlaceRuns({ orgId }, places), 1)).toEqual([
+            ...onePage('run_succeeded'),
+            ...onePage('run_place_recent')
+        ])
+    })
+
     it('the runs of a release that may report: the newest few come off `run_release`', async () => {
         expect(await readsOf('run', () => store.listReportableRuns({ orgId }, releaseId, PAGE))).toEqual(
             onePage('run_release')

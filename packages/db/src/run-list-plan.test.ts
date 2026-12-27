@@ -65,6 +65,22 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
     const planOf = async (query: Partial<RunListQuery> & { projectId: string }) =>
         (await plansOf(() => store.listRuns({ orgId: ID }, { limit: 50, ...query } as RunListQuery)))[0]
 
+    it('is `run_reconcile` for the runs that go on', async () => {
+        const [plan] = await plansOf(() => store.listActiveRuns({ orgId: ID }, 50))
+
+        expect(plan).toContain('run_reconcile')
+    })
+
+    it('reads a project’s runs once for the matrix, however many of its places never had one', async () => {
+        const places = ['dev', 'staging', 'prod'].map((environmentId) => ({ projectId: ID, environmentId }))
+        const plans = await plansOf(() => store.listPlaceRuns({ orgId: ID }, places))
+
+        // A finding and not a wish: no index leads with the environment, so every run of the project is read.
+        // One statement does it for all its places: there is nothing to pick up, as it found nothing.
+        expect(plans).toHaveLength(1)
+        expect(plans[0]).toMatch(/SEARCH run USING INDEX run_project_\w+ \(project_id=\?\)/)
+    })
+
     it.each([
         ['as migrated', []],
         ['the release’s made first', RIVALS],
