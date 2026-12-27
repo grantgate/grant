@@ -33,6 +33,7 @@ const run = (number: number, patch: Partial<RunRow> = {}): RunRow => ({
     source: 'web',
     createdAt: '2026-12-08T09:00:00.000Z',
     startedAt: '2026-12-08T09:00:10.000Z',
+    unstarted: null,
     finishedAt: '2026-12-08T09:02:58.000Z',
     release: { id: 'rel-1', tag: 'v1.2.0', version: '1.2.0' },
     dispatchUncertain: false,
@@ -102,10 +103,17 @@ describe('the runs of a project', () => {
     it('says of each run what ran where, how it went, who asked from where and how long it took', async () => {
         api.answer = () =>
             runsAre([
-                run(3, { status: 'awaiting_approval', startedAt: null, finishedAt: null, source: 'chat' }),
+                run(3, {
+                    status: 'awaiting_approval',
+                    startedAt: null,
+                    unstarted: 'not_yet',
+                    finishedAt: null,
+                    source: 'chat'
+                }),
                 run(2, {
                     status: 'rejected',
                     startedAt: null,
+                    unstarted: 'never',
                     requester: { id: 'token:0000-9f3c', name: null },
                     source: 'api',
                     environment: { id: 'gone', name: 'Old place' },
@@ -145,34 +153,30 @@ describe('the runs of a project', () => {
         expect(api.reads).toEqual(['projectId=web'])
     })
 
-    it('says a run never ran only where the way it ended proves it', async () => {
+    it('says of a run with no start time what the server says of it, and times none it never saw', async () => {
         const unsent = { startedAt: null, finishedAt: null }
         api.answer = () =>
             runsAre([
-                run(8, { ...unsent, status: 'expired' }),
-                run(7, { ...unsent, status: 'cancelled', approvals: { required: 2, recorded: 1 } }),
-                run(6, { ...unsent, status: 'cancelled' }),
-                run(5, { ...unsent, status: 'dispatch_failed' }),
-                run(4, { ...unsent, status: 'timed_out' }),
-                run(3, { ...unsent, status: 'queued', dispatchUncertain: true }),
-                run(2, { ...unsent, status: 'queued' }),
+                run(6, { ...unsent, status: 'cancelled', unstarted: 'never' }),
+                run(5, { ...unsent, status: 'cancelled', unstarted: 'not_known' }),
+                run(4, { ...unsent, status: 'queued', unstarted: 'not_known', dispatchUncertain: true }),
+                run(3, { ...unsent, status: 'queued', unstarted: 'not_yet' }),
+                // Sent and never heard of again: both times are the moment it was sent.
+                run(2, { finishedAt: '2026-12-08T09:00:10.000Z' }),
                 run(1, { status: 'succeeded', finishedAt: null })
             ])
         await open()
 
         const took = rows().map((_, row) => rows()[row]?.lastElementChild?.firstElementChild)
-        const unsure = 'Not known. The list does not say whether it reached the provider.'
         expect(took.map((each) => each?.textContent)).toEqual([
             'Never ran',
-            'Never ran',
-            unsure,
-            unsure,
-            unsure,
+            'Not known. The provider may have run it.',
             'Not known. It was sent and no answer came back.',
             'Not yet',
+            'Not timed. Grant did not see it run.',
             'Not known'
         ])
-        expect(took[5]?.getAttribute('title')).toBe('It was sent and no answer came back')
+        expect(took[2]?.getAttribute('title')).toBe('It was sent and no answer came back')
     })
 
     it('shows no place as unprotected while the configuration is read', async () => {

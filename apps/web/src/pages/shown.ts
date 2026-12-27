@@ -43,27 +43,52 @@ export function timeText(at: string, timeZone?: string) {
     }).format(new Date(at))
 }
 
-/** `Just now`, `10:24`, `Yesterday, 10:51` or `Tue 8 Dec, 22:00`, in the reader's zone. */
-export function dayText(at: string, now = Date.now(), timeZone?: string) {
-    const when = new Date(at)
-    if (Math.abs(now - when.getTime()) < 60_000) return 'Just now'
+/** The day of a moment on the reader's calendar: `Today`, `Yesterday` or `Tue 8 Dec`. */
+function dayName(at: string | number, now: number, timeZone?: string) {
+    const written = (value: string | number, options: Intl.DateTimeFormatOptions) =>
+        new Intl.DateTimeFormat('en-GB', { ...options, ...(timeZone && { timeZone }) }).format(
+            new Date(value)
+        )
+    const day = (value: string | number) => written(value, { dateStyle: 'short' })
 
-    const written = (value: Date | number, options: Intl.DateTimeFormatOptions) =>
-        new Intl.DateTimeFormat('en-GB', { ...options, ...(timeZone && { timeZone }) }).format(value)
-    const day = (value: Date | number) => written(value, { dateStyle: 'short' })
-    const clock = written(when, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-
-    if (day(when) === day(now)) return clock
+    if (day(at) === day(now)) return 'Today'
     // The day before on that zone's calendar, where a day is not always 24 hours: from now, back over what
     // has passed of today and half a day more lands near noon of yesterday.
     const passed = Number(written(now, { hour: 'numeric', hourCycle: 'h23' }))
-    if (day(when) === day(now - (passed + 12) * 3_600_000)) return `Yesterday, ${clock}`
+    if (day(at) === day(now - (passed + 12) * 3_600_000)) return 'Yesterday'
 
     const year =
-        written(when, { year: 'numeric' }) === written(now, { year: 'numeric' }) ? undefined : 'numeric'
-    const date = written(when, { weekday: 'short', day: 'numeric', month: 'short', year })
+        written(at, { year: 'numeric' }) === written(now, { year: 'numeric' }) ? undefined : 'numeric'
 
-    return `${date}, ${clock}`
+    return written(at, { weekday: 'short', day: 'numeric', month: 'short', year })
+}
+
+/** `Just now`, `10:24`, `Yesterday, 10:51` or `Tue 8 Dec, 22:00`, in the reader's zone. For the past. */
+export function dayText(at: string, now = Date.now(), timeZone?: string) {
+    if (Math.abs(now - Date.parse(at)) < 60_000) return 'Just now'
+    const clock = clockText(at, timeZone).slice(0, 5)
+    const day = dayName(at, now, timeZone)
+
+    return day === 'Today' ? clock : `${day}, ${clock}`
+}
+
+/** `10:46:22`, with its day before it where that is not the day of `before`: a run may take days. */
+export function momentText(at: string, before: string | number, now: number, timeZone?: string) {
+    const day = dayName(at, now, timeZone)
+    const clock = clockText(at, timeZone)
+
+    return day === dayName(before, now, timeZone) ? clock : `${day}, ${clock}`
+}
+
+/** `10:46:22`, in the reader's zone. */
+export function clockText(at: string, timeZone?: string) {
+    return new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+        ...(timeZone && { timeZone })
+    }).format(new Date(at))
 }
 
 /** `4s`, `2m 48s` or `2h 00m`. */

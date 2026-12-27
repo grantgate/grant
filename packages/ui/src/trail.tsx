@@ -5,17 +5,29 @@ export interface Step {
     key: string
     name: ReactNode
     detail?: ReactNode
+    /** Where a run stands at this step; left out for what is only to come. */
+    state?: 'done' | 'now' | 'next' | 'hold' | 'bad'
 }
 
-/** What is to come: a line with a hollow station for each step. */
-export function Trail({ label, steps }: { label: string; steps: Step[] }) {
+/** What a station's mark says, for who does not see it. */
+const SAID = { done: 'done', now: 'now', next: 'not reached', hold: 'waiting', bad: 'stopped here' }
+
+/** A line with a station for each step: what is to come, or `across` for how far a run has come. */
+export function Trail({ label, steps, across }: { label: string; steps: Step[]; across?: boolean }) {
     return (
-        <ol className="trail" aria-label={label}>
-            {steps.map(({ key, name, detail }) => (
-                <li key={key}>
+        <ol className={across ? 'trail trail--across' : 'trail'} aria-label={label}>
+            {steps.map(({ key, name, detail, state }) => (
+                <li
+                    key={key}
+                    data-state={state}
+                    aria-current={state === 'now' || state === 'hold' ? 'step' : undefined}
+                >
                     <span className="trail__dot" />
                     <span className="trail__what">
-                        <span className="name">{name}</span>
+                        <span className="name">
+                            {name}
+                            {state && <span className="sr">, {SAID[state]}</span>}
+                        </span>
                         {detail && <span className="trail__detail">{detail}</span>}
                     </span>
                 </li>

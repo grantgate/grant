@@ -9,7 +9,8 @@ import type {
     Permission,
     ReleaseEventType,
     ReleaseStatus,
-    RunStatus
+    RunStatus,
+    RunUnstarted
 } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
@@ -562,6 +563,8 @@ export interface RunRow extends ListedRun {
     source: RunSource
     startedAt: string | null
     finishedAt: string | null
+    /** Of a run with no `startedAt`: whether it never ran, has not yet, or Grant does not know. */
+    unstarted: RunUnstarted | null
     /** It was sent and no answer came back, so the provider may be running it. */
     dispatchUncertain: boolean
     approvals: { required: number; recorded: number }
