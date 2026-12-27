@@ -17,43 +17,21 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
     ApiError,
-    api,
-    apiFor,
+    type apiFor,
     type ConfigCheck,
     type ConfigIssue,
     type Draft,
     type Me,
-    type Project,
     retryUnlessRefused
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
+import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
-import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
-
-/** Where a project with nothing published starts: releases announced from CI, and one environment. */
-export function starterDocument(schemaVersion: number, project: Pick<Project, 'slug' | 'name'>) {
-    return {
-        schemaVersion,
-        project: { slug: project.slug, name: project.name },
-        // Named, or its place as the only one would give it the colour of the first of a line.
-        environments: [{ id: 'production', name: 'Production', color: 'orange' }],
-        releaseTypes: [
-            {
-                id: 'release',
-                name: 'Release',
-                detection: { sources: [{ kind: 'api' }] },
-                matching: { tagPattern: { value: 'v*' } }
-            }
-        ]
-    }
-}
-
-type Loaded = { draft: Draft; etag: string }
 
 declare module '@tanstack/react-router' {
     interface HistoryState {
@@ -288,30 +266,10 @@ function ConfigEditor({
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const askAgainWhenRefused = useAskAgainWhenRefused()
-    // By the roles in the organization and in this project, as the server judges each request.
-    const access = useProjectPermissions(project, organization)
-    const canConfigure = access.permissions?.includes('project.configure') === true
-    const canPublish = access.permissions?.includes('project.publish') === true
-    // Every request says which organization it is for, and the server refuses it once the session works in
-    // another (09 D-09.27); the gate then stops the page.
-    const { id: org, stopped } = organization
-    // For the person the page is for: the server refuses once someone else is signed in, so that what one
-    // person was refused is never sent again as another.
-    const client = apiFor(org, me.user.id)
-    const configKey = ['config', org, project]
-    const draftKey = ['draft', org, project]
-    const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
-    const projects = useQuery({ queryKey: ['projects', org], queryFn: client.projects, enabled: !stopped })
-    const published = useQuery({
-        queryKey: configKey,
-        queryFn: () => client.config(project),
-        enabled: !stopped
-    })
-    const open = useQuery({
-        queryKey: draftKey,
-        queryFn: () => client.draft(project),
-        enabled: canConfigure && !stopped
-    })
+    const data = useProjectDraft(project, me, organization)
+    const { access, canConfigure, canPublish, client, configKey, draftKey, meta, projects } = data
+    const { published, open, found, keep } = data
+    const { stopped } = organization
     // The version the editor's text was loaded from. Every action sends its ETag, never that of a newer
     // version fetched in the background, so the server refuses what this person has not seen.
     const [base, setBase] = useState<Loaded | null>(null)
@@ -346,8 +304,6 @@ function ConfigEditor({
     const carriedKept = arrived?.state.kept
     const carriedDiscarded = arrived?.state.discarded
     const carriedFindings = arrived?.state.findings
-    // Ids compare without case, as the server's do.
-    const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
 
     const key = `${base?.etag ?? ''}|${base?.draft.status ?? ''}|${text}`
     const shown = check?.key === key ? check.result : null
@@ -390,10 +346,7 @@ function ConfigEditor({
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
-        // A fetch started before this answer would land after it and bring the older version back.
-        await queryClient.cancelQueries({ queryKey: draftKey })
-
-        queryClient.setQueryData(draftKey, next)
+        await keep(next)
         // One that already landed may hold what someone did since: asking again shows it as newer.
         void queryClient.invalidateQueries({ queryKey: draftKey })
         setLoaded(true)
@@ -728,12 +681,12 @@ function ConfigEditor({
                     disabled={held || (published.data === null && !(meta.data && found))}
                     onClick={() =>
                         run(async () => {
-                            const document =
-                                published.data?.document ??
-                                starterDocument(
-                                    (meta.data as { configSchemaVersion: number }).configSchemaVersion,
-                                    found as Project
-                                )
+                            // The button waits for both before a first publish.
+                            const document = startingDocument(
+                                published.data,
+                                meta.data?.configSchemaVersion as number,
+                                found as NonNullable<typeof found>
+                            )
 
                             await adopt(
                                 await stored(
