@@ -374,6 +374,10 @@
         border-inline-start: 1px solid var(--ink);
     }
 
+    .upright > .place {
+        border-inline-start: 1px solid var(--ink);
+    }
+
     /* Steps of several places: each step is a column, and its places are rows of it. */
     .place--placed {
         grid-column: var(--column);
@@ -539,6 +543,137 @@
         color: var(--ink);
     }
 
+    /* A station not reached yet is hollow. */
+    .trail__dot {
+        display: block;
+        width: 0.75rem;
+        height: 0.75rem;
+        border: 1.5px solid var(--ink);
+        background: var(--ground);
+    }
+
+    /* ------------------------------ Five places or more: the line stands upright, one open beside it */
+    .upright {
+        display: grid;
+        grid-template-columns: 17rem minmax(0, 1fr);
+        border: 1px solid var(--ink);
+    }
+
+    .stations {
+        display: grid;
+        align-content: start;
+    }
+
+    .station {
+        position: relative;
+        display: grid;
+        grid-template-columns: 0.75rem 2.5rem minmax(0, 1fr);
+        min-height: 4rem;
+        border-bottom: 1px solid var(--line);
+    }
+
+    .station::before {
+        content: "";
+        background: var(--place);
+    }
+
+    /* The line itself, from station to station. */
+    .station::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 calc(0.75rem + 1.25rem);
+        width: var(--rail);
+        translate: -50% 0;
+        background: var(--ink);
+    }
+
+    .station:first-child::after {
+        top: 50%;
+    }
+
+    .station:last-child::after {
+        bottom: 50%;
+    }
+
+    .station__mark {
+        position: relative;
+        z-index: 1;
+        place-self: center;
+    }
+
+    .station__gate {
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        left: calc(0.75rem + 1.25rem);
+        display: grid;
+        place-items: center;
+        width: 1.375rem;
+        height: 1.375rem;
+        translate: -50% -50%;
+        border: var(--rail) solid var(--ink);
+        background: var(--ground);
+        color: var(--ink);
+    }
+
+    .station__gate .i {
+        width: 0.75rem;
+        height: 0.75rem;
+        stroke-width: 2.2;
+    }
+
+    .station__what {
+        display: grid;
+        align-content: center;
+        min-width: 0;
+        padding: var(--s-2) var(--s-3) var(--s-2) 0;
+        overflow-wrap: anywhere;
+        text-align: start;
+        cursor: pointer;
+    }
+
+    .station__what .name {
+        font-weight: var(--weight-name);
+    }
+
+    .station__what .small {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .station__what:hover .name {
+        text-decoration: underline;
+    }
+
+    /* The open one is its field, joined to the panel. */
+    .station.is-on {
+        z-index: 1;
+        margin-inline-end: -1px;
+        background: var(--place);
+        color: var(--place-on);
+        --focus: var(--place-on);
+    }
+
+    .station.is-on .small {
+        color: inherit;
+    }
+
+    /* On the field a state's own colours are lost: its glyph and word tell it, in the field's ink. */
+    .station.is-on .stamp {
+        --stamp-fill: var(--place-on);
+        --stamp-ink: var(--place-on);
+        --stamp-cut: var(--place);
+    }
+
+    .station.is-on .stamp--quiet {
+        --stamp-fill: transparent;
+        --stamp-cut: var(--place-on);
+    }
+
+    .station.is-on .stamp--quiet .stamp__mark {
+        box-shadow: inset 0 0 0 1px var(--place-on);
+    }
+
     @media (max-width: 71.99rem) {
         .places--fork,
         .place--row,
@@ -586,6 +721,16 @@
             border-top: 0;
         }
 
+        .upright {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .upright > .place {
+            order: -1;
+            border-inline-start: 0;
+            border-bottom: 1px solid var(--ink);
+        }
+
         .places > .place {
             grid-column: 1;
             grid-row: auto;
@@ -613,6 +758,7 @@
             padding: var(--s-4);
         }
 
+        .upright .place__gate,
         .places:not(.places--fork) .place__gate {
             display: none;
         }
@@ -636,9 +782,18 @@
         .place--row .offers {
             grid-template-columns: minmax(0, 1fr);
         }
+
+        .station {
+            min-height: 3.5rem;
+        }
+
+        .station:last-child {
+            border-bottom: 0;
+        }
     }
 
     @media (forced-colors: active) {
+        .station.is-on,
         .field {
             border-bottom: 1px solid CanvasText;
         }

@@ -2,9 +2,10 @@
 // The places of a release, their gates and what can be pressed in each. They take data and callbacks; which
 // places there are, and what their gates ask for, is decided by whoever renders them.
 
+import type { ColorToken } from '@grantgate/config-model'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { ApprovalsIcon, GateIcon, LockIcon, SnowflakeIcon } from './icons/icons.tsx'
-import { PlaceField, type PlaceFieldProps } from './place-field.tsx'
+import { PlaceField, type PlaceFieldProps, PlaceName } from './place-field.tsx'
 
 export interface GateProps {
     state: 'open' | 'approval' | 'locked' | 'frozen' | 'shut'
@@ -31,25 +32,31 @@ function Said({ state, title }: GateProps) {
 
 /**
  * The places, in one element whatever the shape, so that a form open in one of them stays where it is when the
- * shape changes. `one` lies down; `fork` stacks the second step beside the first; `row` stands side by side.
+ * shape changes. `one` lies down; `fork` stacks the second step beside the first; `row` stands side by side;
+ * `upright` stands its `stations` beside the one open place.
  */
 export function Places({
     shape,
     columns,
     rows = 1,
+    stations,
     children
 }: {
-    shape: 'one' | 'row' | 'fork'
+    shape: 'one' | 'row' | 'fork' | 'upright'
     columns: number
     /** The most places in one step: a column of places is that many rows. */
     rows?: number
+    stations?: ReactNode
     children: ReactNode
 }) {
     return (
         <div
-            className={shape === 'row' ? 'places' : `places places--${shape}`}
+            className={
+                shape === 'row' ? 'places' : shape === 'upright' ? 'upright' : `places places--${shape}`
+            }
             style={{ '--places': columns, '--rows': rows } as CSSProperties}
         >
+            {stations}
             {children}
         </div>
     )
@@ -61,6 +68,7 @@ export function PlaceBox({
     protected: guarded,
     shut,
     row,
+    beside,
     forked,
     at,
     gate,
@@ -73,6 +81,8 @@ export function PlaceBox({
     Pick<PlaceFieldProps, 'name' | 'color' | 'protected' | 'shut'> & {
         /** Lies down: the field at the side, what can be pressed beside it. */
         row?: boolean
+        /** Stands open beside the upright line. */
+        beside?: boolean
         /** One of several places of one step, stacked behind one rail. */
         forked?: boolean
         /** Where it stands among steps: a column, and a row of it that runs to the next or to the end. */
@@ -83,6 +93,7 @@ export function PlaceBox({
     const classes = [
         'place',
         row && 'place--row',
+        beside && 'place--beside',
         forked && 'place--forked',
         at && 'place--placed',
         at && at.column > 1 && 'place--right',
@@ -143,5 +154,53 @@ export function Offer({ reasons, children, ...rest }: ComponentProps<'li'> & { r
                 </ul>
             )}
         </li>
+    )
+}
+
+export interface Station {
+    id: string
+    name: string
+    color: ColorToken
+    /** How this release stands there, in a word or two. */
+    status: ReactNode
+    mark?: ReactNode
+    gate?: GateProps
+    selected: boolean
+}
+
+export function Stations({
+    label,
+    stations,
+    onChoose
+}: {
+    label: string
+    stations: Station[]
+    onChoose: (id: string) => void
+}) {
+    return (
+        <ol className="stations" aria-label={label}>
+            {stations.map(({ id, name, color, status, mark, gate, selected }) => (
+                <li key={id} className={selected ? 'station is-on' : 'station'} data-place={color}>
+                    <span className="station__mark">{mark ?? <span className="trail__dot" />}</span>
+                    <button
+                        type="button"
+                        className="station__what"
+                        title={name}
+                        aria-current={selected || undefined}
+                        onClick={() => onChoose(id)}
+                    >
+                        <span className="name">
+                            <PlaceName name={name} />
+                        </span>
+                        <span className="small">{status}</span>
+                    </button>
+                    {gate && (
+                        <span className="station__gate" title={gate.title}>
+                            <Said {...gate} />
+                        </span>
+                    )}
+                </li>
+            ))}
+        </ol>
     )
 }

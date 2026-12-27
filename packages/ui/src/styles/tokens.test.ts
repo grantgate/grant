@@ -136,6 +136,47 @@ function tooFaint(css: string): string[] {
     return faint
 }
 
+const components = readFileSync(new URL('./components.css', import.meta.url), 'utf8').replace(/^[ \t]+/gm, '')
+
+/** The states of the stamp whose colours are too faint on the field of the open station. */
+function lostOnStation(css: string): string[] {
+    const lost: string[] = []
+
+    for (const tone of ['pass', 'fail', 'move', 'wait', 'quiet']) {
+        const stamp = new Map([
+            ['--stamp-ink', 'var(--ink)'],
+            ['--stamp-fill', 'var(--ink)'],
+            ['--stamp-cut', 'var(--ground)'],
+            ...block(css, `.stamp--${tone}`),
+            ...block(css, '.station.is-on .stamp'),
+            ...block(css, `.station.is-on .stamp--${tone}`)
+        ])
+        const fill = stamp.get('--stamp-fill') as string
+
+        for (const theme of ['day', 'night'] as const) {
+            for (const place of COLOR_TOKENS) {
+                const read = reader(source, theme, place)
+                const colour = (value: string) => read(/^var\((--[\w-]+)\)$/.exec(value)?.[1] ?? value)
+                const need = (minimum: number, what: string, one: string, under: string) => {
+                    const found = ratio(colour(one), colour(under))
+                    if (found < minimum) lost.push(`${theme} ${place} ${tone}: ${what} ${found.toFixed(2)}`)
+                }
+                const cut = stamp.get('--stamp-cut') as string
+
+                need(4.5, 'word', stamp.get('--stamp-ink') as string, 'var(--place)')
+                // A mark with no fill is its glyph on the field.
+                if (fill === 'transparent') need(3, 'glyph', cut, 'var(--place)')
+                else {
+                    need(3, 'mark', fill, 'var(--place)')
+                    need(3, 'glyph', cut, fill)
+                }
+            }
+        }
+    }
+
+    return lost
+}
+
 describe('tokens.css', () => {
     it('keeps every pair readable by day and by night, on all places', () => {
         expect(tooFaint(source)).toEqual([])
@@ -153,6 +194,10 @@ describe('tokens.css', () => {
 
         expect(colours.length).toBeGreaterThan(100)
         expect(outside).toEqual([])
+    })
+
+    it('keeps every state of the open station readable on every field, by day and by night', () => {
+        expect(lostOnStation(components)).toEqual([])
     })
 
     it('reports a token that was made too faint', () => {
