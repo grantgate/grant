@@ -40,7 +40,8 @@ export function starterDocument(schemaVersion: number, project: Pick<Project, 's
     return {
         schemaVersion,
         project: { slug: project.slug, name: project.name },
-        environments: [{ id: 'production', name: 'Production' }],
+        // Named, or its place as the only one would give it the colour of the first of a line.
+        environments: [{ id: 'production', name: 'Production', color: 'orange' }],
         releaseTypes: [
             {
                 id: 'release',
