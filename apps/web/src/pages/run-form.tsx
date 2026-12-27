@@ -55,7 +55,7 @@ interface Typed {
 
 /** A dangerous action must not look like the main one. */
 export const DANGER_BUTTON =
-    'w-full rounded-md border border-red-300 px-4 py-2 font-medium text-red-900 disabled:opacity-50'
+    'w-full rounded-md border border-fail px-4 py-2 font-medium text-fail disabled:opacity-50'
 
 /** The shortest reason `POST /runs` takes where one is required. */
 const REASON_MIN = 10

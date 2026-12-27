@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The Tailwind names of the tokens; import after tailwindcss and tokens.css. `inline`, so that a utility
+   reads the token where it is used and a theme or a place can change it at run time. Tailwind's own palette,
+   sizes and radii stay for as long as pages use them. */
+
+@theme inline {
+    --color-ground: var(--ground);
+    --color-ground-sunken: var(--ground-sunken);
+    --color-ground-pressed: var(--ground-pressed);
+    --color-ground-raised: var(--ground-raised);
+    --color-ink: var(--ink);
+    --color-ink-soft: var(--ink-soft);
+    --color-ink-faint: var(--ink-faint);
+    --color-line: var(--line);
+    --color-line-control: var(--line-control);
+    --color-press: var(--press);
+    --color-press-hover: var(--press-hover);
+    --color-on-press: var(--on-press);
+    --color-pass: var(--pass);
+    --color-fail: var(--fail);
+    --color-move: var(--move);
+    --color-care: var(--care);
+    --color-pass-wash: var(--pass-wash);
+    --color-fail-wash: var(--fail-wash);
+    --color-move-wash: var(--move-wash);
+    --color-care-wash: var(--care-wash);
+    --color-place: var(--place);
+    --color-place-on: var(--place-on);
+    --color-place-flag: var(--place-flag);
+    --color-place-on-flag: var(--place-on-flag);
+    --color-place-line: var(--place-line);
+    --color-place-wash: var(--place-wash);
+
+    --font-sans: var(--font);
+    --font-mono: var(--font-code);
+
+    /* Line heights follow the tokens, which are taller where the text is Thai. */
+    --text-xs: var(--size-xs);
+    --text-xs--line-height: var(--lead-body);
+    --text-s: var(--size-s);
+    --text-s--line-height: var(--lead-body);
+    --text-sm--line-height: var(--lead-body);
+    --text-m: var(--size-m);
+    --text-m--line-height: var(--lead-body);
+    --text-base--line-height: var(--lead-body);
+    --text-l: var(--size-l);
+    --text-l--line-height: var(--lead-body);
+    --text-lg--line-height: var(--lead-snug);
+    --text-xl: var(--size-xl);
+    --text-xl--line-height: var(--lead-snug);
+    --text-2xl: var(--size-2xl);
+    --text-2xl--line-height: var(--lead-snug);
+    --text-3xl: var(--size-3xl);
+    --text-3xl--line-height: var(--lead-tight);
+    --text-4xl: var(--size-4xl);
+    --text-4xl--line-height: var(--lead-tight);
+
+    --radius-control: var(--r-control);
+    --shadow-lift: var(--lift);
+    --ease-plain: var(--ease);
+}

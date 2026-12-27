@@ -1004,7 +1004,7 @@ function DraftForm(props: {
         <section className="space-y-3">
             <h2 className="text-xl font-semibold">Draft</h2>
             {draft.rejection && (
-                <div role="note" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+                <div role="note" className="rounded-md border border-care bg-care-wash p-3 text-sm">
                     Sent back {when(draft.rejection.at)}: {draft.rejection.reason}
                 </div>
             )}

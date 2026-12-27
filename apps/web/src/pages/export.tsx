@@ -276,7 +276,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                     {moved && (
                         <div
                             role="alert"
-                            className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
+                            className="space-y-2 rounded-md border border-care bg-care-wash p-3 text-sm"
                         >
                             <p>
                                 Revision {current} was published since you chose from revision {basis}: it may

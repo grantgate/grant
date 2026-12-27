@@ -174,7 +174,7 @@ export function Tokens() {
             </label>
 
             {created?.project === project && (
-                <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+                <div role="status" className="rounded-md border border-care bg-care-wash p-3 text-sm">
                     <p>
                         Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot
                         show it again.

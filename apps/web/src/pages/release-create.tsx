@@ -534,7 +534,7 @@ function Control({
                 </p>
             )}
             {mistake && (
-                <p id={`${id}-mistake`} className="mt-1 text-xs text-red-900">
+                <p id={`${id}-mistake`} className="mt-1 text-xs text-fail">
                     {mistake}
                 </p>
             )}
