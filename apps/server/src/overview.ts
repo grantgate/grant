@@ -8,18 +8,18 @@ import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
 import * as api from './overview.docs.ts'
+import { type NeedsPorts, needsYou } from './overview-needs.ts'
 import { cursorText, readPage, writeCursor } from './paging.ts'
-import { accountOf, admittedConfigs, type RunViewPorts, runView } from './run-view.ts'
+import { accountOf, admittedConfigs, runView } from './run-view.ts'
 
 /** How many runs that go on are shown. */
 export const RUNNING_SHOWN = 50
 
-export interface OverviewOptions {
+export interface OverviewOptions extends NeedsPorts {
     auth: OrgAuth
-    store: Pick<RunReadStore, 'listActiveRuns' | 'listPlaceRuns' | 'listUserNames'> &
-        Pick<ConfigStore, 'listProjects' | 'listEnvironments'> &
-        RunViewPorts['store']
-    log: RunViewPorts['log']
+    store: NeedsPorts['store'] &
+        Pick<RunReadStore, 'listPlaceRuns'> &
+        Pick<ConfigStore, 'listProjects' | 'listEnvironments'>
 }
 
 const keyOf = (projectId: string, environmentId: string) => `${projectId} ${environmentId}`
@@ -41,8 +41,19 @@ function cell(said: PlaceRuns | undefined) {
     }
 }
 
-export function overviewRoutes({ auth, store, log }: OverviewOptions): Hono {
+export function overviewRoutes({ auth, ...ports }: OverviewOptions): Hono {
+    const { store, log } = ports
     const app = new Hono()
+
+    app.get('/needs-you', describe(api.overviewNeedsYou))
+    app.get('/needs-you', async (c) => {
+        c.header('cache-control', 'no-store')
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+        const found = await needsYou(ports, allowed.access)
+
+        return c.json(found satisfies z.infer<typeof api.needsYouList>)
+    })
 
     app.get('/running', describe(api.overviewRunning))
     app.get('/running', async (c) => {
