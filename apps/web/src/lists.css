@@ -244,6 +244,26 @@
         flex: none;
     }
 
+    /* Who asked, and where from. */
+    .who {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-2);
+        min-width: 9rem;
+        max-width: 100%;
+    }
+
+    /* A long word gives way, but the width above keeps a tight column from shrinking a name to a letter a line. */
+    .who__name {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .who__source {
+        display: inline-flex;
+        color: var(--ink-soft);
+    }
+
     /* What says more under the pointer, or can be selected, stands above that link. */
     .ledger--go .over,
     .ledger--go .sha,
@@ -354,6 +374,10 @@
             width: 1%;
             white-space: nowrap;
         }
+
+        .ledger--go .ledger__end {
+            white-space: nowrap;
+        }
     }
 
     @media (min-width: 72rem) {
@@ -423,6 +447,11 @@
         .ledger--go tbody td {
             padding: var(--s-1) 0;
             border: 0;
+        }
+
+        /* A column that ends a row in a table starts it in a card. */
+        .ledger--go tbody .ledger__end {
+            text-align: start;
         }
 
         .ledger--go tbody td[data-label] {

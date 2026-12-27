@@ -15,6 +15,7 @@ import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
 import { CreateRelease } from './pages/release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
+import { Runs, readRunSearch } from './pages/runs.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
@@ -97,6 +98,13 @@ const releaseRoute = createRoute({
     component: Release
 })
 
+const runsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/runs',
+    validateSearch: readRunSearch,
+    component: Runs
+})
+
 const router = createRouter({
     parseSearch: parsePlainSearch,
     stringifySearch: stringifyPlainSearch,
@@ -117,6 +125,7 @@ const router = createRouter({
         releasesRoute,
         createReleaseRoute,
         releaseRoute,
+        runsRoute,
         exportRoute
     ])
 })

@@ -81,5 +81,8 @@ describe('a release in a window too narrow for its columns', () => {
             'white-space: nowrap'
         )
         expect(inside('min-width: 48rem')).not.toContain('.ledger__fit')
+        // Of the runs list: a length of time stays whole, and a long name gives way only in a width still read.
+        expect(declared('.ledger--go .ledger__end', inside('min-width: 64rem'))).toContain('nowrap')
+        expect(declared('.who')).toContain('min-width: 9rem')
     })
 })

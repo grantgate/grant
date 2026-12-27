@@ -38,7 +38,7 @@ export const tryAgain = (failures: number, error: Error) =>
 const FINISHED: readonly RunStatus[] = TERMINAL_RUN_STATUSES
 
 /** How often the runs are read again: only while one of them is unfinished. */
-function pollEvery(runs: ListedRun[]) {
+export function pollEvery(runs: ListedRun[]) {
     const open = runs.filter((run) => !FINISHED.includes(run.status))
 
     if (open.length === 0) return false
@@ -48,15 +48,31 @@ function pollEvery(runs: ListedRun[]) {
         : READ_EVERY
 }
 
+/**
+ * When a list of pages is read again: as soon as its open rows ask, and after a read that failed. Each loaded
+ * page is a request, so the wait grows with them: no more requests in a time than one page would make.
+ */
+export function pagedEvery(
+    { error, data }: { error: Error | null; data?: { pages: unknown[] } },
+    open: number | false
+) {
+    if (isRefused(error)) return false
+    const every = open || (error !== null && READ_WAITING)
+
+    return every && Math.max(waitAsAsked(error) || 0, every * (data?.pages.length ?? 1))
+}
+
 /** The time now, drawn again now and then so that "just now" does not stand still. */
-export function useNow() {
+export function useNow(every = AGED_EVERY) {
     const [now, setNow] = useState(() => Date.now())
 
     useEffect(() => {
-        const timer = setInterval(() => setNow(Date.now()), AGED_EVERY)
+        // At once too: after a slower pace, what is shown may be that much behind.
+        setNow(Date.now())
+        const timer = setInterval(() => setNow(Date.now()), every)
 
         return () => clearInterval(timer)
-    }, [])
+    }, [every])
 
     return now
 }

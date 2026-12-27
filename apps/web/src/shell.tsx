@@ -10,6 +10,7 @@ import {
     PasskeyIcon,
     ProjectsIcon,
     ReleasesIcon,
+    RunsIcon,
     SwitchIcon,
     TokensIcon
 } from '@grantgate/ui'
@@ -145,6 +146,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                         <SwitchIcon />
                     </Link>
                     {entry('/projects/$project/releases', <ReleasesIcon />, 'Releases', false)}
+                    {entry('/projects/$project/runs', <RunsIcon />, 'Runs', false)}
                     {entry('/projects/$project', <ConfigureIcon />, 'Configuration')}
                     {entry('/projects/$project/export', <ExportIcon />, 'Export')}
                 </nav>
@@ -178,6 +180,7 @@ const TRAILS: Record<string, Crumb[]> = {
     '/projects/$project': [['Configuration']],
     '/projects/$project/export': [['Export']],
     '/projects/$project/releases': [['Releases']],
+    '/projects/$project/runs': [['Runs']],
     '/projects/$project/releases/new': [RELEASES, ['Create a release']],
     '/projects/$project/releases/$releaseId': [RELEASES, ['Release']],
     '/connections': [['Connections']],

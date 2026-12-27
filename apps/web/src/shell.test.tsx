@@ -80,7 +80,8 @@ const PATHS = [
     '/projects/$project',
     '/projects/$project/export',
     '/projects/$project/releases',
-    '/projects/$project/releases/$releaseId'
+    '/projects/$project/releases/$releaseId',
+    '/projects/$project/runs'
 ]
 
 let container: HTMLDivElement
@@ -193,6 +194,7 @@ describe('the frame', () => {
         expect(links.map((each) => [each.textContent, each.getAttribute('href')])).toEqual([
             ['Web shop, all projects', '/projects'],
             ['Releases', '/projects/web/releases'],
+            ['Runs', '/projects/web/runs'],
             ['Configuration', '/projects/web'],
             ['Export', '/projects/web/export']
         ])

@@ -153,6 +153,11 @@
         font-weight: var(--weight-strong);
     }
 
+    /* A machine has a square: people are round. */
+    .face--machine {
+        border-radius: var(--r-control);
+    }
+
     .person {
         position: fixed;
         inset: auto auto var(--top) var(--s-2);

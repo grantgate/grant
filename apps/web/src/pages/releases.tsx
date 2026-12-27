@@ -27,7 +27,7 @@ import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
 import { listEvery, placesOf } from './release-ran.ts'
 import { Authors, Commit, RanCell } from './release-row.tsx'
-import { isWaiting, READ_WAITING, ReleaseRuns, tryAgain, useNow, waitAsAsked } from './release-runs.tsx'
+import { isWaiting, pagedEvery, ReleaseRuns, tryAgain, useNow } from './release-runs.tsx'
 import { ageText, isWebUrl, timeText } from './shown.ts'
 
 /** The list's filters as the URL holds them (05 §2.2). */
@@ -241,7 +241,7 @@ interface Named {
 }
 
 /** The project's name as its published configuration has it. */
-function publishedName(config: PublishedConfig | null | undefined) {
+export function publishedName(config: PublishedConfig | null | undefined) {
     const { name } = (config?.document.project ?? {}) as { name?: unknown }
 
     return typeof name === 'string' && name !== '' ? name : undefined
@@ -310,15 +310,8 @@ function ReleaseList({
         refetchOnWindowFocus: onReturn,
         refetchOnReconnect: onReturn,
         // While a listed release has an unfinished run, and after a read that failed. Rows already read
-        // stay whatever becomes of the next read. Every loaded page is read again, a request each, so that
-        // the list is one answer of the server's. So the wait grows with the pages: however much is loaded,
-        // there is no more than one request in the time that one page would wait.
-        refetchInterval: ({ state }) => {
-            if (isRefused(state.error)) return false
-            const every = listEvery(listed(state.data)) || (state.error !== null && READ_WAITING)
-
-            return every && Math.max(waitAsAsked(state.error) || 0, every * (state.data?.pages.length ?? 1))
-        }
+        // stay whatever becomes of the next read.
+        refetchInterval: ({ state }) => pagedEvery(state, listEvery(listed(state.data)))
     })
     useAskAgainOnError(releases.error)
     const [typed, setTyped] = useState(search.q ?? '')
@@ -425,7 +418,7 @@ function ReleaseList({
                 </button>
             </form>
             {/* Not where nothing is being read, as on a page that stopped. */}
-            {releases.isLoading && <Waiting />}
+            {releases.isLoading && <Waiting label="Loading releases…" />}
             {releases.isPending && releases.isPaused && (
                 <p className="text-sm" role="status">
                     This browser is offline. The list is read once it is back online.
@@ -561,11 +554,11 @@ function ReleaseList({
     )
 }
 
-/** Rows that stand for the releases while they are read. */
-function Waiting() {
+/** Rows that stand for those of a list while they are read. */
+export function Waiting({ label }: { label: string }) {
     return (
         <div className="waits" aria-busy="true">
-            <span className="sr">Loading releases…</span>
+            <span className="sr">{label}</span>
             {[0, 1, 2, 3, 4].map((row) => (
                 <div key={row} className="waits__row" aria-hidden="true">
                     <span className="wait" />

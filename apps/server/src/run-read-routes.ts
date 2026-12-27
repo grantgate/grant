@@ -66,7 +66,7 @@ const FILTER_NAMES: Record<string, string> = {
     '/projectId': 'Project',
     '/status': 'Status',
     '/actionId': 'Action',
-    '/environmentId': 'Environment',
+    '/environmentId': 'Place',
     '/releaseId': 'Release',
     '/limit': 'limit',
     '/cursor': 'cursor'
