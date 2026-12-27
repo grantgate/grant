@@ -20,6 +20,7 @@ import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from './search-params.ts'
 import { Frame, NotFound } from './shell.tsx'
+import { followOtherTabs } from './theme.ts'
 import './styles.css'
 
 const rootRoute = createRootRoute({ component: Frame, notFoundComponent: NotFound })
@@ -125,6 +126,8 @@ declare module '@tanstack/react-router' {
         router: typeof router
     }
 }
+
+followOtherTabs()
 
 const queryClient = createQueryClient()
 const root = document.getElementById('root')

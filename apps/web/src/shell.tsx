@@ -18,6 +18,8 @@ import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-ro
 import { type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
 import { api, type Me, type Project } from './api.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
+import { Person } from './person.tsx'
+import { PhoneMenu } from './phone-menu.tsx'
 import { Page } from './ui.tsx'
 
 /** The routes that stand on their own. */
@@ -43,6 +45,7 @@ export function Frame() {
     const shown = alone ? null : (me.data ?? known.current)
     // Framed while it is read who is signed in, so that the page does not move once that is known.
     const framed = !alone && (shown ? shown.organizations.length > 0 : me.isPending)
+    const menu = <Menu me={shown} project={project} />
 
     // The same elements around the page whether it is framed or not, so that it is never mounted anew.
     return (
@@ -61,14 +64,11 @@ export function Frame() {
                         Skip to content
                     </a>
                 )}
-                {framed && (
-                    <div className="side">
-                        <Menu me={shown} project={project} />
-                    </div>
-                )}
+                {framed && <div className="side">{menu}</div>}
                 <div className={framed ? 'app__main' : undefined}>
                     {framed && (
                         <header className="top">
+                            <PhoneMenu>{menu}</PhoneMenu>
                             <Crumbs route={route} project={project} me={shown} page={page} />
                         </header>
                     )}
@@ -149,6 +149,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                     {entry('/projects/$project/export', <ExportIcon />, 'Export')}
                 </nav>
             )}
+            {me && <Person user={me.user} />}
         </>
     )
 }

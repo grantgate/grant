@@ -113,6 +113,21 @@ export const ExportIcon = () => (
     </Icon>
 )
 
+export const MenuIcon = () => (
+    <Icon>
+        <path d="M4 5h16" />
+        <path d="M4 12h16" />
+        <path d="M4 19h16" />
+    </Icon>
+)
+
+export const CloseIcon = () => (
+    <Icon>
+        <path d="M18 6 6 18" />
+        <path d="m6 6 12 12" />
+    </Icon>
+)
+
 export const SwitchIcon = () => (
     <Icon>
         <path d="m7 15 5 5 5-5" />
