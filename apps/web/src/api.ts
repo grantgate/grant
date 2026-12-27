@@ -612,6 +612,8 @@ export interface RunDetail extends RunRow {
         links?: Array<{ label?: string; url?: string }>
         error?: { code?: string; message?: string; hint?: string; providerStatus?: Scalar }
     } | null
+    /** The steps of a run finished by hand. */
+    checklist?: { items: Array<{ id: string; text: string }> } | null
     /** Null for a run that asked for none. */
     approval: {
         required: number
@@ -1038,6 +1040,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return call<{ items: RunRow[]; nextCursor: string | null }>(`${API_BASE_PATH}/runs?${query}`)
         },
+        /** The record from its start: the events after one, 200 at a time. */
+        runEvents: (runId: string, after: number) =>
+            call<{ events: RunEvent[] }>(
+                `${API_BASE_PATH}/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=200`
+            ),
         run: (project: string, number: string) =>
             call<RunAnswer>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(number)}`

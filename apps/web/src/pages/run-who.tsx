@@ -11,18 +11,41 @@ export interface Actor {
     name: string | null
 }
 
-const MACHINES: Record<string, string> = { token: 'CI token', connection: 'A connection', system: 'Grant' }
+const MACHINES: Record<string, string> = {
+    token: 'CI token',
+    connection: 'A connection',
+    system: 'Grant',
+    run_token: 'The run'
+}
 
 /** A person's id is bare; that of anything else says what it is, as `token:<id>` does. */
-const kindOf = ({ id }: Actor) => (id.includes(':') || id === 'system' ? id.split(':')[0] : undefined)
+const kindOf = ({ id }: Actor) => (id.includes(':') || id in MACHINES ? id.split(':')[0] : undefined)
 
-export const nameOf = (who: Actor) => who.name ?? MACHINES[kindOf(who) ?? ''] ?? who.id
+/** Never an id: it says nothing to who reads it. */
+export const nameOf = (who: Actor) => who.name ?? MACHINES[kindOf(who) ?? ''] ?? 'Someone'
+
+/** Two tokens, or two unnamed people, read alike: the end of the id tells them apart. */
+export const tailOf = (who: Actor) =>
+    who.name === null && (!kindOf(who) || who.id.includes(':')) ? who.id.slice(-4) : undefined
+
+/** The end of an id as it stands after a name. */
+export function Tail({ tail }: { tail: string }) {
+    return (
+        <>
+            <span className="text-ink-soft" aria-hidden="true">
+                {' '}
+                ·{tail}
+            </span>
+            <span className="sr">, id ending {tail}</span>
+        </>
+    )
+}
 
 export function Who({ who }: { who: Actor }) {
     const name = nameOf(who)
     const kind = kindOf(who)
-    // Two tokens read alike by their kind: the end of the id tells them apart, and the title has it whole.
-    const tail = kind && who.name === null && who.id.includes(':') ? who.id.slice(-4) : undefined
+    // The title has the id whole.
+    const tail = tailOf(who)
 
     return (
         <>
@@ -31,15 +54,7 @@ export function Who({ who }: { who: Actor }) {
             </span>
             <span className="who__name" title={tail && who.id}>
                 {name}
-                {tail && (
-                    <>
-                        <span className="text-ink-soft" aria-hidden="true">
-                            {' '}
-                            ·{tail}
-                        </span>
-                        <span className="sr">, id ending {tail}</span>
-                    </>
-                )}
+                {tail && <Tail tail={tail} />}
             </span>
         </>
     )

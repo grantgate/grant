@@ -999,6 +999,56 @@
         }
     }
 
+    /* A record: the time of each step before its mark. */
+    .trail.trail--timed > li {
+        grid-template-columns: 5rem var(--stamp) minmax(0, 1fr);
+    }
+
+    /* Below the stamp, which reaches lower than the plain dot. */
+    .trail.trail--timed > li::before {
+        inset-block-start: calc(0.3rem + var(--stamp) + 2px);
+        inset-inline-start: calc(5rem + var(--s-3) + var(--stamp) / 2);
+    }
+
+    .trail--timed > li > .trail__dot,
+    .trail__mark {
+        margin-top: 0.3rem;
+    }
+
+    .trail__time {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    /* What a record holds is past: its marks stand still. */
+    .trail--timed .stamp--move path {
+        animation: none;
+    }
+
+    /* No room for a column of times: each stands under what it dates. */
+    @media (max-width: 47.99rem) {
+        .trail.trail--timed > li {
+            grid-template-columns: var(--stamp) minmax(0, 1fr);
+        }
+
+        .trail.trail--timed > li::before {
+            inset-inline-start: calc(var(--stamp) / 2);
+        }
+
+        .trail--timed .trail__time {
+            grid-area: 2 / 2;
+        }
+
+        .trail--timed > li > .trail__dot,
+        .trail--timed .trail__mark {
+            grid-area: 1 / 1;
+        }
+
+        .trail--timed .trail__what {
+            grid-area: 1 / 2;
+        }
+    }
+
     /* How far a run has come, on the field of its place: solid where it has been, dashed ahead. */
     .trail--across {
         --stamp: 1.25rem;

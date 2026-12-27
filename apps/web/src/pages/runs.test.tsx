@@ -141,7 +141,7 @@ describe('the runs of a project', () => {
         expect(rows()[1]?.querySelector('.who__name')?.getAttribute('title')).toBe('token:0000-9f3c')
         expect(cells(1)[6]).toBe('Never ran')
         expect(cells(2)[2]).toBe('No environment')
-        expect(cells(2)[4]).toBe('Uu-9from Web')
+        expect(cells(2)[4]).toBe('SSomeone ·u-9, id ending u-9from Web')
         expect(cells(2)[6]).toBe('2m 48s')
 
         // A place the configuration no longer has is named without a flag, which would say it is unprotected.

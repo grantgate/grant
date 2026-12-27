@@ -14,6 +14,7 @@ import { placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, Waiting } from './releases.tsx'
 import { isOver } from './run-outcome.ts'
+import { RunRecord } from './run-record.tsx'
 import { providerOf, reportedAfter, type Station, stationsOf, unanswered } from './run-story.ts'
 import { durationText, isWebUrl, momentText, timeText } from './shown.ts'
 
@@ -104,6 +105,8 @@ function RunPage({ project, number, organization }: PageProps) {
                     project={project}
                     answer={read.data}
                     readAt={read.dataUpdatedAt}
+                    organization={organization}
+                    following={!stopped && !isRefused(read.error)}
                     color={
                         placesOf(config.data).find(({ id }) => id === read.data.run.environment?.id)?.color
                     }
@@ -118,11 +121,15 @@ type ShownProps = {
     project: string
     answer: RunAnswer
     readAt: number
+    organization: PinnedOrganization
+    /** Whether the page still reads the run. */
+    following: boolean
     color: string | undefined
     now: number
 }
 
-function Shown({ project, answer: { run, events }, readAt, color, now }: ShownProps) {
+function Shown({ project, answer, readAt, organization, following, color, now }: ShownProps) {
+    const { run, events } = answer
     const link = run.external?.url && isWebUrl(run.external.url) ? run.external.url : undefined
     const provider = providerOf(run.executor)
     const environment = run.environment
@@ -194,8 +201,11 @@ function Shown({ project, answer: { run, events }, readAt, color, now }: ShownPr
             </section>
             <RunNotes run={run} events={events} readAt={readAt} link={link} sent={sent} reported={reported} />
             <div className="cols">
-                <Given run={run} />
-                <Runs run={run} link={link} reported={!!reported} />
+                <RunRecord answer={answer} organization={organization} following={following} now={now} />
+                <div className="cols__rail">
+                    <Given run={run} />
+                    <Runs run={run} link={link} reported={!!reported} />
+                </div>
             </div>
         </>
     )
