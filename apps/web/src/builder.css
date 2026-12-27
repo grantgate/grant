@@ -313,6 +313,56 @@
         min-width: 0;
     }
 
+    /* The inputs of an action, one a row: its name, then its fields when it is opened. */
+    .inputs {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+    }
+
+    .inputrow {
+        display: flex;
+        gap: var(--s-4);
+        padding-block: var(--s-3);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .inputrow__what {
+        display: grid;
+        flex: 1;
+        gap: var(--s-3);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .inputrow__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+    }
+
+    .inputrow__name {
+        font-weight: var(--weight-strong);
+        text-align: start;
+    }
+
+    /* The one that opens the row. */
+    button.inputrow__name {
+        text-decoration: underline;
+    }
+
+    .inputs__add {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-3);
+    }
+
+    .inputs__add .input {
+        width: auto;
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;

@@ -13,6 +13,7 @@ import { issuesAt, type Located } from '../draft-issues.ts'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
 import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
+import { Inputs, saidByInputs } from './action-inputs.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
 import { Problems } from './problems.tsx'
@@ -22,12 +23,15 @@ interface Fields {
     Form: (props: SectionForm) => ReactNode
     /** Whether one of its fields says a problem itself, by where it stands in the action. */
     says?: (path: readonly Step[], code: string, action: Record<string, unknown>) => boolean
+    /** It shows those on a narrow screen too, where the others' forms are left out. */
+    narrow?: boolean
 }
 
 /** The sections with a form of their own; the others say what they hold. */
 const FORMS: Partial<Record<SectionName, Fields>> = {
     basics: { Form: Basics, says: saidByBasics },
-    availability: { Form: Availability, says: saidByAvailability }
+    availability: { Form: Availability, says: saidByAvailability },
+    inputs: { Form: Inputs, says: saidByInputs, narrow: true }
 }
 
 export function ProjectAction() {
@@ -205,7 +209,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                 </nav>
                 <div>
                     {SECTIONS.map(({ name, title }) => {
-                        const { Form, says } = FORMS[name] ?? {}
+                        const { Form, says, narrow } = FORMS[name] ?? {}
                         const own = found.filter((issue) => sectionOf(issue) === name)
                         const said = own.filter((issue) => says?.(issue.at.slice(2), issue.code, action))
                         const listed = own.filter((issue) => !said.includes(issue))
@@ -226,7 +230,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                     {/* An empty list would still take its gap among the fields. */}
                                     {listed.length > 0 && <Problems found={listed} />}
                                     {/* The form is left out on a narrow screen, and its fields' words with it. */}
-                                    {said.length > 0 && (
+                                    {said.length > 0 && !narrow && (
                                         <div className="phone-only">
                                             <Problems found={said} />
                                         </div>
