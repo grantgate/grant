@@ -44,12 +44,17 @@ export interface LookupRouteOptions {
         Pick<ProjectRoleStore, 'projectRolesOf'>
     clock: Clock
     registry: ConnectorRegistry
-    read?: ReadLookup
+    lists?: ConnectionLists
     log?: Pick<Logger, 'warn'>
 }
 
+/** One memory of the lists and one limit on reading them, for every route that asks a connection. */
+export type ConnectionLists = ReturnType<typeof connectionLists>
+
 /** How long a list is answered from memory: what GitHub takes away is offered no longer than this. */
-const KEPT_MS = 60_000
+export const KEPT_MS = 60_000
+/** How long what was read is still known to whoever only checks against it: \`known\`. */
+const KNOWN_MS = 10 * 60_000
 const MAX_KEPT = 200
 /** Lists read from the provider a minute for one connection: its limits are what runs live on too. */
 export const READS_PER_MINUTE = 10
@@ -66,9 +71,11 @@ const MAX_WAIT_MS = 60 * 60_000
  * nothing of the version before. A failure is not kept, but for the provider saying to wait: for the whole
  * connection, or where it says whose limit is spent, for what belongs to that account.
  */
-function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'clock' | 'log'>) {
-    const kept = new Map<string, { result: LookupResult; until: number }>()
+export function connectionLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'clock' | 'log'>) {
+    const kept = new Map<string, { result: LookupResult; at: number }>()
     const reading = new Map<string, Promise<LookupResult>>()
+    /** When each list was last asked of the provider, whatever came of it. */
+    const tried = new Map<string, number>()
     const waiting = new Map<string, { error: ConnectorError; until: number }>()
     const reads = rateLimit({ max: READS_PER_MINUTE, windowMs: 60_000, clock })
 
@@ -82,21 +89,29 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
         map.set(key, value)
     }
 
-    /** The list, `limited` where the connection has been read too often, or `unsupported`. */
-    return async (
+    type Params = Readonly<Record<string, string>>
+    const keyOf = ({ id, rowVersion }: ConnectionRow, resource: string, params: Params) =>
+        JSON.stringify([`${id}@${rowVersion}`, resource, params])
+
+    /**
+     * The list, `limited` where the connection has been read too often, or `unsupported`. `leave` is how many
+     * of the reads a minute are left to others.
+     */
+    const list = async (
         connection: ConnectionRow,
         resource: string,
-        params: Readonly<Record<string, string>>
+        params: Params,
+        leave = 0
     ): Promise<LookupResult | 'limited' | 'unsupported'> => {
         const version = `${connection.id}@${connection.rowVersion}`
-        const key = JSON.stringify([version, resource, params])
+        const key = keyOf(connection, resource, params)
         // What one account's limit holds back: that owner's repositories, or a list that is of no one.
         const owner = params.repo?.split('/', 1)[0]?.toLowerCase()
         const account = JSON.stringify([version, ...(owner ? ['owner', owner] : ['list', resource])])
         const now = clock.now().getTime()
         const known = kept.get(key)
 
-        if (known && known.until > now) return known.result
+        if (known && now - known.at < KEPT_MS) return known.result
 
         const [wait] = [waiting.get(version), waiting.get(account)]
             .flatMap((each) => each ?? [])
@@ -107,22 +122,26 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
         const pending = reading.get(key)
 
         if (pending) return pending
-        if (!reads.take(connection.id)) return 'limited'
+        if (reads.left(connection.id) <= leave || !reads.take(connection.id)) return 'limited'
 
         // Not the request's signal: others may be waiting for this read, whoever leaves.
         const started = read(connection, resource, params, AbortSignal.timeout(LOOKUP_TIMEOUT_MS))
 
         if (!started) return 'unsupported'
 
+        keep(tried, key, now)
         const done = started
             .then((result) => {
-                keep(kept, key, { result, until: clock.now().getTime() + KEPT_MS })
+                keep(kept, key, { result, at: clock.now().getTime() })
                 return result
             })
             .catch((error: unknown) => {
                 if (!(error instanceof ConnectorError)) throw error
 
                 const { rateLimitScope, retryAfterMs, providerStatus, sentToProvider } = error.options
+
+                // It is gone: what was read of it before stands for nothing.
+                if (error.code === 'not_found') kept.delete(key)
 
                 if (error.code === 'rate_limited') {
                     const limited = rateLimitScope === 'account' ? account : version
@@ -153,6 +172,20 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
         reading.set(key, done)
         return done
     }
+
+    /** What was last read of a list, and how long ago, without asking the provider. */
+    const known = (connection: ConnectionRow, resource: string, params: Params) => {
+        const found = kept.get(keyOf(connection, resource, params))
+        const age = found ? clock.now().getTime() - found.at : KNOWN_MS
+
+        return found && age < KNOWN_MS ? { result: found.result, age } : undefined
+    }
+
+    /** When the list was last asked of the provider; 0 where it was not, as far as is remembered. */
+    const lastTried = (connection: ConnectionRow, resource: string, params: Params) =>
+        tried.get(keyOf(connection, resource, params)) ?? 0
+
+    return Object.assign(list, { known, lastTried })
 }
 
 /** What of a list holds `query`, as much of it as is answered at once. */
@@ -211,9 +244,8 @@ function refused(c: Context, error: ConnectorError) {
 export function lookupRoutes(
     app: Hono<{ Variables: { access: OrgAccess } }>,
     member: MiddlewareHandler,
-    { store, clock, registry, read, log }: LookupRouteOptions
+    { store, clock, registry, lists }: LookupRouteOptions
 ) {
-    const lists = read && keptLists(read, { clock, ...(log && { log }) })
     const requests = rateLimit({ max: REQUESTS_PER_MINUTE, windowMs: 60_000, clock })
 
     /** A list without a subject, such as every repository: it says what the whole connection reaches. */

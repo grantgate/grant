@@ -197,6 +197,10 @@ export interface LookupInput {
     required: boolean
     /** What the target takes where nothing is sent. */
     default?: string
+    /** The target refuses a request that does not send it: it is required, and nothing stands in for it. */
+    mustSend?: true
+    /** Whether the target refuses that cannot be told: what is said of the input was not all understood. */
+    mustSendUnknown?: true
     /** The values a `choice` takes. */
     options?: string[]
 }
@@ -210,6 +214,10 @@ export interface LookupResult {
      * that cannot be started, say. The list is then empty.
      */
     unusable?: string
+    /** With `unusable`: it cannot be started as it is written, which is more than that it cannot be read. */
+    notStartable?: true
+    /** With `incomplete`: every item is listed, and only what is said of some could not be told. */
+    itemsWhole?: true
 }
 
 // ── Context ───────────────────────────────────────────────────────────────────────────────────────────

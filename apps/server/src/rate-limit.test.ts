@@ -82,6 +82,22 @@ describe('giveBack', () => {
     })
 })
 
+describe('left', () => {
+    it('says how many calls a client has left without counting one', () => {
+        let now = new Date('2026-12-10T10:00:00Z')
+        const limit = rateLimit({ max: 2, windowMs: 60_000, clock: { now: () => now } })
+
+        expect([limit.left('a'), limit.left('a')]).toEqual([2, 2])
+        limit.take('a')
+        expect(limit.left('a')).toBe(1)
+        limit.take('a')
+        limit.take('a')
+        expect([limit.left('a'), limit.left('b')]).toEqual([0, 2])
+        now = new Date(now.getTime() + 60_000)
+        expect(limit.left('a')).toBe(2)
+    })
+})
+
 describe('spent', () => {
     it('says a client has no call left without counting one', () => {
         let now = new Date('2026-12-10T10:00:00Z')

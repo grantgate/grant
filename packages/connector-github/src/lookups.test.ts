@@ -652,7 +652,7 @@ describe('the inputs a workflow declares', () => {
                     value: 'tag',
                     label: 'tag',
                     description: 'The release',
-                    input: { type: 'text', required: true }
+                    input: { type: 'text', required: true, mustSend: true }
                 },
                 { value: 'dry', label: 'dry', input: { type: 'boolean', required: false, default: 'false' } },
                 { value: 'count', label: 'count', input: { type: 'number', required: false, default: '2' } },
@@ -703,7 +703,8 @@ describe('the inputs a workflow declares', () => {
                 items: [],
                 incomplete: false,
                 unusable:
-                    'deploy.yml on its default branch has no workflow_dispatch trigger, so Grant cannot start it. Add `on: workflow_dispatch` to the workflow.'
+                    'deploy.yml on its default branch has no workflow_dispatch trigger, so Grant cannot start it. Add `on: workflow_dispatch` to the workflow.',
+                notStartable: true
             })
         }
     )
@@ -908,11 +909,31 @@ describe('the inputs a workflow declares', () => {
         expect(found.items[0]?.description).toBe('Which release to ship.')
     })
 
+    it('say which must be sent, and that all are named where only what is said of one is short', async () => {
+        const options = Array.from({ length: 101 }, (_, at) => `o${at}`).join(', ')
+        const found = await read(
+            taking(`long: { type: choice, options: [${options}] }`, 'set: { required: true, default: a }')
+        )
+
+        expect([found.incomplete, found.itemsWhole]).toEqual([true, true])
+        expect(found.items.map(({ input }) => input?.mustSend)).toEqual([undefined, undefined])
+        expect(found.items.map(({ input }) => input?.mustSendUnknown)).toEqual([undefined, undefined])
+    })
+
+    it('mark an input of which it cannot be told whether it must be sent', async () => {
+        const found = await read(
+            taking("text: { required: 'true' }", 'bare: words', "set: { required: 'true', default: a }")
+        )
+
+        expect([found.incomplete, found.itemsWhole]).toEqual([true, true])
+        expect(found.items.map(({ input }) => input?.mustSendUnknown)).toEqual([true, true, undefined])
+    })
+
     it('are no more than a hundred, and say when there were more', async () => {
         const found = await read(taking(...Array.from({ length: 101 }, (_, at) => `i${at}:`)))
 
         expect(found.items).toHaveLength(100)
-        expect(found.incomplete).toBe(true)
+        expect([found.incomplete, found.itemsWhole]).toEqual([true, undefined])
     })
 
     it.each([

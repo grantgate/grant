@@ -37,7 +37,11 @@ const holdsUnbound = (value: unknown): boolean =>
  * says where in the document a given value stands, and `templated` where a source names a branch with a
  * template: no run can use that, so it is no setting.
  */
-function settingsOf(config: ProjectConfig, kind: ExecutorKind, written: Record<string, unknown>) {
+export function sourcedSettings(
+    config: Pick<ProjectConfig, 'sources'>,
+    kind: ExecutorKind,
+    written: Record<string, unknown>
+) {
     const sources = config.sources.flatMap((source, index) =>
         source.kind === SOURCE_OF[kind] ? [{ ...source, index }] : []
     )
@@ -118,7 +122,7 @@ export function executorIssues(
     const covered = coveredBy(found.filter((issue) => issue.severity === 'error'))
     const issues = config.actions.flatMap((action, index) => {
         const { kind } = action.executor
-        const { settings, from, templated } = settingsOf(config, kind, action.executor.config)
+        const { settings, from, templated } = sourcedSettings(config, kind, action.executor.config)
         // Core's own word, whether or not the kind has a check.
         const sourced =
             templated && !covered(templated)
