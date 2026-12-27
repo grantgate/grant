@@ -5,6 +5,7 @@ import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateWorkflowDispatch, workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
 import { GITHUB_LOOKUPS, githubLookup } from './lookups.ts'
+import { WORKFLOW_DISPATCH_SETTINGS } from './settings.ts'
 import { snippet } from './snippet.ts'
 import { testGitHub } from './test.ts'
 
@@ -82,7 +83,8 @@ export const github: ConnectorModule = {
                 supportsCancel: true,
                 supportsStatus: true,
                 correlation: 'run_details',
-                snippet: true
+                snippet: true,
+                settings: WORKFLOW_DISPATCH_SETTINGS
             }
         ],
         lookups: GITHUB_LOOKUPS

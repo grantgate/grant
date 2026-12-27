@@ -11,10 +11,11 @@ import {
 import { type Asked, HIDDEN } from './answer.ts'
 import { joinPath } from './url.ts'
 
-const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
-const DEFAULT_TIMEOUT_MS = 10_000
-const MAX_TIMEOUT_MS = 30_000
-const MAX_LINKS = 10
+export const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+export const DEFAULT_TIMEOUT_MS = 10_000
+export const MAX_TIMEOUT_MS = 30_000
+export const MAX_LINKS = 10
+export const DEFAULT_SUCCESS_CODES = '200-299'
 
 /** A setting as text, with the secrets it refers to still by name: they are read last (07 §12). */
 export type Part = string | { secret: string }
@@ -155,7 +156,7 @@ function isPointer(value: unknown, read: Read): value is string {
 function successOf(success: unknown): HttpConfig['success'] | undefined {
     if (success !== undefined && !isPlain(success)) return undefined
 
-    const codes = success?.statusCodes ?? '200-299'
+    const codes = success?.statusCodes ?? DEFAULT_SUCCESS_CODES
     const valid = (code: unknown) => Number.isInteger(code) && Number(code) >= 100 && Number(code) <= 599
 
     if (Array.isArray(codes)) {

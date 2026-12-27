@@ -4,6 +4,7 @@
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateHttpRequest } from './config.ts'
 import { httpExecutor } from './executor.ts'
+import { HTTP_REQUEST_SETTINGS } from './settings.ts'
 import { testHttp } from './test.ts'
 
 export { validateHttpRequest } from './config.ts'
@@ -45,7 +46,8 @@ export const http: ConnectorModule = {
                 supportsCancel: false,
                 supportsStatus: false,
                 correlation: 'none',
-                snippet: false
+                snippet: false,
+                settings: HTTP_REQUEST_SETTINGS
             }
         ]
     },

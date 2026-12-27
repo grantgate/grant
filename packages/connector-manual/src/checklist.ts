@@ -136,19 +136,20 @@ function completersOf(value: unknown): Checklist['completedBy'] {
 
 export function readChecklist(config: unknown): ChecklistRead {
     try {
-        const { instructions = '', ...rest } = settings(config, 'config', [
-            'instructions',
-            'items',
-            'completedBy',
-            'requireAllRequired'
-        ])
+        // Each read from what was given, none from a copy: a test sees by those reads which settings are taken.
+        const {
+            instructions = '',
+            items,
+            completedBy,
+            requireAllRequired
+        } = settings(config, 'config', ['instructions', 'items', 'completedBy', 'requireAllRequired'])
         return {
             ok: true,
             checklist: {
                 instructions: keptText(instructions, 'config.instructions', MAX_INSTRUCTIONS_LENGTH),
-                items: itemsOf(rest.items),
-                completedBy: completersOf(rest.completedBy),
-                requireAllRequired: flag(rest.requireAllRequired, 'config.requireAllRequired')
+                items: itemsOf(items),
+                completedBy: completersOf(completedBy),
+                requireAllRequired: flag(requireAllRequired, 'config.requireAllRequired')
             }
         }
     } catch (error) {
