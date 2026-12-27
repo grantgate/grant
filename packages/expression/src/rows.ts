@@ -2,6 +2,7 @@
 // A condition as the rows of a form, and back. The dashboard loads this by itself: it takes the CEL library to
 // parse with, whose evaluator comes along, and leaves out what compiles a condition here and RE2.
 
+export { type ReadRows, type Refused, type RowsRefused, readRows } from './rows-read.ts'
 export {
     type ConditionRow,
     type ConditionRows,
