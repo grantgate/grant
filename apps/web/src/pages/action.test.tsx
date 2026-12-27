@@ -245,9 +245,12 @@ describe('the page of an action', () => {
         expect(router.state.location.pathname).toBe('/projects/web/configure/actions/deploy')
         // The key is counted anew by each load, so that after one it may name the other.
         expect(text()).toContain('2 actions have this id. Check that this is the one you meant')
+    })
 
-        await act(async () => router.navigate({ to: router.state.location.pathname, search: {} } as never))
-        await settle()
+    it('says that it shows the first of two, where the address names neither', async () => {
+        const twin = action('deploy', 'Deploy too', { order: 1 })
+        await open(undefined, [deploy, twin])
+
         expect(document.querySelector('h1')?.textContent).toBe('Deploy')
         expect(text()).toContain('2 actions have this id. This is the first of them')
     })
