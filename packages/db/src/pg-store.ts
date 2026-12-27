@@ -40,7 +40,7 @@ import { type HoldingRunRow, holdsOf, type TargetRunRow } from './run-holds.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { authUser } from './schema/pg-auth.ts'
-import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
+import { jobOpenPredicate, jobSpentPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -133,6 +133,50 @@ const typeFilter = (types?: readonly string[]) =>
                 types.map((type) => sql`${type}`),
                 sql`, `
             )})`
+
+/** The types that have a job waiting, found one at a time in the index of pending jobs. */
+const waitingTypes = sql`
+    (SELECT type FROM job WHERE status = 'pending' ORDER BY type LIMIT 1)
+    UNION ALL
+    SELECT above.type FROM asked CROSS JOIN LATERAL (
+        SELECT type FROM job WHERE status = 'pending' AND job.type > asked.type ORDER BY type LIMIT 1) above`
+
+/**
+ * The ids to claim, as `chosen`: of what is due, the first `limit` by priority, then by how long due.
+ *
+ * Pending jobs and lapsed ones are read apart, each from an index of its own. `FOR UPDATE` cannot stand on a
+ * UNION, so each part locks what it reads, and the best of both are taken. Pending jobs are read a queue at a
+ * time, the jobs of one type at one priority, so that a claim reads neither other types nor what is due later,
+ * however much of it there is. What a part locks and does not take is free again as the claim commits, and a
+ * worker claiming at that instant passes over it.
+ */
+const dueJobs = (limit: number, now: Date, types: readonly string[] | undefined) => sql`
+    WITH RECURSIVE asked (type) AS (
+        ${types === undefined ? waitingTypes : sql`SELECT unnest(${sql.param([...new Set(types)])}::text[])`}
+    ), queue (type, priority) AS (
+        SELECT asked.type, highest.priority FROM asked CROSS JOIN LATERAL (
+            SELECT priority FROM job WHERE status = 'pending' AND job.type = asked.type
+            ORDER BY priority DESC NULLS LAST LIMIT 1) highest
+        UNION ALL
+        SELECT queue.type, below.priority FROM queue CROSS JOIN LATERAL (
+            SELECT priority FROM job
+            WHERE status = 'pending' AND job.type = queue.type AND job.priority < queue.priority
+            ORDER BY priority DESC NULLS LAST LIMIT 1) below
+    ), pending AS MATERIALIZED (
+        SELECT due.* FROM queue CROSS JOIN LATERAL (
+            SELECT id, priority, run_at FROM job
+            WHERE status = 'pending' AND job.type = queue.type AND job.priority = queue.priority
+              AND run_at <= ${now}::timestamptz AND attempts < max_attempts
+            ORDER BY run_at LIMIT ${limit} FOR UPDATE SKIP LOCKED) due
+    ), lapsed AS MATERIALIZED (
+        SELECT id, priority, run_at FROM job
+        WHERE status = 'running' AND locked_until < ${now}::timestamptz AND attempts < max_attempts
+          AND ${typeFilter(types)}
+        ORDER BY priority DESC, run_at LIMIT ${limit} FOR UPDATE SKIP LOCKED
+    ), chosen AS MATERIALIZED (
+        SELECT id FROM (SELECT * FROM pending UNION ALL SELECT * FROM lapsed) both_kinds
+        ORDER BY priority DESC, run_at LIMIT ${limit}
+    )`
 
 /** The job is still running under this claim: this worker, this attempt. */
 const heldBy = (claim: JobClaim) =>
@@ -1128,23 +1172,16 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                     UPDATE job SET status = 'dead', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
                         last_error = CASE WHEN status = 'running' THEN ${JSON.stringify(LAPSED_JOB)}::jsonb
                                           ELSE last_error END
-                    WHERE attempts >= max_attempts AND ${ofType}
+                    WHERE ${jobSpentPredicate} AND ${ofType}
                       AND (status = 'pending' OR (status = 'running' AND locked_until < ${now}::timestamptz))
                     RETURNING ${jobColumns}`)
 
                 const result = await tx.execute<RawJob>(sql`
+                    ${dueJobs(limit, now, types)}
                     UPDATE job SET status = 'running', locked_by = ${worker},
                                    locked_until = ${now}::timestamptz + make_interval(secs => ${LOCK_SECONDS}),
                                    attempts = attempts + 1, updated_at = ${now}::timestamptz
-                    WHERE id IN (
-                        SELECT id FROM job
-                        WHERE attempts < max_attempts AND ${ofType}
-                          AND ((status = 'pending' AND run_at <= ${now}::timestamptz)
-                            OR (status = 'running' AND locked_until < ${now}::timestamptz))
-                        ORDER BY priority DESC, run_at
-                        LIMIT ${limit}
-                        FOR UPDATE SKIP LOCKED
-                    )
+                    WHERE id IN (SELECT id FROM chosen)
                     RETURNING ${jobColumns}`)
 
                 return { dead: dead.rows.map(toJobRow), claimed: result.rows.map(toJobRow) }

@@ -49,6 +49,9 @@ export const runCardDuePredicate = sql`card_version < version`
 /** Partial index predicate behind job dedupe (.plan/10 §11.1). */
 export const jobOpenPredicate = sql`dedupe_key IS NOT NULL AND status IN ('pending', 'running')`
 
+/** Open jobs with no attempt left: the sweep that ends them reads these alone (Postgres). */
+export const jobSpentPredicate = sql`attempts >= max_attempts AND status IN ('pending', 'running')`
+
 export const REVISION_STATUSES = [
     'draft',
     'pending_approval',

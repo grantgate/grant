@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Postgres schema. Must stay logically identical to schema/sqlite.ts (.plan/10 §20, parity check).
+// Postgres schema. Must stay logically identical to schema/sqlite.ts (.plan/10 §20, parity check). Indexes
+// that only serve Postgres's plans have no SQLite counterpart.
 
 import { sql } from 'drizzle-orm'
 import {
@@ -35,6 +36,7 @@ import {
     connectionStatusCheck,
     envHoldingPredicate,
     jobOpenPredicate,
+    jobSpentPredicate,
     jobStatusCheck,
     lockHoldingPredicate,
     openRevisionPredicate,
@@ -124,6 +126,14 @@ export const run = pgTable(
         ),
         index('run_release').on(t.releaseId, t.createdAt.desc()),
         index('run_project_recent').on(t.projectId, t.createdAt.desc()),
+        // Postgres alone has these two: what succeeded last in an environment, read from the end of its
+        // index, and the runs that wait in an organization, newest first.
+        index('run_succeeded')
+            .on(t.projectId, t.environmentId, t.finishedAt, t.number)
+            .where(sql`status = 'succeeded' AND finished_at IS NOT NULL`),
+        index('run_waiting')
+            .on(t.orgId, t.createdAt.desc())
+            .where(sql`status = 'awaiting_approval' AND expires_at IS NOT NULL`),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate),
         index('run_card_due').on(t.id).where(runCardDuePredicate)
     ]
@@ -209,7 +219,12 @@ export const job = pgTable(
     (t) => [
         check('job_status_check', jobStatusCheck),
         uniqueIndex('job_dedupe_open').on(t.dedupeKey).where(jobOpenPredicate),
-        index('job_ready').on(t.priority.desc(), t.runAt).where(sql`status = 'pending'`)
+        // What SQLite's job_ready serves, by type: a claim reads each type's waiting jobs from the highest
+        // priority down, and within one priority by when they are due. The two after it, for lapsed and
+        // spent jobs, are Postgres's alone.
+        index('job_due').on(t.type, t.priority.desc(), t.runAt).where(sql`status = 'pending'`),
+        index('job_lapsing').on(t.lockedUntil).where(sql`status = 'running'`),
+        index('job_spent').on(t.type).where(jobSpentPredicate)
     ]
 )
 

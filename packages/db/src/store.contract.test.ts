@@ -327,6 +327,67 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         expect(mine.every((item) => claimed.includes(item.id))).toBe(true)
     })
 
+    scenario('claims by priority and then by how long due, lapsed jobs among the waiting', async () => {
+        const [one, two] = [`one:${project}`, `two:${project}`]
+        const made = (type: string, priority: number, runAt = clock.now()) =>
+            job(ids.next(), { type, priority, runAt })
+        const lapsed = made(one, 0)
+        await store.enqueue(lapsed)
+        clock.advance(1000)
+        await store.claimJobs('gone', 1, clock.now(), [one])
+        clock.advance(61_000)
+        const urgent = made(two, 10)
+        const waited = made(one, 0)
+        const low = made(two, -1, lapsed.runAt)
+        const later = made(one, 10, new Date(clock.now().getTime() + 5000))
+        for (const item of [urgent, waited, low, later]) await store.enqueue(item)
+        const claim = async (limit: number) =>
+            (await store.claimJobs('w1', limit, clock.now(), [one, two])).map((item) => item.id).toSorted()
+
+        expect(await claim(2)).toEqual([urgent.id, lapsed.id].toSorted())
+        expect(await claim(1)).toEqual([waited.id])
+        expect(await claim(10)).toEqual([low.id])
+        clock.advance(5000)
+        expect(await claim(10)).toEqual([later.id])
+    })
+
+    scenario('gives each job to one claimer where many claim at once, a few each', async () => {
+        const types = [`a:${project}`, `b:${project}`, `c:${project}`]
+        const mine = Array.from({ length: 48 }, (_, n) =>
+            job(ids.next(), { type: types[n % 3] as string, priority: (n % 2) * 10 })
+        )
+        for (const item of mine) await store.enqueue(item)
+        clock.advance(1000)
+        const claimed: string[] = []
+        const claimer = async (worker: string) => {
+            for (;;) {
+                const jobs = await store.claimJobs(worker, 3, clock.now(), types)
+                if (jobs.length === 0) return
+                expect(jobs.length).toBeLessThanOrEqual(3)
+                claimed.push(...jobs.map((item) => item.id))
+            }
+        }
+
+        await Promise.all(['w1', 'w2', 'w3', 'w4', 'w5', 'w6'].map(claimer))
+        // One may find nothing while others hold what is left for that moment.
+        await claimer('last')
+
+        expect(claimed.toSorted()).toEqual(mine.map((item) => item.id).toSorted())
+    })
+
+    scenario('ends and hands over a waiting job that has no attempt left, due or not', async () => {
+        const type = `spent:${project}`
+        const spent = job(ids.next(), { type, maxAttempts: 0, runAt: new Date(clock.now().getTime() + 5000) })
+        const ended: JobRow[] = []
+        await store.enqueue(spent)
+
+        expect(await store.claimJobs('w1', 10, clock.now(), [type], (dead) => ended.push(...dead))).toEqual(
+            []
+        )
+
+        expect(ended).toMatchObject([{ id: spent.id, status: 'dead', attempts: 0, lastError: null }])
+    })
+
     const claimOne = async (worker: string, type: string) => {
         const claimed = await store.claimJobs(worker, 100, clock.now(), [type])
 

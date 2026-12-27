@@ -12,7 +12,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ids } from './harness.fixtures.ts'
 import { migrationsFolder, openPg, openSqlite } from './open.ts'
 
@@ -51,6 +51,12 @@ const card = (cardId: string, key: string) =>
     VALUES ('${cardId}', '${ORG}', '${PROJECT}', 'chat', '${id('f1')}', '${key}', 'in_place',
         '${NEW_RELEASE}', '{"name":"spaces/A/messages/B"}', 3, '${AT}', '${AT}')`
 
+const job = (jobId: string, status: string, lockedUntil: string | null) =>
+    `INSERT INTO job (id, org_id, type, payload, status, priority, run_at, attempts, max_attempts, locked_until,
+        created_at, updated_at)
+    VALUES ('${jobId}', '${ORG}', 'run.dispatch', '{"runId":"${WAITING}"}', '${status}', 10, '${AT}', 1, 5,
+        ${lockedUntil ? `'${lockedUntil}'` : 'NULL'}, '${AT}', '${AT}')`
+
 const session = (sessionId: string, token: string) =>
     `INSERT INTO auth_session (id, token, user_id, expires_at, created_at, updated_at)
     VALUES ('${sessionId}', '${token}', '${USER}', '${AT}', '${AT}', '${AT}')`
@@ -81,7 +87,19 @@ const ROWS = [
     `INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
         VALUES ('${id('f2')}', '${ORG}', 'run', '${WAITING}', 'approved', '${id('f3')}', 'web', '${AT}')`,
     card(id('f4'), `release:${NEW_RELEASE}`),
-    card(id('f5'), `release:${OLD_RELEASE}`)
+    card(id('f5'), `release:${OLD_RELEASE}`),
+    job(id('f7'), 'pending', null),
+    job(id('f8'), 'running', AT),
+    job(id('f9'), 'succeeded', null)
+]
+
+/** Postgres's indexes for claiming jobs and for the lists of runs, as it describes them. */
+const PG_INDEXES = [
+    `CREATE INDEX job_due ON public.job USING btree (type, priority DESC NULLS LAST, run_at) WHERE (status = 'pending'::text)`,
+    `CREATE INDEX job_lapsing ON public.job USING btree (locked_until) WHERE (status = 'running'::text)`,
+    `CREATE INDEX job_spent ON public.job USING btree (type) WHERE ((attempts >= max_attempts) AND (status = ANY (ARRAY['pending'::text, 'running'::text])))`,
+    `CREATE INDEX run_succeeded ON public.run USING btree (project_id, environment_id, finished_at, number) WHERE ((status = 'succeeded'::text) AND (finished_at IS NOT NULL))`,
+    `CREATE INDEX run_waiting ON public.run USING btree (org_id, created_at DESC NULLS LAST) WHERE ((status = 'awaiting_approval'::text) AND (expires_at IS NOT NULL))`
 ]
 
 type Dialect = 'sqlite' | 'pg'
@@ -95,23 +113,25 @@ const statementsOf = (dialect: Dialect, name: string) =>
         .map((statement) => statement.trim())
         .filter(Boolean)
 
-/** The migrations before the one that creates `change`, and that one with whatever follows it. */
-function split(dialect: Dialect) {
+const createsChange = (dialect: Dialect) =>
+    dialect === 'sqlite' ? 'CREATE TABLE `change`' : 'CREATE TABLE "change"'
+
+/** The migrations before the one that holds `marker`, and that one with whatever follows it. */
+function split(dialect: Dialect, marker = createsChange(dialect)) {
     const all = folders(dialect)
-    const createTable = dialect === 'sqlite' ? 'CREATE TABLE `change`' : 'CREATE TABLE "change"'
     const upgrade = all.findIndex((name) =>
-        statementsOf(dialect, name).some((statement) => statement.includes(createTable))
+        statementsOf(dialect, name).some((statement) => statement.includes(marker))
     )
-    if (upgrade < 0) throw new Error(`Missing ${dialect} migration that creates change`)
+    if (upgrade < 0) throw new Error(`Missing ${dialect} migration with ${marker}`)
 
     return { before: all.slice(0, upgrade), rest: all.slice(upgrade) }
 }
 
 /** A folder with the older migrations only, for drizzle's migrator to apply as a server of that age did. */
-function olderFolder(dialect: Dialect, dir: string) {
+function olderFolder(dialect: Dialect, dir: string, marker?: string) {
     const target = join(dir, 'older')
 
-    for (const name of split(dialect).before) {
+    for (const name of split(dialect, marker).before) {
         cpSync(join(migrationsFolder(dialect), name), join(target, name), { recursive: true })
     }
 
@@ -125,6 +145,7 @@ const TABLES = [
     'run_event',
     'approval',
     'card_message',
+    'job',
     'project',
     'auth_user',
     'auth_session'
@@ -318,9 +339,57 @@ describe('upgrading a database that holds releases and runs', () => {
 
                 expect((await dump(query, before.columns)).rows).toEqual(before.rows)
                 await expectFilledIn(query)
+                // The indexes the upgrade leaves, and that job_ready is not among them.
+                const indexes = await query(`SELECT indexdef FROM pg_indexes
+                    WHERE indexname IN ('job_ready', 'job_due', 'job_lapsing', 'job_spent', 'run_succeeded',
+                        'run_waiting')
+                    ORDER BY indexname`)
+                expect(indexes.map((row) => row.indexdef)).toEqual(PG_INDEXES)
                 await expectOldWritesAndNewRules(query)
             } finally {
                 await db.end()
+                await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+            }
+        } finally {
+            await admin.end()
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it.skipIf(!pgUrl)('on Postgres, does not deadlock with a server that is still writing', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'grant-upgrade-'))
+        const name = `grant_upgrade_beside_${ids.next().replaceAll('-', '')}_${process.pid}`
+        const admin = new Client({ connectionString: pgUrl })
+        const url = new URL(pgUrl as string)
+
+        url.pathname = `/${name}`
+        await admin.connect()
+
+        try {
+            await admin.query(`CREATE DATABASE ${name}`)
+            const server = new Client({ connectionString: url.toString() })
+
+            try {
+                await server.connect()
+                const older = olderFolder('pg', dir, 'CREATE INDEX "job_due"')
+                await migratePg(drizzlePg({ client: server }), { migrationsFolder: older })
+
+                // One write of the older server, the run first and its job after it, with the upgrade between.
+                await server.query('BEGIN')
+                await server.query('UPDATE run SET version = version WHERE false')
+                const upgraded = openPg(url.toString()).then((store) => store.close())
+                upgraded.catch(() => {})
+                await vi.waitFor(async () => {
+                    const waits = await server.query(
+                        `SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'run'::regclass`
+                    )
+                    expect(waits.rowCount).toBe(1)
+                })
+                await server.query(job(id('f7'), 'pending', null))
+                await server.query('COMMIT')
+                await upgraded
+            } finally {
+                await server.end()
                 await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
             }
         } finally {
