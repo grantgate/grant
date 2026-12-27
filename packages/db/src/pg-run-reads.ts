@@ -186,7 +186,9 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
 
         async findLastSucceeded({ orgId }, projectId, environmentIds) {
             if (!isUuid(orgId) || !isUuid(projectId) || !environmentIds.length) return []
-            // One pass over the project's runs, whatever the number of environments.
+            const asked = sql`unnest(${sql.param([...new Set(environmentIds)])}::text[]) AS asked(environment_id)`
+            // One run of each environment: the last that `run_succeeded` holds of it. Its predicate is
+            // written out, so that the partial index serves it.
             const newest = db
                 .select({
                     environmentId: run.environmentId,
@@ -196,20 +198,19 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                     releaseId: run.releaseId,
                     releaseRevision: run.releaseRevision,
                     projectId: run.projectId,
-                    orgId: run.orgId,
-                    place: sql<number>`row_number() OVER (PARTITION BY ${run.environmentId}
-                        ORDER BY ${run.finishedAt} DESC, ${run.number} DESC)`.as('place')
+                    orgId: run.orgId
                 })
                 .from(run)
                 .where(
                     and(
                         eq(run.orgId, orgId),
                         eq(run.projectId, projectId),
-                        eq(run.status, 'succeeded'),
-                        isNotNull(run.finishedAt),
-                        inArray(run.environmentId, [...environmentIds])
+                        sql`${run.environmentId} = asked.environment_id`,
+                        sql`run.status = 'succeeded' AND run.finished_at IS NOT NULL`
                     )
                 )
+                .orderBy(desc(run.finishedAt), desc(run.number))
+                .limit(1)
                 .as('newest')
             const rows = await db
                 .select({
@@ -222,7 +223,8 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                     tag: release.tag,
                     version: release.version
                 })
-                .from(newest)
+                .from(asked)
+                .crossJoinLateral(newest)
                 .leftJoin(
                     release,
                     and(
@@ -231,7 +233,6 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                         eq(release.orgId, newest.orgId)
                     )
                 )
-                .where(eq(newest.place, 1))
 
             return rows.map((row) => ({
                 environmentId: row.environmentId as string,
