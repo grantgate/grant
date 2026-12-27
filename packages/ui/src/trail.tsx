@@ -5,6 +5,9 @@ export interface Step {
     key: string
     name: ReactNode
     detail?: ReactNode
+    /** When it happened, and its own mark where the plain dot says too little: for a record. */
+    time?: ReactNode
+    mark?: ReactNode
     /** Where a run stands at this step; left out for what is only to come. */
     state?: 'done' | 'now' | 'next' | 'hold' | 'bad'
 }
@@ -12,17 +15,23 @@ export interface Step {
 /** What a station's mark says, for who does not see it. */
 const SAID = { done: 'done', now: 'now', next: 'not reached', hold: 'waiting', bad: 'stopped here' }
 
-/** A line with a station for each step: what is to come, or `across` for how far a run has come. */
-export function Trail({ label, steps, across }: { label: string; steps: Step[]; across?: boolean }) {
+/** What is to come, how far a run has come (`across`), or with `timed` what has happened. */
+type TrailProps = { label: string; steps: Step[]; across?: boolean; timed?: boolean }
+
+/** A line with a station for each step. */
+export function Trail({ label, steps, across, timed }: TrailProps) {
+    const form = (across && ' trail--across') || (timed && ' trail--timed') || ''
+
     return (
-        <ol className={across ? 'trail trail--across' : 'trail'} aria-label={label}>
-            {steps.map(({ key, name, detail, state }) => (
+        <ol className={`trail${form}`} aria-label={label}>
+            {steps.map(({ key, name, detail, state, time, mark }) => (
                 <li
                     key={key}
                     data-state={state}
                     aria-current={state === 'now' || state === 'hold' ? 'step' : undefined}
                 >
-                    <span className="trail__dot" />
+                    {time && <span className="trail__time">{time}</span>}
+                    {mark ? <span className="trail__mark">{mark}</span> : <span className="trail__dot" />}
                     <span className="trail__what">
                         <span className="name">
                             {name}

@@ -90,6 +90,20 @@
         padding-top: var(--s-4);
     }
 
+    .cols__rail {
+        display: grid;
+        align-content: start;
+        gap: var(--s-8);
+    }
+
+    .record__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--s-2);
+    }
+
     .facts {
         display: grid;
         /* A label may be as long as its author wrote it: it must not push the value off a phone. */
@@ -121,7 +135,7 @@
 
     @media (min-width: 64rem) {
         .cols {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
         }
     }
 
