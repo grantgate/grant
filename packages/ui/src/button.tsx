@@ -19,6 +19,8 @@ export function Button({
     type = 'button',
     className,
     onClick,
+    'aria-disabled': inactive,
+    'aria-busy': working,
     ...rest
 }: ButtonProps) {
     const classes = [
@@ -35,8 +37,8 @@ export function Button({
             type={type}
             className={classes.filter(Boolean).join(' ')}
             disabled={disabled}
-            aria-disabled={busy || undefined}
-            aria-busy={busy || undefined}
+            aria-disabled={busy || inactive || undefined}
+            aria-busy={busy || working || undefined}
             // A submit button, or the Enter key in its form, sends nothing while busy.
             onClick={busy ? (event) => event.preventDefault() : onClick}
         />

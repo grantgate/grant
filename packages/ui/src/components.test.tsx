@@ -86,6 +86,16 @@ describe('Button', () => {
     })
 })
 
+describe('Button', () => {
+    it('keeps what it is told about being inactive or at work, when it is not busy itself', async () => {
+        await render(<Button aria-disabled aria-busy />)
+        const button = one<HTMLButtonElement>('button')
+
+        expect(button.getAttribute('aria-disabled')).toBe('true')
+        expect(button.getAttribute('aria-busy')).toBe('true')
+    })
+})
+
 describe('StatusStamp', () => {
     const all = [...RUN_STATUSES.map((run) => ({ run })), ...RELEASE_STATUSES.map((release) => ({ release }))]
 

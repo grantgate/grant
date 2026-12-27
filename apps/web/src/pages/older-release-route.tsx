@@ -3,11 +3,12 @@
 // it serves. The server decides who may see them. The secret only goes in: the page holds it until it is
 // saved.
 
+import { Button } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useState } from 'react'
 import { type Api, apiFor, type LegacyReleaseSettings } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
-import { Button, ErrorNote } from '../ui.tsx'
+import { ErrorNote } from '../ui.tsx'
 import { Repositories } from './older-release-repositories.tsx'
 import { legacyReleaseKey, notTheirs, Refused, Saved, useSave } from './older-release-save.tsx'
 
@@ -39,8 +40,8 @@ function Settings({ viewer, organization }: { viewer: string; organization: Pinn
 
     return (
         // Someone else signed in: what is here was read and written by the person before, and is kept for them.
-        <div className="space-y-6" hidden={organization.someoneElse}>
-            <p className="text-sm">
+        <div className="sections" hidden={organization.someoneElse}>
+            <p className="lede">
                 Pipelines that send the older release bot’s payload to <code>POST /internal/release</code> are
                 taken with what is saved here. The route will be removed in version 0.5.
             </p>
@@ -94,21 +95,21 @@ function SecretForm({
     }
 
     return (
-        <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
+        <form onSubmit={submit} className="sections later narrow">
             {/* Nothing is typed while it saves: it would be lost, or be called saved. */}
-            <fieldset disabled={busy || confirming || stopped} className="space-y-3">
-                <legend className="font-semibold">Shared secret</legend>
-                <p className="text-sm">
+            <fieldset disabled={busy || confirming || stopped} className="sections">
+                <legend className="h">Shared secret</legend>
+                <p>
                     {secret
                         ? `Set (version ${secret.version}, changed ${new Date(secret.updatedAt).toLocaleString()}). Grant cannot show it again.`
                         : 'Not set. Every request is refused until it is.'}
                 </p>
-                <label className="block">
-                    <span className="text-sm font-medium">New secret</span>
+                <label className="control">
+                    <span className="label">New secret</span>
                     <input
                         type="password"
                         autoComplete="new-password"
-                        className="mt-1 w-full rounded-md border px-3 py-2"
+                        className="input"
                         value={value}
                         required
                         onChange={(event) => {
@@ -117,11 +118,13 @@ function SecretForm({
                         }}
                     />
                 </label>
-                <p className="text-sm">
+                <p className="help">
                     At least 32 characters. It may be the one your pipelines already send. Saving needs a
                     passkey confirmation.
                 </p>
-                <Button type="submit">Save secret</Button>
+                <Button type="submit" variant="main">
+                    Save secret
+                </Button>
             </fieldset>
             <Refused error={error} confirm={stopped ? undefined : { userId: viewer, begin }} />
             <Saved saved={saved} />

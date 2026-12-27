@@ -4,6 +4,7 @@
 // and a template leaves out every channel target and email. Secrets go by name only.
 
 import { valuePlaceholderProblem } from '@grantgate/config-model'
+import { Button, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
@@ -11,7 +12,7 @@ import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
-import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ErrorNote, Issues } from '../ui.tsx'
 import { ProjectNotes } from './releases.tsx'
 
 export function ExportProject() {
@@ -45,9 +46,7 @@ function ForConfigurers({ project, organization }: { project: string; organizati
             <AccessNote access={access} unknown="So this page cannot say whether you may export it." />
             {may === false &&
                 (shown ? (
-                    <p role="alert" className="text-sm">
-                        Your roles no longer allow exporting this project.
-                    </p>
+                    <p role="alert">Your roles no longer allow exporting this project.</p>
                 ) : (
                     <p>
                         Your roles in this organization and in this project cannot see its configuration, so
@@ -87,8 +86,6 @@ function choicesOf(document: Record<string, unknown> | undefined) {
         repos: strings(list(document?.sources), 'id')
     }
 }
-
-const field = 'mt-1 w-full rounded-md border px-3 py-2'
 
 function Exporter({ project, organization }: { project: string; organization: PinnedOrganization }) {
     const { id: org, client, stopped } = organization
@@ -267,201 +264,209 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                     published.
                 </p>
             )}
-            {config.data && (
-                <form onSubmit={run} className="space-y-4">
-                    <p className="text-sm">
-                        Exports revision {basis ?? config.data.number} as published. Every connection becomes
-                        a placeholder to choose when importing; secrets go by name only, never their values.
-                    </p>
-                    {moved && (
-                        <div
-                            role="alert"
-                            className="space-y-2 rounded-md border border-care bg-care-wash p-3 text-sm"
-                        >
-                            <p>
-                                Revision {current} was published since you chose from revision {basis}: it may
-                                hold values you were not offered to leave out
-                                {gone.length > 0 && `, and no longer has the ${gone.join(', ')} you ticked`}
-                                {unfit.length > 0 && `; you can no longer leave out ${unfit.join(', ')}`}.
-                                Look at the choices again before exporting.
-                            </p>
-                            <button
-                                type="button"
-                                className="rounded-md border px-3 py-2"
-                                onClick={chooseAgain}
-                            >
-                                Choose from revision {current}
-                            </button>
-                        </div>
-                    )}
-                    <fieldset className="space-y-1">
-                        <legend className="font-medium">Export as</legend>
-                        <label className="block">
-                            <input
-                                type="radio"
-                                name="kind"
-                                checked={!template}
-                                onChange={() => changing(setTemplate)(false)}
-                            />{' '}
-                            A project, to import into this or another Grant
-                        </label>
-                        <label className="block">
-                            <input
-                                type="radio"
-                                name="kind"
-                                checked={template}
-                                onChange={() => changing(setTemplate)(true)}
-                            />{' '}
-                            A template, for other teams to start from: no channel or email of yours stays in
-                            it
-                        </label>
-                    </fieldset>
-                    <fieldset className="space-y-1">
-                        <legend className="font-medium">Leave out, to be filled in when importing</legend>
-                        <label className="block">
-                            <input
-                                type="checkbox"
-                                checked={template || channelTargets}
-                                disabled={template}
-                                onChange={(event) => changing(setChannelTargets)(event.target.checked)}
-                            />{' '}
-                            Where each channel posts (a webhook’s names a secret and stays)
-                        </label>
-                        <label className="block">
-                            <input
-                                type="checkbox"
-                                checked={template || users}
-                                disabled={template}
-                                onChange={(event) => changing(setUsers)(event.target.checked)}
-                            />{' '}
-                            The emails of people who may run or approve a button, or approve runs in an
-                            environment
-                        </label>
-                        {offered.variables.map(({ key, problem }) => (
-                            <label key={`variable-${key}`} className="block">
+            <div className="split split--half">
+                {config.data && (
+                    <form onSubmit={run} className="sections">
+                        <p className="help">
+                            Exports revision {basis ?? config.data.number} as published. Every connection
+                            becomes a placeholder to choose when importing; secrets go by name only, never
+                            their values.
+                        </p>
+                        {moved && (
+                            <div role="alert" className="caution">
+                                <p>
+                                    <WarnIcon />
+                                    Revision {current} was published since you chose from revision {basis}: it
+                                    may hold values you were not offered to leave out
+                                    {gone.length > 0 &&
+                                        `, and no longer has the ${gone.join(', ')} you ticked`}
+                                    {unfit.length > 0 && `; you can no longer leave out ${unfit.join(', ')}`}.
+                                    Look at the choices again before exporting.
+                                </p>
+                                <Button onClick={chooseAgain}>Choose from revision {current}</Button>
+                            </div>
+                        )}
+                        <fieldset className="space-y-1">
+                            <legend className="label">Export as</legend>
+                            <label className="check">
                                 <input
-                                    type="checkbox"
-                                    checked={!problem && variables.includes(key)}
-                                    disabled={problem !== null}
-                                    onChange={(event) =>
-                                        changing(setVariables)(toggle(variables, key, event.target.checked))
-                                    }
-                                />{' '}
-                                The value of variable <code>{key}</code>
-                                {problem && (
-                                    <span className="text-sm">
-                                        {' '}
-                                        (stays: it {problem}, and a placeholder takes one line of 1 to 1000
-                                        characters)
-                                    </span>
-                                )}
-                            </label>
-                        ))}
-                        {offered.repos.map((id) => (
-                            <label key={`repo-${id}`} className="block">
-                                <input
-                                    type="checkbox"
-                                    checked={repos.includes(id)}
-                                    onChange={(event) =>
-                                        changing(setRepos)(toggle(repos, id, event.target.checked))
-                                    }
-                                />{' '}
-                                The repository of source <code>{id}</code>
-                            </label>
-                        ))}
-                    </fieldset>
-                    {template && (
-                        <fieldset className="space-y-2">
-                            <legend className="font-medium">About the template</legend>
-                            {(
-                                [
-                                    ['id', 'Id', 'Lowercase letters, digits and dashes, such as web-app.'],
-                                    ['name', 'Name', ''],
-                                    ['version', 'Version', 'Such as 1.0.0.'],
-                                    ['description', 'Description', 'One or two sentences.']
-                                ] as const
-                            ).map(([key, title, hint]) => (
-                                <label key={key} className="block">
-                                    <span className="text-sm font-medium">{title}</span>
-                                    <input
-                                        className={field}
-                                        value={metadata[key]}
-                                        onChange={(event) =>
-                                            changing(setMetadata)({ ...metadata, [key]: event.target.value })
-                                        }
-                                    />
-                                    {hint && <span className="text-sm">{hint}</span>}
-                                </label>
-                            ))}
-                            <label className="block">
-                                <span className="text-sm font-medium">Summary (optional)</span>
-                                <input
-                                    className={field}
-                                    value={summary}
-                                    onChange={(event) => changing(setSummary)(event.target.value)}
+                                    type="radio"
+                                    name="kind"
+                                    checked={!template}
+                                    onChange={() => changing(setTemplate)(false)}
                                 />
+                                A project, to import into this or another Grant
                             </label>
-                            <label className="block">
-                                <span className="text-sm font-medium">Readme (optional, Markdown)</span>
-                                <textarea
-                                    className={field}
-                                    rows={6}
-                                    value={readme}
-                                    onChange={(event) => changing(setReadme)(event.target.value)}
+                            <label className="check">
+                                <input
+                                    type="radio"
+                                    name="kind"
+                                    checked={template}
+                                    onChange={() => changing(setTemplate)(true)}
                                 />
+                                <span>
+                                    A template, for other teams to start from: no channel or email of yours
+                                    stays in it
+                                </span>
                             </label>
                         </fieldset>
-                    )}
-                    <Button type="submit" disabled={busy || stopped || moved}>
-                        {busy ? 'Exporting…' : 'Export'}
-                    </Button>
-                    {refused.length > 0 ? (
-                        <>
+                        <fieldset className="space-y-1">
+                            <legend className="label">Leave out, to be filled in when importing</legend>
+                            <label className="check">
+                                <input
+                                    type="checkbox"
+                                    checked={template || channelTargets}
+                                    disabled={template}
+                                    onChange={(event) => changing(setChannelTargets)(event.target.checked)}
+                                />
+                                <span>Where each channel posts (a webhook’s names a secret and stays)</span>
+                            </label>
+                            <label className="check">
+                                <input
+                                    type="checkbox"
+                                    checked={template || users}
+                                    disabled={template}
+                                    onChange={(event) => changing(setUsers)(event.target.checked)}
+                                />
+                                <span>
+                                    The emails of people who may run or approve a button, or approve runs in
+                                    an environment
+                                </span>
+                            </label>
+                            {offered.variables.map(({ key, problem }) => (
+                                <label key={`variable-${key}`} className="check">
+                                    <input
+                                        type="checkbox"
+                                        checked={!problem && variables.includes(key)}
+                                        disabled={problem !== null}
+                                        onChange={(event) =>
+                                            changing(setVariables)(
+                                                toggle(variables, key, event.target.checked)
+                                            )
+                                        }
+                                    />
+                                    <span>
+                                        The value of variable <code>{key}</code>
+                                        {problem && (
+                                            <span className="help">
+                                                {' '}
+                                                (stays: it {problem}, and a placeholder takes one line of 1 to
+                                                1000 characters)
+                                            </span>
+                                        )}
+                                    </span>
+                                </label>
+                            ))}
+                            {offered.repos.map((id) => (
+                                <label key={`repo-${id}`} className="check">
+                                    <input
+                                        type="checkbox"
+                                        checked={repos.includes(id)}
+                                        onChange={(event) =>
+                                            changing(setRepos)(toggle(repos, id, event.target.checked))
+                                        }
+                                    />
+                                    <span>
+                                        The repository of source <code>{id}</code>
+                                    </span>
+                                </label>
+                            ))}
+                        </fieldset>
+                        {template && (
+                            <fieldset className="space-y-3 self-stretch">
+                                <legend className="label">About the template</legend>
+                                {(
+                                    [
+                                        [
+                                            'id',
+                                            'Id',
+                                            'Lowercase letters, digits and dashes, such as web-app.'
+                                        ],
+                                        ['name', 'Name', ''],
+                                        ['version', 'Version', 'Such as 1.0.0.'],
+                                        ['description', 'Description', 'One or two sentences.']
+                                    ] as const
+                                ).map(([key, title, hint]) => (
+                                    <label key={key} className="control">
+                                        <span className="label">{title}</span>
+                                        <input
+                                            className="input"
+                                            value={metadata[key]}
+                                            onChange={(event) =>
+                                                changing(setMetadata)({
+                                                    ...metadata,
+                                                    [key]: event.target.value
+                                                })
+                                            }
+                                        />
+                                        {hint && <span className="help">{hint}</span>}
+                                    </label>
+                                ))}
+                                <label className="control">
+                                    <span className="label">Summary (optional)</span>
+                                    <input
+                                        className="input"
+                                        value={summary}
+                                        onChange={(event) => changing(setSummary)(event.target.value)}
+                                    />
+                                </label>
+                                <label className="control">
+                                    <span className="label">Readme (optional, Markdown)</span>
+                                    <textarea
+                                        className="input"
+                                        rows={6}
+                                        value={readme}
+                                        onChange={(event) => changing(setReadme)(event.target.value)}
+                                    />
+                                </label>
+                            </fieldset>
+                        )}
+                        {/* One button in ink: once there is a file, taking it is what is next. */}
+                        <Button
+                            type="submit"
+                            variant={file ? 'default' : 'main'}
+                            disabled={busy || stopped || moved}
+                        >
+                            {busy ? 'Exporting…' : 'Export'}
+                        </Button>
+                        {refused.length > 0 ? (
+                            <>
+                                <ErrorNote error={error} />
+                                <Issues title="What to fix" issues={refused} whole="(the export)" />
+                            </>
+                        ) : (
                             <ErrorNote error={error} />
-                            <Issues title="What to fix" issues={refused} whole="(the export)" />
-                        </>
-                    ) : (
-                        <ErrorNote error={error} />
-                    )}
-                </form>
-            )}
-            {file && (
-                <section className="space-y-2" aria-label="The export">
-                    <h2 className="text-xl font-semibold">{file.name}</h2>
-                    {file.revision !== null && (
-                        <p className="text-sm">Made from revision {file.revision} of the configuration.</p>
-                    )}
-                    <textarea
-                        className={`${field} font-mono text-xs`}
-                        rows={16}
-                        readOnly
-                        value={file.text}
-                        aria-label="Exported file"
-                    />
-                    <div className="flex gap-3">
-                        <a
-                            className="rounded-md border px-3 py-2"
-                            href={download ?? undefined}
-                            download={file.name}
-                        >
-                            Download
-                        </a>
-                        <button
-                            type="button"
-                            className="rounded-md border px-3 py-2"
-                            onClick={() => void copy()}
-                        >
-                            Copy
-                        </button>
-                    </div>
-                    {copied === 'yes' && <p role="status">Copied.</p>}
-                    {copied === 'failed' && (
-                        <p role="alert">
-                            The browser did not let the page copy: select the text above and copy it.
-                        </p>
-                    )}
-                </section>
-            )}
+                        )}
+                    </form>
+                )}
+                {file && (
+                    <section className="sections" aria-label="The export">
+                        <h2 className="h">{file.name}</h2>
+                        {file.revision !== null && (
+                            <p className="help">Made from revision {file.revision} of the configuration.</p>
+                        )}
+                        <textarea
+                            className="input input--code"
+                            rows={16}
+                            readOnly
+                            value={file.text}
+                            aria-label="Exported file"
+                        />
+                        <div className="actions">
+                            <a className="btn btn--main" href={download ?? undefined} download={file.name}>
+                                Download
+                            </a>
+                            <Button onClick={() => void copy()}>Copy</Button>
+                        </div>
+                        {copied === 'yes' && <p role="status">Copied.</p>}
+                        {copied === 'failed' && (
+                            <p role="alert">
+                                The browser did not let the page copy: select the text above and copy it.
+                            </p>
+                        )}
+                    </section>
+                )}
+            </div>
         </>
     )
 }

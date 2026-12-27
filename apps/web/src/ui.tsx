@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Small pieces the pages share, built from the components of packages/ui.
 
-import { Note, Button as UiButton } from '@grantgate/ui'
+import { ErrorIcon, Note, Button as UiButton, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
@@ -183,10 +183,13 @@ export function ProviderButtons({
 export function Issues({
     title,
     issues,
-    whole = '(document)'
+    whole = '(document)',
+    tone
 }: {
     title: string
     issues: ConfigIssue[]
+    /** `care` for what may be passed over once read; otherwise it has to be mended. */
+    tone?: 'care'
     /** What an issue with no path is about: the document, or (importing) the whole export. */
     whole?: string
 }) {
@@ -194,15 +197,20 @@ export function Issues({
         return null
     }
 
+    const Mark = tone === 'care' ? WarnIcon : ErrorIcon
+
     return (
-        <section>
-            <h3 className="font-semibold">{title}</h3>
-            <ul className="list-disc pl-6 text-sm">
+        <section className={tone === 'care' ? 'issues issues--care' : 'issues'}>
+            <h3 className="label">{title}</h3>
+            <ul>
                 {issues.map((issue, index) => (
                     // Two findings can read the same; their place in the list tells them apart.
                     // biome-ignore lint/suspicious/noArrayIndexKey: the list is replaced whole, never reordered
                     <li key={index}>
-                        <code>{issue.path || whole}</code> {issue.message} <span>({issue.code})</span>
+                        <Mark />
+                        <span>
+                            <code>{issue.path || whole}</code> {issue.message} <span>({issue.code})</span>
+                        </span>
                     </li>
                 ))}
             </ul>

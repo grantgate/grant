@@ -3,13 +3,14 @@
 // and the button that archives one in use. Both ask the server who the person is in the project, so that a
 // button is offered to those it would let.
 
+import { Button, WarnIcon } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { apiFor, type Project } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
-import { Button, ErrorNote } from '../ui.tsx'
+import { ErrorNote } from '../ui.tsx'
 
 /**
  * Sends the change once however often it is asked. `project` is its id: a slug can move to another project
@@ -89,19 +90,18 @@ export function ArchivedNote({
     }, [focus, onFocused])
 
     return (
-        <div
-            ref={note}
-            tabIndex={-1}
-            className="space-y-2 rounded-md border border-care bg-care-wash p-3 text-sm"
-        >
-            <p>This project is archived: it takes no new releases and starts no runs.</p>
+        <div ref={note} tabIndex={-1} className="caution">
+            <p>
+                <WarnIcon />
+                This project is archived: it takes no new releases and starts no runs.
+            </p>
             {may && (
                 <Button disabled={busy || organization.stopped} onClick={() => void send(false)}>
                     {busy ? 'Restoring…' : 'Restore project'}
                 </Button>
             )}
             {may === false && (
-                <p>
+                <p className="help">
                     A builder or project admin of this project, or an owner or admin of the organization, can
                     restore it.
                 </p>
@@ -151,7 +151,7 @@ export function ArchiveProject({
 
     if (!asking) {
         return (
-            <div ref={opener} className="max-w-xs">
+            <div ref={opener} className="later">
                 <Button disabled={organization.stopped} onClick={() => setAsking(true)}>
                     Archive project
                 </Button>
@@ -160,8 +160,8 @@ export function ArchiveProject({
     }
 
     return (
-        <section aria-labelledby="archive-question" className="space-y-3 rounded-md border p-3 text-sm">
-            <h2 id="archive-question" ref={question} tabIndex={-1} className="text-base font-semibold">
+        <section aria-labelledby="archive-question" className="sections later">
+            <h2 id="archive-question" ref={question} tabIndex={-1} className="h">
                 Archive {name}?
             </h2>
             <p>
@@ -177,8 +177,12 @@ export function ArchiveProject({
                 Nothing is deleted and the slug stays. The configuration can still be edited and published:
                 publishing starts nothing while the project is archived. It can be restored here.
             </p>
-            <div className="flex max-w-md gap-3">
-                <Button disabled={busy || organization.stopped} onClick={() => void send(true)}>
+            <div className="actions">
+                <Button
+                    variant="danger"
+                    disabled={busy || organization.stopped}
+                    onClick={() => void send(true)}
+                >
                     {busy ? 'Archiving…' : 'Archive project'}
                 </Button>
                 <Button
