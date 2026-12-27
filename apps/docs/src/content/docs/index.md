@@ -51,6 +51,12 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   `recommended` names the action each environment would recommend. It judges as release pages do and stores
   nothing. A request judges releases until they have taken what one may: the rest have `"rules": null`. One
   test runs at a time, and a person may send 30 a minute.
+- See what a project still needs before its buttons work with `GET /api/v1/projects/{project}/setup-checklist`,
+  if you can configure it. From the draft (or what is published where there is none), the connections, the
+  members and the releases, each step is `done`, `not_done` or `not_known`. A step is not done where
+  publishing would refuse what it is about. No provider is asked. A person may read it 30 times a minute;
+  checking it after a change counts as one of their 15 checks a minute, and with none left those steps are
+  `not_known`.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
   the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
   Only actions that start a GitHub Actions workflow have one. It has a step that reports the result only where

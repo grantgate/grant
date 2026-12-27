@@ -10,8 +10,8 @@ import { type RateLimit, rateLimit } from './rate-limit.ts'
 /**
  * A person's checks in a minute, to each server process: validating a configuration, trying a draft,
  * exporting, checking or importing an export, publishing and approving, all counted together. The editor asks
- * once for each press of a button, and the page of a draft that waits for approval once each time it is
- * loaded or its tab is shown again.
+ * once for each press of a button, the page of a draft that waits for approval once each time it is loaded or
+ * its tab is shown again, and the setup checklist once for each change it has not checked yet.
  */
 export const CHECKS_PER_MINUTE = 15
 
@@ -25,7 +25,7 @@ export const tooManyChecks = (c: Context) =>
             status: 429,
             code: 'rate_limited',
             title: 'Too many checks',
-            detail: `Validating, publishing, approving, trying a draft, exporting, and checking or importing an export share ${CHECKS_PER_MINUTE} calls a minute. Wait a minute, then try again.`
+            detail: `Validating, publishing, approving, trying a draft, exporting, checking or importing an export, and the setup checklist after a change share ${CHECKS_PER_MINUTE} calls a minute. Wait a minute, then try again.`
         },
         { 'retry-after': '60' }
     )
