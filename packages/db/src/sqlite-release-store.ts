@@ -594,6 +594,23 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             return rows.map(toSummary)
         },
 
+        async listLatestReleases(scope, { projectId, releaseTypeIds, limit }) {
+            const rows = await db
+                .select(withChanges)
+                .from(release)
+                .where(
+                    and(
+                        eq(release.orgId, scope.orgId),
+                        eq(release.projectId, projectId),
+                        inArray(release.releaseTypeId, [...releaseTypeIds])
+                    )
+                )
+                .orderBy(desc(release.createdAt), desc(release.id))
+                .limit(limit)
+
+            return rows.map(toRecord)
+        },
+
         async getReleaseNewsAt(scope: OrgScope, id: string) {
             const [row] = await db
                 .select({ createdAt: releaseEvent.createdAt })

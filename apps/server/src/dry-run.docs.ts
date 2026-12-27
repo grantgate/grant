@@ -16,6 +16,27 @@ const uuid = z.string().transform((value, ctx) => {
 
 const inputValue = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).max(100), z.null()])
 
+/** What an announcement of a sample would be refused with. */
+export const SAMPLE_REFUSALS = [
+    'release.invalid_tag',
+    'release.invalid_commit',
+    'release.unknown_type',
+    'release.no_matching_type',
+    'release.ambiguous_type',
+    'release.version_unreadable',
+    'release.invalid_pattern',
+    'release.invalid_fields',
+    'release.missing_fields'
+] as const
+
+/** A release typed by hand. */
+export const sample = z.strictObject({
+    tag: z.string().min(1).max(1024),
+    type: slug.optional(),
+    commit: z.string().max(100).optional(),
+    fields: z.record(z.string().max(200), z.unknown()).optional()
+})
+
 export const dryRunBody = z
     .strictObject({
         config: z
@@ -23,13 +44,7 @@ export const dryRunBody = z
             .optional()
             .describe('Left out: the open draft, or what is published where there is none.'),
         release: z.strictObject({ id: uuid }).optional().describe('A release of this project.'),
-        sample: z
-            .strictObject({
-                tag: z.string().min(1).max(1024),
-                type: slug.optional(),
-                commit: z.string().max(100).optional(),
-                fields: z.record(z.string().max(200), z.unknown()).optional()
-            })
+        sample: sample
             .optional()
             .describe('A release made up for this request: judged as an announcement is, and kept nowhere.'),
         environment: slug.nullable().default(null),
@@ -115,20 +130,7 @@ export const dryRunAction: RouteDoc = {
         403: ['auth.forbidden'],
         404: ['not_found', 'config.no_draft', 'project.not_published'],
         409: ['config.unreadable'],
-        422: [
-            'config.invalid',
-            'validation.failed',
-            // What an announcement of the sample would be refused with.
-            'release.invalid_tag',
-            'release.invalid_commit',
-            'release.unknown_type',
-            'release.no_matching_type',
-            'release.ambiguous_type',
-            'release.version_unreadable',
-            'release.invalid_pattern',
-            'release.invalid_fields',
-            'release.missing_fields'
-        ],
+        422: ['config.invalid', 'validation.failed', ...SAMPLE_REFUSALS],
         429: ['rate_limited']
     },
     refusalHeaders: [{ status: 429, code: 'rate_limited', name: 'Retry-After' }]

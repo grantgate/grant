@@ -248,6 +248,8 @@ export interface AppliedActionRule {
     reason: string
     /** EXP-* code when a condition failed; never includes activation values. */
     expressionError?: string
+    /** TPL-* code of a rule that matched and whose reason could not be written: `reason` stands in for it. */
+    reasonError?: string
     /** Refused for what all the conditions take together, and not for anything in itself. */
     together?: true
     /** Of {@link ActionAvailability}: the release is at fault, and not the rule. */
@@ -262,6 +264,17 @@ export interface ActionRules {
 }
 
 const MAX_REASON_LENGTH = 300
+
+/** Whether the rule is one to ask for this release in this environment, by its `appliesTo`. */
+export function ruleApplies(
+    { appliesTo: { releaseTypes, environments } }: Pick<Rule, 'appliesTo'>,
+    { release, environment }: Pick<ActionRuleContext, 'release' | 'environment'>
+) {
+    return (
+        (releaseTypes.length === 0 || releaseTypes.includes(release.type)) &&
+        (environments.length === 0 || (!!environment && environments.includes(environment.id)))
+    )
+}
 
 /** Rules are shared by all viewers: neither the actor nor their submitted inputs are in this context. */
 export function evaluateActionRules(
@@ -282,15 +295,7 @@ export function evaluateActionRules(
     const applied: AppliedActionRule[] = []
 
     for (const rule of rules) {
-        const { releaseTypes, environments } = rule.appliesTo
-
-        if (
-            (releaseTypes.length > 0 && !releaseTypes.includes(context.release.type)) ||
-            (environments.length > 0 &&
-                (!context.environment || !environments.includes(context.environment.id)))
-        ) {
-            continue
-        }
+        if (!ruleApplies(rule, context)) continue
 
         try {
             if (!answered(asking, 'rule', rule.when, () => holds(rule.when))) continue
@@ -324,10 +329,11 @@ export function evaluateActionRules(
             timezone: context.project.timezone ?? 'UTC'
         })
         const text = typeof rendered.value === 'string' ? rendered.value.trim() : ''
+        const reasonError = rendered.error?.code ?? (text.length > MAX_REASON_LENGTH ? 'TPL-132' : undefined)
         applied.push({
             ruleId: rule.id,
-            reason:
-                text.length > 0 && text.length <= MAX_REASON_LENGTH ? text : `Rule "${rule.name}" matched`,
+            reason: text && !reasonError ? text : `Rule "${rule.name}" matched`,
+            ...(reasonError && { reasonError }),
             outcomes: rule.then
         })
     }
