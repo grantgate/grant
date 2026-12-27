@@ -303,13 +303,32 @@ describe('confirming a chat link', () => {
         ]
         await render()
         await press('Run Ship')
-        await press('Run Ship')
+        await press('Check what became of it')
 
         expect(posts().map((request) => request.headers['idempotency-key'])).toEqual([
             view().link.id,
             view().link.id
         ])
-        expect(container.textContent).toContain('Run #7')
+        expect(container.textContent).toContain('Your press started run #7.')
+    })
+
+    it('checks a lost press as it was, though the link has gone out of date since', async () => {
+        const never = Promise.reject(new TypeError('Failed to fetch'))
+        never.catch(() => {})
+        server.runs = [never, created]
+        await render()
+        await press('Run Ship')
+        const outdated = view({ outdated: 'release_changed', pressedRevision: 2 })
+        server.link = { status: 200, body: outdated as unknown as Record<string, unknown> }
+        await act(async () => void queries.invalidateQueries({ queryKey: ['link'] }))
+        await settle()
+        expect(container.textContent).toContain('out of date')
+
+        await press('Check what became of it')
+
+        expect(posts()[1]?.body).toEqual(posts()[0]?.body)
+        expect(posts()[1]?.headers).toEqual(posts()[0]?.headers)
+        expect(container.textContent).toContain('Your press started run #7.')
     })
 
     it.each<[string, Answer, string]>([
