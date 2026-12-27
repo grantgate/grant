@@ -3,7 +3,7 @@
 // what was pressed. The list advises; `POST /runs` decides, and nothing is sent until Run is pressed there.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { InfoIcon, Note, Places, Stations, StatusStamp, WarnIcon } from '@grantgate/ui'
+import { InfoIcon, Note, Places, Stations, StatusStamp, Trail, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -15,10 +15,12 @@ import {
     type Blocked,
     isRefused,
     type Me,
+    type PublishedConfig,
     type ReleaseActions
 } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { nextSteps } from './release-next.tsx'
 import { isDanger, Notes, Place, Why } from './release-place.tsx'
 import { isWaiting, READ_EVERY, READ_WAITING, tryAgain, waitAsAsked } from './release-runs.tsx'
 import { gateOf, isPlaced, latestRuns, layoutOf, nextPlace, otherBuild } from './release-shape.ts'
@@ -81,6 +83,8 @@ interface Shown {
     organization: PinnedOrganization
     /** The page's clock, by which every age on it is written. */
     now: number
+    /** The published configuration, which tells what an action runs. */
+    published?: PublishedConfig | null
 }
 
 /** What was pressed, as it was offered then. */
@@ -125,7 +129,7 @@ const actionAt = (environment: ActionPlace['environment'], actionId: string) =>
 const sameEnvironment = (a: ActionPlace['environment'], b: ActionPlace['environment']) =>
     (a?.id ?? null) === (b?.id ?? null)
 
-export function ActionPanel({ release, pageId, project, user, organization, now }: Shown) {
+export function ActionPanel({ release, pageId, project, user, organization, now, published }: Shown) {
     const { id: org, stopped } = organization
     // What may be pressed depends on who is looking.
     const actionsKey = ['release-actions', org, organization.viewer, release.id]
@@ -323,6 +327,14 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
     const selected = here(chosen) ? chosen : first
     // Nor does it move once the person has chosen a place or opened a form.
     const hold = () => setAnchor((held) => held ?? first)
+    // The column a form is open in takes the room. A place beside an upright line has it already.
+    const openAt = placed.findIndex(
+        (place) => open !== null && sameEnvironment(place.environment, open.environment)
+    )
+    const openColumn =
+        openAt < 0 || layout.shape === 'upright' || layout.shape === 'one'
+            ? undefined
+            : (layout.at.get(placed[openAt]?.environment.id ?? '')?.column ?? openAt + 1)
     // Said once for all buttons: it is the same for each.
     const forbidden = places
         .flatMap((place) => place.actions)
@@ -330,7 +342,8 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
 
     const form = ({ environment, offer: pressed, key, started, ...then }: Open, place: ActionPlace) => {
         const offer = place.actions.find((each) => each.id === pressed.id)
-        const now = offer ?? pressed
+        // As it is offered now; what was pressed once it is gone, and for the run that has started.
+        const now = (!started && offer) || pressed
         const current = data as NonNullable<typeof data>
         // Not listed where the list does not have everything: it may only have been left out.
         const untold = !offer && !place.blocked && current.incomplete !== null
@@ -341,21 +354,38 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
 
         return (
             <OpenForm key={key}>
-                <AskedFor
-                    action={now.label}
-                    environment={environment}
-                    release={release}
-                    project={project}
-                    requester={user}
-                />
-                <Notes offer={now} />
-                {changed && (
-                    <p role="alert" className="text-sm font-medium">
-                        The release or the configuration has changed since you opened this. Look again before
-                        you run it.
-                    </p>
-                )}
                 <RunForm
+                    lead={
+                        <>
+                            <AskedFor
+                                action={now.label}
+                                environment={environment}
+                                release={release}
+                                project={project}
+                                requester={user}
+                            />
+                            <Notes offer={now} />
+                            {changed && (
+                                <p role="alert" className="note note--care">
+                                    <WarnIcon />
+                                    <span>
+                                        The release or the configuration has changed since you opened this.
+                                        Look again before you run it.
+                                    </span>
+                                </p>
+                            )}
+                        </>
+                    }
+                    next={
+                        <>
+                            <h4 className="font-medium">What happens next</h4>
+                            <Trail
+                                label="What happens next"
+                                steps={nextSteps(now, published, current.configRevisionId)}
+                            />
+                        </>
+                    }
+                    note={now.approvalsRequired > 0 ? 'Nothing runs until someone approves.' : undefined}
                     asking={{
                         request: {
                             releaseId: release.id,
@@ -491,6 +521,9 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
 
         const id = place.environment?.id
         const forked = id !== undefined && layout.forked.has(id)
+        // The name over the form is the one on its button.
+        const titled =
+            mine && ((!mine.started && place.actions.find((each) => each.id === mine.offer.id)) || mine.offer)
         // Beside an upright line the form may be out of sight: the buttons wait, as they do where it is seen.
         const waits = formAt !== undefined && id !== undefined && id !== formAt
 
@@ -512,13 +545,28 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
                 build={build}
                 now={now}
                 waitsFor={waits ? open?.environment?.name : undefined}
-                here={stood(place)}
+                here={
+                    mine ? (
+                        <>
+                            <h4 className="place__press">
+                                {titled?.label} <span className="inline-block max-w-full">{release.tag}</span>
+                            </h4>
+                            {stood(place)}
+                        </>
+                    ) : (
+                        stood(place)
+                    )
+                }
                 layout={
                     id === undefined
                         ? undefined
                         : {
                               leading: place.environment?.order === firstStep,
-                              row: layout.shape === 'one' || (layout.shape === 'fork' && forked),
+                              // A place with a form in it stands, and so do the others then.
+                              row:
+                                  openColumn === undefined &&
+                                  !mine &&
+                                  (layout.shape === 'one' || (layout.shape === 'fork' && forked)),
                               forked,
                               at: layout.at.get(id),
                               beside: layout.shape === 'upright',
@@ -607,6 +655,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now 
                     shape={layout.shape}
                     columns={layout.columns}
                     rows={layout.rows}
+                    open={openColumn}
                     stations={
                         layout.shape === 'upright' && (
                             <Stations
@@ -669,7 +718,7 @@ function OpenForm({ children }: { children: ReactNode }) {
     useEffect(() => here.current?.focus(), [])
 
     return (
-        <div ref={here} tabIndex={-1} className="max-w-md space-y-3">
+        <div ref={here} tabIndex={-1}>
             {children}
         </div>
     )

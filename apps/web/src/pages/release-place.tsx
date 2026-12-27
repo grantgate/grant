@@ -116,6 +116,7 @@ export function Place({
     return (
         <PlaceBox
             {...box}
+            className={[box.className, children ? 'place--open' : ''].filter(Boolean).join(' ') || undefined}
             name={environment.name}
             color={environment.color}
             protected={environment.protected}
@@ -198,7 +199,7 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
     const waiting = rest.filter((offer) => offer.blocked).length
 
     return (
-        <>
+        <div className="place__offers">
             {/* It stays for as long as it was opened, whatever the list has come to since: what was searched
                 for is never out of sight while it hides something. */}
             {all && (
@@ -293,7 +294,7 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                     No action has that name.
                 </p>
             )}
-        </>
+        </div>
     )
 }
 
@@ -329,10 +330,13 @@ function noteLines(offer: ActionOffer): Reason[] {
     return lines
 }
 
+/** Of the same, what is not told by the steps beside a form that is open. */
 export function Notes({ offer }: { offer: ActionOffer }) {
+    const lines = noteLines(offer).filter(({ key }) => key === 'hidden' || key === 'recommended')
+
     return (
         <>
-            {noteLines(offer).map(({ key, content }) => (
+            {lines.map(({ key, content }) => (
                 <p key={key} className="text-sm">
                     {content}
                 </p>

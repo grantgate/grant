@@ -632,6 +632,7 @@ function ReleaseDetail({
                 user={user}
                 organization={organization}
                 now={now}
+                published={config.data}
             />
             <div className="grid items-start gap-8 pt-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
                 {release.changesCount > 0 && (

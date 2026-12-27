@@ -395,9 +395,124 @@ describe('the places of a release', () => {
     })
 })
 
+describe('a form open in its place', () => {
+    const shipped = () =>
+        offered([
+            place(staging, offer('ship', 'Ship')),
+            place(production, offer('ship', 'Ship', { approvalsRequired: 1, stepUp: true }))
+        ])
+    const inProduction = () =>
+        [...section('Production').querySelectorAll('button')].find((each) => each.textContent === 'Ship')
+    const press = async () => {
+        await act(async () => inProduction()?.click())
+        await settle()
+    }
+    const steps = () => [...container.querySelectorAll('.trail .name')].map((step) => step.textContent)
+
+    it('gives its column the room and says what happens after the press', async () => {
+        api.actions = shipped()
+        server.published = {
+            revisionId: 'c-1',
+            number: 1,
+            publishedAt: '2026-12-10T09:00:00.000Z',
+            document: {
+                actions: [
+                    {
+                        id: 'ship',
+                        executor: {
+                            kind: 'github.workflow_dispatch',
+                            config: { repo: 'acme/web', workflow: 'deploy.yml', ref: 'main' }
+                        }
+                    }
+                ]
+            }
+        }
+        await open()
+        await press()
+
+        expect(container.querySelector('.places--open')?.getAttribute('style')).toContain(
+            '--open-columns: minmax(9.25rem, 1fr) minmax(0, 6fr)'
+        )
+        expect(section('Production').classList.contains('place--open')).toBe(true)
+        expect(section('Production').querySelector('.place__press')?.textContent).toBe('Ship v1.2.0')
+        expect(steps()).toEqual([
+            'You confirm with your passkey',
+            'One approval is given',
+            'GitHub runs deploy.yml',
+            'Its progress shows under Its runs'
+        ])
+        expect(text('Production')).toContain('Nothing runs until someone approves.')
+        // Told by the steps, and not a second time above them.
+        expect(text('Production')).not.toContain('Needs 1 approval before it runs.')
+    })
+
+    it('tells nothing of the action from another configuration than the offer’s', async () => {
+        api.actions = shipped()
+        server.published = {
+            revisionId: 'c-2',
+            number: 2,
+            publishedAt: '2026-12-10T09:00:00.000Z',
+            document: { actions: [{ id: 'ship', executor: { kind: 'http.request', config: {} } }] }
+        }
+        await open()
+        await press()
+
+        expect(steps()).toContain('The action runs')
+        expect(text('Production')).not.toContain('HTTP request')
+    })
+
+    it('stands as it was once closed', async () => {
+        api.actions = shipped()
+        await open()
+        await press()
+
+        await act(async () =>
+            [...section('Production').querySelectorAll('button')]
+                .find((each) => each.textContent === 'Close')
+                ?.click()
+        )
+
+        expect(container.querySelector('.places--open, .place--open, .trail')).toBeNull()
+        expect(document.activeElement).toBe(inProduction())
+    })
+})
+
 describe('pressing an action', () => {
     const ship = (patch: Partial<ActionOffer> = {}) =>
         offered([place(production, offer('ship', 'Ship', patch))])
+
+    const head = () => section('Production').querySelector('.place__press')?.textContent
+
+    it('heads the form with the name the action has now, and with what was pressed once it is gone', async () => {
+        api.actions = ship()
+        await open()
+        await press('Ship')
+        expect(head()).toBe('Ship v1.2.0')
+
+        api.actions = offered([place(production, offer('ship', 'Ship to everyone'))], {
+            configRevisionId: 'c-2'
+        })
+        await readAgain('release-actions')
+
+        expect(head()).toBe('Ship to everyone v1.2.0')
+        expect(button('Run Ship to everyone')).toBeDefined()
+
+        api.actions = offered([place(production)])
+        await readAgain('release-actions')
+        expect(head()).toBe('Ship v1.2.0')
+    })
+
+    it('keeps the name that was pressed over a run that has started', async () => {
+        api.actions = ship()
+        await open()
+        await press('Ship')
+        await press('Run Ship')
+
+        api.actions = offered([place(production, offer('ship', 'Ship to everyone'))])
+        await readAgain('release-actions')
+
+        expect(head()).toBe('Ship v1.2.0')
+    })
 
     it('opens the form, and sends nothing until Run is pressed', async () => {
         api.actions = ship()

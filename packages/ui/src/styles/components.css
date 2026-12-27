@@ -451,6 +451,8 @@
         gap: var(--s-5);
         min-width: 0;
         padding: var(--s-5) var(--s-5) var(--s-6) var(--s-8);
+        /* A word too long for its column breaks in it, here and in a form. */
+        overflow-wrap: anywhere;
     }
 
     .place--row .place__body {
@@ -465,6 +467,44 @@
         min-height: 2.5rem;
         padding-bottom: var(--s-4);
         border-bottom: 1px solid var(--line);
+    }
+
+    .place__offers {
+        display: grid;
+        gap: var(--s-5);
+    }
+
+    /* A form open in a place: its column takes the room, and the others keep their name and how they stand. */
+    .places--open {
+        grid-template-columns: var(--open-columns);
+    }
+
+    .places--open > .place:not(.place--open) .place__offers {
+        display: none;
+    }
+
+    .places--open > .place:not(.place--open) .place__head,
+    .places--open > .place:not(.place--open) .place__body {
+        padding-inline: var(--s-4) var(--s-2);
+    }
+
+    .places--open > .place:not(.place--open) .place__name {
+        font-size: var(--size-l);
+    }
+
+    .places--open > .place:not(.place--open) .place__state {
+        border: 0;
+    }
+
+    .place__press {
+        font-size: var(--size-2xl);
+        font-weight: var(--weight-name);
+        font-stretch: var(--wide);
+        letter-spacing: var(--track-tight);
+        line-height: var(--lead-tight);
+        overflow-wrap: anywhere;
+        word-spacing: var(--gap-word-wide);
+        margin-bottom: var(--s-2);
     }
 
     /* The gate stands on the border before its place. */
@@ -550,6 +590,115 @@
         height: 0.75rem;
         border: 1.5px solid var(--ink);
         background: var(--ground);
+    }
+
+    /* ------------------------------------------- A form, what happens next beside it, and its foot */
+    .press {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--s-4);
+    }
+
+    /* Side by side where there is room for both, else one under the other. */
+    .press--beside {
+        display: flex;
+        flex-wrap: wrap;
+    }
+
+    .press__form,
+    .press__foot {
+        display: grid;
+        align-content: start;
+        gap: var(--s-4);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    /* A fieldset is otherwise never narrower than the longest thing in it. */
+    .press__form fieldset {
+        min-width: 0;
+    }
+
+    .press__next {
+        align-self: start;
+        padding: var(--s-4);
+        background: var(--place-wash, var(--ground-sunken));
+    }
+
+    .press__foot {
+        grid-column: 1 / -1;
+    }
+
+    .press--beside > .press__form {
+        flex: 1 1 17rem;
+    }
+
+    .press--beside > .press__next {
+        flex: 1 1 17rem;
+        min-width: 0;
+    }
+
+    .press--beside > .press__foot {
+        flex-basis: 100%;
+        padding-top: var(--s-4);
+        border-top: 1px solid var(--ink);
+    }
+
+    .press__buttons {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-3);
+    }
+
+    /* What happens next: a line with a station for each step. */
+    .trail {
+        display: grid;
+        margin-top: var(--s-3);
+    }
+
+    .trail > li {
+        position: relative;
+        display: grid;
+        grid-template-columns: var(--stamp) minmax(0, 1fr);
+        gap: var(--s-1) var(--s-3);
+        padding-bottom: var(--s-5);
+    }
+
+    .trail > li::before {
+        content: "";
+        position: absolute;
+        inset: 1.125rem auto -0.25rem calc(var(--stamp) / 2);
+        width: var(--rail);
+        translate: -50% 0;
+        background: repeating-linear-gradient(var(--line-control) 0 3px, transparent 3px 7px);
+    }
+
+    .trail > li:last-child {
+        padding-bottom: 0;
+    }
+
+    .trail > li:last-child::before {
+        display: none;
+    }
+
+    .trail > li > .trail__dot {
+        margin: 0.3rem 0 0 0.125rem;
+        border-color: var(--line-control);
+    }
+
+    .trail__what {
+        display: grid;
+        overflow-wrap: anywhere;
+    }
+
+    .trail__what .name {
+        font-weight: var(--weight-name);
+    }
+
+    .trail__detail {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
     }
 
     /* ------------------------------ Five places or more: the line stands upright, one open beside it */
@@ -675,6 +824,34 @@
     }
 
     @media (max-width: 71.99rem) {
+        /* No room for a form beside the others: it takes the line's width, and they share the row under it. */
+        .places--open:where(:not(.places--fork)) {
+            display: flex;
+            flex-wrap: wrap;
+            border-top: 0;
+        }
+
+        .places--open:where(:not(.places--fork)) > .place {
+            flex: 1 1 10rem;
+            min-width: 0;
+            margin-inline-start: -1px;
+            border-inline-start: 1px solid var(--ink);
+            border-top: 1px solid var(--ink);
+        }
+
+        .places--open:where(:not(.places--fork)) > .place.place--open {
+            flex-basis: 100%;
+            order: -1;
+        }
+
+        .places--open:where(:not(.places--fork)) > .place:where(:not(.place--open)) > :where(.place__head) {
+            min-height: 0;
+        }
+
+        .places--open:where(:not(.places--fork)) .place__gate {
+            display: none;
+        }
+
         .places--fork,
         .place--row,
         .place--row.place--forked {
@@ -716,7 +893,9 @@
     @media (max-width: 47.99rem) {
         /* Every place has the line over it, and the first one shown gives the box its top: one line between
            any two, in whatever order they stand. */
-        .places {
+        .places,
+        .places--open {
+            display: grid;
             grid-template-columns: minmax(0, 1fr);
             border-top: 0;
         }
@@ -736,8 +915,14 @@
         .places > .place {
             grid-column: 1;
             grid-row: auto;
+            margin: 0;
             border-inline-start: 0;
             border-top: 1px solid var(--ink);
+        }
+
+        /* Before the next place, which the same screen would otherwise put first. */
+        .places--open > .place.place--open {
+            order: -2;
         }
 
         .places > .place--first-on-phone {
@@ -756,9 +941,21 @@
             text-align: end;
         }
 
+        .place--open > .place__head {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .place--open .place__here {
+            text-align: start;
+        }
+
         .place__body,
         .place--row .place__body {
             padding: var(--s-4);
+        }
+
+        .places--open > .place:not(.place--open) .place__body {
+            display: none;
         }
 
         .upright .place__gate,
