@@ -12,7 +12,8 @@ import {
     render,
     scriptedPages,
     server,
-    settle
+    settle,
+    waitInAct
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
@@ -66,6 +67,11 @@ const section = () => container.querySelector('section[aria-label="Runs for this
 const rows = () => [...section().querySelectorAll('tbody tr')].map((row) => row.textContent)
 
 describe('the runs of a release', () => {
+    // A test that fails must not leave the next one on fake time.
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
     it('lists them with who asked and where each is at its provider', async () => {
         api.runs = runsAre([
             listed(8, 'awaiting_approval', { environment: null, requester: { id: 'u-2', name: null } }),
@@ -116,14 +122,13 @@ describe('the runs of a release', () => {
         server.me = 'ended'
         api.runs = failed(401, 'Sign in.')
 
-        await act(async () => vi.advanceTimersByTimeAsync(5000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(5000))
         await settle()
-        await act(async () => vi.advanceTimersByTimeAsync(60_000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(60_000))
         await settle()
 
         expect(api.reads).toHaveLength(2)
         expect(container.textContent).toContain('Your session ended.')
-        vi.useRealTimers()
     })
 
     it('says why they cannot be read, without hiding the release', async () => {
@@ -141,16 +146,15 @@ describe('the runs of a release', () => {
         const reads = api.reads.length
         api.runs = runsAre([listed(7, 'succeeded')])
 
-        await act(async () => vi.advanceTimersByTimeAsync(14_000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(14_000))
         expect(api.reads).toHaveLength(reads)
-        await act(async () => vi.advanceTimersByTimeAsync(1000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(1000))
         await settle()
         expect(rows()[0]).toContain('Succeeded')
 
-        await act(async () => vi.advanceTimersByTimeAsync(60_000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(60_000))
         await settle()
         expect(api.reads).toHaveLength(reads + 1)
-        vi.useRealTimers()
     })
 
     describe('while one is under way', () => {
@@ -164,7 +168,7 @@ describe('the runs of a release', () => {
         })
 
         const pass = async (seconds: number) => {
-            await act(async () => vi.advanceTimersByTimeAsync(seconds * 1000))
+            await waitInAct(() => vi.advanceTimersByTimeAsync(seconds * 1000))
             await settle()
         }
         const visibility = async (state: 'hidden' | 'visible') => {

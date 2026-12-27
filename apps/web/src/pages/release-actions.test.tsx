@@ -16,7 +16,8 @@ import {
     scriptedPages,
     server,
     settle,
-    type
+    type,
+    waitInAct
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
@@ -150,7 +151,7 @@ const reasonBox = () => container.querySelector('textarea[name="reason"]') as HT
 const wordsBox = () => container.querySelector('input[name="confirm"]') as HTMLInputElement
 /** Lets that much of fake time go by. */
 const pass = async (seconds: number) => {
-    await act(async () => vi.advanceTimersByTimeAsync(seconds * 1000))
+    await waitInAct(() => vi.advanceTimersByTimeAsync(seconds * 1000))
     await settle()
 }
 const visibility = async (state: 'hidden' | 'visible') => {
@@ -603,7 +604,7 @@ describe('a release that changes while it is shown', () => {
 describe('a side that stays behind', () => {
     const ahead = () => offered([place(staging, offer('ship', 'Ship'))], { releaseRevision: 4 })
     const pass = async (seconds: number) => {
-        await act(async () => vi.advanceTimersByTimeAsync(seconds * 1000))
+        await waitInAct(() => vi.advanceTimersByTimeAsync(seconds * 1000))
         await settle()
     }
 
