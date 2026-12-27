@@ -124,11 +124,19 @@
 
     /* How the button looks on a release; it is not one here. */
     .actrow__face {
-        pointer-events: none;
         overflow-wrap: anywhere;
     }
 
-    .actrow__care {
+    span.actrow__face {
+        pointer-events: none;
+    }
+
+    .soft {
+        color: var(--ink-soft);
+    }
+
+    .actrow__care,
+    .care {
         display: inline-flex;
         align-items: center;
         gap: var(--s-1);
@@ -145,14 +153,6 @@
     /* By their middles: one with the shield of a protected place would else stand lower. */
     .actrow__says .flag {
         padding-inline: var(--s-2);
-        vertical-align: middle;
-    }
-
-    /* A place that is missing, as tall as the flags beside it. */
-    .actrow__says .chip {
-        min-height: 0;
-        padding-block: calc(0.1rem - 1px);
-        line-height: var(--lead-body);
         vertical-align: middle;
     }
 
@@ -178,6 +178,14 @@
     .chip--off {
         border-style: dashed;
         color: var(--ink-soft);
+    }
+
+    /* A place that is missing, as tall as the flags beside it. */
+    .actrow__says .chip {
+        min-height: 0;
+        padding-block: calc(0.1rem - 1px);
+        line-height: var(--lead-body);
+        vertical-align: middle;
     }
 
     /* A modal dialog, in the middle of the window. */
@@ -230,6 +238,166 @@
         display: flex;
         flex-wrap: wrap;
         gap: var(--s-2) var(--s-5);
+    }
+
+    /* The page of an action: what it does in a sentence, then its menu beside its sections. */
+    .sentence {
+        max-width: 60rem;
+        font-size: var(--size-xl);
+        line-height: 2;
+        overflow-wrap: anywhere;
+    }
+
+    .sentence__part {
+        padding: 0 var(--s-1);
+        border: 1px solid transparent;
+        border-radius: var(--r-control);
+        background: var(--ground-sunken);
+        color: inherit;
+        text-decoration: none;
+        /* Each line of a long one has its own ends. */
+        box-decoration-break: clone;
+    }
+
+    /* The flag is the colour of its place by itself. */
+    .sentence__part--place {
+        padding: 0;
+        background: none;
+    }
+
+    .sentence__part--place .flag {
+        font-size: inherit;
+    }
+
+    /* Dashed, as what is not live yet. */
+    .sentence__part--draft {
+        border: 1px dashed var(--ink);
+    }
+
+    .builder {
+        /* The bar of the draft, which stays under the header as the page goes down. */
+        --draftbar: 3.25rem;
+        display: grid;
+        grid-template-columns: 12rem minmax(0, 1fr);
+        align-items: start;
+        gap: var(--s-6);
+    }
+
+    .builder__menu {
+        position: sticky;
+        top: calc(var(--top) + var(--draftbar) + var(--s-4));
+        display: grid;
+        border-left: 1px solid var(--line);
+    }
+
+    .builder__menu button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-2);
+        padding: var(--s-2) var(--s-3);
+        border: 0;
+        border-left: 2px solid transparent;
+        background: none;
+        color: var(--ink-soft);
+        text-align: left;
+        cursor: pointer;
+    }
+
+    .builder__menu button[aria-current] {
+        border-left-color: var(--ink);
+        color: var(--ink);
+        font-weight: var(--weight-strong);
+    }
+
+    .fold {
+        border-bottom: 1px solid var(--line);
+        /* Over the page's own scroll padding, which is for the header alone. */
+        scroll-margin-top: var(--draftbar, 3.25rem);
+    }
+
+    .fold:first-child {
+        border-top: 1px solid var(--ink);
+    }
+
+    .fold__head {
+        display: flex;
+        align-items: baseline;
+        gap: var(--s-4);
+        padding: var(--s-4) var(--s-2);
+        /* Inside its own box, clear of what the section opens to. */
+        outline-offset: -2px;
+        cursor: pointer;
+    }
+
+    /* Which way the section goes: a chevron, turned down once it is open. */
+    .fold__head::before {
+        content: "";
+        flex: none;
+        align-self: center;
+        width: 0.45rem;
+        height: 0.45rem;
+        margin-inline: var(--s-1);
+        border-right: 1.5px solid var(--ink);
+        border-bottom: 1.5px solid var(--ink);
+        rotate: -45deg;
+    }
+
+    .fold[open] > .fold__head::before {
+        rotate: 45deg;
+    }
+
+    .fold__line {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--ink-soft);
+        text-align: right;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* Read whole once open: who may only look has nowhere else to read it. */
+    .fold[open] .fold__line {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+    }
+
+    .fold__body {
+        display: grid;
+        gap: var(--s-3);
+        padding: var(--s-1) 0 var(--s-5) var(--s-8);
+    }
+
+    @media (max-width: 63.99rem) {
+        .builder {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        /* The bar goes up with the page here. */
+        .fold {
+            scroll-margin-top: 0;
+        }
+
+        /* A row of them, to slide along. */
+        .builder__menu {
+            position: static;
+            display: flex;
+            overflow-x: auto;
+            border-bottom: 1px solid var(--line);
+            border-left: 0;
+        }
+
+        .builder__menu button {
+            border-bottom: 2px solid transparent;
+            border-left: 0;
+            white-space: nowrap;
+        }
+
+        .builder__menu button[aria-current] {
+            border-bottom-color: var(--ink);
+        }
     }
 
     /* A phone only looks (D-04.3): what changes the list is left out, and said to be. */

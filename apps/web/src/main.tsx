@@ -3,7 +3,9 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { readActionSearch } from './action-sections.ts'
 import { Home } from './home.tsx'
+import { ProjectAction } from './pages/action.tsx'
 import { ProjectActions } from './pages/actions.tsx'
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
@@ -92,6 +94,12 @@ const actionsRoute = createRoute({
     path: 'actions',
     component: ProjectActions
 })
+const actionRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'actions/$action',
+    validateSearch: readActionSearch,
+    component: ProjectAction
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -148,7 +156,7 @@ const router = createRouter({
         projectsRoute,
         importRoute,
         projectRoute,
-        configureRoute.addChildren([configureIndexRoute, actionsRoute]),
+        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute]),
         releasesRoute,
         createReleaseRoute,
         releaseRoute,

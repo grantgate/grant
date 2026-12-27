@@ -40,7 +40,7 @@ const nameOf = (action: Action) => String(action.label || action.id || 'Without 
 const FACES: Record<string, string> = { primary: 'btn btn--main', danger: 'btn btn--danger' }
 
 /** The kinds of executor by name, for what a row says of each. */
-function useExecutors({ client, organization }: Builder) {
+export function useExecutors({ client, organization }: Builder) {
     const kinds = useQuery({ queryKey: ['executor-kinds', organization], queryFn: client.executorKinds })
     const each = [
         ...(kinds.data?.items.flatMap((kind) => kind.executors ?? []) ?? []),
@@ -140,13 +140,7 @@ export function ProjectActions() {
                 </button>
             </ErrorNote>
             {unreadable ? (
-                <p role="alert" className="fault">
-                    <ErrorIcon />
-                    <span>
-                        The actions in the draft are not a list the builder can show. Correct them in the JSON
-                        of the configuration.
-                    </span>
-                </p>
+                <Unreadable />
             ) : actions.length === 0 ? (
                 <div className="empty">
                     <span className="empty__line" aria-hidden="true">
@@ -241,6 +235,17 @@ export function ProjectActions() {
     )
 }
 
+/** Said where the draft holds something else than a list of actions, as the JSON page may leave it. */
+export const Unreadable = () => (
+    <p role="alert" className="fault">
+        <ErrorIcon />
+        <span>
+            The actions in the draft are not a list the builder can show. Correct them in the JSON of the
+            configuration.
+        </span>
+    </p>
+)
+
 /** Its face as people see it, what differs or is wrong, and in a line what it does. */
 function What({
     builder,
@@ -252,6 +257,7 @@ function What({
     executors: ReadonlyMap<string, Executor>
 }) {
     const found = issuesAt(builder.issues, ['actions', { key: keyOf(action) as string }])
+    const twin = actionsOf(builder.document).filter((each) => each.id === action.id).length > 1
     const errors = found.filter((issue) => issue.severity === 'error').length
     const warnings = found.length - errors
     const change = changeOf(action, builder.published)
@@ -262,9 +268,7 @@ function What({
         <div className="actrow__what">
             <div className="actrow__name">
                 <h2>
-                    <span className={`${FACES[String(action.style)] ?? 'btn'} actrow__face`}>
-                        {nameOf(action)}
-                    </span>
+                    <Name project={builder.project} action={action} twin={twin} />
                 </h2>
                 {change && <span className="chip chip--off">{change === 'new' ? 'New' : 'Changed'}</span>}
                 {errors > 0 && (
@@ -309,6 +313,24 @@ function What({
                 }
             </p>
         </div>
+    )
+}
+
+/** The face of its button, which leads to its page; one without an id has no address yet. */
+function Name({ project, action, twin }: { project: string; action: Action; twin: boolean }) {
+    const face = `${member(FACES, String(action.style)) ?? 'btn'} actrow__face`
+    if (typeof action.id !== 'string' || !action.id) return <span className={face}>{nameOf(action)}</span>
+
+    return (
+        <Link
+            to="/projects/$project/configure/actions/$action"
+            params={{ project, action: action.id }}
+            // Two of one id, as a merge may leave: the key says which was pressed.
+            search={twin ? { at: keyOf(action) } : {}}
+            className={face}
+        >
+            {nameOf(action)}
+        </Link>
     )
 }
 

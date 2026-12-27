@@ -13,6 +13,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
+import { readActionSearch } from '../action-sections.ts'
 import type {
     ConnectionView,
     ConnectorKindView,
@@ -29,6 +30,7 @@ import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
+import { ProjectAction } from './action.tsx'
 import { ProjectActions } from './actions.tsx'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
@@ -1031,7 +1033,13 @@ export async function render(path: string, framed = false) {
             configure.addChildren([
                 createRoute({ getParentRoute: () => configure, path: '/', component: ConfigureIndex }),
                 createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe }),
-                createRoute({ getParentRoute: () => configure, path: 'actions', component: ProjectActions })
+                createRoute({ getParentRoute: () => configure, path: 'actions', component: ProjectActions }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'actions/$action',
+                    validateSearch: readActionSearch,
+                    component: ProjectAction
+                })
             ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
