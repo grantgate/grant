@@ -120,7 +120,7 @@ export function releaseOffers({
     project: ProjectRow
     now: Date
     calendarNow: Date
-}): { places: JudgedPlace[]; incomplete: string | null } {
+}): { places: JudgedPlace[]; incomplete: string | null; validUntil: number } {
     const work = newWorkBudget()
     const judged = releasePlaces({ release, config, project, now, calendarNow, work })
     let omitted = false
@@ -213,6 +213,8 @@ export function releaseOffers({
         places,
         incomplete: missing
             ? `${TOO_MUCH_TOGETHER} ${missing}: ask a project builder to simplify them.`
-            : null
+            : null,
+        // Until when, by the clock the calendars were read at, every one of them answers the same.
+        validUntil: Math.min(Number.MAX_SAFE_INTEGER, ...judged.map(({ calendar }) => calendar.validUntil))
     }
 }

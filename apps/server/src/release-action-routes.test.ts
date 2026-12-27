@@ -452,11 +452,114 @@ describe('why an action cannot be pressed', () => {
     })
 })
 
+describe('what is kept of a release for the next read', () => {
+    /** One server, its clock in the test's hands, and how often it read a configuration to judge it. */
+    const serving = () => {
+        let now = clock.now()
+        const judged = { times: 0, after: (ms: number) => (now = new Date(now.getTime() + ms)) }
+        const getRevision: Store['getRevision'] = (id, scoped) => {
+            judged.times++
+            return store.getRevision(id, scoped)
+        }
+        return { judged, app: build({ getRevision }, { at: { now: () => now } }) }
+    }
+
+    it('judges once for those who read meanwhile, and reads who they are and what runs anew', async () => {
+        const { judged, app } = serving()
+        const viewer = await member('viewer')
+        const stranger = person('owner', { org: ids.next() })
+
+        const [first, second] = await Promise.all([read(requester, { app }), read(viewer, { app })])
+        await waiting()
+        const later = await read(requester, { app })
+
+        expect(judged.times).toBe(1)
+        expect(offerOf(first.body, 'ship').blocked).toBeNull()
+        expect(offerOf(second.body, 'ship').blocked).toMatchObject({ code: 'auth.forbidden' })
+        expect(offerOf(later.body, 'ship').blocked).toMatchObject({ code: 'run.lock_conflict' })
+        expect(await read(stranger, { app })).toMatchObject({ http: 404 })
+    })
+
+    it('judges again after ten seconds, a write to the release or a publish', async () => {
+        const { judged, app } = serving()
+        const readAgain = async () => (await read(requester, { app })).body
+
+        await readAgain()
+        judged.after(9_000)
+        await readAgain()
+        expect(judged.times).toBe(1)
+        judged.after(1_000)
+        await readAgain()
+        expect(judged.times).toBe(2)
+        exec('UPDATE release SET row_version = row_version + 1')
+        await readAgain()
+        expect(judged.times).toBe(3)
+        await publish({ action: { label: 'Ship it' } })
+        expect(offerOf(await readAgain(), 'ship').label).toBe('Ship it')
+        expect(judged.times).toBe(4)
+    })
+
+    it('keeps a judgement its ten seconds from when it is made, however long that took', async () => {
+        let now = clock.now()
+        let judged = 0
+        const getRevision: Store['getRevision'] = (id, scoped) => {
+            judged++
+            now = new Date(now.getTime() + 12_000)
+            return store.getRevision(id, scoped)
+        }
+        const app = build({ getRevision }, { at: { now: () => now } })
+
+        await read(requester, { app })
+        await read(requester, { app })
+
+        expect(judged).toBe(1)
+    })
+
+    it('counts what is left of a calendar from before the database was asked', async () => {
+        let now = clock.now()
+        const later = (ms: number) => new Date(now.getTime() + ms)
+        const window = { id: 'f', reason: 'Short', start: later(-60_000), end: later(6_000) }
+        await publish({ environment: { policies: { freezeDates: [window] } } })
+        // Five seconds pass before the database's first answer is here.
+        let slow = 5_000
+        const databaseTime = async () => {
+            const asked = now
+            now = later(slow)
+            slow = 0
+            return asked
+        }
+        const app = build({ databaseTime }, { at: { now: () => now } })
+
+        const frozen = await read(requester, { app })
+        now = later(2_000)
+        const thawed = await read(requester, { app })
+
+        expect(offerOf(frozen.body, 'ship').blocked).toMatchObject({ code: 'run.freeze_active' })
+        expect(offerOf(thawed.body, 'ship').blocked).toBeNull()
+    })
+
+    it('keeps a frozen answer no longer than the freeze lasts', async () => {
+        const at = (ms: number) => new Date(clock.now().getTime() + ms)
+        const window = { id: 'f', reason: 'Short', start: at(-60_000), end: at(3_000) }
+        await publish({ environment: { policies: { freezeDates: [window] } } })
+        let now = clock.now()
+        const app = build({ databaseTime: async () => now }, { at: { now: () => now } })
+
+        const frozen = await read(requester, { app })
+        now = at(3_000)
+        const thawed = await read(requester, { app })
+
+        expect(offerOf(frozen.body, 'ship').blocked).toMatchObject({ code: 'run.freeze_active' })
+        expect(offerOf(thawed.body, 'ship').blocked).toBeNull()
+    })
+})
+
 describe('where a publish comes in between', () => {
     /** The first reads of the project answer with these changes, `null` for none, and later ones as it is. */
-    const reading = (...first: (object | null)[]) => {
+    const reading = (first: (object | null)[], more: Partial<Store> = {}) => {
         let reads = 0
         return build({
+            ...more,
             getProject: async (id) => {
                 const project = await store.getProject(id)
                 const changed = first[reads++]
@@ -470,9 +573,19 @@ describe('where a publish comes in between', () => {
         const earlier = rev
         await publish({ action: { label: 'Ship it' } })
 
-        const { http, body } = await read(requester, { app: reading(pointing(earlier)) })
+        let times = 0
+        const databaseTime = () => {
+            times++
+            return store.databaseTime()
+        }
+
+        const { http, body } = await read(requester, {
+            app: reading([pointing(earlier)], { databaseTime })
+        })
 
         expect(http).toBe(200)
+        // The judgement by what was published since has the time read again for it.
+        expect(times).toBe(2)
         expect(body.configRevisionId).toBe(rev)
         expect(offerOf(body, 'ship').label).toBe('Ship it')
     })
@@ -483,7 +596,7 @@ describe('where a publish comes in between', () => {
         const second = rev
         await publish()
 
-        const answered = await read(requester, { app: reading(pointing(first), pointing(second)) })
+        const answered = await read(requester, { app: reading([pointing(first), pointing(second)]) })
 
         expect(answered).toMatchObject({ http: 503, body: { code: 'run.snapshot_unavailable' } })
         expect(answered.headers.get('retry-after')).toBe('1')
@@ -496,7 +609,7 @@ describe('where a publish comes in between', () => {
         const earlier = rev
         await publish()
 
-        const answered = await read(requester, { app: reading(pointing(earlier), again) })
+        const answered = await read(requester, { app: reading([pointing(earlier), again]) })
 
         expect(answered).toMatchObject({ http: 404, body: { code: 'not_found' } })
     })
