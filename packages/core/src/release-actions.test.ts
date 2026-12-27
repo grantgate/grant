@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
+import { TOO_MUCH_TOGETHER } from './action-rules.ts'
 import type { ReleaseRecord } from './ports.ts'
-import { releaseButtons, releasePlaces } from './release-actions.ts'
+import { placeActions, releaseButtons, releasePlaces } from './release-actions.ts'
+import { newWorkBudget } from './work-budget.ts'
 
 const CONNECTION = '0193d1f2-0000-7000-8000-00000000c001'
 /** A Friday. */
@@ -425,5 +427,71 @@ describe('the buttons of a release', () => {
             expect(label({ op: 'run' })).toBeUndefined()
             expect(label({ op: 'approve', actionId: 'tell' })).toBeUndefined()
         })
+    })
+})
+
+describe('what a place offers', () => {
+    const only = (id: string, visibleWhen: string) =>
+        action(id, ['staging'], {
+            availability: { releaseTypes: ['web'], environments: ['staging'], visibleWhen }
+        })
+    /** What the first place, staging, offers. */
+    const inStaging = (change: (document: Record<string, any>) => void, work?: number) => {
+        const config = configOf(change)
+        const [staging] = releasePlaces({
+            release,
+            config,
+            project,
+            now: NOW,
+            ...(work && { work: newWorkBudget(work) })
+        })
+        if (!staging) throw new Error('no place')
+
+        return placeActions(config.actions, staging)
+    }
+
+    it('carries an action whose own condition cannot be evaluated, which a card has no button for', () => {
+        const change = (document: Record<string, any>) => {
+            document.actions = [
+                only('wipe', 'has(release.deployments)'),
+                only('ship', 'false'),
+                action('tell', ['staging'])
+            ]
+        }
+
+        expect(
+            inStaging(change).map((found) => [found.action.id, found.unevaluable?.expressionError])
+        ).toEqual([
+            ['wipe', 'EXP-200'],
+            ['tell', undefined]
+        ])
+        expect(buttons(change).auto.map(({ payload }) => payload?.actionId)).toEqual(['tell'])
+    })
+
+    it('says of a condition that found no room among the others that it was that', () => {
+        const costly = `[${Array.from({ length: 100 }, (_, n) => n)}].all(n, n >= 0)`
+        const found = inStaging((document) => {
+            document.actions = [only('ship', costly), only('wipe', `${costly} && true`)]
+        }, 1500)
+
+        expect(found.map(({ unevaluable }) => unevaluable?.detail)).toEqual([undefined, TOO_MUCH_TOGETHER])
+    })
+
+    it('reads the calendars at the time given for them, and the conditions at now', () => {
+        const window = {
+            id: 'f',
+            reason: 'Later',
+            start: '2026-12-12T00:00:00Z',
+            end: '2026-12-13T00:00:00Z'
+        }
+        const config = configOf((document) => {
+            document.environments[1].policies = { freezeDates: [window] }
+        })
+        const calendarNow = new Date('2026-12-12T12:00:00Z')
+
+        const [staging] = releasePlaces({ release, config, project, now: NOW, calendarNow })
+
+        expect(staging?.calendar.frozen).toBe(true)
+        expect(staging?.context).toMatchObject({ now: NOW, environment: { frozen: true } })
     })
 })

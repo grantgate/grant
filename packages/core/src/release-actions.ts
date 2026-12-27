@@ -113,12 +113,15 @@ export function releasePlaces({
     config,
     project,
     now,
+    calendarNow = now,
     work = newWorkBudget()
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: CardProject
     now: Date
+    /** When the calendars are read, where not at `now`: a run is held to them by the database's clock. */
+    calendarNow?: Date
     work?: WorkBudget
 }) {
     const environments = inOrder(config.environments)
@@ -131,7 +134,7 @@ export function releasePlaces({
     const shared: SharedAnswers = new Map()
 
     return places.flatMap((environment) => {
-        const calendar = calendarAt(environment, now, config.project.timezone)
+        const calendar = calendarAt(environment, calendarNow, config.project.timezone)
 
         // Rules may read the calendar: where it cannot be read, nothing is suggested or offered.
         if (calendar.kind !== 'known') return []
@@ -155,18 +158,21 @@ export type ReleasePlaces = ReturnType<typeof releasePlaces>
 
 /**
  * Each action that can be run in a place, those its rules block or hide among them, in the order of the
- * configuration: with what the rules say of it, and the approvals a run of it would wait for.
+ * configuration: with what the rules say of it, and the approvals a run of it would wait for. So is one whose
+ * own condition could not be evaluated, with why as `unevaluable`; one whose condition says no is not.
  */
 export function placeActions(
     actions: readonly Action[],
     { environment, calendar, context, rules, asking }: ReleasePlaces[number]
 ) {
     return inOrder(actions).flatMap((action) => {
-        if (!actionAvailability(action, context, asking).visible) return []
+        const available = actionAvailability(action, context, asking)
+        if (!available.visible && !available.expressionError) return []
         const effects = ruleEffectsFor(rules, action.id)
         const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar))
+        const unevaluable = available.visible ? undefined : available
 
-        return [{ action, effects, blocked: blockedByRules(effects), approvals: required }]
+        return [{ action, effects, blocked: blockedByRules(effects), approvals: required, unevaluable }]
     })
 }
 
@@ -245,12 +251,15 @@ export function releaseButtons({
     places?: ReleasePlaces
 }) {
     const offered = places.flatMap((place) =>
-        placeActions(config.actions, place).flatMap(({ action, effects, blocked, approvals }) => {
-            if (blocked) return []
-            const { environment } = place
+        placeActions(config.actions, place).flatMap(
+            ({ action, effects, blocked, approvals, unevaluable }) => {
+                // A card has no room to say why, so it has no button for what cannot be run.
+                if (blocked || unevaluable) return []
+                const { environment } = place
 
-            return [{ action, environment, recommended: effects.recommended, approval: approvals > 0 }]
-        })
+                return [{ action, environment, recommended: effects.recommended, approval: approvals > 0 }]
+            }
+        )
     )
 
     offered.sort((left, right) => Number(right.recommended) - Number(left.recommended))

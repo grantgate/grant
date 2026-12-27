@@ -3,7 +3,7 @@
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
-import type { ActionRuleEffects, CalendarState } from '@grantgate/core'
+import { type ActionRuleEffects, type CalendarState, type TooLarge, tooLargeSaid } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
 import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
@@ -32,6 +32,34 @@ export const needsStepUp = (
     action: Pick<Action, 'guards'>,
     environment: Pick<Environment, 'protected' | 'policies'> | null
 ) => Boolean(environment?.protected || action.guards.stepUp || environment?.policies.stepUp)
+
+/** Only under these does the calendar change with time, and so need the database's clock. */
+export const hasCalendarPolicy = (environment: Pick<Environment, 'policies'> | null) =>
+    environment !== null &&
+    (environment.policies.freeze.length > 0 ||
+        environment.policies.freezeDates.length > 0 ||
+        environment.policies.businessHours !== null)
+
+/** Why an action is unavailable for a release, and what to do about it. */
+export function unavailableDetail({
+    expressionError,
+    detail,
+    tooLarge
+}: {
+    expressionError?: string
+    detail?: string
+    tooLarge?: TooLarge
+}) {
+    // A condition that could not be judged is for a builder to correct: nothing the person who pressed can
+    // refresh or choose would change it.
+    if (tooLarge) return tooLargeSaid(tooLarge)
+    if (detail) return `${detail} Ask a project builder to simplify them.`
+    if (expressionError) {
+        return `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${expressionError}). A project builder has to correct it and publish.`
+    }
+
+    return 'Refresh the release, or choose an action available for its current status and environment.'
+}
 
 const asciiJsonString = (value: string) =>
     JSON.stringify(value).replace(
