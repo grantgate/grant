@@ -2,15 +2,43 @@
 // First-run setup (.plan/12 §3.1, D-12.24): check the token from the server log, sign in, add a passkey, name
 // the first organization. The person who finishes becomes instance admin and its owner.
 
+import { Field, Button as UiButton } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { api } from '../api.ts'
+import { Door } from '../door.tsx'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from '../setup-step.ts'
 import { forgetSetupToken, slugify, takeSetupToken } from '../setup-token.ts'
 import { signInErrorText } from '../sign-in-errors.ts'
-import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
+import { Button, ErrorNote, ProviderButtons } from '../ui.tsx'
+
+/** Where setup is. The link has been opened on any of these, and a server without passkeys asks for none. */
+function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: boolean }) {
+    const steps = [
+        ['link', 'Open the setup link'],
+        ['sign-in', 'Sign in'],
+        ...(passkey ? [['passkey', 'Add a passkey']] : []),
+        ['name', 'Name your organization']
+    ]
+    const current = steps.findIndex(([id]) => id === at)
+
+    return (
+        <ol className="steps" aria-label="Setup steps">
+            {steps.map(([id, label], index) => (
+                <li
+                    key={id}
+                    className={index < current ? 'steps__done' : undefined}
+                    aria-current={index === current ? 'step' : undefined}
+                >
+                    {label}
+                    {index < current && <span className="sr">, done</span>}
+                </li>
+            ))}
+        </ol>
+    )
+}
 
 export function Setup() {
     const [token] = useState(() =>
@@ -72,79 +100,89 @@ export function Setup() {
         />
     )
 
+    const steps = (at: 'sign-in' | 'passkey' | 'name') => (
+        <Steps at={at} passkey={meta.data?.auth?.passkey === true} />
+    )
     const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
     switch (setupStep({ meta, token, check, me, passkeys })) {
         case 'connecting':
-            return <Page title="Set up Grant">Connecting to the server…</Page>
+            return <Door title="Set up Grant">Connecting to the server…</Door>
         case 'server-error':
             return (
-                <Page title="Set up Grant">
+                <Door title="Set up Grant">
                     <ErrorNote error={meta.error ?? me.error} />
-                </Page>
+                </Door>
             )
         case 'already-set-up':
             return (
-                <Page title="Grant is set up">
+                <Door title="Grant is set up">
                     <p>This instance already has an admin.</p>
                     <Button onClick={() => navigate({ to: '/login' })}>Sign in</Button>
-                </Page>
+                </Door>
             )
         case 'no-token':
             return (
-                <Page title="Set up Grant">
+                <Door title="Set up Grant">
                     <p>
                         Open the setup link the server printed when it started. It looks like{' '}
                         <code>/setup#token=grant_setup_…</code>.
                     </p>
-                </Page>
+                </Door>
             )
         case 'token-error':
             return (
-                <Page title="Set up Grant">
+                <Door title="Set up Grant">
                     <ErrorNote error={check.error} />
-                </Page>
+                </Door>
             )
         case 'checking':
-            return <Page title="Set up Grant">Checking the setup link…</Page>
+            return <Door title="Set up Grant">Checking the setup link…</Door>
         case 'sign-in':
             return (
-                <Page title="Set up Grant">
+                <Door title="Set up Grant" steps={steps('sign-in')}>
                     <p>
                         Sign in. The account you use becomes the instance admin and owner of the first
                         organization.
                     </p>
                     {signIn}
                     <ErrorNote error={error ?? signInError} />
-                </Page>
+                </Door>
             )
         case 'passkeys-loading':
-            return <Page title="Set up Grant">Checking your passkeys…</Page>
+            return (
+                <Door title="Set up Grant" steps={steps('passkey')}>
+                    Checking your passkeys…
+                </Door>
+            )
         case 'passkeys-error':
             return (
-                <Page title="Set up Grant">
+                <Door title="Set up Grant" steps={steps('passkey')}>
                     <ErrorNote error={passkeys.error} />
                     <Button disabled={passkeys.isFetching} onClick={() => passkeys.refetch()}>
                         Try again
                     </Button>
-                </Page>
+                </Door>
             )
         case 'add-passkey':
             if (blocked) {
                 return (
-                    <Page title="Passkeys cannot work here">
+                    <Door title="Passkeys cannot work here" steps={steps('passkey')}>
                         <ErrorNote error={new Error(blocked)} />
-                    </Page>
+                    </Door>
                 )
             }
 
             return (
-                <Page title="Add a passkey">
+                <Door title="Add a passkey" steps={steps('passkey')}>
                     <p>
                         Signed in as {me.data?.user.email}. The instance admin needs a passkey too, so a lost
                         provider account cannot lock everyone out.
                     </p>
-                    <Button
+                    <UiButton
+                        variant="main"
+                        size="l"
+                        wide
                         disabled={busy}
                         onClick={() =>
                             run(async () => {
@@ -154,7 +192,7 @@ export function Setup() {
                         }
                     >
                         Add a passkey on this device
-                    </Button>
+                    </UiButton>
                     {needsFreshSignIn(error) ? (
                         <>
                             <ErrorNote
@@ -169,7 +207,7 @@ export function Setup() {
                     ) : (
                         <ErrorNote error={error} />
                     )}
-                </Page>
+                </Door>
             )
         case 'name-organization':
             break
@@ -192,48 +230,40 @@ export function Setup() {
     }
 
     return (
-        <Page title="Name your organization">
+        <Door title="Name your organization" steps={steps('name')}>
             <p>Signed in as {me.data?.user.email}.</p>
             <form onSubmit={submit} className="space-y-4">
-                <label className="block">
-                    <span className="text-sm font-medium">Organization name</span>
-                    <input
-                        className="mt-1 w-full rounded-md border px-3 py-2"
-                        value={name}
-                        maxLength={100}
-                        required
-                        onChange={(event) => {
-                            setName(event.target.value)
+                <Field
+                    label="Organization name"
+                    value={name}
+                    maxLength={100}
+                    required
+                    onChange={(event) => {
+                        setName(event.target.value)
 
-                            if (!slugEdited) {
-                                setSlug(slugify(event.target.value))
-                            }
-                        }}
-                    />
-                </label>
-                <label className="block">
-                    <span className="text-sm font-medium">URL name</span>
-                    <input
-                        className="mt-1 w-full rounded-md border px-3 py-2"
-                        value={slug}
-                        maxLength={48}
-                        pattern="[a-z0-9]+(-[a-z0-9]+)*"
-                        required
-                        aria-describedby="slug-help"
-                        onChange={(event) => {
-                            setSlug(event.target.value)
-                            setSlugEdited(true)
-                        }}
-                    />
-                    <span id="slug-help" className="text-xs">
-                        Lowercase letters, digits and single hyphens, such as acme-platform.
-                    </span>
-                </label>
+                        if (!slugEdited) {
+                            setSlug(slugify(event.target.value))
+                        }
+                    }}
+                />
+                <Field
+                    label="URL name"
+                    hint="Lowercase letters, digits and single hyphens, such as acme-platform."
+                    className="font-mono"
+                    value={slug}
+                    maxLength={48}
+                    pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                    required
+                    onChange={(event) => {
+                        setSlug(event.target.value)
+                        setSlugEdited(true)
+                    }}
+                />
                 <Button type="submit" disabled={busy}>
                     Finish setup
                 </Button>
                 <ErrorNote error={error} />
             </form>
-        </Page>
+        </Door>
     )
 }

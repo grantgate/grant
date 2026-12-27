@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { ACTION_STYLES, INPUT_TYPES, RELEASE_STATUSES } from '@grantgate/config-model'
+import { ACTION_STYLES, COLOR_TOKENS, INPUT_TYPES, RELEASE_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 
@@ -44,7 +44,7 @@ export const pressed = z.strictObject({
             inputs: z.array(input)
         })
         .nullable(),
-    environment: z.strictObject({ ...named, protected: z.boolean() }).nullable(),
+    environment: z.strictObject({ ...named, protected: z.boolean(), color: z.enum(COLOR_TOKENS) }).nullable(),
     outdated: z
         .enum(['release_changed', 'action_unavailable', 'config_invalid', 'project_archived'])
         .nullable()

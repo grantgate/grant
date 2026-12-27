@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sign in with a provider or a passkey (12 §4.1). A provider's error comes back as `?error=…`.
 
+import { Button, PasskeyIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api } from '../api.ts'
+import { Door } from '../door.tsx'
 import { signInWithPasskey } from '../passkey.ts'
 import { signInErrorText } from '../sign-in-errors.ts'
-import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
+import { ErrorNote, ProviderButtons } from '../ui.tsx'
 
 /**
  * Where to go after signing in: a chat link's own page or the passkeys page, and nowhere else, as the
@@ -53,25 +55,20 @@ export function Login() {
         }
     }
 
+    const providers = meta.data?.auth?.providers ?? []
+    const passkey = meta.data?.auth?.passkey === true
+
     return (
-        <Page title="Sign in to Grant">
+        <Door title="Sign in to Grant">
             {meta.isError && <ErrorNote error={meta.error} />}
+            <ErrorNote error={error} />
             {meta.data && (
                 <>
-                    <ProviderButtons
-                        providers={meta.data.auth?.providers ?? []}
-                        busy={busy}
-                        onPick={(provider) =>
-                            run(async () => {
-                                const failed =
-                                    next === '/' ? undefined : `/login?next=${encodeURIComponent(next)}`
-
-                                window.location.assign(await api.signInUrl(provider, next, failed))
-                            })
-                        }
-                    />
-                    {meta.data.auth?.passkey && (
+                    {passkey && (
                         <Button
+                            variant="main"
+                            size="l"
+                            wide
                             disabled={busy}
                             onClick={() =>
                                 run(async () => {
@@ -83,12 +80,28 @@ export function Login() {
                                 })
                             }
                         >
+                            <PasskeyIcon />
                             Sign in with a passkey
                         </Button>
                     )}
+                    {passkey && providers.length > 0 && <p className="or">or</p>}
+                    {/* With a passkey to press, having no provider is nothing to mend. */}
+                    {(providers.length > 0 || !passkey) && (
+                        <ProviderButtons
+                            providers={providers}
+                            busy={busy}
+                            onPick={(provider) =>
+                                run(async () => {
+                                    const failed =
+                                        next === '/' ? undefined : `/login?next=${encodeURIComponent(next)}`
+
+                                    window.location.assign(await api.signInUrl(provider, next, failed))
+                                })
+                            }
+                        />
+                    )}
                 </>
             )}
-            <ErrorNote error={error} />
-        </Page>
+        </Door>
     )
 }

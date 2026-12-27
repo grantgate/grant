@@ -36,7 +36,7 @@ const view = (patch: Partial<LinkView> = {}): LinkView => ({
     pressedRevision: 3,
     configRevisionId: 'c-1',
     action: { id: 'ship', label: 'Ship', style: 'primary', inputs: [] },
-    environment: { id: 'production', name: 'Production', protected: true },
+    environment: { id: 'production', name: 'Production', protected: true, color: 'orange' },
     outdated: null,
     ...patch
 })
@@ -242,6 +242,28 @@ describe('confirming a chat link', () => {
         expect(container.querySelector('a[href="/projects/web/releases/r-1"]')).not.toBeNull()
     })
 
+    it('heads the page with what was pressed, in the colour of the environment', async () => {
+        await render()
+
+        expect(container.querySelectorAll('main')).toHaveLength(1)
+        expect(container.querySelector('h1')?.textContent).toBe('Ship v1.2.0')
+        const head = container.querySelector('header')
+        expect(head?.dataset.place).toBe('orange')
+        expect(head?.textContent).toContain('Confirm in Grant')
+        expect(head?.textContent).toContain('Production')
+    })
+
+    it('has a plain head where the press can no longer be made', async () => {
+        server.link = {
+            status: 200,
+            body: view({ outdated: 'action_unavailable', action: null }) as unknown as Record<string, unknown>
+        }
+        await render()
+
+        expect(container.querySelector('h1')?.textContent).toBe('Confirm in Grant')
+        expect(container.querySelector('header')?.dataset.place).toBeUndefined()
+    })
+
     it('offers no confirm for a card that is out of date', async () => {
         server.link = {
             status: 200,
@@ -340,6 +362,89 @@ describe('confirming a chat link', () => {
         await act(async () => void queries.invalidateQueries({ queryKey: ['link'] }))
         await settle()
     }
+
+    it.each([
+        ['a run was made', () => created, 'Run #7 was created.'],
+        ['the answer is still unknown', unanswered, 'Check what became of it']
+    ])('keeps the head as it was pressed once %s', async (_case, answer, said) => {
+        server.runs = [answer()]
+        await render()
+        await press('Run Ship')
+        const later = view({ outdated: 'action_unavailable', action: null, environment: null })
+        server.link = { status: 200, body: later as unknown as Record<string, unknown> }
+
+        await readLinks()
+
+        expect(container.textContent).toContain(said)
+        expect(container.querySelector('h1')?.textContent).toBe('Ship v1.2.0')
+        expect(container.querySelector('header')?.dataset.place).toBe('orange')
+        expect(container.querySelector('header')?.textContent).toContain('Production')
+    })
+
+    const outdated = () => ({
+        status: 200,
+        body: view({ outdated: 'release_changed', action: null }) as unknown as Record<string, unknown>
+    })
+    const headed = () => [
+        container.querySelector('h1')?.textContent,
+        container.querySelector('header')?.dataset.place
+    ]
+
+    it.each([
+        ['answered', true],
+        ['closed', false]
+    ])('keeps the head while the passkey is asked for, until the prompt is %s', async (_case, confirms) => {
+        server.runs = [problem(403, 'auth.step_up_required', 'Confirm with your passkey.'), created]
+        let answer = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve, reject) => {
+                    answer = () => (confirms ? resolve() : reject(new Error('The prompt was closed.')))
+                })
+        )
+        await render()
+        await press('Run Ship')
+        await press('Confirm with your passkey')
+        server.link = outdated()
+        await readLinks()
+
+        expect(headed()).toEqual(['Ship v1.2.0', 'orange'])
+
+        await act(async () => answer())
+        await settle()
+
+        // The form sends nothing for a link that went out of date, so nothing was run.
+        expect(posts()).toHaveLength(1)
+        expect(headed()).toEqual(['Confirm in Grant', undefined])
+    })
+
+    it.each([
+        ['a press', [] as Answer[]],
+        ['the check of a lost press', [undefined]]
+    ])('has a plain head once %s is refused with nothing run', async (_case, lost) => {
+        const stale = problem(409, 'run.stale_revision', 'The release changed.')
+        server.runs = [...lost.map(() => unanswered()), stale]
+        await render()
+        server.link = outdated()
+        await press('Run Ship')
+        if (lost.length) await press('Check what became of it')
+
+        expect(container.textContent).toContain('out of date')
+        expect(headed()).toEqual(['Confirm in Grant', undefined])
+    })
+
+    it('keeps the head where a check is refused without saying what became of the press', async () => {
+        server.runs = [unanswered(), problem(429, 'rate_limited', 'Too many requests.')]
+        await render()
+        await press('Run Ship')
+        server.link = outdated()
+        await readLinks()
+
+        await press('Check what became of it')
+
+        expect(container.textContent).toContain('Too many requests.')
+        expect(headed()).toEqual(['Ship v1.2.0', 'orange'])
+    })
 
     it.each([
         [401, 'auth.unauthenticated'],

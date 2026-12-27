@@ -423,7 +423,7 @@ export interface LinkView {
     pressedRevision: number
     configRevisionId: string | null
     action: { id: string; label: string; style: string; inputs: LinkInput[] } | null
-    environment: { id: string; name: string; protected: boolean } | null
+    environment: { id: string; name: string; protected: boolean; color: ColorToken } | null
     outdated: 'release_changed' | 'action_unavailable' | 'config_invalid' | 'project_archived' | null
 }
 

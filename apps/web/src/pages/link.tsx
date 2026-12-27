@@ -3,11 +3,12 @@
 // signed in here is the requester, and the run starts through the same route as any other. Opening the page
 // starts nothing.
 
+import { MarkIcon, ShieldIcon } from '@grantgate/ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
-import { useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { ApiError, api, type LinkView } from '../api.ts'
-import { Button, ErrorNote, Page } from '../ui.tsx'
+import { Button, ErrorNote } from '../ui.tsx'
 import { AskedFor, RunForm } from './run-form.tsx'
 
 const TITLE = 'Confirm in Grant'
@@ -18,6 +19,28 @@ const OUTDATED = {
     project_archived: 'This project is archived, so nothing can be run in it.',
     config_invalid:
         'Grant cannot read this project’s published configuration. Ask a project builder to publish it again.'
+}
+
+/**
+ * The page a chat button opens: one column, with what was pressed at its head, in the colour of the place it
+ * acts on. Without one to show, the head is plain and holds the page's title.
+ */
+function Single({ head, color, children }: { head?: ReactNode; color?: string; children: ReactNode }) {
+    return (
+        <main id="main" className="single">
+            <header className={color ? 'request' : 'request request--plain'} data-place={color}>
+                <p className="request__top">
+                    <span className="request__brand">
+                        <MarkIcon />
+                        Grant
+                    </span>
+                    {head && <span>{TITLE}</span>}
+                </p>
+                {head || <h1 className="title title--m">{TITLE}</h1>}
+            </header>
+            <div className="single__body">{children}</div>
+        </main>
+    )
 }
 
 export function ConfirmLink() {
@@ -61,7 +84,7 @@ function OneLink({ token }: { token: string }) {
         return <Confirm view={link.data} token={token} onPress={onPress} onUnsure={onUnsure} />
     }
 
-    return <Page title={TITLE}>{link.isPending ? 'Loading…' : <ErrorNote error={link.error} />}</Page>
+    return <Single>{link.isPending ? 'Loading…' : <ErrorNote error={link.error} />}</Single>
 }
 
 /** The link is another organization's of this person: switching is one press. */
@@ -76,13 +99,13 @@ function SwitchOrganization({ error }: { error: ApiError }) {
     })
 
     return (
-        <Page title={TITLE}>
+        <Single>
             <ErrorNote error={error} />
             <Button disabled={change.isPending} onClick={() => change.mutate()}>
                 Switch to {name ?? 'that organization'}
             </Button>
             <ErrorNote error={change.error} />
-        </Page>
+        </Single>
     )
 }
 
@@ -100,8 +123,41 @@ function Confirm({
     const queryClient = useQueryClient()
     const { action, environment, release, project, requester } = view
 
+    // What heads the page: what the link asks for while it can be pressed, and from a press on what was
+    // pressed, whatever is read of the link since. Where the answer says nothing was run, it is as for a link
+    // nobody pressed, which loses its head once it cannot be pressed.
+    const asks =
+        !view.outdated && action
+            ? { action: action.label, tag: release.tag, project: project.name, environment }
+            : null
+    const [pressed, setPressed] = useState<typeof asks>(null)
+    const [nothingRun, setNothingRun] = useState(false)
+    // While a passkey is asked for, or an answer awaited, the press still stands.
+    const [busy, setBusy] = useState(false)
+    // As the form tells it, which is before it hands over the refusal.
+    const unsure = useRef(false)
+    const head = nothingRun && !busy ? asks : (pressed ?? asks)
+
     return (
-        <Page title={TITLE}>
+        <Single
+            color={head?.environment?.color}
+            head={
+                head && (
+                    <>
+                        {head.environment && (
+                            <p className="request__place">
+                                {head.environment.protected && <ShieldIcon />}
+                                {head.environment.name}
+                            </p>
+                        )}
+                        <h1 className="title">
+                            {head.action} {head.tag}
+                        </h1>
+                        <p>{head.project}</p>
+                    </>
+                )
+            }
+        >
             <AskedFor
                 action={action?.label}
                 environment={environment}
@@ -132,10 +188,28 @@ function Confirm({
                 unavailable={
                     view.outdated || !action ? OUTDATED[view.outdated ?? 'action_unavailable'] : undefined
                 }
-                onPress={onPress}
-                onUnsure={onUnsure}
+                // Called again by a passkey confirmation, when the link may offer nothing any more.
+                onPress={() => {
+                    setPressed((was) => asks ?? was)
+                    setNothingRun(false)
+                    onPress()
+                }}
+                onUnsure={(value) => {
+                    unsure.current = value
+                    onUnsure(value)
+                }}
+                onBusy={setBusy}
                 mismatch="This link already asked for a run. Open the release to see it, or press the button on the card again to ask for another."
                 onRefused={(error) => {
+                    // A mismatch is of a run that was asked for. Any other refusal of a press that is not
+                    // in doubt made nothing.
+                    if (
+                        !unsure.current &&
+                        !(error instanceof ApiError && error.code === 'idempotency.mismatch')
+                    ) {
+                        setNothingRun(true)
+                    }
+
                     if (
                         error instanceof ApiError &&
                         (error.status === 401 ||
@@ -156,6 +230,6 @@ function Confirm({
                     Open the release
                 </Link>
             </p>
-        </Page>
+        </Single>
     )
 }
