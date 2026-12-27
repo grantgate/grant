@@ -6,6 +6,7 @@ import {
     type ProjectConfig,
     parseConfig,
     projectConfig,
+    RERUN_POLICIES,
     RUN_STATUSES,
     SCHEMA_VERSION,
     summarizeChanges
@@ -42,8 +43,10 @@ import {
 import type { SqliteDb } from './sqlite-store.ts'
 import {
     type GuardedCallbackResultStore,
+    type HoldTarget,
     type NewJob,
     type NewRun,
+    type ReleaseHoldQuery,
     type RunHoldQuery,
     runJobKey,
     type Store,
@@ -3996,6 +3999,97 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         })
     })
 
+    /** A run of `ship` in no environment, which takes no lock and may always be run again. */
+    const holdTarget = (more: Partial<HoldTarget> = {}): HoldTarget => ({
+        actionId: 'ship',
+        environmentId: null,
+        lockKey: null,
+        envKey: null,
+        envExclusive: false,
+        rerun: 'always',
+        ...more
+    })
+    const holdQuery = (targets: HoldTarget[], more: Partial<ReleaseHoldQuery> = {}): ReleaseHoldQuery => ({
+        orgId,
+        projectId,
+        releaseId,
+        releaseRevision: 1,
+        now: clock.now(),
+        targets,
+        ...more
+    })
+    /** What the single read says of each target, which the read of them all has to say too. */
+    const oneByOne = ({ targets, ...query }: ReleaseHoldQuery) =>
+        Promise.all(targets.map((target) => store.findRunHolds({ ...query, ...target })))
+
+    it.each(HISTORIES)(
+        'reads for many targets what it reads for each, after %j',
+        async (endings, allowed) => {
+            for (const ending of endings) await endedRun(ending)
+            const query = holdQuery(
+                RERUN_POLICIES.flatMap((rerun) => [
+                    holdTarget({ rerun }),
+                    holdTarget({ rerun, actionId: 'rollback' }),
+                    holdTarget({ rerun, environmentId: 'prod' })
+                ])
+            )
+            const all = await store.findReleaseHolds(query)
+
+            expect(all).toEqual(await oneByOne(query))
+            const afterFailure = query.targets.findIndex(({ rerun }) => rerun === 'after_failure')
+            expect(all[afterFailure]?.rerun === null).toBe(allowed)
+        }
+    )
+
+    it('names for each target what holds its lock or its environment', async () => {
+        const holder = async (over: Partial<NewRun>) => {
+            const run: NewRun = { ...press({ rerun: 'always' }), ...over }
+            const made = await store.createRun(run)
+            if (!made.created) throw new Error(made.reason)
+
+            return { id: run.id, number: made.run.number, status: run.status }
+        }
+        const staging = await holder({ lockKey: 'a', envKey: 'staging' })
+        const production = await holder({ lockKey: 'prod', envKey: 'prod', envExclusive: true })
+        const qa = await holder({ lockKey: 'b', envKey: 'qa' })
+        const alsoQa = await holder({ lockKey: 'c', envKey: 'qa' })
+        const ended = await holder({ lockKey: 'd', envKey: 'dev' })
+        await store.transition({ id: ended.id, from: ['queued'], to: 'succeeded', now: clock.now() })
+        const expected = [
+            [{ lockKey: 'a' }, staging],
+            [{ envKey: 'staging', envExclusive: true }, staging],
+            // Shared with a run that shares it too.
+            [{ lockKey: 'free', envKey: 'staging' }, null],
+            [{ lockKey: 'free', envKey: 'prod' }, production],
+            [{ lockKey: 'd', envKey: 'dev', envExclusive: true }, null],
+            [{}, null]
+        ] as const
+        const query = holdQuery(expected.map(([target]) => holdTarget(target)))
+        const all = await store.findReleaseHolds(query)
+
+        expect(all).toEqual(expected.map(([, lock]) => ({ lock, rerun: null })))
+        expect(all).toEqual(await oneByOne(query))
+        // Two are in the way of one: the lower number is named.
+        const whole = holdQuery([holdTarget({ envKey: 'qa', envExclusive: true })])
+        expect(qa.number).toBeLessThan(alsoQa.number)
+        expect(await store.findReleaseHolds(whole)).toEqual([{ lock: qa, rerun: null }])
+    })
+
+    it('reads nothing held for another organization, project or release revision, or for no target', async () => {
+        const lockKey = `run:${releaseId}`
+        expect(await store.createRun({ ...press(), lockKey })).toMatchObject({ created: true })
+        const targets = [holdTarget({ lockKey, rerun: 'after_failure' })]
+        const nothing = [{ lock: null, rerun: null }]
+
+        expect(await store.findReleaseHolds(holdQuery(targets))).not.toEqual(nothing)
+        expect(await store.findReleaseHolds(holdQuery(targets, { orgId: ids.next() }))).toEqual(nothing)
+        expect(await store.findReleaseHolds(holdQuery(targets, { projectId: ids.next() }))).toEqual(nothing)
+        // The lock is the release's whatever its revision; what was run of it is not.
+        const rebuilt = await store.findReleaseHolds(holdQuery(targets, { releaseRevision: 2 }))
+        expect(rebuilt).toMatchObject([{ lock: { number: 1 }, rerun: null }])
+        expect(await store.findReleaseHolds(holdQuery([]))).toEqual([])
+    })
+
     it('counts no run whose approval is overdue, as the write expires it first', async () => {
         const lockKey = `run:${releaseId}`
         const { run, due } = await waitingRun('after_failure', lockKey)
@@ -4019,6 +4113,15 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             rerun: waiting
         })
         expect(await store.findRunHolds(at(due))).toEqual({ lock: null, rerun: null })
+        for (const [now, held] of [
+            [new Date(due.getTime() - 1), waiting],
+            [due, null]
+        ] as const) {
+            const target = holdTarget({ lockKey, rerun: 'after_failure' })
+            expect(await store.findReleaseHolds(holdQuery([target], { now }))).toEqual([
+                { lock: held, rerun: held }
+            ])
+        }
         // Nothing was written: it still waits for the sweep or the next write.
         expect((await store.getRun(run.id))?.status).toBe('awaiting_approval')
     })
