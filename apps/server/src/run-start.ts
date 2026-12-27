@@ -11,7 +11,7 @@ import {
     permissionsOfProjectRoles,
     sessionValidUntil
 } from '@grantgate/auth'
-import { canonicalJson, type Environment, parseConfig, slug } from '@grantgate/config-model'
+import { canonicalJson, parseConfig, slug } from '@grantgate/config-model'
 import {
     actionAvailability,
     asksApproval,
@@ -61,6 +61,7 @@ import {
     clockSkewAnswer,
     confirmationOf,
     freezeRefusal,
+    hasCalendarPolicy,
     inRunList,
     liveRoles,
     mayCancel,
@@ -69,6 +70,7 @@ import {
     recheckAccess,
     runView,
     timeWindowOf,
+    unavailableDetail,
     unusableId
 } from './run-shared.ts'
 import * as api from './run-start.docs.ts'
@@ -164,13 +166,6 @@ const stale = (c: Context) =>
         title: 'Release or configuration changed',
         detail: 'Reload the release and its published configuration before starting a run.'
     })
-
-// Only under these does the calendar change with time, and so need the database's clock.
-const hasCalendarPolicy = (env: Environment | null) =>
-    env !== null &&
-    (env.policies.freeze.length > 0 ||
-        env.policies.freezeDates.length > 0 ||
-        env.policies.businessHours !== null)
 
 export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions) {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
@@ -593,8 +588,6 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     ...(namesTeamsOnly(allow) && { teamsOnly: true })
                 })
             }
-            // A condition that could not be judged is for a builder to correct: nothing the person who
-            // pressed can refresh or choose would change it.
             const unavailableAction = (
                 reason: 'AVAILABILITY' | 'VISIBLE_WHEN',
                 failed: { expressionError?: string; detail?: string; tooLarge?: TooLarge } = {}
@@ -603,13 +596,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     status: 409,
                     code: 'run.unavailable',
                     title: 'Action unavailable',
-                    detail: failed.tooLarge
-                        ? tooLargeSaid(failed.tooLarge)
-                        : failed.detail
-                          ? `${failed.detail} Ask a project builder to simplify them.`
-                          : failed.expressionError
-                            ? `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${failed.expressionError}). A project builder has to correct it and publish.`
-                            : 'Refresh the release, or choose an action available for its current status and environment.',
+                    detail: unavailableDetail(failed),
                     reason
                 })
             const judgedTooOften = () =>
