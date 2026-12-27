@@ -66,7 +66,18 @@ jobs:
               env:
                   DIGEST: ${{ steps.push.outputs.digest }}
               run: |
-                  docker pull "$IMAGE@$DIGEST"
+                  # For a moment the registry may answer "manifest unknown" for what was just pushed to it.
+                  # Only the pull is tried again: an image that starts and is not healthy fails at once.
+                  for pause in 4 8 16 32 none; do
+                      docker pull "$IMAGE@$DIGEST" && break
+                      if [[ $pause == none ]]; then
+                          echo "::error::$IMAGE@$DIGEST was not pulled: tried 5 times, with pauses of 4, 8," \
+                              "16 and 32 s between. The registry's last answer is above."
+                          exit 1
+                      fi
+                      echo "Trying the pull again in $pause s."
+                      sleep "$pause"
+                  done
                   deploy/docker/test-image.sh "$IMAGE@$DIGEST"
             - name: Scan it and list what it holds
               env:
@@ -120,7 +131,17 @@ jobs:
                   docker buildx imagetools create --dry-run "${annotations[@]}" "${sources[@]}" > index.json
                   digest="sha256:$(printf '%s' "$(<index.json)" | sha256sum | cut -d' ' -f1)"
                   docker buildx imagetools create --tag "$IMAGE@$digest" "${annotations[@]}" "${sources[@]}"
-                  docker buildx imagetools inspect "$IMAGE@$digest" > /dev/null
+                  # As where each image is pulled, the registry may not know at once what it was just given.
+                  for pause in 4 8 16 32 none; do
+                      docker buildx imagetools inspect "$IMAGE@$digest" > /dev/null && break
+                      if [[ $pause == none ]]; then
+                          echo "::error::$IMAGE@$digest was not found after the push: asked 5 times, with" \
+                              "pauses of 4, 8, 16 and 32 s between. The registry's last answer is above."
+                          exit 1
+                      fi
+                      echo "Asking for the index again in $pause s."
+                      sleep "$pause"
+                  done
                   printf 'digest=%s\namd64=%s\narm64=%s\n' "$digest" "$amd64" "$arm64" >> "$GITHUB_OUTPUT"
             # One step for each: the action pushes an attestation to the registry only where it has one
             # subject.
