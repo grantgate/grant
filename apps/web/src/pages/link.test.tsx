@@ -620,7 +620,7 @@ describe('confirming a chat link', () => {
             problem(409, 'run.lock_conflict', 'Retry with the same idempotency key and request body.', {
                 holder: { id: 'run-0', number: 4, status: 'awaiting_approval', version: 1 }
             }),
-            'Run #4 holds the lock this action needs and is awaiting approval, so nothing was run. Wait until it ends, then press Run Ship again. While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. Grant has no button for that yet: it is POST /api/v1/runs/run-0/cancel, signed in.'
+            'Run #4 holds the lock this action needs and is awaiting approval, so nothing was run. Wait until it ends, then press Run Ship again. While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. That is done on the run’s own page.'
         ],
         [
             'a run it cannot name holds the lock',
@@ -682,6 +682,16 @@ describe('confirming a chat link', () => {
         await press('Run Ship')
 
         expect(container.textContent).toContain(shown)
+    })
+
+    it('points to the page of a run that holds the lock and can still be cancelled', async () => {
+        const holder = { id: 'run-0', number: 4, status: 'queued', version: 1 }
+        server.runs = [problem(409, 'run.lock_conflict', 'Retry.', { holder })]
+        await render()
+        await press('Run Ship')
+
+        const link = [...container.querySelectorAll('a')].find((a) => a.textContent === 'Open run #4')
+        expect(link?.getAttribute('href')).toBe('/projects/web/runs/4')
     })
 
     it('reads the link again when the release moved between showing and confirming', async () => {

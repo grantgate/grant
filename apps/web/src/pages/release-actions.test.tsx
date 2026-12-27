@@ -1950,3 +1950,35 @@ describe('what the places say of the runs', () => {
         expect(shownPlaces()[0]?.textContent).not.toContain('Close the form')
     })
 })
+
+describe('a release page asked to open an action', () => {
+    const asked = '/projects/web/releases/rel-v1.2.0?action=ship&environment=production'
+
+    it('opens its form once, as a press would, and sends nothing', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        await render(asked)
+
+        expect(button('Run Ship')).toBeDefined()
+        await press('Close')
+        await act(async () => queries.invalidateQueries({ queryKey: ['release-actions'] }))
+        await settle()
+        expect(button('Run Ship')).toBeUndefined()
+        expect(posts()).toEqual([])
+    })
+
+    it.each([
+        [
+            'that cannot be pressed',
+            offer('ship', 'Ship', {
+                blocked: { code: 'run.rule_blocked', title: 'Blocked', detail: 'Not now.', reasons: [] }
+            })
+        ],
+        ['that is not offered', offer('rollback', 'Roll back')]
+    ])('opens nothing for one %s', async (_name, each) => {
+        api.actions = offered([place(production, each)])
+        await render(asked)
+
+        expect(button('Run Ship')).toBeUndefined()
+        expect(container.querySelector('form textarea')).toBeNull()
+    })
+})

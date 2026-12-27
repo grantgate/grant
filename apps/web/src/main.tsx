@@ -13,6 +13,7 @@ import { OlderReleaseRoute } from './pages/older-release-route.tsx'
 import { Passkeys } from './pages/passkeys.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
+import { readReleasePress } from './pages/release-actions.tsx'
 import { CreateRelease } from './pages/release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
 import { Run } from './pages/run.tsx'
@@ -96,6 +97,7 @@ const createReleaseRoute = createRoute({
 const releaseRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/releases/$releaseId',
+    validateSearch: readReleasePress,
     component: Release
 })
 

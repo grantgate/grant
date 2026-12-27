@@ -180,6 +180,7 @@ function Confirm({
                     key: view.link.id,
                     confirm: 'yes',
                     organizationId: view.organizationId,
+                    project: project.slug,
                     viewerId: requester.id,
                     viewerEmail: requester.email,
                     fields: action?.inputs ?? [],

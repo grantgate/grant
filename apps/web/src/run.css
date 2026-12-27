@@ -33,6 +33,31 @@
         grid-column: 1 / -1;
     }
 
+    .runhead__do {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-3);
+    }
+
+    /* What a person can do about the run, read before what has happened to it. */
+    .decide section,
+    .decide form {
+        display: grid;
+        gap: var(--s-3);
+        max-width: 40rem;
+    }
+
+    .decide section,
+    .decide > form {
+        margin-top: var(--s-5);
+    }
+
+    .decide .check {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-2);
+    }
+
     .runhead__state,
     .runhead__to {
         display: flex;
