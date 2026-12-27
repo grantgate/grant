@@ -208,6 +208,42 @@
         gap: 2px;
     }
 
+    /* Where a release ran: a flag and a stamp for each place. */
+    .ran {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-4);
+    }
+
+    .ran__place {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-2);
+        max-width: 100%;
+    }
+
+    /* A place and its stamp stay on one line where there is room for both. */
+    .ran__at {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-2);
+        max-width: 100%;
+    }
+
+    /* A short name stays whole; a long one wraps inside its flag, which never makes its column grow. */
+    .ran__at > .flag {
+        width: max-content;
+        max-width: 10rem;
+        overflow-wrap: anywhere;
+    }
+
+    .ran__at > .stamp {
+        flex: none;
+    }
+
     /* What says more under the pointer, or can be selected, stands above that link. */
     .ledger--go .over,
     .ledger--go .sha,
@@ -313,7 +349,7 @@
     }
 
     /* What is always short takes no more than it needs. */
-    @media (min-width: 48rem) {
+    @media (min-width: 64rem) {
         .ledger--go .ledger__fit {
             width: 1%;
             white-space: nowrap;
@@ -364,16 +400,41 @@
         }
     }
 
-    /* A release's card says what each thing is beside it, not over it. */
-    @media (max-width: 47.99rem) {
+    /* A release says more than a narrow window holds in columns: there too its row is a card, which says
+       what each thing is beside it. */
+    @media (max-width: 63.99rem) {
+        .ledger--go thead {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+
         .ledger--go tbody tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
             justify-items: stretch;
+            padding: var(--s-3) 0;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .ledger--go tbody th,
+        .ledger--go tbody td {
+            padding: var(--s-1) 0;
+            border: 0;
         }
 
         .ledger--go tbody td[data-label] {
             display: grid;
             grid-template-columns: 6rem minmax(0, 1fr);
             column-gap: var(--s-3);
+        }
+
+        .ledger--go tbody td[data-label]::before {
+            content: attr(data-label);
+            color: var(--ink-soft);
+            font-size: var(--size-s);
         }
 
         .ledger--go tbody td[data-label] > * {

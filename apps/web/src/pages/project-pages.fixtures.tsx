@@ -17,6 +17,7 @@ import type {
     ConnectionView,
     ConnectorKindView,
     CreatedRelease,
+    ListedRelease,
     NewRelease,
     ReleaseChangeView,
     ReleaseEventView,
@@ -198,6 +199,8 @@ export const server = {
     holdAccessGet: null as Promise<void> | null,
     /** Project web's releases, newest first. */
     releases: [] as ReleaseView[],
+    /** Fewer releases to a page than asked for, so that a test of several needs few. */
+    pageSize: null as number | null,
     /** Each release's events, by release id. */
     releaseEvents: {} as Record<string, ReleaseEventView[]>,
     /** Each release's changes, by release id. */
@@ -212,7 +215,14 @@ export const server = {
 }
 
 /** A release of project web, as the server shows it. */
-export const releaseAt = (tag: string, overrides: Partial<ReleaseView> = {}): ReleaseView => ({
+export const NEVER_RAN: ListedRelease['ran'] = {
+    runs: [],
+    onlyWithoutEnvironment: false,
+    unfinished: false,
+    olderRunsNotRead: false
+}
+
+export const releaseAt = (tag: string, overrides: Partial<ListedRelease> = {}): ReleaseView => ({
     id: `rel-${tag}`,
     projectId: 'p-1',
     type: 'web',
@@ -838,11 +848,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
                 (!search || release.tag.toLowerCase().includes(search))
         )
         const from = Number(query.get('cursor') ?? 0)
-        const limit = Number(query.get('limit'))
+        const limit = Math.min(Number(query.get('limit')), server.pageSize ?? Number.POSITIVE_INFINITY)
         const next = from + limit
 
         return json(200, {
-            items: matching.slice(from, next),
+            // A release says nowhere unless a test says where it ran.
+            items: matching.slice(from, next).map((release) => ({ ran: NEVER_RAN, ...release })),
             nextCursor: next < matching.length ? String(next) : null
         })
     }
@@ -1115,6 +1126,7 @@ export function scriptedPages() {
             holdExport: null,
             holdAccessGet: null,
             releases: [],
+            pageSize: null,
             releaseEvents: {},
             releaseChanges: {},
             requests: []

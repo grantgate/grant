@@ -79,11 +79,10 @@ async function placeNames(
     runs: Array<NewestRun & { environmentId: string }>
 ) {
     const names = new Map<string, string>()
-    const [first] = runs
-    if (!first) return names
+    if (runs.length === 0) return names
 
     const configOf = admittedConfigs({ store: configs, log }, orgId)
-    const published = await configOf({ id: first.id, project, configRevisionId: project.publishedRevisionId })
+    const published = await configOf({ id: null, project, configRevisionId: project.publishedRevisionId })
     for (const { id, name } of published?.environments ?? []) names.set(id, name)
 
     const older = new Set<string>()
