@@ -4,7 +4,7 @@
 // create, change and delete them. Secrets are write-only: a value is sealed as it arrives, and nothing
 // here ever returns, logs or renders one, only its name, version and fingerprint.
 
-import type { ConnectorManifest, Logger } from '@grantgate/connector-sdk'
+import type { ConnectorManifest, ExecutorManifest, Logger } from '@grantgate/connector-sdk'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import {
     type ConfigStore,
@@ -24,7 +24,7 @@ import { lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
 import { hookUrlOf, takesHooks } from './connector-runtime.ts'
-import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
+import { CONNECTORS, type ConnectorRegistry, LOCAL_EXECUTOR_MANIFESTS } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
@@ -199,6 +199,21 @@ export const connectionView = (
     }
 }
 
+/** What a builder is told of one executor kind: its manifest, named as a kind of connection is. */
+const executorView = (executor: ExecutorManifest) => ({
+    kind: executor.kind,
+    name: executor.displayName,
+    description: executor.description,
+    mapping: executor.mapping,
+    resultModes: executor.resultModes,
+    defaultResultMode: executor.defaultResultMode,
+    supportsCancel: executor.supportsCancel,
+    supportsStatus: executor.supportsStatus,
+    correlation: executor.correlation,
+    snippet: executor.snippet,
+    ...(executor.settings && { settings: executor.settings })
+})
+
 /** The kinds an organization may create, for the dashboard to offer. */
 export const kindView = (manifest: ConnectorManifest) => ({
     kind: manifest.id,
@@ -206,6 +221,7 @@ export const kindView = (manifest: ConnectorManifest) => ({
     version: manifest.version,
     capabilities: manifest.capabilities,
     executorKinds: manifest.executors?.map((executor) => executor.kind) ?? [],
+    executors: manifest.executors?.map(executorView) ?? [],
     /** Its settings and secrets, for the dashboard's form; null when it cannot be set up there. */
     connection: manifest.connection ?? null
 })
@@ -292,7 +308,12 @@ export function connectionRoutes(
     })
 
     app.get('/kinds', describe(api.kinds))
-    app.get('/kinds', member, (c) => c.json({ items: [...registry.values()].map(kindView) }))
+    app.get('/kinds', member, (c) =>
+        c.json({
+            items: [...registry.values()].map(kindView),
+            localExecutors: LOCAL_EXECUTOR_MANIFESTS.map(executorView)
+        })
+    )
 
     app.get('/', describe(api.list))
     app.get('/', member, async (c) => {

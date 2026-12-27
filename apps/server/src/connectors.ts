@@ -2,17 +2,19 @@
 // The connectors this server offers (.plan/11 §2), read from their manifests: which kinds of connection an
 // organization may create, and what each kind can be used as when a project's configuration is checked.
 // A connector joins here once it has a module that does something with a connection. The manual checklist
-// needs no connection, so it is not offered: only its settings check is taken from it.
+// needs no connection, so it is offered as no kind of one: its settings check is taken from it, and what its
+// executor declares, which is told apart from the connectors'.
 
 import type { ExecutorKind, OrgConnection } from '@grantgate/config-model'
 import { github } from '@grantgate/connector-github'
 import { googleChat } from '@grantgate/connector-google-chat'
 import { http } from '@grantgate/connector-http'
-import { validators as checklistValidators } from '@grantgate/connector-manual'
+import { manifest as checklistManifest, validators as checklistValidators } from '@grantgate/connector-manual'
 import {
     type ConnectorManifest,
     type ConnectorModule,
     classNameOf,
+    type ExecutorManifest,
     type ExecutorValidator,
     type Snippet,
     type SnippetInput
@@ -71,6 +73,11 @@ export const LOCAL_EXECUTORS = ['manual.checklist'] as const satisfies readonly 
 export type LocalExecutorKind = (typeof LOCAL_EXECUTORS)[number]
 export const runsLocally = (kind: ExecutorKind): kind is LocalExecutorKind =>
     (LOCAL_EXECUTORS as readonly ExecutorKind[]).includes(kind)
+
+/** What those kinds declare of themselves, as a connector's executors are declared. */
+export const LOCAL_EXECUTOR_MANIFESTS: readonly ExecutorManifest[] = (
+    checklistManifest.executors ?? []
+).filter(({ kind }) => runsLocally(kind))
 
 /**
  * The kinds this server can run: its own, and those the connectors it runs with declare. An action of any
