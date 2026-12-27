@@ -284,6 +284,9 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../../packages/config-model
+      '@grantgate/expression':
+        specifier: workspace:*
+        version: link:../../packages/expression
       '@grantgate/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk

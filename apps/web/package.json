@@ -14,6 +14,7 @@
     },
     "dependencies": {
         "@grantgate/config-model": "workspace:*",
+        "@grantgate/expression": "workspace:*",
         "@grantgate/sdk": "workspace:*",
         "@grantgate/ui": "workspace:*",
         "@simplewebauthn/browser": "13.3.0",

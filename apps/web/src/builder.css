@@ -44,6 +44,13 @@
     }
 }
 
+@layer components {
+    /* A warning under a control is not a failure. */
+    .fault--care {
+        color: var(--care);
+    }
+}
+
 /* Where the bar sits. Among the utilities, as the `space-y` around the page would win over a component. */
 @layer utilities {
     .draftbar {
