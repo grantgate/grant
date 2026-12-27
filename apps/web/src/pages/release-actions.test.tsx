@@ -828,6 +828,84 @@ describe('pressing an action', () => {
     })
 })
 
+describe('what the form says of the run it made', () => {
+    afterEach(() => vi.useRealTimers())
+
+    const made = async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        await open()
+        await press('Ship')
+        await press('Run Ship')
+    }
+    const note = () =>
+        [...container.querySelectorAll('[role="status"]')].find((each) =>
+            each.textContent?.startsWith('Run #7')
+        ) as HTMLElement
+    const stamp = () => note().previousElementSibling?.textContent
+
+    it('follows the run as the page reads it', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.runs = runsAre(listed(7, 'queued'))
+        await made()
+        expect(note().textContent).toBe('Run #7 was created. Status: queued.')
+
+        api.runs = runsAre(listed(7, 'running'))
+        await pass(5)
+        expect(note().textContent).toBe('Run #7 was created. Status: running.')
+        expect(stamp()).toBe('Running')
+
+        api.runs = runsAre(listed(7, 'failed'))
+        await pass(5)
+        expect(note().textContent).toBe('Run #7 was created. Status: failed.')
+        expect(stamp()).toBe('Failed')
+    })
+
+    it('says what the press was answered until the runs have it', async () => {
+        await made()
+        expect(note().textContent).toBe('Run #7 was created. Status: queued.')
+        expect(stamp()).toBe('Queued')
+
+        api.runs = runsAre(listed(7, 'running'))
+        await readAgain('release-runs')
+
+        expect(note().textContent).toBe('Run #7 was created. Status: running.')
+    })
+
+    it('does not go back to the answer where the runs have it no more', async () => {
+        api.runs = runsAre(listed(7, 'succeeded'))
+        await made()
+
+        api.runs = runsAre()
+        await readAgain('release-runs')
+
+        expect(note().textContent).toBe('Run #7 was created. Status: succeeded.')
+    })
+
+    // A status is read out as it changes, so it must change once and stay the same element.
+    it('writes a change of state once, and nothing at a read that changes nothing', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        api.runs = runsAre(listed(7, 'running'))
+        await made()
+        const said = note()
+        const texts: string[] = []
+        const watch = new MutationObserver(() => texts.push(said.textContent ?? ''))
+        watch.observe(said, { childList: true, characterData: true, subtree: true })
+        const before = runReads().length
+
+        await pass(5)
+        await pass(5)
+        expect(runReads().length).toBeGreaterThan(before + 1)
+        expect(texts).toEqual([])
+
+        api.runs = runsAre(listed(7, 'failed'))
+        await pass(5)
+        watch.disconnect()
+
+        expect(texts).toEqual(['Run #7 was created. Status: failed.'])
+        expect(note()).toBe(said)
+    })
+})
+
 describe('the actions and the runs together', () => {
     it('are each shown when the other cannot be read', async () => {
         api.actions = problem(503, 'run.snapshot_unavailable', 'Unavailable', 'Actions cannot be read now.')

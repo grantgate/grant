@@ -307,6 +307,7 @@ export function RunForm({
     blockedWhy,
     blockedCode,
     readAt,
+    statusOf,
     onPress,
     onUnsure,
     onRefused,
@@ -328,6 +329,11 @@ export function RunForm({
     blockedCode?: string | undefined
     /** When the page last read how the action stands. After a later read a refusal about that is not said. */
     readAt?: number
+    /**
+     * The state of a run as the page has it now, where the page goes on reading it. Without this no state of
+     * the run is said: what the press was answered grows old.
+     */
+    statusOf?: (runId: string) => RunStatus | undefined
     /** Called as a press is sent anew, not as a lost one is checked. */
     onPress?: () => void
     /** Told true where a press's answer is lost, and false once an answer says what became of a press. */
@@ -501,7 +507,12 @@ export function RunForm({
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, enabled: stepUp })
     const confirmable = stepUp && Boolean(meta.data?.auth?.passkey)
     const gone = Boolean(unavailable) && !lost
-    const status = run.data?.run.status
+    const made = run.data?.run
+    const listed = made && statusOf?.(made.id)
+    // Kept should the run drop out of what the page lists: the answer is older than that.
+    const [lastListed, setLastListed] = useState<RunStatus>()
+    if (listed && listed !== lastListed) setLastListed(listed)
+    const status = statusOf && (listed ?? lastListed ?? made?.status)
     // What comes next is said until a run is made, or nothing can be.
     const coming = !run.data && !gone && next
 
@@ -517,8 +528,12 @@ export function RunForm({
                         <p role="status">
                             {run.variables.check
                                 ? `Your press started run #${run.data.run.number}.`
-                                : `Run #${run.data.run.number} was created.`}{' '}
-                            Status: {run.data.run.status.replaceAll('_', ' ')}.
+                                : `Run #${run.data.run.number} was created.`}
+                            {status
+                                ? ` Status: ${status.replaceAll('_', ' ')}.`
+                                : // Of how it was made, which stays so, not of how it stands.
+                                  run.data.run.status === 'awaiting_approval' &&
+                                  ' It needed an approval before it could run.'}
                         </p>
                     </>
                 ) : gone ? (
