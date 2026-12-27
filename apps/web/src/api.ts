@@ -1042,7 +1042,7 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         /** The record from its start: the events after one, 200 at a time. */
         runEvents: (runId: string, after: number) =>
-            call<{ events: RunEvent[] }>(
+            call<{ events: RunEvent[]; newerEvents: boolean }>(
                 `${API_BASE_PATH}/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=200`
             ),
         run: (project: string, number: string) =>

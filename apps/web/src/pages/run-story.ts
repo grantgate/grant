@@ -6,7 +6,7 @@ import type { ExecutorKind } from '@grantgate/config-model'
 import type { Step } from '@grantgate/ui'
 import type { RunDetail, RunEvent } from '../api.ts'
 import { isOver } from './run-outcome.ts'
-import { nameOf } from './run-who.tsx'
+import type { Actor } from './run-who.tsx'
 import { durationText } from './shown.ts'
 
 /** The provider's name, where the kind of executor says it. */
@@ -20,6 +20,8 @@ export interface Station {
     state: NonNullable<Step['state']>
     at?: string
     said?: string
+    /** Who did it, named before `more`. */
+    who?: Actor
     more?: string
 }
 
@@ -39,7 +41,7 @@ function approvalStation(run: RunDetail): Station[] {
     }
     const no = decisions.find((each) => each.decision === 'rejected')
     if (status === 'rejected')
-        return [{ ...station, name: 'Rejected', state: 'bad', at: no?.at, more: no && nameOf(no.by) }]
+        return [{ ...station, name: 'Rejected', state: 'bad', at: no?.at, who: no?.by }]
 
     const last = approved.at(-1)
     if (run.approvals.recorded >= required)
@@ -49,7 +51,8 @@ function approvalStation(run: RunDetail): Station[] {
                 name: 'Approved',
                 state: 'done',
                 at: last?.at,
-                more: `${last ? `${nameOf(last.by)}, ` : ''}${run.approvals.recorded} of ${required}`
+                who: last?.by,
+                more: `${run.approvals.recorded} of ${required}`
             }
         ]
 
@@ -59,6 +62,9 @@ function approvalStation(run: RunDetail): Station[] {
 /** Core's IN_FLIGHT_GRACE_MS: longer than a send takes. */
 const IN_FLIGHT_MS = 60_000
 
+/** Whether a send claimed by `attempt` has had its time by `at`. */
+export const overdue = (attempt: RunEvent, at: number) => at - Date.parse(attempt.createdAt) > IN_FLIGHT_MS
+
 /**
  * What the record has, at `at`, of a send with no run to show for it. `accepted`: the provider took it.
  * `silent`: no answer came. `unclear`: an answer that settles nothing, or none written because Grant stopped.
@@ -66,8 +72,7 @@ const IN_FLIGHT_MS = 60_000
  */
 export function unanswered(events: RunEvent[], at: number) {
     const last = events.findLast(({ type }) => type === 'dispatch_attempt' || type === 'dispatch_result')
-    if (last?.type === 'dispatch_attempt')
-        return at - Date.parse(last.createdAt) > IN_FLIGHT_MS ? 'unclear' : undefined
+    if (last?.type === 'dispatch_attempt') return overdue(last, at) ? 'unclear' : undefined
     if (!last?.payload.uncertain) return undefined
     const { reason } = last.payload
 
@@ -160,7 +165,7 @@ export const stationsOf = (
         name: 'Asked',
         state: 'done',
         at: run.createdAt,
-        more: nameOf(run.requester)
+        who: run.requester
     },
     ...approvalStation(run),
     sentStation(run, sent, reported),

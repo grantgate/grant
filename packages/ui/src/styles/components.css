@@ -1020,6 +1020,13 @@
         font-size: var(--size-s);
     }
 
+    /* A second line and the links given with it, each on a line of its own. */
+    .trail--timed .trail__detail {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: start;
+    }
+
     /* What a record holds is past: its marks stand still. */
     .trail--timed .stamp--move path {
         animation: none;
