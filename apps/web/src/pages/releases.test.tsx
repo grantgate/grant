@@ -325,8 +325,10 @@ describe('a release', () => {
 
         expect(container.querySelector('a[href="https://ci.acme.test/runs/7"]')).not.toBeNull()
         expect(container.textContent).toContain('Build log')
-        expect(container.textContent).toContain('Changes (7)')
-        expect(container.textContent).toContain('feat: add the thingAnn · 0123456 · #12 · WEB-1, WEB-2')
+        expect(container.textContent).toContain('What is in it7 changes')
+        // Under what it says it is, and without the type that put it there.
+        expect(container.querySelector('section[aria-label="Changes"] h3')?.textContent).toBe('New')
+        expect(container.textContent).toContain('add the thingAnn · 0123456 · #12 · WEB-1, WEB-2')
         expect(container.querySelector('a[href="https://git.acme.test/pulls/12"]')?.textContent).toBe('#12')
         expect(container.textContent).toContain('number 5.')
         expect(container.textContent).not.toContain('number 6.')
@@ -340,6 +342,35 @@ describe('a release', () => {
         await press('Show fewer changes')
 
         expect(container.textContent).not.toContain('number 6.')
+    })
+
+    it('groups changes by the type they say, and lists them plainly where none says one', async () => {
+        server.releases = [releaseAt('v1.0.0', { changesCount: 4 }), releaseAt('v1.1.0', { changesCount: 1 })]
+        server.releaseChanges['rel-v1.0.0'] = [
+            change('perf(cart): load once'),
+            change('chore: update the image'),
+            change('feat!: drop the old API'),
+            change('fix: keep the cart')
+        ]
+        server.releaseChanges['rel-v1.1.0'] = [change('Update the readme')]
+        const router = await render('/projects/web/releases/rel-v1.0.0')
+        const groups = () =>
+            [...container.querySelectorAll('section[aria-label="Changes"] > div.grid')].map((group) =>
+                [...group.querySelectorAll('h3, li')].map((each) => each.textContent)
+            )
+
+        expect(groups()).toEqual([
+            ['New', 'Breaking: drop the old API'],
+            ['Fixed', 'keep the cart'],
+            ['Faster', 'cart: load once'],
+            ['Other', 'chore: update the image']
+        ])
+
+        const next = { project: 'web', releaseId: 'rel-v1.1.0' }
+        await act(() => router.navigate({ to: '/projects/$project/releases/$releaseId', params: next }))
+        await settle()
+
+        expect(groups()).toEqual([['Update the readme']])
     })
 
     it('writes what a change says as text, and links nothing but http and https', async () => {
@@ -364,7 +395,7 @@ describe('a release', () => {
         server.releaseChanges['rel-v1.0.0'] = [change('one'), change('two')]
         const router = await render('/projects/web/releases/rel-v1.0.0')
 
-        expect(container.textContent).toContain('Changes (620)')
+        expect(container.textContent).toContain('620 changes')
         expect(container.textContent).toContain('Grant keeps the first 2 of them.')
 
         const next = { project: 'web', releaseId: 'rel-v1.1.0' }
@@ -372,7 +403,7 @@ describe('a release', () => {
         await settle()
 
         expect(container.textContent).toContain('v1.1.0')
-        expect(container.textContent).not.toContain('Changes (')
+        expect(container.textContent).not.toContain('What is in it')
         expect(container.textContent).not.toContain('Build log')
     })
 

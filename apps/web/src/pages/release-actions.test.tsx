@@ -346,6 +346,25 @@ describe('the places of a release', () => {
         expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p0'])
     })
 
+    it('flags each run with its place in that place’s colour, and a place it no longer has in gray', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        api.runs = runsAre(
+            listed(2, 'succeeded'),
+            listed(1, 'failed', { environment: { id: 'gone', name: 'Gone' } })
+        )
+        await open()
+
+        expect(
+            [...section('Runs for this release').querySelectorAll<HTMLElement>('.flag')].map((flag) => [
+                flag.textContent,
+                flag.dataset.place
+            ])
+        ).toEqual([
+            ['Production, protected', 'amber'],
+            ['Gone', 'gray']
+        ])
+    })
+
     it('puts the next place first on a phone', async () => {
         api.actions = offered(line(0, 1, 2))
         api.runs = runsAre(listed(3, 'succeeded', { environment: { id: 'p0', name: 'p0' } }))

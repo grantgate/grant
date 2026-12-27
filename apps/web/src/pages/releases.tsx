@@ -6,20 +6,14 @@ import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@gr
 import { StatusStamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
-import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
-import type {
-    Me,
-    PublishedConfig,
-    ReleaseChangeView,
-    ReleaseEventView,
-    ReleaseFilter,
-    ReleaseView
-} from '../api.ts'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
+import type { Me, PublishedConfig, ReleaseEventView, ReleaseFilter, ReleaseView } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
 import { ActionPanel } from './release-actions.tsx'
+import { Changes } from './release-changes.tsx'
 import { CreatedNote } from './release-created.tsx'
 import { type Created, typesTakingManual, useCreating } from './release-form.ts'
 import { ReleaseRuns, useNow } from './release-runs.tsx'
@@ -639,135 +633,78 @@ function ReleaseDetail({
                 organization={organization}
                 now={now}
             />
-            <ReleaseRuns releaseId={release.id} projectId={owner.id} organization={organization} now={now} />
-            <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
-                <dt className="font-medium">Version</dt>
-                <dd className="font-mono">{release.version}</dd>
-                <dt className="font-medium">Commit</dt>
-                <dd className="font-mono">{release.commitSha ?? '—'}</dd>
-                {release.ref && (
-                    <>
-                        <dt className="font-medium">Ref</dt>
-                        <dd className="font-mono">{release.ref}</dd>
-                    </>
+            <div className="grid items-start gap-8 pt-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
+                {release.changesCount > 0 && (
+                    <Changes key={release.id} changes={changes} count={release.changesCount} />
                 )}
-                {release.url && (
-                    <>
-                        <dt className="font-medium">Build</dt>
-                        <dd>
-                            <FieldValue value={release.url} type="url" />
-                        </dd>
-                    </>
-                )}
-                {release.buildUrl && (
-                    <>
-                        <dt className="font-medium">Build log</dt>
-                        <dd>
-                            <FieldValue value={release.buildUrl} type="url" />
-                        </dd>
-                    </>
-                )}
-                {release.authors.length > 0 && (
-                    <>
-                        <dt className="font-medium">Authors</dt>
-                        <dd>
-                            {release.authors
-                                .map(({ name, commits }) =>
-                                    commits > 0
-                                        ? `${name} (${commits} commit${commits === 1 ? '' : 's'})`
-                                        : name
-                                )
-                                .join(', ')}
-                        </dd>
-                    </>
-                )}
-                {fields.map((field) => (
-                    <div key={field.key} className="contents">
-                        <dt className="font-medium">{field.label}</dt>
-                        <dd>
-                            <FieldValue value={release.fields[field.key]} type={field.type} />
-                        </dd>
-                    </div>
-                ))}
-            </dl>
-            {release.changesCount > 0 && (
-                <Changes key={release.id} changes={changes} count={release.changesCount} />
-            )}
-            <h3 className="text-lg font-semibold">What happened</h3>
+                <div className={release.changesCount > 0 ? 'space-y-8' : 'space-y-8 lg:col-span-2'}>
+                    <ReleaseRuns
+                        releaseId={release.id}
+                        projectId={owner.id}
+                        organization={organization}
+                        now={now}
+                        build={release.revision}
+                    />
+                    <section aria-label="Details" className="space-y-2">
+                        <h2 className="text-lg font-medium">Details</h2>
+                        <dl className="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-6 gap-y-1 border-t border-ink pt-3 text-sm [&_dd]:wrap-anywhere [&_dt]:wrap-anywhere">
+                            <dt className="font-medium">Version</dt>
+                            <dd className="font-mono">{release.version}</dd>
+                            <dt className="font-medium">Commit</dt>
+                            <dd className="font-mono">{release.commitSha ?? '—'}</dd>
+                            {release.ref && (
+                                <>
+                                    <dt className="font-medium">Ref</dt>
+                                    <dd className="font-mono">{release.ref}</dd>
+                                </>
+                            )}
+                            {release.url && (
+                                <>
+                                    <dt className="font-medium">Build</dt>
+                                    <dd>
+                                        <FieldValue value={release.url} type="url" />
+                                    </dd>
+                                </>
+                            )}
+                            {release.buildUrl && (
+                                <>
+                                    <dt className="font-medium">Build log</dt>
+                                    <dd>
+                                        <FieldValue value={release.buildUrl} type="url" />
+                                    </dd>
+                                </>
+                            )}
+                            {release.authors.length > 0 && (
+                                <>
+                                    <dt className="font-medium">Authors</dt>
+                                    <dd>
+                                        {release.authors
+                                            .map(({ name, commits }) =>
+                                                commits > 0
+                                                    ? `${name} (${commits} commit${commits === 1 ? '' : 's'})`
+                                                    : name
+                                            )
+                                            .join(', ')}
+                                    </dd>
+                                </>
+                            )}
+                            {fields.map((field) => (
+                                <div key={field.key} className="contents">
+                                    <dt className="font-medium">{field.label}</dt>
+                                    <dd>
+                                        <FieldValue value={release.fields[field.key]} type={field.type} />
+                                    </dd>
+                                </div>
+                            ))}
+                        </dl>
+                    </section>
+                </div>
+            </div>
+            <h2 className="text-lg font-medium">What happened</h2>
             {olderEvents && (
                 <p className="text-sm">Older events are not shown: these are the latest {events.length}.</p>
             )}
             <Timeline events={events} />
-        </>
-    )
-}
-
-/** How many changes are shown before the reader asks for the rest. */
-const CHANGES_SHOWN = 5
-
-/** What is in a release, newest first. Everything a change says is written as text. */
-function Changes({ changes, count }: { changes: ReleaseChangeView[]; count: number }) {
-    const [all, setAll] = useState(false)
-
-    return (
-        <section aria-label="Changes" className="space-y-2">
-            <h3 className="text-lg font-semibold">Changes ({count})</h3>
-            <ul className="space-y-1 text-sm">
-                {(all ? changes : changes.slice(0, CHANGES_SHOWN)).map((change, at) => (
-                    // A change has no id, and the list never changes its order.
-                    // biome-ignore lint/suspicious/noArrayIndexKey: see above
-                    <li key={at}>
-                        <Change change={change} />
-                    </li>
-                ))}
-            </ul>
-            {changes.length > CHANGES_SHOWN && (
-                <button type="button" className="underline" aria-expanded={all} onClick={() => setAll(!all)}>
-                    {all ? 'Show fewer changes' : `Show all ${changes.length} changes`}
-                </button>
-            )}
-            {count > changes.length && (
-                <p className="text-sm">Grant keeps the first {changes.length} of them.</p>
-            )}
-        </section>
-    )
-}
-
-function Change({ change }: { change: ReleaseChangeView }) {
-    const { sha, message, author, pr, prUrl, issues } = change
-    const number = pr !== null && `#${pr}`
-    const about = [
-        author?.name,
-        // Alone, a change that says nothing is named by its commit.
-        message && sha && (
-            <span key="sha" className="font-mono">
-                {sha.slice(0, 7)}
-            </span>
-        ),
-        prUrl && isWebUrl(prUrl) ? (
-            <a key="pr" href={prUrl} target="_blank" rel="noopener noreferrer" className="underline">
-                {number || 'Pull request'}
-            </a>
-        ) : (
-            number
-        ),
-        issues.join(', ')
-    ].filter(Boolean)
-
-    return (
-        <>
-            <span className="break-words">
-                {message || <span className="font-mono">{sha.slice(0, 7)}</span>}
-            </span>
-            <span className="block text-xs opacity-70">
-                {about.map((part, at) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one change stay as they are
-                    <Fragment key={at}>
-                        {at > 0 && ' · '}
-                        {part}
-                    </Fragment>
-                ))}
-            </span>
         </>
     )
 }

@@ -65,7 +65,7 @@ beforeEach(() => {
 
 const open = () => render('/projects/web/releases/rel-v1.2.0')
 const section = () => container.querySelector('section[aria-label="Runs for this release"]') as HTMLElement
-const rows = () => [...section().querySelectorAll('tbody tr')].map((row) => row.textContent)
+const rows = () => [...section().querySelectorAll('li')].map((row) => row.textContent)
 
 describe('the runs of a release', () => {
     // A test that fails must not leave the next one on fake time.
@@ -82,9 +82,9 @@ describe('the runs of a release', () => {
         await open()
 
         expect(rows()).toEqual([
-            expect.stringContaining('#8Ship—Awaiting approvalu-2'),
-            expect.stringContaining('#7ShipProductionSucceededAlice'),
-            expect.stringContaining('#6ShipProductionDispatch failedAlice')
+            expect.stringContaining('#8 ShipAwaiting approvalu-2'),
+            expect.stringContaining('#7 ShipProductionSucceededAlice'),
+            expect.stringContaining('#6 ShipProductionDispatch failedAlice')
         ])
         expect([...section().querySelectorAll('a')].map((link) => link.href)).toEqual([
             'https://ci.acme.test/runs/1'
@@ -93,11 +93,22 @@ describe('the runs of a release', () => {
         expect(Object.fromEntries(query)).toEqual({ projectId: 'p-1', releaseId: 'rel-v1.2.0' })
     })
 
+    it('says of a run of an earlier build which build it was', async () => {
+        server.releases = [releaseAt('v1.2.0', { revision: 2 })]
+        api.runs = runsAre([listed(8, 'running', { releaseRevision: 2 }), listed(7, 'succeeded')])
+        await open()
+
+        expect(rows()).toEqual([
+            expect.not.stringContaining('build'),
+            expect.stringContaining('#7 Ship · of build 1')
+        ])
+    })
+
     it('says when there is none', async () => {
         await open()
 
         expect(section().textContent).toContain('No runs yet.')
-        expect(section().querySelector('table')).toBeNull()
+        expect(section().querySelector('li')).toBeNull()
     })
 
     it('says that only the newest are shown where there are more', async () => {
