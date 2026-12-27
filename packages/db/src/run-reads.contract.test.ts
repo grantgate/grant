@@ -453,6 +453,104 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         expect(await store.listUserIdentities([])).toEqual([])
     })
 
+    describe('where releases ran', () => {
+        const set = (id: string, { status = 'succeeded', build = 2 } = {}) =>
+            execute(sql`UPDATE run SET status = ${status}, release_revision = ${build} WHERE id = ${id}`)
+        /** In the order the releases are asked about, whatever order they come in. */
+        const ran = async (releaseIds: string[], look = 100, org = scope(), of = projectId) =>
+            (await store.listNewestRuns(org, of, releaseIds, look)).toSorted(
+                (a, b) => releaseIds.indexOf(a.releaseId) - releaseIds.indexOf(b.releaseId)
+            )
+
+        it('has each release’s newest run in each environment, and the newest in none', async () => {
+            const second = await release(projectId, 'v2.0.0')
+            const idle = await release(projectId, 'v3.0.0')
+            await set(await run({ environmentId: 'prod' }))
+            const staging = await run({ environmentId: 'staging' })
+            await set(staging, { status: 'failed' })
+            const prod = await run({ environmentId: 'prod' })
+            await set(prod)
+            await set(await run())
+            const nowhere = await run()
+            await set(nowhere)
+            const waiting = await run({ releaseId: second, environmentId: 'prod' })
+            const row = (id: string, number: number, environmentId: string | null, status = 'succeeded') => ({
+                id,
+                number,
+                status,
+                environmentId,
+                releaseRevision: 2,
+                configRevisionId: null
+            })
+
+            expect(await ran([releaseId, second, idle])).toEqual([
+                {
+                    releaseId,
+                    runs: [row(nowhere, 5, null), row(prod, 3, 'prod'), row(staging, 2, 'staging', 'failed')],
+                    unfinished: false,
+                    older: false
+                },
+                {
+                    releaseId: second,
+                    runs: [{ ...row(waiting, 6, 'prod', 'awaiting_approval'), releaseRevision: null }],
+                    unfinished: true,
+                    older: false
+                }
+            ])
+        })
+
+        // As the release's page chooses: a run of another build says nothing of what this one did there.
+        it('takes a run of the release’s build over a newer one of another', async () => {
+            const mine = await run({ environmentId: 'prod' })
+            await set(mine)
+            await set(await run({ environmentId: 'prod' }), { build: 1, status: 'running' })
+            const earlier = await run({ environmentId: 'staging' })
+            await set(earlier, { build: 1 })
+
+            const [found] = await ran([releaseId])
+
+            expect(found?.runs.map(({ id, releaseRevision }) => [id, releaseRevision])).toEqual([
+                [earlier, 1],
+                [mine, 2]
+            ])
+            // The one not shown still goes on.
+            expect(found?.unfinished).toBe(true)
+        })
+
+        it('looks at the newest runs of a release only, and says that there are older ones', async () => {
+            const qa = await run({ environmentId: 'qa' })
+            const staging = await run({ environmentId: 'staging' })
+            await set(await run({ environmentId: 'prod' }))
+            const prod = await run({ environmentId: 'prod' })
+            await set(prod)
+            const found = async (look: number) => {
+                const [row] = await ran([releaseId], look)
+                return { older: row?.older, unfinished: row?.unfinished, runs: row?.runs.map(({ id }) => id) }
+            }
+
+            // One more is read, to know whether anything is left, and it counts for nothing else.
+            expect(await found(2)).toEqual({ older: true, unfinished: false, runs: [prod] })
+            expect(await found(3)).toEqual({ older: true, unfinished: true, runs: [prod, staging] })
+            expect(await found(4)).toEqual({ older: false, unfinished: true, runs: [prod, staging, qa] })
+        })
+
+        it('takes a page of releases at once, and nothing of another organization or project', async () => {
+            const id = await run({ environmentId: 'prod' })
+            const api = await project('api')
+            // A run of another project that names this release is none of its own.
+            await run({ projectId: api, environmentId: 'staging' })
+            const page = [releaseId, ...Array.from({ length: 199 }, () => ids.next())]
+
+            expect((await ran(page)).map(({ runs }) => runs.map((each) => each.id))).toEqual([[id]])
+            expect(await ran([releaseId], 100, { orgId: await organization() })).toEqual([])
+            expect(await ran([releaseId], 100, scope(), api)).toEqual([])
+            expect(await ran([releaseId], 100, { orgId: 'no-organization' })).toEqual([])
+            // Text no dialect can be asked for.
+            expect(await ran(['no-release', `${releaseId}\u0000`])).toEqual([])
+            expect(await ran([])).toEqual([])
+        })
+    })
+
     describe('what succeeded last in an environment', () => {
         const at = (day: number) => `2026-12-0${day}T00:00:00.000Z`
         /** A run that came to `status` at `finishedAt`, whenever it was made. */

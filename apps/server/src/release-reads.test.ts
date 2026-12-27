@@ -149,7 +149,13 @@ describe('reading releases over HTTP', () => {
                     updatedAt: '2026-12-10T10:00:01.000Z',
                     source: 'api',
                     announcedBy: 'token:ci',
-                    supersededBy: null
+                    supersededBy: null,
+                    ran: {
+                        runs: [],
+                        onlyWithoutEnvironment: false,
+                        unfinished: false,
+                        olderRunsNotRead: false
+                    }
                 }
             ],
             nextCursor: null

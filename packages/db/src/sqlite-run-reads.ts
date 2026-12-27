@@ -4,10 +4,24 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import type { ExternalRunRef, RunResult } from '@grantgate/core'
-import { type AnyColumn, and, asc, desc, eq, gt, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm'
+import {
+    type AnyColumn,
+    and,
+    asc,
+    desc,
+    eq,
+    gt,
+    inArray,
+    isNotNull,
+    lte,
+    or,
+    type SQL,
+    sql
+} from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import {
     approvalsGiven,
+    byRelease,
     isEventCursor,
     isRunNumber,
     type ListedRun,
@@ -15,7 +29,8 @@ import {
     type RunDecisionRow,
     type RunListQuery,
     type RunReadStore,
-    type RunRef
+    type RunRef,
+    unfinishedOf
 } from './run-reads.ts'
 import { approval, project, release, run, runEvent } from './schema/sqlite.ts'
 import { authUser } from './schema/sqlite-auth.ts'
@@ -262,6 +277,72 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                 .limit(limit)
 
             return rows.map(({ id, createdAt }) => ({ id, createdAt: new Date(createdAt) }))
+        },
+
+        async listNewestRuns({ orgId }, projectId, releaseIds, look) {
+            const asked = releaseIds.filter(isUuid).map(sameId)
+            if (!asked.length) return []
+            // The join reads each release's newest runs off `run_release`, and stops there.
+            const newest = sql`${run.id} IN (SELECT newest.id FROM run AS newest
+                WHERE newest.release_id = ${release.id} AND +newest.org_id = ${release.orgId}
+                AND +newest.project_id = ${release.projectId}
+                ORDER BY newest.created_at DESC, newest.id DESC LIMIT ${look + 1})`
+            const looked = db
+                .select({
+                    releaseId: run.releaseId,
+                    id: run.id,
+                    number: run.number,
+                    status: run.status,
+                    environmentId: run.environmentId,
+                    releaseRevision: run.releaseRevision,
+                    configRevisionId: run.configRevisionId,
+                    otherBuild:
+                        sql<number>`CASE WHEN ${run.releaseRevision} = ${release.revision} THEN 0 ELSE 1 END`.as(
+                            'other_build'
+                        ),
+                    age: sql<number>`row_number() OVER (PARTITION BY ${run.releaseId}
+                        ORDER BY ${run.createdAt} DESC, ${run.id} DESC)`.as('age'),
+                    read: sql<number>`count(*) OVER (PARTITION BY ${run.releaseId})`.as('read')
+                })
+                .from(release)
+                .innerJoin(run, newest)
+                .where(
+                    and(
+                        // A list in one parameter: D1 takes 100, and a page holds up to 200 releases.
+                        sql`${release.id} IN (SELECT value FROM json_each(${JSON.stringify(asked)}))`,
+                        ofOrg(release.orgId, orgId),
+                        sql`+${release.projectId} = ${sameId(projectId)}`
+                    )
+                )
+                .as('looked')
+            // The one read past `look` only says that there are older ones: it is no run of the answer.
+            const ranked = db
+                .select({
+                    releaseId: looked.releaseId,
+                    id: looked.id,
+                    number: looked.number,
+                    status: looked.status,
+                    environmentId: looked.environmentId,
+                    releaseRevision: looked.releaseRevision,
+                    configRevisionId: looked.configRevisionId,
+                    read: looked.read,
+                    place: sql<number>`row_number() OVER (PARTITION BY ${looked.releaseId}, ${looked.environmentId}
+                        ORDER BY ${looked.otherBuild}, ${looked.number} DESC)`.as('place'),
+                    open: unfinishedOf(looked.status, looked.releaseId).as('open')
+                })
+                .from(looked)
+                .where(lte(looked.age, look))
+                .as('ranked')
+            const rows = await db
+                .select()
+                .from(ranked)
+                .where(eq(ranked.place, 1))
+                .orderBy(desc(ranked.number))
+
+            return byRelease(
+                rows.map(({ place: _place, ...row }) => ({ ...row, status: row.status as RunStatus })),
+                look
+            )
         },
 
         async viewRun({ orgId }, ref) {
