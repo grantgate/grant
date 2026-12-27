@@ -54,16 +54,16 @@ describe('runUnstarted', () => {
         expect(runUnstarted(stored)).toBe(said)
     })
 
-    it.each([400, 401, 403, 404, 405, 406, 410, 411, 412, 413, 414, 415, 422, 429, 431])(
-        'says `never` of a send answered with a plain %i',
-        (status) => {
-            expect(runUnstarted(answered(status))).toBe('never')
-        }
-    )
+    it.each([
+        400, 401, 402, 403, 404, 405, 406, 407, 410, 411, 412, 413, 414, 415, 421, 422, 426, 428, 429, 431,
+        451
+    ])('says `never` of a send answered with a plain %i', (status) => {
+        expect(runUnstarted(answered(status))).toBe('never')
+    })
 
     // A proxy may give up after it passed the request on, a conflict may be with what is already under way,
     // and what is not listed is not taken to say no.
-    it.each([200, 302, 402, 408, 409, 418, 421, 423, 424, 425, 499, 500, 502, 504])(
+    it.each([200, 302, 408, 409, 416, 417, 418, 423, 424, 425, 499, 500, 502, 504])(
         'does not know of a send answered with %i',
         (status) => {
             expect(runUnstarted(answered(status))).toBe('not_known')

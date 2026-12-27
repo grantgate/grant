@@ -133,6 +133,32 @@ describe('the write that records that nothing was started', () => {
     })
 })
 
+describe('the write that records what an answer that rules nothing out said', () => {
+    const doubted: Change = {
+        ...change('queued'),
+        patch: { dispatchUncertain: true, executorState: { unexpectedStatus: 409 } }
+    }
+
+    it('is tried again, held to the version the claim left', async () => {
+        const { runs, tried } = failing(2)
+
+        await runs.transition(claim)
+        expect(await runs.transition(doubted)).toBe(true)
+
+        expect(tried.map((each) => each.expectedVersion)).toEqual([4, undefined, 5, 5])
+    })
+
+    it('is given up with the run in the log, and nothing of the failure', async () => {
+        const { runs, logged } = failing(3)
+
+        await runs.transition(claim)
+        await expect(runs.transition(doubted)).rejects.toThrow('database is locked')
+
+        expect(logged).toEqual([expect.objectContaining({ runId: 'r1' })])
+        expect(JSON.stringify(logged)).not.toContain('abc123')
+    })
+})
+
 describe('any other write', () => {
     it('is tried once', async () => {
         const { runs, tried, waited } = failing(1, 30_000)

@@ -296,6 +296,12 @@ it has the last one. Before sending a run Grant judges it again, and one it refu
 `dispatch_failed`; so does one that has been due for more than 60 minutes, with `dispatch_expired`, without
 being sent. A run holds its configured lock until it ends.
 
+A send that may have started something leaves the run `queued`, holding its lock: no answer came, or one that
+is neither success nor one of the [plain refusals](/connectors/http/#when-it-fails), which a 408 or a 409,
+say, is not. The run's history says what a `4xx` answer was. Where the executor can look for its run, as
+`github.workflow_dispatch` can, Grant does. An `http.request` run has nothing to look with: it stays until a report ends it, its time limit passes,
+or a person who has checked the target cancels it, as below.
+
 A run that has not been sent to a provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the
 person who asked for it, a project admin or an organization owner or admin. The same request cancels a run
 that Grant may have sent but cannot tell whether it started, once you have checked your CI or provider: add

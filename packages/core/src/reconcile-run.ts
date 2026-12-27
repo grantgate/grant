@@ -17,7 +17,8 @@ import {
     readClockOr,
     reconcileUncertainDispatch,
     STATUS_BACKOFF_MS,
-    wasAccepted
+    wasAccepted,
+    wasMisaddressed
 } from './dispatch.ts'
 import type { ExternalRunRef, NewRunEvent, RunDetail, RunLink } from './ports.ts'
 import { storedText } from './redact.ts'
@@ -343,7 +344,7 @@ function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
             .filter(Boolean)
             .join(' '),
         hint: [
-            diagnostic && 'Check the configured API URL.',
+            wasMisaddressed(run) && 'Check the configured API URL.',
             ...lookFirst('Check the provider for a run before running the action again.', lost),
             accepted &&
                 !unsearchable &&

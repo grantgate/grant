@@ -223,9 +223,10 @@ succeeds; a report that arrives within 15 minutes after it ended is noted.
 
 ## A send whose answer was lost
 
-GitHub may have started the workflow without Grant hearing so, as after a `5xx` answer or a time-out. Grant
-never sends it again. The run stays `queued` and keeps its lock while Grant looks for the `grant:<run id>`
-marker:
+GitHub may have started the workflow without Grant hearing so, as after a `5xx` answer or a time-out. The same
+goes for an answer that does not only say no: of the `4xx`, Grant takes only the
+[plain refusals](/connectors/http/#when-it-fails) for a refusal, so not a 408 or a 409. Grant does not send
+such a run again. The run stays `queued` and keeps its lock while Grant looks for the `grant:<run id>` marker:
 
 - Found: the run is `running`. A `fire_and_forget` run is `succeeded`, and a report that comes later is
   refused with 409.

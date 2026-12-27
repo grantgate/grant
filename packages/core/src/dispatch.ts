@@ -6,6 +6,7 @@
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { classOf } from './class-of.ts'
+import { isPlainRefusal } from './plain-refusal.ts'
 import type {
     DispatchEvidence,
     ExternalRunRef,
@@ -141,6 +142,14 @@ const isFailure = (error: unknown): error is DispatchFailure =>
     typeof (error as DispatchFailure).code === 'string' &&
     typeof (error as DispatchFailure).options?.sentToProvider === 'string'
 
+/**
+ * Whether a failed send may have started a run. A `yes` under a status that is no plain refusal does not rule
+ * that out, whoever made the failure.
+ */
+const mayHaveStarted = ({ options: { sentToProvider, providerStatus } }: DispatchFailure) =>
+    sentToProvider === 'unknown' ||
+    (sentToProvider === 'yes' && providerStatus !== undefined && !isPlainRefusal(providerStatus))
+
 /** A claim whose write was not answered: nothing was sent from it, so it is given back like any such failure. */
 const UNCONFIRMED_CLAIM: DispatchFailure = {
     code: 'dispatch_claim_unconfirmed',
@@ -164,10 +173,17 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
 })
 
 const actor = 'system'
+const LOOK_BEFORE_ANOTHER =
+    'Check at the provider whether anything started before you run the action again. If nothing did, cancel this run.'
 const isRedirectStatus = (status: unknown): status is number =>
     typeof status === 'number' && [301, 302, 303, 307, 308].includes(status)
+/** A status that neither accepts a dispatch nor only says no: a 3xx, or a 4xx that is no plain refusal. */
 const isUnexpectedDispatchStatus = (status: unknown): status is number =>
-    typeof status === 'number' && Number.isInteger(status) && status >= 300 && status < 400
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 300 &&
+    status < 500 &&
+    !isPlainRefusal(status)
 
 // Slack on a stored retry deadline, so that the provider's wait still holds when the clock that judges it is
 // ahead of the one that set it (a database that failed over to a replica), or when it was counted from the
@@ -415,7 +431,7 @@ async function handleFailure(
     const dispatchedAt = claimedAt.toISOString()
 
     // Anything Grant cannot classify may have reached the provider.
-    if (!isFailure(error) || error.options.sentToProvider === 'unknown') {
+    if (!isFailure(error) || mayHaveStarted(error)) {
         const status = isFailure(error) ? error.options.providerStatus : undefined
         const unexpectedStatus = isUnexpectedDispatchStatus(status) ? status : undefined
         return markUncertain(
@@ -423,7 +439,11 @@ async function handleFailure(
             run,
             at,
             { dispatchedAt, ...(unexpectedStatus !== undefined && { unexpectedStatus }) },
-            isFailure(error) ? error.code : 'error'
+            isFailure(error) ? error.code : 'error',
+            // Nothing ends a run a 4xx answered, so what was said of it is kept where its history is read.
+            unexpectedStatus !== undefined && unexpectedStatus >= 400
+                ? { ...saidOfDoubt(error), providerStatus: unexpectedStatus }
+                : undefined
         )
     }
 
@@ -582,12 +602,21 @@ async function attachExternalRef(
     })
 }
 
+/** What was said of a send answered by a 4xx that rules nothing out. */
+function saidOfDoubt(error: unknown): LookupError {
+    const said = lookupError(error)
+
+    // A hint that does not look first may be about a refusal, which this is not known to be.
+    return said.hintLooksFirst ? said : { ...said, hint: LOOK_BEFORE_ANOTHER, hintLooksFirst: true }
+}
+
 async function markUncertain(
     ports: DispatchPorts,
     run: RunDetail,
     at: Date,
     executorState: Record<string, unknown>,
-    reason: string
+    reason: string,
+    said?: LookupError & { providerStatus?: number }
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
@@ -599,13 +628,16 @@ async function markUncertain(
             executorState,
             nextReconcileAt: new Date(at.getTime() + CORRELATION_INTERVAL_MS)
         },
-        events: [{ type: 'dispatch_result', actor, payload: { uncertain: true, reason } }]
+        events: [
+            { type: 'dispatch_result', actor, payload: { uncertain: true, reason } },
+            ...(said ? [{ type: 'error' as const, actor, payload: { during: 'dispatch', ...said } }] : [])
+        ]
     })
 
     return won ? { kind: 'uncertain' } : { kind: 'skipped', status: 'changed' }
 }
 
-/** Why a provider could not be asked about a run, as it is kept on the run. */
+/** What a failed call to a provider said, as it is kept on the run. */
 export interface LookupError {
     code: string
     message: string
@@ -648,16 +680,25 @@ export type ReconcileOutcome =
     | { kind: 'pending'; afterMs: number; nextAt: Date }
     | { kind: 'skipped'; status: string }
 
-/** What the answer to a dispatch gave away, when it was a redirect or another status no dispatch ends in. */
+/** What the answer to a dispatch gave away, when it was a status that neither accepts nor plainly refuses. */
 export function dispatchDiagnostic(run: RunDetail): string | undefined {
     const status = run.executorState?.unexpectedStatus
     if (!isUnexpectedDispatchStatus(status)) return undefined
 
     const answer = isRedirectStatus(status)
         ? 'redirected the dispatch'
-        : 'sent an unexpected dispatch response'
+        : status < 400
+          ? 'sent an unexpected dispatch response'
+          : 'answered the dispatch with an error that does not rule out a run'
 
     return `The provider ${answer} (HTTP ${status}); Grant could not confirm whether it started a run.`
+}
+
+/** Whether a dispatch was answered with a 3xx, for which the address it was sent to is what to check. */
+export function wasMisaddressed(run: RunDetail): boolean {
+    const status = run.executorState?.unexpectedStatus
+
+    return isUnexpectedDispatchStatus(status) && status < 400
 }
 
 /** Whether the provider accepted the run's dispatch without saying which run it started. */
@@ -756,7 +797,7 @@ export async function reconcileUncertainDispatch(
                         message: diagnostic
                             ? `${diagnostic} Grant searched for the run and found none.`
                             : 'Grant does not know whether the provider started a run: Grant searched for one and found none.',
-                        hint: diagnostic
+                        hint: wasMisaddressed(run)
                             ? 'Check the configured API URL and look for the run at the provider before retrying.'
                             : 'Check the provider for a run, and that the workflow’s run-name holds grant:<run id>. Run the action again only if nothing started.'
                     }

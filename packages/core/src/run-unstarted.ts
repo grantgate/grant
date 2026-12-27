@@ -4,6 +4,7 @@
 // where the way it ended proves that nothing was taken on, and `not_known` wherever there is doubt.
 
 import type { RunStatus, RunUnstarted } from '@grantgate/config-model'
+import { isPlainRefusal } from './plain-refusal.ts'
 import { CANCELLED_UNCONFIRMED } from './run-callback.ts'
 
 export interface StoredRunStart {
@@ -20,14 +21,6 @@ export interface StoredRunStart {
     /** Whether a report about it came back: whoever sent one got the request. */
     reportedBack: boolean
 }
-
-/**
- * The answers that only say no. Any other may come after the request was taken on, among them other 4xx: a
- * proxy's 408 after it passed the request on, a 409 for what is already under way, a 425.
- */
-const PLAIN_REFUSALS: ReadonlySet<number> = new Set([
-    400, 401, 403, 404, 405, 406, 410, 411, 412, 413, 414, 415, 422, 429, 431
-])
 
 /** Null for a run that has a start time. */
 export function runUnstarted(run: StoredRunStart): RunUnstarted | null {
@@ -51,7 +44,7 @@ export function runUnstarted(run: StoredRunStart): RunUnstarted | null {
             // That the search gave up and found none does not say that none was started.
             if (run.errorCode === 'correlation_timeout') return 'not_known'
             // Nothing left Grant, or the provider answered that it would not.
-            return !run.keepsToken || PLAIN_REFUSALS.has(run.errorStatus ?? 0) ? 'never' : 'not_known'
+            return !run.keepsToken || isPlainRefusal(run.errorStatus) ? 'never' : 'not_known'
         default:
             // It ran, or may have: each of these follows a send, and should have a start time.
             return 'not_known'

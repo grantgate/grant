@@ -543,6 +543,35 @@ describe('dispatch errors', () => {
         expect(error.options.hint).toMatch(hint)
     })
 
+    it.each([407, 408, 409, 418, 423, 425])(
+        'says of a %i no more than that GitHub answered it, whatever its words',
+        async (status) => {
+            fake.failNext('dispatch', {
+                status,
+                body: { message: 'you may only define up to 25 `inputs` for a `workflow_dispatch` event' }
+            })
+
+            const error = await dispatchError(executor.dispatch(request()))
+
+            expect(error.message).toBe(
+                `Starting deploy.yml in acme/app failed: the provider answered HTTP ${status}.`
+            )
+            expect(error.options).toMatchObject({ sentToProvider: 'yes', providerStatus: status })
+        }
+    )
+
+    it.each([405, 406, 411, 412, 414, 415, 431])(
+        'says of a plain %i what it says of any refusal of the workflow',
+        async (status) => {
+            fake.failNext('dispatch', { status })
+
+            const error = await dispatchError(executor.dispatch(request()))
+
+            expect(error.message).toBe('GitHub refused to start deploy.yml.')
+            expect(error.options).toMatchObject({ sentToProvider: 'yes', providerStatus: status })
+        }
+    )
+
     const unexpected = 'deploy.yml does not declare every input Grant sends.'
     const missing = 'deploy.yml needs an input the action does not send.'
     const notAllowed = 'deploy.yml does not allow the value of one of its inputs.'

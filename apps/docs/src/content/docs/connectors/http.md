@@ -134,9 +134,21 @@ Grant does not send a request again if the target may have received it.
 | --------------------------------------------------- | ------------------------------------------------------------- |
 | Could not resolve or connect                        | Never sent: tried again, unless `retryOnConnectError` is off. |
 | A private or blocked address                        | Never sent: fix the base URL or the server's egress settings. |
-| `4xx`                                               | The target refused it. Fix the settings, then run again.      |
+| A plain refusal, listed below                       | The target refused it. Fix the settings, then run again.      |
+| Any other `4xx`, such as 408, 409 or 425            | Grant cannot tell. Check the target first.                    |
 | `5xx`, a time-out, a broken answer or one over 1 MB | Grant cannot tell. Check the target first.                    |
 | A redirect, or a status not listed as success       | Grant cannot tell. Redirects are never followed.              |
+
+The plain refusals, of an HTTP request as of a GitHub dispatch, are 400, 401, 402, 403, 404, 405, 406, 407,
+410, 411, 412, 413, 414, 415, 421, 422, 426, 428, 429, 431 and 451.
+
+Where Grant cannot tell, the run stays open and keeps its lock: it has no way to look for what the target did,
+so the run waits for the target's report or for its time limit. To end it sooner, check the target, then cancel
+the run 60 seconds or more after Grant began sending it, with `"confirmMayStillBeRunning": true`, which frees
+its lock, whether or not the target did anything.
+
+Chat says nothing more of such a run until it ends: a run's card tells of the approval it waits for, of its
+start and of its end. The action's `result.timeout`, 2 hours where it sets none, is how long that can take.
 
 ## Not available yet
 

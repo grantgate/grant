@@ -92,6 +92,7 @@ export { type ImportRisks, importRisks } from './import-risks.ts'
 export { type LocalRunInput, type LocalRunOutcome, startLocalRun } from './local-run.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
 export { matchingPatternsIssue } from './pattern-check.ts'
+export { isPlainRefusal } from './plain-refusal.ts'
 export type {
     ApiTokenKind,
     ApiTokenQuery,

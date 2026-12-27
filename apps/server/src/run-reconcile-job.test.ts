@@ -38,6 +38,7 @@ import {
     later,
     log,
     logs,
+    PROVIDERS,
     type Provider,
     queueClock,
     queuedFor,
@@ -1026,5 +1027,101 @@ describe('a queued run whose dispatch job was lost', () => {
 
         expect(sends('github')).toBe(1)
         expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+})
+
+describe('a send answered with a status that does not only say no', () => {
+    async function answered(provider: Provider, status: number) {
+        if (provider === 'github') github.failNext('dispatch', { status })
+        else target.answer = () => new Response(null, { status })
+        const runId = await queuedFor(provider, { rerun: 'always' })
+        await deliver()
+        return runId
+    }
+    const said = async (runId: string) =>
+        (await eventsOf(runId)).filter(([type]) => type === 'error').map(([, payload]) => payload)
+
+    describe.each(PROVIDERS)('by %s', (provider) => {
+        it.each([408, 409, 425])(
+            'keeps the run and its lock after a %i, and what was said of it',
+            async (status) => {
+                const runId = await answered(provider, status)
+
+                expect(await run(runId)).toMatchObject({
+                    status: 'queued',
+                    dispatchUncertain: true,
+                    result: null
+                })
+                await startsAgain(409)
+                expect(await said(runId)).toEqual([
+                    expect.objectContaining({
+                        during: 'dispatch',
+                        message: expect.stringContaining(`HTTP ${status}`),
+                        providerStatus: status,
+                        // Never that the settings were refused: whether anything started is what to see.
+                        hint: expect.stringMatching(/before you (run the action|try) again/)
+                    })
+                ])
+                expect(sends(provider)).toBe(1)
+            }
+        )
+
+        it('ends a run a plain refusal answered, and lets go of its lock', async () => {
+            const runId = await answered(provider, 422)
+
+            expect(await run(runId)).toMatchObject({ status: 'dispatch_failed', dispatchUncertain: false })
+            expect(await said(runId)).toEqual([])
+            await startsAgain()
+        })
+
+        it('lets a person who has looked cancel it, which frees its lock', async () => {
+            const runId = await answered(provider, 409)
+            // Grant may still be sending for a minute after the claim.
+            windowClosed()
+
+            expect(await cancelByHand(runId)).toMatchObject({ http: 200 })
+
+            await startsAgain()
+        })
+    })
+
+    it('is over once a GitHub search finds that nothing started', async () => {
+        const runId = await answered('github', 409)
+        windowClosed()
+        makeDue()
+
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: {
+                error: { code: 'correlation_timeout', message: expect.stringContaining('(HTTP 409)') }
+            }
+        })
+        expect((await run(runId)).result?.error?.hint).not.toContain('API URL')
+        await startsAgain()
+    })
+
+    it('stays until its time limit where nothing can look, and then says what answered', async () => {
+        const runId = await answered('http', 408)
+        windowClosed()
+        makeDue()
+
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        await startsAgain(409)
+
+        pastTimeLimit()
+        makeDue()
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile' AND status = 'pending'`)
+        await reconcile()
+
+        const ended = await run(runId)
+        expect(ended).toMatchObject({
+            status: 'timed_out',
+            result: { error: { code: 'run_timed_out', message: expect.stringContaining('(HTTP 408)') } }
+        })
+        expect(ended.result?.error?.hint).not.toContain('API URL')
+        await startsAgain()
     })
 })

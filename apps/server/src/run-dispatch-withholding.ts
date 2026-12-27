@@ -8,7 +8,7 @@ import {
     type DispatchResult,
     type ExternalRef
 } from '@grantgate/connector-sdk'
-import { type DispatchAccepted, isStorableText } from '@grantgate/core'
+import { type DispatchAccepted, isPlainRefusal, isStorableText } from '@grantgate/core'
 
 /** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
 const MAX_DEPTH = 8
@@ -165,11 +165,13 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     if (!(error instanceof ConnectorError)) return new Error('The executor failed unexpectedly.')
 
     const { retryable, providerStatus, retryAfterMs, hint } = error.options
-    // `yes` is a refusal only with a 4xx to show for it. Without one the answer was cut off, timed out, too
-    // large or aborted after the request left, and the provider may have acted.
-    const refused = providerStatus !== undefined && providerStatus >= 400 && providerStatus < 500
+    // `yes` is a refusal only with a status to show for it that says no and nothing else. Without one the
+    // answer was cut off, timed out, too large or aborted after the request left, and under any other status
+    // the provider may have taken the request on.
     const sentToProvider =
-        error.options.sentToProvider === 'yes' && !refused ? 'unknown' : error.options.sentToProvider
+        error.options.sentToProvider === 'yes' && !isPlainRefusal(providerStatus)
+            ? 'unknown'
+            : error.options.sentToProvider
     // Stopping Grant is no fault of the run: what certainly never left may go later.
     const again = retryable || (signal.aborted && sentToProvider === 'no')
     const [code, message, advice] = [error.code, error.message, hint].map((each) => seen.quoted(each))
