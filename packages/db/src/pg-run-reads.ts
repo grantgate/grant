@@ -4,11 +4,12 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import type { ExternalRunRef, RunResult } from '@grantgate/core'
-import { and, asc, desc, eq, gt, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     approvalsGiven,
+    byRelease,
     isEventCursor,
     isRunNumber,
     type ListedRun,
@@ -16,7 +17,8 @@ import {
     type RunDecisionRow,
     type RunListQuery,
     type RunReadStore,
-    type RunRef
+    type RunRef,
+    unfinishedOf
 } from './run-reads.ts'
 import { approval, project, release, run, runEvent } from './schema/pg.ts'
 import { authUser } from './schema/pg-auth.ts'
@@ -236,6 +238,90 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .limit(limit)
 
             return rows
+        },
+
+        async listNewestRuns({ orgId }, projectId, releaseIds, look) {
+            const asked = releaseIds.filter(isUuid)
+            if (!asked.length || !isUuid(orgId) || !isUuid(projectId)) return []
+            // For each release, its newest runs off `run_release`, and no more.
+            const newest = db
+                .select({
+                    id: run.id,
+                    number: run.number,
+                    status: run.status,
+                    environmentId: run.environmentId,
+                    releaseRevision: run.releaseRevision,
+                    configRevisionId: run.configRevisionId,
+                    createdAt: run.createdAt
+                })
+                .from(run)
+                .where(
+                    and(
+                        eq(run.releaseId, release.id),
+                        eq(run.orgId, release.orgId),
+                        eq(run.projectId, release.projectId)
+                    )
+                )
+                // As `run_release` has it: with the nulls first, Postgres sorts every run of the release.
+                .orderBy(sql`${run.createdAt} DESC NULLS LAST`, desc(run.id))
+                .limit(look + 1)
+                .as('newest')
+            const looked = db
+                .select({
+                    // By another name than the run's own `id`, or the two cannot be told apart.
+                    releaseId: sql<string>`${release.id}`.as('release_id'),
+                    id: newest.id,
+                    number: newest.number,
+                    status: newest.status,
+                    environmentId: newest.environmentId,
+                    releaseRevision: newest.releaseRevision,
+                    configRevisionId: newest.configRevisionId,
+                    otherBuild:
+                        sql<number>`CASE WHEN ${newest.releaseRevision} = ${release.revision} THEN 0 ELSE 1 END`.as(
+                            'other_build'
+                        ),
+                    age: sql<number>`row_number() OVER (PARTITION BY ${release.id}
+                        ORDER BY ${newest.createdAt} DESC, ${newest.id} DESC)`.as('age'),
+                    read: sql`count(*) OVER (PARTITION BY ${release.id})`.mapWith(Number).as('read')
+                })
+                .from(release)
+                .crossJoinLateral(newest)
+                .where(
+                    and(
+                        inArray(release.id, asked),
+                        eq(release.orgId, orgId),
+                        eq(release.projectId, projectId)
+                    )
+                )
+                .as('looked')
+            // The one read past `look` only says that there are older ones: it is no run of the answer.
+            const ranked = db
+                .select({
+                    releaseId: looked.releaseId,
+                    id: looked.id,
+                    number: looked.number,
+                    status: looked.status,
+                    environmentId: looked.environmentId,
+                    releaseRevision: looked.releaseRevision,
+                    configRevisionId: looked.configRevisionId,
+                    read: looked.read,
+                    place: sql<number>`row_number() OVER (PARTITION BY ${looked.releaseId}, ${looked.environmentId}
+                        ORDER BY ${looked.otherBuild}, ${looked.number} DESC)`.as('place'),
+                    open: unfinishedOf(looked.status, looked.releaseId).as('open')
+                })
+                .from(looked)
+                .where(lte(looked.age, look))
+                .as('ranked')
+            const rows = await db
+                .select()
+                .from(ranked)
+                .where(eq(ranked.place, 1))
+                .orderBy(desc(ranked.number))
+
+            return byRelease(
+                rows.map(({ place: _place, ...row }) => ({ ...row, status: row.status as RunStatus })),
+                look
+            )
         },
 
         async viewRun({ orgId }, ref) {

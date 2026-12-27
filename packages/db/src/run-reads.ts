@@ -3,9 +3,9 @@
 // gives the columns named here and no others: a run's row also holds its callback token's hash, its lock keys
 // and its idempotency key.
 
-import type { RunStatus } from '@grantgate/config-model'
+import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type { ExternalRunRef, OrgScope, RunHistoryRepository, RunResult } from '@grantgate/core'
-import { sql } from 'drizzle-orm'
+import { type AnyColumn, type SQL, sql } from 'drizzle-orm'
 import type { RunEventRow, RunSource } from './store.ts'
 
 /** Which runs to list, newest first by creation then id. Only what an index serves can be asked. */
@@ -94,6 +94,31 @@ export interface RunDecisionRow {
  */
 export type RunEventPage = { last: number } | { after: number; limit: number }
 
+/** A release's newest run in one environment, or the newest of its runs in none. */
+export interface NewestRun {
+    id: string
+    number: number
+    status: RunStatus
+    environmentId: string | null
+    releaseRevision: number | null
+    /** The revision the run was admitted with, which names its environment. */
+    configRevisionId: string | null
+}
+
+/** Where one release ran, as far as the newest of its runs say. */
+export interface ReleaseNewestRuns {
+    releaseId: string
+    /**
+     * One for each environment, and one for the runs in none, newest first: of the release's build where
+     * there is such a run, since one of another build says nothing of what this one did there.
+     */
+    runs: NewestRun[]
+    /** One of the runs looked at has not finished. */
+    unfinished: boolean
+    /** It has older runs than those looked at. */
+    older: boolean
+}
+
 export interface ReportableRunRow {
     id: string
     createdAt: Date
@@ -107,6 +132,16 @@ export interface RunReadStore extends RunHistoryRepository {
      * `limit`.
      */
     listReportableRuns(scope: OrgScope, releaseId: string, limit: number): Promise<ReportableRunRow[]>
+    /**
+     * Where each of these releases of a project ran, in one query that reads at most `look` + 1 runs of each
+     * off the release's index, however many it has. A release with no run is left out.
+     */
+    listNewestRuns(
+        scope: OrgScope,
+        projectId: string,
+        releaseIds: readonly string[],
+        look: number
+    ): Promise<ReleaseNewestRuns[]>
     /** Undefined when the organization has no such run. */
     viewRun(scope: OrgScope, ref: RunRef): Promise<ViewedRun | undefined>
     /** Oldest first. */
@@ -136,6 +171,38 @@ export const isRunNumber = (value: number) => Number.isInteger(value) && value >
 
 /** An event id to read on from: 0 reads from the start. */
 export const isEventCursor = (value: number) => Number.isSafeInteger(value) && value >= 0
+
+/** A row of the query behind `listNewestRuns`: one of the runs it gives, with what holds for its release. */
+export interface NewestRunRow extends NewestRun {
+    releaseId: string
+    /** How many runs of the release were read. */
+    read: number
+    open: number
+}
+
+/** The rows, newest first, as the releases they are of. */
+export function byRelease(rows: readonly NewestRunRow[], look: number): ReleaseNewestRuns[] {
+    const releases = new Map<string, ReleaseNewestRuns>()
+
+    for (const { releaseId, read, open, ...run } of rows) {
+        const release = releases.get(releaseId) ?? {
+            releaseId,
+            runs: [],
+            unfinished: open === 1,
+            older: read > look
+        }
+        release.runs.push(run)
+        releases.set(releaseId, release)
+    }
+
+    return [...releases.values()]
+}
+
+/** 1 where a run of the row's release has not finished. The same on every dialect. */
+export const unfinishedOf = (status: AnyColumn | SQL.Aliased, releaseId: AnyColumn | SQL.Aliased) =>
+    sql`max(CASE WHEN ${status} IN ${TERMINAL_RUN_STATUSES} THEN 0 ELSE 1 END) OVER (PARTITION BY ${releaseId})`.mapWith(
+        Number
+    )
 
 /** Standard approvals given to the run of the row. The same on every dialect. */
 export const approvalsGiven = sql`(SELECT count(*) FROM approval a

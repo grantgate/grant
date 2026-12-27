@@ -5,21 +5,25 @@
 
 import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
 import type { KeptChange, ReleaseSummary } from '@grantgate/core'
-import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
+import type { ConfigStore, ReleaseEventRow, ReleaseStore, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import { whereRan } from './release-ran.ts'
 import * as api from './release-reads.docs.ts'
 import { releaseView } from './releases.ts'
+import type { RunViewPorts } from './run-view.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface ReleaseReadOptions {
     auth: OrgAuth
-    projects: Pick<ConfigStore, 'findProject'>
-    releases: Pick<ReleaseStore, 'listReleases' | 'getRelease' | 'listReleaseEvents'>
+    projects: Pick<ConfigStore, 'findProject' | 'getRevision'>
+    releases: Pick<ReleaseStore, 'listReleases' | 'getRelease' | 'listReleaseEvents'> &
+        Pick<RunReadStore, 'listNewestRuns'>
+    log: RunViewPorts['log']
 }
 
 /** Events a release's page shows: the latest, which is what anyone looks for; it says when there are more. */
@@ -34,6 +38,12 @@ export const readView = (release: ReleaseSummary) => ({
     source: release.source,
     announcedBy: release.announcedBy,
     supersededBy: release.supersededBy
+})
+
+/** As a list shows one: with where it ran. */
+export const listedView = (release: ReleaseSummary, ran: z.infer<typeof api.ran>) => ({
+    ...readView(release),
+    ran
 })
 
 const changeView = (change: KeptChange) => ({
@@ -130,7 +140,7 @@ function readFilter(c: Context): Filter {
     }
 }
 
-export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptions): Hono {
+export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseReadOptions): Hono {
     const app = new Hono()
 
     app.get('/projects/:project/releases', describe(api.listReleases))
@@ -182,9 +192,15 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
         })
         const items = rows.slice(0, page.limit)
         const last = items.at(-1)
+        const ranIn = await whereRan(
+            { runs: releases, configs: projects, log },
+            scope.orgId,
+            project,
+            items.map(({ id }) => id)
+        )
 
         return c.json({
-            items: items.map(readView),
+            items: items.map((release) => listedView(release, ranIn(release.id))),
             nextCursor:
                 rows.length > page.limit && last ? writeCursor([last.createdAt.toISOString(), last.id]) : null
         } satisfies z.infer<typeof api.releasePage>)

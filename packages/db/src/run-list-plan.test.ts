@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-// Which indexes SQLite reads a release's runs by. It has no statistics here, as Grant gathers none.
+// Which indexes a release's runs are read by. SQLite has no statistics here, as Grant gathers none.
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sql } from 'drizzle-orm'
+import { Pool, type QueryConfig } from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { openSqlite } from './open.ts'
+import type { PgDb } from './pg-store.ts'
 import type { RunListQuery } from './run-reads.ts'
+import type { Store } from './store.ts'
 
 /** An id that nothing has: the plan is what is asked for, and no row. */
 const ID = '0193d1f2-0000-7000-8000-000000000001'
@@ -101,10 +106,125 @@ describe('the indexes a release’s runs are read by, on SQLite', () => {
         expect(runs).toMatch(/USING INDEX run_release(_action_number)? \(release_id=\?/)
     })
 
+    // Only in the order of this index does a read of a release's newest runs stop after a few of them.
+    const BY_RELEASE = ['run_release', 'run_release_action_number']
+
+    it.each([
+        ['as migrated', []],
+        ['the other made first', [...BY_RELEASE].reverse()],
+        ['the other made last', BY_RELEASE]
+    ])(
+        'reads where releases ran off `run_release`, a few runs of each, with its index %s',
+        async (_, order) => {
+            remake(order)
+            const [plan] = await plansOf(() => store.listNewestRuns({ orgId: ID }, ID, [ID], 100))
+
+            expect(plan).toContain('SEARCH release USING INDEX sqlite_autoindex_release_1 (id=?)')
+            expect(plan).toContain('SEARCH newest USING INDEX run_release (release_id=?)')
+            expect(plan).not.toContain('run_project')
+            expect(plan).not.toMatch(/SCAN run\b/)
+        }
+    )
+
     it('walks one project’s runs for what succeeded last in its environments', async () => {
         const [plan] = await plansOf(() => store.findLastSucceeded({ orgId: ID }, ID, ['prod', 'staging']))
 
         // No index leads with what is asked for: every run of the project is looked at.
         expect(plan).toMatch(/SEARCH run USING INDEX run_project_(number|recent) \(project_id=\?\)/)
+    })
+})
+
+const postgres = harnesses.find(([dialect]) => dialect === 'postgres')?.[1]
+
+/** A node of a plan as `EXPLAIN (FORMAT JSON)` gives it. */
+interface PlanNode {
+    'Relation Name'?: string
+    'Index Name'?: string
+    'Actual Rows'?: number
+    Plans?: PlanNode[]
+}
+
+describe.runIf(postgres)('the index a release’s newest runs are read by, on Postgres', () => {
+    let harness: Harness
+    let store: Store
+
+    beforeAll(async () => {
+        harness = (postgres as () => Harness)()
+        store = await harness.open()
+    })
+    afterAll(async () => {
+        try {
+            await store?.close()
+        } finally {
+            await harness?.dispose()
+        }
+    })
+
+    const execute = (statement: ReturnType<typeof sql>) => (store.authDatabase.db as PgDb).execute(statement)
+
+    /** A release of the project with this many runs, a second apart. */
+    async function releaseWithRuns(orgId: string, projectId: string, count: number, nth: number) {
+        const releaseId = ids.next()
+        const now = clock.now().toISOString()
+        await execute(sql`INSERT INTO release
+            (id, org_id, project_id, release_type_id, tag, version, version_sort, status, source, revision,
+             config_revision_id, announced_by, created_at, updated_at)
+            VALUES (${releaseId}, ${orgId}, ${projectId}, 'app', ${`v${nth}`}, '{"raw":"1.0.0"}', 'a', 'ready',
+                    'api', 1, ${ids.next()}, 'token:t', ${now}, ${now})`)
+        const first = ids.next()
+        await store.createRun({
+            id: first,
+            orgId,
+            projectId,
+            releaseId,
+            actionId: 'ship',
+            environmentId: 'prod',
+            status: 'queued',
+            actorId: 'user:alex',
+            source: 'web',
+            lockKey: null,
+            envKey: null,
+            envExclusive: false,
+            now: clock.now()
+        })
+        await execute(sql`INSERT INTO run
+            SELECT (jsonb_populate_record(run, jsonb_build_object('id', gen_random_uuid(),
+                'number', ${nth * 10_000}::int + n, 'created_at', run.created_at + n * interval '1 second'))).*
+            FROM run, generate_series(1, ${count - 1}::int) AS n WHERE run.id = ${first}`)
+
+        return releaseId
+    }
+
+    it('reads a few runs of each release off `run_release`, however many it has', async () => {
+        const orgId = ids.next()
+        const projectId = ids.next()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${orgId}, 'Acme', ${orgId}, ${clock.now().toISOString()})`)
+        await store.createProject({ id: projectId, orgId, slug: 'web', name: 'Web', now: clock.now() })
+        const releases = [
+            await releaseWithRuns(orgId, projectId, 600, 1),
+            await releaseWithRuns(orgId, projectId, 600, 2)
+        ]
+        await execute(sql`ANALYZE run`)
+
+        // What the store sends is what is explained.
+        const sent = vi.spyOn(Pool.prototype, 'query')
+        const found = await store.listNewestRuns({ orgId }, projectId, releases, 3)
+        const calls = sent.mock.calls as unknown as [QueryConfig, unknown[]][]
+        const [query, values] = calls.find(([each]) => each.text?.includes('lateral')) ?? []
+        sent.mockRestore()
+        expect(found.map(({ older }) => older)).toEqual([true, true])
+
+        const pool = (store.authDatabase.db as PgDb & { $client: Pool }).$client
+        const { rows } = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query?.text}`, values)
+        const plan = (rows[0] as { 'QUERY PLAN': [{ Plan: PlanNode }] })['QUERY PLAN'][0].Plan
+        const reads = (node: PlanNode): PlanNode[] => [
+            ...(node['Relation Name'] === 'run' ? [node] : []),
+            ...(node.Plans ?? []).flatMap(reads)
+        ]
+
+        expect(reads(plan)).toMatchObject([{ 'Index Name': 'run_release' }])
+        // Rows of one release at a time: a sort of all 600 would have read every one of them.
+        expect(reads(plan)[0]?.['Actual Rows']).toBeLessThan(20)
     })
 })

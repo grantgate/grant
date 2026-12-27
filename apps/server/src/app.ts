@@ -18,7 +18,7 @@ import { snippetRoutes } from './action-snippet.ts'
 import { describe } from './api-docs.ts'
 import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
-import { appErrorHandler, type ErrorLog } from './app-error.ts'
+import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
 import { checkLimit } from './check-limit.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
@@ -360,7 +360,8 @@ export function createApp(options: AppOptions): Hono {
                     releaseReadRoutes({
                         auth: identity.auth,
                         projects: store,
-                        releases: identity.projects.releases
+                        releases: identity.projects.releases,
+                        log: log ?? consoleLog
                     })
                 )
             }

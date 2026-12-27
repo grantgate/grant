@@ -61,6 +61,8 @@ export {
 } from './run-decision.ts'
 export type {
     ListedRun,
+    NewestRun,
+    ReleaseNewestRuns,
     ReportableRunRow,
     RunDecisionRow,
     RunEventPage,
