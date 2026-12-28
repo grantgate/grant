@@ -307,7 +307,7 @@ export interface ExecutorSettingView {
     example?: unknown
     options?: string[]
     /** The project's sources give it where it is left out. */
-    fromSource?: { kind: string; field: string }
+    fromSource?: { kind: string; field: string; matching?: string }
     /** Of use only while the choice `key` beside it is one of `is`. */
     when?: { key: string; is: string[] }
 }
@@ -316,6 +316,7 @@ export interface ExecutorSettingView {
 export interface ExecutorKindView {
     kind: string
     name: string
+    description?: string
     settings?: ExecutorSettingView[]
 }
 

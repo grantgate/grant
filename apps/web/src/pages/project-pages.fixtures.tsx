@@ -150,7 +150,8 @@ export const server = {
     localExecutors: [] as ExecutorKindView[],
     /** What the next write to a connection answers instead, once. */
     connectionProblem: null as Problem | null,
-    /** Reads of one connection, or of the connector kinds, fail (503). */
+    /** Reads of the connections, of one of them, or of the connector kinds, fail (503). */
+    connectionsDown: false,
     connectionReadDown: false,
     kindsDown: false,
     /** What testing a connection finds. */
@@ -315,7 +316,9 @@ async function connections(url: string, method: string, body: Record<string, any
     })
 
     if (url === '/api/v1/connections' && method === 'GET') {
-        return json(200, { items: server.connections })
+        return server.connectionsDown
+            ? json(503, { code: 'unavailable', detail: 'The connections could not be read.' })
+            : json(200, { items: server.connections })
     }
 
     if (url === '/api/v1/connections/kinds') {
@@ -1180,6 +1183,7 @@ export function scriptedPages() {
             connectorKinds: [],
             localExecutors: [],
             connectionProblem: null,
+            connectionsDown: false,
             connectionReadDown: false,
             kindsDown: false,
             holdConnectionGet: null,
