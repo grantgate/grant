@@ -85,7 +85,31 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
     let allowOrganizations = true
     const logged: Array<[string, string]> = []
     const askedToCreate: Array<{ id: string; isInstanceAdmin: boolean }> = []
-    const rolesTaken: Array<{ userId: string; projectId: string; actor: string | null }> = []
+    const rolesTaken: Array<{
+        userId: string
+        projectId: string
+        roles: readonly string[]
+        actor: string | null
+        ip: string | null
+        userAgent: string | null
+    }> = []
+    const removedMembers: Array<{
+        organizationId: string
+        userId: string
+        role: string
+        actor: string | null
+        ip: string | null
+        userAgent: string | null
+    }> = []
+    const changedRoles: Array<{
+        organizationId: string
+        userId: string
+        before: string
+        after: string
+        actor: string | null
+        ip: string | null
+        userAgent: string | null
+    }> = []
 
     const json = (body: unknown): RequestInit => ({
         method: 'POST',
@@ -222,7 +246,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             rateLimit: false,
             // Several tests fail on purpose; keep their expected errors out of the output.
             log: (level, message) => logged.push([level, message]),
-            onRolesTaken: ({ userId, projectId, actor }) => rolesTaken.push({ userId, projectId, actor })
+            onRolesTaken: (taken) => rolesTaken.push(taken),
+            onMemberRemoved: (removed) => removedMembers.push(removed),
+            onMemberRoleChanged: (change) => changedRoles.push(change)
         })
     })
 
@@ -234,6 +260,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
 
     beforeEach(() => {
         allowOrganizations = true
+        rolesTaken.length = 0
+        removedMembers.length = 0
+        changedRoles.length = 0
     })
 
     it('signs in with OIDC using PKCE, a nonce and a verified ID token', async () => {
@@ -1654,6 +1683,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 expect([role, await codeOf(await invite(role))]).toEqual([role, needsProof])
             }
             expect(await held()).toBe('member')
+            expect(changedRoles).toEqual([])
             expect(logged).toContainEqual(['info', `A step-up was refused for account ${userId}`])
 
             expect((await prove(b, authenticator)).status).toBe(200)
@@ -1696,6 +1726,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 expect(code).toMatch(/NOT_ALLOWED|NOT_FOUND/)
             }
             expect(logged.filter(([, message]) => message.startsWith('A step-up'))).toEqual([])
+            expect(changedRoles).toEqual([])
             expect(await auth.memberRole(member.userId, organizationId)).toBe('member')
         })
 
@@ -1846,6 +1877,12 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
 
             expect(await outcomes(responses)).toEqual(['200', `400 ${onlyOwner}`])
             expect(await owners(organizationId)).toBe(1)
+            // Only the one whose row went is recorded: the refusal wrote nothing to tell of.
+            expect(removedMembers).toHaveLength(1)
+            expect(removedMembers[0]).toMatchObject({
+                userId: removedMembers[0]?.actor,
+                role: 'owner'
+            })
         })
 
         it('lowers one of two owners who lower each other at once', async () => {
@@ -1862,6 +1899,36 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const refused = name === 'postgres' ? `^400 ${noOwnerLeft}$` : '^40[03] '
             expect(await outcomes(responses)).toEqual(['200', expect.stringMatching(refused)])
             expect(await owners(organizationId)).toBe(1)
+            // The refused lower wrote nothing, so only the one that landed has a row.
+            expect(changedRoles).toHaveLength(1)
+            expect(changedRoles[0]).toMatchObject({ before: 'owner', after: 'member' })
+        })
+
+        it('records the role it replaced, and nothing for the role already held', async () => {
+            const { organizationId, first, second } = await twoOwners()
+            const change = (role: string) =>
+                to(first.b, 'update-member-role', { organizationId, memberId: second.memberId, role })
+
+            expect((await change('member')).status).toBe(200)
+            expect(changedRoles).toEqual([
+                {
+                    organizationId,
+                    userId: second.userId,
+                    before: 'owner',
+                    after: 'member',
+                    actor: first.userId,
+                    ip: CLIENT,
+                    userAgent: null
+                }
+            ])
+
+            // Setting the role they already hold writes the row again, and is no change to record.
+            expect((await change('member')).status).toBe(200)
+            expect(changedRoles).toHaveLength(1)
+
+            // Giving it back needs a passkey, and no proof was ever made: a refusal records nothing.
+            expect((await change('owner')).status).toBe(403)
+            expect(changedRoles).toHaveLength(1)
         })
 
         it('takes a member’s project roles with them, removed or gone on their own', async () => {
@@ -1899,8 +1966,68 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await rolesOf(leaving.userId)).toEqual([])
             const owner = (await sessionOf(b))?.user.id
             expect(rolesTaken.filter((taken) => taken.projectId === projectId)).toEqual([
-                { userId: removed.userId, projectId, actor: owner },
-                { userId: leaving.userId, projectId, actor: leaving.userId }
+                {
+                    organizationId,
+                    userId: removed.userId,
+                    projectId,
+                    roles: ['project_admin'],
+                    actor: owner,
+                    ip: CLIENT,
+                    userAgent: null
+                },
+                {
+                    organizationId,
+                    userId: leaving.userId,
+                    projectId,
+                    roles: ['project_admin'],
+                    actor: leaving.userId,
+                    ip: CLIENT,
+                    userAgent: null
+                }
+            ])
+            expect(removedMembers).toEqual([
+                {
+                    organizationId,
+                    userId: removed.userId,
+                    role: 'member',
+                    actor: owner,
+                    ip: CLIENT,
+                    userAgent: null
+                },
+                {
+                    organizationId,
+                    userId: leaving.userId,
+                    role: 'member',
+                    actor: leaving.userId,
+                    ip: CLIENT,
+                    userAgent: null
+                }
+            ])
+        })
+
+        it('keeps the caller of a removal, with the user agent cut to 256', async () => {
+            const owner = browser()
+            await signIn(owner, person())
+            const organizationId = await newOrganization(owner)
+            const them = await joined(owner, organizationId, 'member')
+            const agent = 'x'.repeat(300)
+
+            const response = await owner.fetch(`${APP}/api/auth/organization/remove-member`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'user-agent': agent },
+                body: JSON.stringify({ organizationId, memberIdOrEmail: them.memberId })
+            })
+
+            expect(response.status).toBe(200)
+            expect(removedMembers).toEqual([
+                {
+                    organizationId,
+                    userId: them.userId,
+                    role: 'member',
+                    actor: (await sessionOf(owner))?.user.id,
+                    ip: CLIENT,
+                    userAgent: agent.slice(0, 256)
+                }
             ])
         })
 
@@ -1932,7 +2059,15 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await auth.memberRole(userId, organizationId)).toBe('member')
             const scope = { orgId: organizationId }
             expect(await store.projectRolesOf(scope, projectId, userId, fixed.now())).toEqual([])
-            expect(rolesTaken).toContainEqual({ userId, projectId, actor: null })
+            expect(rolesTaken).toContainEqual({
+                organizationId,
+                userId,
+                projectId,
+                roles: ['project_admin'],
+                actor: null,
+                ip: null,
+                userAgent: null
+            })
         })
 
         it('closes the library’s lists of members and its routes for invitations', async () => {

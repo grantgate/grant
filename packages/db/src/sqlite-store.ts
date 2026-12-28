@@ -91,6 +91,8 @@ export interface SqliteDriver {
     atomicTaking(take: Statement, rest: Statement[]): Promise<{ rows: unknown[]; changes: number[] }>
     /** Run mutations, verify them, and obtain `result`'s `changed` column from the same atomic group. */
     atomicResult(statements: Statement[], result: SQL): Promise<unknown>
+    /** As `atomic`, returning the rows each statement gives back, in the order they were made. */
+    atomicRows(statements: Statement[]): Promise<unknown[][]>
     close(): Promise<void>
 }
 

@@ -4,9 +4,10 @@
 // event and never fails the request, whose change is already stored.
 
 import { createHash } from 'node:crypto'
+import type { AuthConfig } from '@grantgate/auth'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { AUDIT_ACTOR_TYPES, type AuditActorType, type AuditStore } from '@grantgate/db'
-import { MAX_USER_AGENT } from './client-ip.ts'
+import { type Caller, MAX_USER_AGENT } from './client-ip.ts'
 import type { ConnectionEvent } from './connections.ts'
 import type { InvitationEvent } from './invitations.ts'
 import type { LegacyReleaseEvent } from './legacy-release-settings-routes.ts'
@@ -20,12 +21,33 @@ import type { TokenEvent } from './tokens.ts'
 
 type SetupEvent = SetupCompletedEvent & { type: 'setup.completed' }
 
+/** A member who is gone, and the organization role they held. */
+export type MemberRemovedEvent = {
+    type: 'org.member.removed'
+    orgId: string
+    userId: string
+    role: string
+    actor: string
+} & Caller
+
+/** A member's stored organization role, before and after. */
+export type MemberRoleChangedEvent = {
+    type: 'org.member.role_changed'
+    orgId: string
+    userId: string
+    before: string
+    after: string
+    actor: string
+} & Caller
+
 /** Everything the governance routes tell of, as one shape to record. */
 export type AuditEvent =
     | ProjectEvent
     | ConfigEvent
     | ProjectAccessEvent
     | InvitationEvent
+    | MemberRemovedEvent
+    | MemberRoleChangedEvent
     | ConnectionEvent
     | TokenEvent
     | LegacyReleaseEvent
@@ -159,6 +181,24 @@ function described(event: AuditEvent): {
                 projectId: null,
                 payload: event.role === undefined ? {} : { role: event.role }
             }
+        case 'org.member.removed':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'user',
+                subjectId: event.userId,
+                projectId: null,
+                payload: { role: event.role }
+            }
+        case 'org.member.role_changed':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'user',
+                subjectId: event.userId,
+                projectId: null,
+                payload: { before: event.before, after: event.after }
+            }
         case 'connection.created':
         case 'connection.updated':
         case 'connection.deleted':
@@ -249,6 +289,30 @@ function described(event: AuditEvent): {
             const unknown: never = event
             throw new Error(`unhandled audit event ${JSON.stringify(unknown)}`)
         }
+    }
+}
+
+/** What sign-in tells of a member, as the events to `tell`: a write no person asked for is Grant's own. */
+export function memberReports(
+    tell: (event: AuditEvent) => void
+): Required<Pick<AuthConfig, 'onRolesTaken' | 'onMemberRemoved' | 'onMemberRoleChanged'>> {
+    const by = (actor: string | null) => (actor ? `user:${actor}` : 'system')
+
+    return {
+        onRolesTaken: ({ organizationId, roles, actor, ...rest }) =>
+            tell({
+                type: 'project.role.changed',
+                orgId: organizationId,
+                before: roles,
+                roles: [],
+                expiresAt: null,
+                actor: by(actor),
+                ...rest
+            }),
+        onMemberRemoved: ({ organizationId, actor, ...rest }) =>
+            tell({ type: 'org.member.removed', orgId: organizationId, actor: by(actor), ...rest }),
+        onMemberRoleChanged: ({ organizationId, actor, ...rest }) =>
+            tell({ type: 'org.member.role_changed', orgId: organizationId, actor: by(actor), ...rest })
     }
 }
 

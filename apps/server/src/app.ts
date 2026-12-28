@@ -21,7 +21,7 @@ import * as api from './app.docs.ts'
 import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
 import { type AuditRouteOptions, auditRoutes } from './audit-routes.ts'
 import { checkLimit } from './check-limit.ts'
-import type { Caller, ClientIp } from './client-ip.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { connectionLists } from './connection-lookups.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
@@ -269,7 +269,11 @@ export function createApp(options: AppOptions): Hono {
                 options.clock ?? { now: () => new Date() }
         )
 
-        app.on(['GET', 'POST'], '/api/auth/*', (c) => identity.auth.handler(c.req.raw, clientIp(c)))
+        app.on(['GET', 'POST'], '/api/auth/*', (c) => {
+            const caller = callerOf(c, clientIp)
+
+            return identity.auth.handler(c.req.raw, caller.ip, caller.userAgent)
+        })
         app.route(
             '/api/v1/setup',
             setupRoutes({

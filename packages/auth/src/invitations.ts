@@ -6,6 +6,7 @@
 import type { Clock } from '@grantgate/core'
 import type { AuthContext } from 'better-auth'
 import { APIError } from 'better-auth/api'
+import type { AuthCaller } from './caller.ts'
 import { powerOf } from './role-step-up.ts'
 
 export const INVITATION_SECONDS = 7 * 24 * 60 * 60
@@ -84,11 +85,13 @@ export interface Invitations {
     /**
      * Makes the signed-in person, `userId`, a member. Once they are one, the invitation is closed whatever
      * failed after, and every other one the address had; only a failure that left them out is thrown.
+     * `about` names who asked and from where, for the record of what the join took.
      */
     accept(
         headers: Headers,
         invitation: Pick<Invitation, 'id' | 'organizationId' | 'email'>,
-        userId: string
+        userId: string,
+        about?: { actor: string } & AuthCaller
     ): Promise<Accepted>
 }
 
@@ -132,7 +135,12 @@ export function invitations(library: {
     /** The library's create-invitation, as the request's person. */
     create(headers: Headers, body: Parameters<Invitations['invite']>[1]): Promise<unknown>
     /** The library's accept-invitation; `added` is called once the member it makes is written for good. */
-    accept(headers: Headers, invitationId: string, added: () => void): Promise<{ headers: Headers }>
+    accept(
+        headers: Headers,
+        invitationId: string,
+        added: () => void,
+        about?: { actor: string } & AuthCaller
+    ): Promise<{ headers: Headers }>
     keepCookie(request: Headers, response: Headers): Promise<Headers>
     memberRole(userId: string, organizationId: string): Promise<string | null>
     log(message: string, error: unknown): void
@@ -262,7 +270,7 @@ export function invitations(library: {
                 : null
         },
 
-        async accept(headers, { id, organizationId, email }, userId) {
+        async accept(headers, { id, organizationId, email }, userId, about) {
             const invitationId = id.toLowerCase()
             const isMember = async () => (await memberRole(userId, organizationId)) !== null
             /** Closes what is still pending of those `where` names. A failure to is logged, not thrown. */
@@ -293,9 +301,14 @@ export function invitations(library: {
             }
             let added = false
             try {
-                const answered = await library.accept(headers, invitationId, () => {
-                    added = true
-                })
+                const answered = await library.accept(
+                    headers,
+                    invitationId,
+                    () => {
+                        added = true
+                    },
+                    about
+                )
                 const cookies = await library.keepCookie(headers, answered.headers)
                 await close('canceled', theirs)
 

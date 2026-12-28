@@ -3,10 +3,11 @@
 // and the count of owners sees what the change before it left. `db` may be a transaction the caller holds
 // open, which has to be read committed: each statement must see what was written before the locks were held.
 
+import type { ProjectRole } from '@grantgate/config-model'
 import { and, type Column, eq, exists, ne, not, notExists, or, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { isUuid } from './config-store.ts'
-import { holdsOwner, type MemberRow, type MemberWrites } from './member-writes.ts'
+import { holdsOwner, type MemberProjectRoles, type MemberRow, type MemberWrites } from './member-writes.ts'
 import { pgRoleInForce } from './pg-role-expiry.ts'
 import type { PgDb, Tx } from './pg-store.ts'
 import { roleBinding } from './schema/pg.ts'
@@ -30,6 +31,20 @@ export async function holdPgMember(tx: Tx, orgId: string, userId: string) {
         .for('share')
 
     return there !== undefined
+}
+
+/** The projects of the bindings in force among `gone`, each with every role it held there. */
+const projectRoles = (gone: Array<{ projectId: string; role: string; live: boolean }>) => {
+    const projects = new Map<string, ProjectRole[]>()
+
+    for (const { projectId, role, live } of gone) {
+        if (!live) continue
+        const roles = projects.get(projectId) ?? []
+        roles.push(role as ProjectRole)
+        projects.set(projectId, roles)
+    }
+
+    return [...projects].map(([projectId, roles]): MemberProjectRoles => ({ projectId, roles: roles.sort() }))
 }
 
 export function createPgMemberWrites(db: PgDb): MemberWrites {
@@ -91,10 +106,11 @@ export function createPgMemberWrites(db: PgDb): MemberWrites {
             )
             .returning({
                 projectId: roleBinding.projectId,
+                role: roleBinding.role,
                 live: sql<boolean>`${pgRoleInForce(roleBinding.expiresAt, sql`${now.toISOString()}::timestamptz`)}`
             })
 
-        return [...new Set(gone.filter(({ live }) => live).map(({ projectId }) => projectId))]
+        return projectRoles(gone)
     }
 
     return {
@@ -105,15 +121,15 @@ export function createPgMemberWrites(db: PgDb): MemberWrites {
                     const here = and(eq(member.organizationId, organizationId), eq(member.userId, userId))
                     // Nothing of a person who is a member is touched: the insert then fails on their row.
                     const stranger = notExists(tx.select({ one: sql`1` }).from(member).where(here))
-                    const projectIds = await takeRoles(tx, organizationId, userId, now, stranger)
+                    const projects = await takeRoles(tx, organizationId, userId, now, stranger)
                     await tx.insert(member).values(row)
 
-                    return { organizationId, userId, projectIds }
+                    return { organizationId, userId, projects }
                 },
                 { isolationLevel: 'read committed' }
             ),
         async remove(id, now) {
-            let projectIds: string[] = []
+            let projects: MemberProjectRoles[] = []
             const removed = await change(id, async (tx) => {
                 const gone = await tx
                     .delete(member)
@@ -122,22 +138,39 @@ export function createPgMemberWrites(db: PgDb): MemberWrites {
                 for (const { organizationId, userId } of gone) {
                     // A grant holds the member row while it writes, so this statement, made once the row is
                     // ours, sees what such a grant wrote.
-                    projectIds = await takeRoles(tx, organizationId, userId, now)
+                    projects = await takeRoles(tx, organizationId, userId, now)
                 }
                 return gone
             })
             if (!removed || removed === 'last_owner') return removed
 
-            return { organizationId: removed.organizationId, userId: removed.userId, projectIds }
+            return {
+                organizationId: removed.organizationId,
+                userId: removed.userId,
+                role: removed.role,
+                projects
+            }
         },
-        setRole: (id, role) =>
-            change(id, (tx) =>
-                tx
-                    .update(member)
-                    .set({ role })
-                    // A role that holds owner takes no owner away.
-                    .where(and(eq(member.id, id), holdsOwner(role) ? undefined : leavesAnOwner(tx)))
-                    .returning()
-            )
+        async setRole(id, role) {
+            let before: string | null = null
+            const written = await change(id, async (tx) => {
+                // Read after the organization is held, so no write can pass between the read and the write.
+                const [held] = await tx.select({ role: member.role }).from(member).where(eq(member.id, id))
+                before = held?.role ?? null
+
+                return (
+                    tx
+                        .update(member)
+                        .set({ role })
+                        // A role that holds owner takes no owner away.
+                        .where(and(eq(member.id, id), holdsOwner(role) ? undefined : leavesAnOwner(tx)))
+                        .returning()
+                )
+            })
+            if (!written || written === 'last_owner') return written
+            if (before === null) return null
+
+            return { member: written, before, changed: before !== role }
+        }
     }
 }

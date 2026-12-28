@@ -21,12 +21,17 @@ export {
     createAuth,
     freshUntil,
     isFresh,
+    type MemberProjectRoles,
+    type MemberRemovalResult,
+    type MemberRoles,
+    type MemberRoleWrite,
     type OidcProvider,
     ORGANIZATION_LIMITS,
     SESSION,
     sessionCookieName,
     sessionValidUntil
 } from './better-auth.ts'
+export { type AuthCaller, MAX_USER_AGENT } from './caller.ts'
 export {
     type Accepted,
     type FoundInvitation,

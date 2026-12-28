@@ -19,7 +19,7 @@ import { serve } from '@hono/node-server'
 import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
 import { startMaintenance } from './approval-expiry.ts'
-import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
+import { type AuditEvent, createAuditRecorder, memberReports } from './audit-record.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { channelPace } from './card-delivery.ts'
 import { nodeClientIp } from './client-ip.ts'
@@ -184,20 +184,7 @@ async function webApp() {
         database: store.authDatabase,
         baseURL: config.GRANT_BASE_URL,
         secret: deriveSubkey(config.GRANT_MASTER_KEY, 'auth'),
-        onRolesTaken: ({ organizationId, userId, projectId, actor }) =>
-            log.info(
-                {
-                    event: 'project.role.changed',
-                    type: 'project.role.changed',
-                    orgId: organizationId,
-                    projectId,
-                    userId,
-                    roles: [],
-                    expiresAt: null,
-                    actor: actor ? `user:${actor}` : 'system'
-                },
-                'project.role.changed'
-            ),
+        ...memberReports((event) => also(event)),
         ...login.auth,
         passkeyProblem: passkeyIssue,
         // Instance admins create organizations; everyone else is invited (12 §3.2).

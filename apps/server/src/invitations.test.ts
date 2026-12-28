@@ -29,6 +29,15 @@ let dir: string
 let store: Store
 let app: ReturnType<typeof createApp>
 let events: InvitationEvent[]
+let taken: Array<{
+    organizationId: string
+    userId: string
+    projectId: string
+    roles: readonly string[]
+    actor: string | null
+    ip: string | null
+    userAgent: string | null
+}>
 let address: string
 let people = 0
 
@@ -50,7 +59,8 @@ function build(limits?: AuthConfig['limits'], routes = clock) {
         limits,
         ids,
         clock,
-        log: () => {}
+        log: () => {},
+        onRolesTaken: (each) => taken.push(each)
     })
 
     return createApp({
@@ -79,6 +89,7 @@ beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'grant-invitations-'))
     store = openSqlite(join(dir, 'grant.db'))
     events = []
+    taken = []
     address = '198.51.100.7'
     app = build()
 })
@@ -251,6 +262,48 @@ describe('an invitation', () => {
             userAgent: null
         })
         expect(events).toEqual([event('invited', owner), event('joined', hire)])
+    })
+
+    it('takes the roles an earlier membership left, recording who accepted and from where', async () => {
+        const owner = await founder()
+        const who = await signIn(`left${people}@acme.test`)
+        const projectId = ids.next()
+        await store.createProject({
+            id: projectId,
+            orgId: owner.orgId,
+            slug: 'web',
+            name: 'Web',
+            now: clock.now(),
+            admin: { bindingId: ids.next(), userId: owner.id }
+        })
+        await store.setProjectRoles(
+            { orgId: owner.orgId },
+            {
+                projectId,
+                userId: who.id,
+                roles: ['builder'],
+                expiresAt: null,
+                ids: [ids.next()],
+                by: owner.id,
+                now: clock.now()
+            }
+        )
+        const link = await invited(owner, who.email)
+
+        expect((await accept(who, link)).status).toBe(200)
+        expect(taken).toEqual([
+            {
+                organizationId: owner.orgId,
+                userId: who.id,
+                projectId,
+                roles: ['builder'],
+                actor: who.id,
+                ip: address,
+                userAgent: null
+            }
+        ])
+        expect(await store.projectRolesOf({ orgId: owner.orgId }, projectId, who.id, clock.now())).toEqual([])
+        expect(events.map(({ type }) => type)).toEqual(['org.member.invited', 'org.member.joined'])
     })
 
     it('answers the same whatever is wrong with its link', async () => {

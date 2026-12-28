@@ -7,7 +7,7 @@
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError } from 'better-auth/api'
-import type { AuthDatabase } from './better-auth.ts'
+import type { AuthDatabase, MemberRemovalResult, MemberRoles, MemberRoleWrite } from './better-auth.ts'
 
 type Database = ReturnType<typeof drizzleAdapter>
 type Options = Parameters<Database>[0]
@@ -18,7 +18,17 @@ interface Transacting {
 }
 
 /** Whose project roles a write took away, and in which projects. */
-export type RolesTaken = Awaited<ReturnType<ReturnType<AuthDatabase['memberWrites']>['add']>>
+export type RolesTaken = MemberRoles
+
+/** What to tell about a member's write, once it has committed. */
+export interface MemberReports {
+    /** A member who is gone, with the role they held. */
+    removed(taken: MemberRemovalResult): void
+    /** A stored organization role that changed, with the role before it. */
+    roleChanged(written: MemberRoleWrite): void
+    /** Project roles a write took away. */
+    rolesTaken(taken: MemberRoles): void
+}
 
 /** What each write is refused with: the words Better Auth's own routes say. */
 export interface OwnerRefusals {
@@ -46,14 +56,18 @@ export function keepingAnOwner(
         refusals: OwnerRefusals
         clock: Clock
         ids: IdGenerator
+        /** Called once a write that removed a member has committed. */
+        removed(taken: MemberRemovalResult): void
+        /** Called once a write changed the stored role. */
+        roleChanged(written: MemberRoleWrite): void
         /** Called once the write that took the roles has committed. */
-        report(taken: RolesTaken): void
+        rolesTaken(taken: MemberRoles): void
     }
 ): Database {
     const { provider, schema } = database
     const { refusals, clock, ids } = options
 
-    function over(db: unknown, config: Options, report: (taken: RolesTaken) => void): Adapter {
+    function over(db: unknown, config: Options, reports: MemberReports): Adapter {
         // Multi-step writes (an organization and its owner, an accepted invitation and its teams) are atomic
         // on Postgres. better-sqlite3 transactions are synchronous and D1 has none, so there they are not.
         const adapter = drizzleAdapter(db as never, { provider, schema, transaction: provider === 'pg' })(
@@ -89,7 +103,7 @@ export function keepingAnOwner(
                 }
                 const at = createdAt ?? clock.now()
                 const row = { id: id ?? ids.next(), organizationId, userId, role, createdAt: at }
-                report(await members.add(row, clock.now()))
+                reports.rolesTaken(await members.add(row, clock.now()))
 
                 return row
             },
@@ -98,7 +112,10 @@ export function keepingAnOwner(
 
                 const gone = await members.remove(idOf(query.where), clock.now())
                 if (gone === 'last_owner') throw APIError.from('BAD_REQUEST', refusals.remove)
-                if (gone) report(gone)
+                if (gone) {
+                    reports.removed(gone)
+                    reports.rolesTaken(gone)
+                }
             },
             async update<T>(query: Parameters<Adapter['update']>[0]) {
                 if (!isMember(query.model)) return update<T>(query)
@@ -108,8 +125,9 @@ export function keepingAnOwner(
 
                 const written = await members.setRole(idOf(query.where), role)
                 if (written === 'last_owner') throw APIError.from('BAD_REQUEST', refusals.setRole)
+                if (written?.changed) reports.roleChanged(written)
 
-                return written as T | null
+                return (written?.member ?? null) as T | null
             },
             updateMany: bulk(updateMany),
             deleteMany: bulk(deleteMany),
@@ -121,21 +139,32 @@ export function keepingAnOwner(
                 if (provider !== 'pg') return run(adapter)
 
                 const taken: RolesTaken[] = []
+                const removed: MemberRemovalResult[] = []
+                const changed: MemberRoleWrite[] = []
                 const result = await (db as Transacting).transaction(
                     (tx) =>
                         run(
-                            over(tx, config, (each) => {
-                                taken.push(each)
+                            over(tx, config, {
+                                removed: (each) => removed.push(each),
+                                roleChanged: (each) => changed.push(each),
+                                rolesTaken: (each) => taken.push(each)
                             })
                         ),
                     { isolationLevel: 'read committed' }
                 )
-                for (const each of taken) report(each)
+                for (const each of removed) options.removed(each)
+                for (const each of changed) options.roleChanged(each)
+                for (const each of taken) options.rolesTaken(each)
 
                 return result
             }
         })
     }
 
-    return (config) => over(database.db, config, options.report)
+    return (config) =>
+        over(database.db, config, {
+            removed: options.removed,
+            roleChanged: options.roleChanged,
+            rolesTaken: options.rolesTaken
+        })
 }

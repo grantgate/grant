@@ -90,11 +90,26 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
         expect(await rolesOf(owner.userId)).toEqual(['deployer'])
 
         // What holds owner still is not refused, and neither is anyone else's write.
-        expect(await writes().setRole(owner.id, 'admin,owner')).toMatchObject({ role: 'admin,owner' })
-        expect(await writes().setRole(member.id, 'admin')).toMatchObject({ id: member.id, role: 'admin' })
+        expect(await writes().setRole(owner.id, 'admin,owner')).toMatchObject({
+            member: { role: 'admin,owner' },
+            before: 'owner',
+            changed: true
+        })
+        expect(await writes().setRole(member.id, 'admin')).toMatchObject({
+            member: { id: member.id, role: 'admin' },
+            before: 'member',
+            changed: true
+        })
+        // Setting the role they hold writes the row again, and reports that nothing changed.
+        expect(await writes().setRole(member.id, 'admin')).toMatchObject({
+            member: { id: member.id, role: 'admin' },
+            before: 'admin',
+            changed: false
+        })
         expect(await writes().remove(member.id, clock.now())).toMatchObject({
             userId: member.userId,
-            projectIds: []
+            role: 'admin',
+            projects: []
         })
     })
 
@@ -105,8 +120,15 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             const second = await join('admin,owner')
             const third = await join('owner')
 
-            expect(await writes().setRole(first.id, 'member')).toMatchObject({ role: 'member' })
-            expect(await writes().remove(third.id, clock.now())).toMatchObject({ userId: third.userId })
+            expect(await writes().setRole(first.id, 'member')).toMatchObject({
+                member: { role: 'member' },
+                before: 'owner',
+                changed: true
+            })
+            expect(await writes().remove(third.id, clock.now())).toMatchObject({
+                userId: third.userId,
+                role: 'owner'
+            })
             expect(await writes().remove(second.id, clock.now())).toBe('last_owner')
             // Another organization's owner is no owner of this one.
             await join('owner', ids.next())
@@ -134,7 +156,8 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
         expect(await writes().remove(leaving.id, clock.now())).toEqual({
             organizationId: org,
             userId: leaving.userId,
-            projectIds: [project]
+            role: 'member',
+            projects: [{ projectId: project, roles: ['deployer', 'project_admin'] }]
         })
 
         expect(await rolesOf(leaving.userId)).toEqual([])
@@ -183,7 +206,7 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
         expect(await writes().add(member, clock.now())).toEqual({
             organizationId: org,
             userId: member.userId,
-            projectIds: [project]
+            projects: [{ projectId: project, roles: ['deployer', 'project_admin'] }]
         })
 
         expect(await rolesOf(member.userId)).toEqual([])
@@ -209,12 +232,12 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
         const bound = { ...write(member.userId, ['deployer']), expiresAt: ended }
         await store.setProjectRoles({ orgId: org }, bound)
 
-        expect(await writes().remove(member.id, clock.now())).toMatchObject({ projectIds: [] })
+        expect(await writes().remove(member.id, clock.now())).toMatchObject({ projects: [] })
 
         await store.setProjectRoles({ orgId: org }, bound)
         const again = { id: ids.next(), organizationId: org, userId: member.userId, role: 'member' }
         expect(await writes().add({ ...again, createdAt: clock.now() }, clock.now())).toMatchObject({
-            projectIds: []
+            projects: []
         })
         expect(await store.listProjectRoles({ orgId: org }, project, new Date(0))).toEqual([])
     })
@@ -319,7 +342,14 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
                 (writes) => writes.setRole(first.id, 'member')
             )
 
-            expect(answers).toEqual([expect.objectContaining({ id: second.id }), 'last_owner'])
+            expect(answers).toEqual([
+                expect.objectContaining({
+                    member: expect.objectContaining({ id: second.id }),
+                    before: 'owner',
+                    changed: true
+                }),
+                'last_owner'
+            ])
             expect(await owners()).toBe(1)
         })
 
@@ -354,7 +384,10 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             await holder.client.query('COMMIT')
 
             expect(await granting).toMatchObject({ written: true })
-            expect(await removing).toMatchObject({ projectIds: [project] })
+            expect(await removing).toMatchObject({
+                role: 'member',
+                projects: [{ projectId: project, roles: ['project_admin'] }]
+            })
             expect(await rolesOf(member.userId)).toEqual([])
         })
 
@@ -373,7 +406,10 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             await locks.waitsFor(granter.pid, remover.pid)
             await holder.client.query('COMMIT')
 
-            expect(await removing).toMatchObject({ projectIds: [project] })
+            expect(await removing).toMatchObject({
+                role: 'member',
+                projects: [{ projectId: project, roles: ['viewer'] }]
+            })
             expect(await granting).toMatchObject({ written: false })
             expect(await rolesOf(member.userId)).toEqual([])
         })
@@ -421,7 +457,10 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             await holder.client.query('ROLLBACK')
 
             expect(await creating).toBe(true)
-            expect(await removing).toMatchObject({ projectIds: [project] })
+            expect(await removing).toMatchObject({
+                role: 'member',
+                projects: [{ projectId: project, roles: ['project_admin'] }]
+            })
             expect(await rolesOf(member.userId)).toEqual([])
         })
     })

@@ -101,6 +101,8 @@ export const AUDIT_ACTIONS = [
     'org.member.invited',
     'org.member.invitation_withdrawn',
     'org.member.joined',
+    'org.member.removed',
+    'org.member.role_changed',
     'connection.created',
     'connection.updated',
     'connection.deleted',
