@@ -22,18 +22,44 @@ describe('takeSetupToken', () => {
         const replaced: string[] = []
         const token = takeSetupToken(
             { hash: '#token=grant_setup_abc', pathname: '/setup', search: '' },
-            storage,
+            () => storage,
             (url) => replaced.push(url)
         )
 
-        expect(token).toBe('grant_setup_abc')
+        expect(token).toEqual({ token: 'grant_setup_abc', kept: true })
         expect(replaced).toEqual(['/setup'])
         // Back from the identity provider, the fragment is gone but the token is not.
-        expect(takeSetupToken({ hash: '', pathname: '/setup', search: '?code=1' }, storage, () => {})).toBe(
-            'grant_setup_abc'
+        expect(
+            takeSetupToken(
+                { hash: '', pathname: '/setup', search: '?code=1' },
+                () => storage,
+                () => {}
+            )
+        ).toEqual({ token: 'grant_setup_abc', kept: true })
+        forgetSetupToken(() => storage)
+        expect(
+            takeSetupToken(
+                { hash: '', pathname: '/setup', search: '' },
+                () => storage,
+                () => {}
+            )
+        ).toEqual({ token: null, kept: true })
+    })
+
+    it('keeps the token in memory and says so when the browser denies storage', () => {
+        const denied = () => {
+            throw new DOMException('denied', 'SecurityError')
+        }
+        const replaced: string[] = []
+        const token = takeSetupToken(
+            { hash: '#token=grant_setup_abc', pathname: '/setup', search: '' },
+            denied,
+            (url) => replaced.push(url)
         )
-        forgetSetupToken(storage)
-        expect(takeSetupToken({ hash: '', pathname: '/setup', search: '' }, storage, () => {})).toBeNull()
+
+        expect(token).toEqual({ token: 'grant_setup_abc', kept: false })
+        expect(replaced).toEqual(['/setup'])
+        expect(() => forgetSetupToken(denied)).not.toThrow()
     })
 })
 

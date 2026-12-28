@@ -18,6 +18,7 @@ import { chooseLocale } from './i18n.ts'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
+import { registerPasskey } from './passkey.ts'
 
 vi.mock('./passkey.ts', () => ({
     signInWithPasskey: vi.fn(async () => {
@@ -38,6 +39,7 @@ const server = {
     metaStatus: 200,
     finished: 0,
     signIns: [] as unknown[],
+    setupTokens: [] as string[],
     created: [] as unknown[],
     projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
     tokens: [] as Array<Record<string, unknown>>,
@@ -76,6 +78,8 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
     }
 
     if (url === '/api/v1/setup') {
+        const authorization = (init?.headers as Record<string, string> | undefined)?.authorization
+        server.setupTokens.push(authorization ?? '')
         return json(200, { expiresAt: '2026-12-10T10:00:00.000Z' })
     }
 
@@ -234,6 +238,7 @@ beforeEach(() => {
         metaStatus: 200,
         finished: 0,
         signIns: [],
+        setupTokens: [],
         created: [],
         projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
         tokens: [],
@@ -291,6 +296,22 @@ describe('the sign-in page', () => {
         ])
         expect(container.querySelector('.or')?.textContent).toBe('หรือ')
         expect(container.querySelector('.locale legend')?.textContent).toBe('ภาษา')
+    })
+
+    it('shows why a provider refused, and clears it before the next sign-in page', async () => {
+        window.history.replaceState(null, '', '/login?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/login?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+        expect(window.location.search).toBe('')
+
+        await act(async () => root.unmount())
+        root = createRoot(container)
+        queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        await render('/login')
+        await settle()
+        expect(container.querySelector('[role="alert"]')).toBeNull()
     })
 
     it.each([
@@ -368,6 +389,64 @@ describe('setting up', () => {
         expect(container.querySelector('[aria-current="step"]')?.textContent).toBe('Add a passkey')
     })
 
+    it('takes a setup token pasted into the open page, checks it and clears the fragment', async () => {
+        Object.assign(server, { setupRequired: true, setupPasskey: false, signedIn: false })
+        window.sessionStorage.setItem('grant.setupToken', 'grant_setup_old')
+        await render('/setup')
+        await settle()
+        expect(server.setupTokens.at(-1)).toBe('Bearer grant_setup_old')
+
+        window.history.replaceState(null, '', '/setup#token=grant_setup_new')
+        await act(async () => {
+            window.dispatchEvent(new Event('hashchange'))
+        })
+        await settle()
+
+        expect(window.location.hash).toBe('')
+        expect(window.sessionStorage.getItem('grant.setupToken')).toBe('grant_setup_new')
+        expect(server.setupTokens.at(-1)).toBe('Bearer grant_setup_new')
+    })
+
+    it('shows a refused provider and the blocked-storage warning when no setup link is kept', async () => {
+        const get = vi.spyOn(window.sessionStorage, 'getItem').mockImplementation(() => {
+            throw new DOMException('blocked', 'SecurityError')
+        })
+        window.history.replaceState(null, '', '/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+        get.mockRestore()
+
+        expect(container.textContent).toContain('Open the setup link the server printed')
+        expect(
+            [...container.querySelectorAll('[role="alert"]')].map((each) => each.textContent).join(' ')
+        ).toMatch(/has not verified your email/)
+        expect(container.textContent).toContain('This browser blocked keeping the setup link')
+        expect(window.location.search).toBe('')
+    })
+
+    it('warns that the browser kept nothing when a stale session blocks adding a passkey', async () => {
+        vi.stubGlobal('isSecureContext', true)
+        Object.assign(server, { setupRequired: true, setupPasskey: true, signedIn: true })
+        window.sessionStorage.clear()
+        const set = vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => {
+            throw new DOMException('blocked', 'SecurityError')
+        })
+        window.history.replaceState(null, '', '/setup#token=grant_setup_x')
+        await render('/setup#token=grant_setup_x')
+        await settle()
+        set.mockRestore()
+
+        expect(container.querySelector('h1')?.textContent).toBe('Add a passkey')
+        vi.mocked(registerPasskey).mockRejectedValueOnce(
+            Object.assign(new Error('Sign in again.'), { code: 'SESSION_NOT_FRESH' })
+        )
+        await act(async () => button('Add a passkey on this device').click())
+        await settle()
+
+        expect(container.textContent).toContain('This browser blocked keeping the setup link')
+        expect(button('Continue with Acme SSO')).toBeDefined()
+    })
+
     it('shows why the provider refused, back on the setup page', async () => {
         window.history.replaceState(null, '', '/setup?error=AUTH_EMAIL_UNVERIFIED')
         await render('/setup?error=AUTH_EMAIL_UNVERIFIED')
@@ -375,6 +454,26 @@ describe('setting up', () => {
 
         expect(container.textContent).toContain('Continue with Acme SSO')
         expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+    })
+
+    it('says when the browser kept nothing of the setup link before sign-in', async () => {
+        window.sessionStorage.clear()
+        server.setupRequired = true
+        server.signedIn = false
+        const setItem = vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => {
+            throw new DOMException('blocked', 'SecurityError')
+        })
+
+        window.history.replaceState(null, '', '/setup#token=grant_setup_x')
+        await render('/setup#token=grant_setup_x')
+        await settle()
+        setItem.mockRestore()
+
+        expect(container.textContent).toContain(
+            'This browser blocked keeping the setup link for a provider sign-in.'
+        )
+        expect(container.textContent).toContain('Open the whole setup link again after signing in.')
+        expect(container.textContent).toContain('Continue with Acme SSO')
     })
 
     it('asks the provider to come back to setup, whether sign-in works or not', async () => {
