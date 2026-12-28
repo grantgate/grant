@@ -56,6 +56,7 @@ export interface ExecutorField {
     /**
      * The list of the connector's `lookups` that offers values for it. `params` says, for each of the
      * lookup's params, which setting beside this one it is: as written, or as its `fromSource` gives it.
+     * Read of a setting of its own, not of a field in a group or a list: the dashboard suggests nothing there.
      */
     lookup?: { resource: string; params?: Readonly<Record<string, string>> }
     /** Of use only while the choice `key` beside it is one of `is`. */

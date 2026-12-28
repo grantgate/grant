@@ -323,6 +323,17 @@ export interface ExecutorSettingView {
     when?: { key: string; is: string[] }
     /** Of a `group`, or of each entry of a `list`. */
     fields?: ExecutorSettingView[]
+    /** The list of the connection that offers values, and which setting each of its params is. */
+    lookup?: { resource: string; params?: Record<string, string> }
+}
+
+/** What a connection offers to choose from. */
+export interface LookupList {
+    items: Array<{ value: string; label: string }>
+    /** Some may be missing. */
+    incomplete: boolean
+    /** Why what the list is of cannot be used, and what to do. */
+    unusable?: string
 }
 
 /** A kind of executor an action may use. */
@@ -983,6 +994,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The organization's connections, by name. */
         connections: async () =>
             (await call<{ items: ConnectionView[] }>(`${API_BASE_PATH}/connections`)).items,
+        /** One list a connection offers to choose from, such as repositories. */
+        lookup: (connection: string, resource: string, query: Record<string, string>) =>
+            call<LookupList>(
+                `${API_BASE_PATH}/connections/${encodeURIComponent(connection)}/lookup/${encodeURIComponent(resource)}?${new URLSearchParams(query)}`
+            ),
         /** The kinds of connection this server offers. */
         connectorKinds: async () =>
             (await call<{ items: ConnectorKindView[] }>(`${API_BASE_PATH}/connections/kinds`)).items,

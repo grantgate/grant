@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // What an action runs, on its page: the connection, the kind and the settings written into the draft.
+import { focusManager, onlineManager } from '@tanstack/react-query'
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ExecutorKindView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import {
@@ -35,8 +36,16 @@ const workflow: ExecutorKindView = {
     name: 'CI workflow',
     description: 'Starts a workflow.',
     settings: [
-        setting('repo', 'Repository', { required: true, fromSource: { kind: 'github', field: 'repo' } }),
-        setting('workflow', 'Workflow', { required: true, example: 'deploy.yml' }),
+        setting('repo', 'Repository', {
+            required: true,
+            fromSource: { kind: 'github', field: 'repo' },
+            lookup: { resource: 'repos' }
+        }),
+        setting('workflow', 'Workflow', {
+            required: true,
+            example: 'deploy.yml',
+            lookup: { resource: 'workflows', params: { repo: 'repo' } }
+        }),
         setting('ref', 'Branch', {
             fromSource: { kind: 'github', field: 'defaultBranch', matching: 'repo' }
         }),
@@ -643,6 +652,225 @@ describe('what an action runs', () => {
 
         const group = field('Type').closest('.setgroup') as HTMLElement
         expect(group.textContent).toContain('No username.')
+    })
+
+    const reach = async (words: string) => {
+        await act(async () => field(words).focus())
+        await settle()
+    }
+    const lookups = () => server.requests.map((each) => each.url).filter((url) => url.includes('/lookup/'))
+    const suggested = (words: string) => [...(field(words).list?.options ?? [])].map((each) => each.value)
+    const listOf = (...values: string[]) => ({
+        items: values.map((value) => ({ value, label: value })),
+        incomplete: false
+    })
+
+    it('suggests what the connection has once a field is reached, of what the fields beside it say', async () => {
+        server.lookups = { workflows: listOf('deploy.yml', 'release.yml'), repos: listOf('acme/web') }
+        await open()
+        expect(lookups()).toEqual([])
+
+        await reach('Workflow')
+        expect(lookups()).toEqual([`/api/v1/connections/${CI}/lookup/workflows?repo=acme%2Fweb&project=web`])
+        expect(suggested('Workflow')).toEqual(['deploy.yml', 'release.yml'])
+        await reach('Repository')
+
+        expect(suggested('Repository')).toEqual(['acme/web'])
+        expect(lookups()[1]).toBe(`/api/v1/connections/${CI}/lookup/repos?project=web`)
+    })
+
+    it('says why there is nothing to suggest, and takes what is typed all the same', async () => {
+        const detail = 'Only owners can list every repository.'
+        server.lookups = { repos: { code: 'auth.forbidden', detail } }
+        await open()
+
+        await reach('Repository')
+        expect(helpOf('Repository')).toContain(`No suggestions. ${detail}`)
+        await write('Repository', 'acme/api')
+
+        expect(saved()?.executor.config.repo).toBe('acme/api')
+    })
+
+    it.each([
+        [
+            { items: [], incomplete: false, unusable: 'It has no workflow_dispatch.' },
+            'It has no workflow_dispatch.'
+        ],
+        [{ ...listOf('a.yml'), incomplete: true }, 'Not all are suggested: type it if it is not among them.']
+    ])('says what a list could not give', async (answer, note) => {
+        server.lookups = { workflows: answer }
+        await open()
+
+        await reach('Workflow')
+
+        expect(helpOf('Workflow')).toContain(note)
+    })
+
+    /** Lets the moment after typing, or before reading, pass. */
+    const pause = async () => {
+        await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 500)))
+        await settle()
+    }
+    /** The clock a list's age is told by, a while on: what was read is stale then. */
+    const whileLater = () => {
+        const then = Date.now() + 2 * 60_000
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => then)
+        onTestFinished(() => clock.mockRestore())
+    }
+
+    it('asks for the box that has the focus, and for no other', async () => {
+        server.lookups = { workflows: listOf('deploy.yml'), repos: listOf('acme/web') }
+        await open()
+        await reach('Workflow')
+        await reach('Repository')
+        const before = lookups().length
+
+        await type(field('Repository'), 'acme/a')
+        await type(field('Repository'), 'acme/ap')
+        await type(field('Repository'), 'acme/api')
+        await pause()
+        expect(lookups().slice(before)).toEqual([])
+
+        await reach('Workflow')
+        expect(lookups().slice(before)).toEqual([
+            `/api/v1/connections/${CI}/lookup/workflows?repo=acme%2Fapi&project=web`
+        ])
+    })
+
+    it('asks again when a box is reached whose list failed, or was read a while ago', async () => {
+        server.lookups = { workflows: { code: 'lookup.rate_limited', detail: 'Try later.' } }
+        await open()
+        await reach('Workflow')
+        expect(helpOf('Workflow')).toContain('No suggestions. Try later.')
+
+        server.lookups = { workflows: listOf('deploy.yml') }
+        await reach('Repository')
+        await reach('Workflow')
+        expect(suggested('Workflow')).toEqual(['deploy.yml'])
+        expect(helpOf('Workflow')).not.toContain('No suggestions')
+
+        const before = lookups().length
+        await reach('Repository')
+        await reach('Workflow')
+        expect(lookups().filter((url) => url.includes('workflows')).length).toBe(2)
+        whileLater()
+        await reach('Repository')
+        await reach('Workflow')
+        expect(
+            lookups()
+                .slice(before)
+                .filter((url) => url.includes('workflows')).length
+        ).toBe(1)
+    })
+
+    it('does not ask again for a list that is on its way', async () => {
+        server.lookups = { workflows: new Promise(() => {}) as never }
+        await open()
+
+        await reach('Workflow')
+        await reach('Repository')
+        await reach('Workflow')
+
+        expect(lookups().filter((url) => url.includes('workflows')).length).toBe(1)
+    })
+
+    it('reads nothing for a return to the tab, or to the network', async () => {
+        server.lookups = { workflows: listOf('deploy.yml') }
+        await open()
+        await reach('Workflow')
+        const before = lookups().length
+        whileLater()
+        onTestFinished(() => focusManager.setFocused(undefined))
+
+        await act(async () => {
+            focusManager.setFocused(false)
+            focusManager.setFocused(true)
+            onlineManager.setOnline(false)
+            onlineManager.setOnline(true)
+        })
+        await settle()
+
+        expect(lookups().slice(before)).toEqual([])
+    })
+
+    it('keeps an earlier list that could not be read again, and says so', async () => {
+        server.lookups = { workflows: listOf('deploy.yml') }
+        await open()
+        await reach('Workflow')
+        server.lookups = { workflows: { code: 'lookup.unavailable', detail: 'It did not answer.' } }
+        whileLater()
+
+        await reach('Repository')
+        await reach('Workflow')
+
+        expect(suggested('Workflow')).toEqual(['deploy.yml'])
+        expect(helpOf('Workflow')).toContain('The list could not be read again. It did not answer.')
+        expect(helpOf('Workflow')).not.toContain('No suggestions')
+    })
+
+    it('has the server narrow a list that is not whole, by what is typed once typing stops', async () => {
+        const part = (...values: string[]) => ({ ...listOf(...values), incomplete: true })
+        const asks = () => lookups().map((url) => new URL(url, 'http://x').searchParams.get('q'))
+        server.lookups = { workflows: part('a.yml') }
+        await open({ executor: { ...ran, config: { repo: 'acme/web' } } })
+        await reach('Workflow')
+        expect(asks()).toEqual([null])
+
+        server.lookups = { workflows: listOf('release.yml') }
+        // Keys that follow each other: each sooner than the moment waited for.
+        for (const typed of ['r', 're', 'rel']) {
+            await type(field('Workflow'), typed)
+            await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 50)))
+        }
+        expect(suggested('Workflow')).toEqual(['a.yml'])
+        await pause()
+        expect(asks()).toEqual([null, 'rel'])
+        expect(suggested('Workflow')).toEqual(['release.yml'])
+
+        // The last list stays while the next is read, and an emptied box has the first one again.
+        server.lookups = { workflows: new Promise(() => {}) as never }
+        await type(field('Workflow'), 'rele')
+        await pause()
+        expect(suggested('Workflow')).toEqual(['release.yml'])
+        await type(field('Workflow'), '')
+        await pause()
+        expect(suggested('Workflow')).toEqual(['a.yml'])
+    })
+
+    it('does not have a whole list narrowed', async () => {
+        server.lookups = { workflows: listOf('deploy.yml') }
+        await open()
+        await reach('Workflow')
+
+        await type(field('Workflow'), 'dep')
+        await pause()
+
+        expect(lookups().length).toBe(1)
+    })
+
+    it('writes what is stored beside its label where the two differ', async () => {
+        server.lookups = {
+            workflows: {
+                items: [
+                    { value: 'deploy.yml', label: 'Deploy' },
+                    { value: 'release.yml', label: 'release.yml' }
+                ],
+                incomplete: false
+            }
+        }
+        await open()
+
+        await reach('Workflow')
+
+        const texts = [...(field('Workflow').list?.options ?? [])].map((each) => each.textContent)
+        expect(texts).toEqual(['deploy.yml (Deploy)', 'release.yml'])
+    })
+
+    it('asks nothing where what a list is of is not known', async () => {
+        await open({ executor: { ...ran, config: { repo: '{{ project.vars.REPO }}' } } })
+        await reach('Workflow')
+
+        expect(lookups()).toEqual([])
     })
 
     it('shows a connection and a kind that are not there as what is written', async () => {

@@ -152,6 +152,8 @@ export const server = {
     connectorKinds: [] as ConnectorKindView[],
     /** The kinds of executor that need no connection. */
     localExecutors: [] as ExecutorKindView[],
+    /** What each lookup of a connection answers, by resource; one with a `code` is refused (403). */
+    lookups: {} as Record<string, Record<string, unknown>>,
     /** What the next write to a connection answers instead, once. */
     connectionProblem: null as Problem | null,
     /** Reads of the connections, of one of them, or of the connector kinds, fail (503). */
@@ -304,6 +306,13 @@ export const connectionAt = (overrides: Partial<ConnectionView> = {}): Connectio
 
 /** The connections API, as the server answers it (09 D-09.31): no value of a secret ever comes back. */
 async function connections(url: string, method: string, body: Record<string, any> | undefined) {
+    const looked = /\/connections\/[^/]+\/lookup\/([^?]+)/.exec(url)
+
+    if (looked) {
+        // A promise there is a list that is still on its way.
+        const answer = await (server.lookups[looked[1] as string] ?? { items: [], incomplete: false })
+        return json('code' in answer ? 403 : 200, answer)
+    }
     if (method !== 'GET' && server.connectionProblem) {
         const { status, body: problem } = server.connectionProblem
 
@@ -1199,6 +1208,7 @@ export function scriptedPages() {
             connections: [],
             connectorKinds: [],
             localExecutors: [],
+            lookups: {},
             connectionProblem: null,
             connectionsDown: false,
             connectionReadDown: false,
