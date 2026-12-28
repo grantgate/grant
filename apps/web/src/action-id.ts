@@ -2,7 +2,7 @@
 // The id of an action (04 D-04.2): runs, rules and addresses go by it, so it changes only while nothing does.
 
 import { RESERVED_SLUGS, slug } from '@grantgate/config-model'
-import { actionsOf, capital, listed, referrers } from './action-facts.ts'
+import { actionsOf, capital, listed, mayName, namersUnread, referrers } from './action-facts.ts'
 import { keyOf } from './draft-document.ts'
 
 type Action = Record<string, unknown>
@@ -34,7 +34,11 @@ export function idHeld(action: Action, document: unknown, published: unknown) {
     }
 
     const names = referrers(document, String(action.id)).map((each) => `${NAMED[each.kind]} ${each.name}`)
-    if (!names.length) return undefined
+    if (!names.length) {
+        const unread = namersUnread(document)
+
+        return unread.length ? `${mayName(unread)}, and it stays while that is so.` : undefined
+    }
     const one = names.length === 1
 
     return `${capital(listed(names))} ${one ? 'names' : 'name'} it, so it stays while ${one ? 'that does' : 'they do'}.`

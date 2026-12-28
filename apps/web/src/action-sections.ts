@@ -80,6 +80,12 @@ export const RESULTS: Record<ResultMode, string> = {
 
 /** What the draft holds, as a box shows it: what is no text as it is written. */
 export const asWritten = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+/**
+ * What a box holds of a setting that is left out where its box is emptied: an empty text in its quotes, as an
+ * empty box would read as none written, and could not be emptied.
+ */
+export const inBox = (value: unknown) =>
+    typeof value === 'string' && value !== '' ? value : (JSON.stringify(value) ?? '')
 
 const many = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 /** The words for `key`, a text of the draft: of what the table itself holds, not what every object has. */
@@ -195,7 +201,7 @@ export function sectionLines(
                 ? 'Not written as it can be shown'
                 : how === 'fire_and_forget'
                   ? String(followed)
-                  : `${followed}, up to ${timeout === undefined ? RESULT_DEFAULTS.timeout : asWritten(timeout)}`,
+                  : `${followed}, up to ${timeout === undefined ? RESULT_DEFAULTS.timeout : inBox(timeout)}`,
         notify: notifyLine(document, action.notify)
     }
 }

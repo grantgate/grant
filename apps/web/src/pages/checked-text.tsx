@@ -41,6 +41,15 @@ function mark(box: HTMLTextAreaElement, start: number, end: number) {
     copy.remove()
 }
 
+/** Line breaks as spaces, one for one, in the box itself first so that the cursor stays where it is. */
+function unbreak(box: HTMLTextAreaElement) {
+    const { value, selectionStart, selectionEnd } = box
+    if (!/[\r\n]/.test(value)) return
+
+    box.value = value.replace(/[\r\n]/g, ' ')
+    box.setSelectionRange(selectionStart, selectionEnd)
+}
+
 export function CheckedText({
     label,
     value,
@@ -49,8 +58,10 @@ export function CheckedText({
     context,
     help,
     disabled,
+    oneLine,
     ...box
 }: CheckedTextProps & {
+    oneLine?: boolean
     rows: number
     className: string
     spellCheck?: boolean
@@ -85,7 +96,10 @@ export function CheckedText({
                 data-context={context}
                 aria-invalid={problems.some(({ severity }) => severity === 'error') || undefined}
                 aria-describedby={described.join(' ') || undefined}
-                onChange={(event) => onChange(event.target.value)}
+                onChange={({ target }) => {
+                    if (oneLine) unbreak(target)
+                    onChange(target.value)
+                }}
             />
             {help && (
                 <p className="help" id={`${id}-help`}>

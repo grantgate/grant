@@ -12,7 +12,7 @@ import {
     type RunStatus
 } from '@grantgate/config-model'
 import { actionsOf } from '../action-facts.ts'
-import { asWritten, RESULT_DEFAULTS, RESULTS } from '../action-sections.ts'
+import { asWritten, inBox, RESULT_DEFAULTS, RESULTS } from '../action-sections.ts'
 import { isItemList, isObject, member, type Step } from '../draft-document.ts'
 import { emptied, type SectionForm } from './action-basics.tsx'
 import { Unreadable } from './action-guards.tsx'
@@ -68,11 +68,13 @@ const written = (value: unknown) => (value === undefined ? '' : asWritten(value)
 
 /** Said in place of the ways where none can be offered. */
 function unoffered(kind: unknown, mode: unknown) {
-    if (kind === undefined) return 'Say what it runs, under Executor, to choose how its end is known.'
+    const why =
+        kind === undefined
+            ? 'Say what it runs, under Executor, to choose how its end is known.'
+            : `Grant does not know the kind “${asWritten(kind)}”, so no way can be chosen here.`
     const words = typeof mode === 'string' ? (member(RESULTS, mode) as string | undefined) : undefined
-    const set = mode === undefined ? '' : ` Written: ${words ?? JSON.stringify(mode)}.`
 
-    return `Grant does not know the kind “${asWritten(kind)}”, so no way can be chosen here.${set}`
+    return mode === undefined ? why : `${why} Written: ${words ?? JSON.stringify(mode)}.`
 }
 
 export function ResultSection({ action, document, published, canEdit, found, put }: SectionForm) {
@@ -99,7 +101,8 @@ export function ResultSection({ action, document, published, canEdit, found, put
         write(path, typed || emptied(action, published, ['result', ...path]))
 
     const modes = modesOf(action)
-    const mode = modes && holding(member(result, 'mode'), modes[0] as string)
+    // Where no way can be offered, the written one is all there is to go by.
+    const mode = modes ? holding(member(result, 'mode'), modes[0] as string) : member(result, 'mode')
     // A way Grant has, though not for this kind of executor, is said in its words.
     const cannot = typeof mode === 'string' ? (member(RESULTS, mode) as string | undefined) : undefined
     const titles = member(result, 'titles')
@@ -171,7 +174,7 @@ export function ResultSection({ action, document, published, canEdit, found, put
                         className="input"
                         placeholder={RESULT_DEFAULTS.timeout}
                         spellCheck={false}
-                        value={written(member(result, 'timeout'))}
+                        value={inBox(member(result, 'timeout'))}
                         onChange={(event) => text(['timeout'], event.target.value)}
                     />
                 )}
@@ -188,8 +191,7 @@ export function ResultSection({ action, document, published, canEdit, found, put
                             key={key}
                             label={name}
                             into={name}
-                            // A title is one line.
-                            rows={1}
+                            oneLine
                             context="result"
                             names={names}
                             disabled={!canEdit}

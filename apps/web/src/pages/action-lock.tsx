@@ -5,7 +5,7 @@
 import { LOCK_SCOPES, type LockScope, RERUN_POLICIES, type RerunPolicy } from '@grantgate/config-model'
 import { useId } from 'react'
 import { actionsOf, capital, listed } from '../action-facts.ts'
-import { LOCKS } from '../action-sections.ts'
+import { inBox, LOCKS } from '../action-sections.ts'
 import { isObject, keyOf, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import type { SectionForm } from './action-basics.tsx'
@@ -161,7 +161,7 @@ function Group({
                         list={`${id}-groups`}
                         spellCheck={false}
                         // What is no text is shown as it is written.
-                        value={typeof group === 'string' ? group : (JSON.stringify(group) ?? '')}
+                        value={inBox(group)}
                         onChange={(event) => onChange(event.target.value || undefined)}
                     />
                     <datalist id={`${id}-groups`}>

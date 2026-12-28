@@ -14,7 +14,9 @@ import {
     duplicated,
     type Executor,
     inShownOrder,
+    mayName,
     moved,
+    namersUnread,
     referrers,
     summaryOf
 } from '../action-facts.ts'
@@ -327,12 +329,14 @@ function Remove({
         (each) => each.id === action.id && keyOf(each) !== keyOf(action)
     )
     const named = twin ? [] : referrers(builder.document, String(action.id))
+    // Nothing can name one without an id.
+    const unread = twin || !action.id ? [] : namersUnread(builder.document)
     const notifies = Array.isArray(action.notify) && action.notify.length > 0
 
-    if (named.length) {
+    if (named.length || unread.length) {
         return (
             <Dialog
-                title="Something still names this action"
+                title={`Something ${named.length ? 'still names' : 'may name'} this action`}
                 onClose={onClose}
                 actions={
                     <Button variant="main" onClick={onClose}>
@@ -349,7 +353,10 @@ function Remove({
                     ))}
                 </ul>
                 <p>
-                    Change or delete {named.length === 1 ? 'that' : 'those'} first.{' '}
+                    {unread.length > 0 && `${mayName(unread)}. `}
+                    {named.length
+                        ? `Change or delete ${named.length === 1 ? 'that' : 'those'} first.`
+                        : 'Change what cannot be read first.'}{' '}
                     <Link to="/projects/$project" params={{ project: builder.project }} className="underline">
                         Open the configuration as JSON
                     </Link>

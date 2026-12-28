@@ -154,6 +154,15 @@ describe('the basics of an action', () => {
         expect(fold('basics').textContent).toContain('The rule Patch names it, so it stays while that does.')
     })
 
+    it('keeps the id while the rules cannot be read for whether one names it', async () => {
+        await open({ ...base, rules: [{ id: 'patch', then: 'deploy' }], actions: [deploy] })
+
+        expect(labelled('ID').readOnly).toBe(true)
+        expect(fold('basics').textContent).toContain(
+            'The rules cannot all be read, so something there may name it, and it stays while that is so.'
+        )
+    })
+
     it('does not hold an id for a lock group of the same name, which shares nothing with it', async () => {
         const lock = { lock: { scope: 'release', group: 'deploy' } }
         await open({ ...base, actions: [deploy, action('build', 'Build', lock)] })
