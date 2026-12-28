@@ -51,6 +51,8 @@ export function why(error: unknown) {
 export interface DraftBarProps {
     project: string
     state: DraftState
+    /** Why something on the page is not in the draft. */
+    unfinished: string | undefined
     published: PublishedConfig | null
     canConfigure: boolean
     stopped: boolean
@@ -73,6 +75,7 @@ export interface DraftBarProps {
 export function DraftBar(props: DraftBarProps) {
     const { state, canConfigure, error } = props
     const { held, conflicts, stored, unsaved } = state
+    const nothing = !held && !stored.draft && !unsaved && !props.unfinished
 
     if (!canConfigure) {
         return (
@@ -84,7 +87,7 @@ export function DraftBar(props: DraftBarProps) {
             </div>
         )
     }
-    if (!held && !stored.draft && !unsaved && !conflicts.length && !error) return null
+    if (nothing && !conflicts.length && !error) return null
 
     return (
         <>
@@ -175,6 +178,8 @@ function Standing(props: DraftBarProps) {
                     </>
                 ) : status !== 'saved' ? (
                     'Saving…'
+                ) : props.unfinished ? (
+                    `Not saved: ${props.unfinished}.`
                 ) : (
                     <>
                         {published ? many(changes, 'unpublished change') : 'Nothing is published yet'}
@@ -194,7 +199,7 @@ function Standing(props: DraftBarProps) {
                 )}
                 <UiButton
                     variant="quiet"
-                    disabled={off || (!stored.draft && !unsaved)}
+                    disabled={off || (!stored.draft && !unsaved && !props.unfinished)}
                     onClick={props.onDiscard}
                 >
                     Discard
@@ -204,7 +209,8 @@ function Standing(props: DraftBarProps) {
                 </UiButton>
                 <UiButton
                     variant="main"
-                    disabled={off || (!stored.draft && !unsaved)}
+                    // What is on the screen would not be in what is published.
+                    disabled={off || props.unfinished !== undefined || (!stored.draft && !unsaved)}
                     onClick={props.onReview}
                 >
                     Review and publish

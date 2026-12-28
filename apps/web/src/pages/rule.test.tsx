@@ -254,7 +254,8 @@ describe('the page of a rule', () => {
         published(document_)
         await render('/projects/web/configure/rules/patch')
 
-        expect(main().querySelector<HTMLFieldSetElement>('.ruleform')?.disabled).toBe(true)
+        const parts = [...main().querySelectorAll<HTMLFieldSetElement>('.ruleform__part')]
+        expect(parts.map((each) => each.disabled)).toEqual([true, true, true])
     })
 
     it('says that a rule of the address is not there', async () => {

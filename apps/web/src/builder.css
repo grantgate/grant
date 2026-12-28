@@ -433,7 +433,12 @@
         min-width: 0;
     }
 
-    .ruleform > .h {
+    /* The parts a viewer cannot change, around what they can. */
+    .ruleform fieldset.ruleform__part {
+        gap: var(--s-4);
+    }
+
+    .ruleform .h {
         border-top: 1px solid var(--line);
         padding-top: var(--s-4);
     }
