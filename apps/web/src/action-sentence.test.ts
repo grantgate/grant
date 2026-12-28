@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 import { describe, expect, it } from 'vitest'
-import { type Part, sentenceOf } from './action-sentence.ts'
+import { sentenceKeyOf, sentenceOf } from './action-sentence.ts'
 
 const environments = [
     { id: 'dev', name: 'Development', color: 'cyan' },
     { id: 'staging', name: 'Staging', color: 'yellow', policies: { approvals: { required: 1 } } },
     { id: 'production', name: 'Production', color: 'orange', protected: true }
 ]
-const releaseTypes = [
-    { id: 'release', name: 'Release' },
-    { id: 'ota', name: 'OTA' }
-]
-const document = { environments, releaseTypes }
+const document = { environments, releaseTypes: [{ id: 'release', name: 'Release' }] }
 const executors = new Map([
     ['test.run', { name: 'Test run', settings: [{ key: 'workflow', type: 'text', required: true }] }]
 ])
@@ -24,138 +20,104 @@ const action = (over: Record<string, unknown> = {}) => ({
     ...over
 })
 const on = (...ids: string[]) => ({ availability: { releaseTypes: ['release'], environments: ids } })
-const said = (parts: readonly Part[]) =>
-    parts.map((part) => (typeof part === 'string' ? part : part.text)).join('')
-const marked = (parts: readonly Part[]) =>
-    parts.flatMap((part) => (typeof part !== 'string' && part.changed ? [part.text] : []))
 const sentence = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
     sentenceOf(action(over), { ...document, ...extra }, undefined, executors)
 
 describe('an action as a sentence', () => {
-    it('says who presses what, where, what they are asked and what runs', () => {
-        expect(said(sentence())).toBe(
-            'When a Deployer or Project admin presses Deploy on a Release release in Production, ' +
-                'Grant asks for a confirm, a passkey and 1 approval, then runs deploy.yml.'
-        )
+    it('has a shape for who presses it, one for nobody, and one for nobody named', () => {
+        expect(sentenceKeyOf({ nobody: false, roles: true })).toBe('main')
+        expect(sentenceKeyOf({ nobody: false, roles: false })).toBe('mainNoRole')
+        expect(sentenceKeyOf({ nobody: true, roles: false })).toBe('stuck')
     })
 
-    it('says where each thing is asked, when the places do not ask the same', () => {
-        const inputs = [{ key: 'a' }, { key: 'b' }]
-
-        expect(said(sentence({ ...on('production', 'dev', 'staging'), inputs }))).toBe(
-            'When a Deployer or Project admin presses Deploy on a Release release in Development, Staging or ' +
-                'Production, Grant asks for 1 approval on Staging and for a confirm, a passkey and 1 approval ' +
-                'on Production, then runs deploy.yml with 2 inputs.'
-        )
-    })
-
-    it('says neither where nor what is asked, where there is none', () => {
-        const checklist = { executor: { kind: 'other.kind', config: {} }, inputs: [{ key: 'a' }] }
-
-        expect(said(sentence({ ...on(), ...checklist }))).toBe(
-            'When a Deployer or Project admin presses Deploy on a Release release, ' +
-                'Grant runs other.kind with 1 input.'
-        )
-        expect(said(sentence({ ...on(), executor: undefined }))).toContain('Grant runs nothing yet.')
-    })
-
-    it('names who may press it: roles, people by number, groups, or someone', () => {
-        const run = (principals: Record<string, unknown>) =>
-            said(sentence({ guards: { run: principals } })).split(' presses ')[0]
-
-        expect(run({ roles: ['approver'] })).toBe('When an Approver')
-        expect(run({ roles: ['deployer'], users: ['a@acme.test', 'b@acme.test'] })).toBe(
-            'When a Deployer or one of 2 named people'
-        )
-        expect(run({ users: ['a@acme.test'] })).toBe('When 1 named person')
+    it('says who presses it: roles, people by number, groups, or someone', () => {
+        expect(sentence().who).toEqual({ roles: ['Deployer', 'Project admin'], named: 0, changed: false })
+        expect(sentence({ guards: { run: { roles: ['approver'] } } }).who.roles).toEqual(['Approver'])
+        expect(
+            sentence({ guards: { run: { roles: ['deployer'], users: ['a@acme.test', 'b@acme.test'] } } }).who
+        ).toEqual({ roles: ['Deployer'], named: 2, changed: false })
+        expect(sentence({ guards: { run: { users: ['a@acme.test'] } } }).who).toEqual({
+            roles: [],
+            named: 1,
+            changed: false
+        })
         // Groups do not count yet: they are not named beside those who do.
-        expect(run({ roles: ['deployer'], groups: ['ops'] })).toBe('When a Deployer')
-        // Nobody named is as left out, as the server has it.
-        expect(run({ roles: [], users: [] })).toBe('When a Deployer or Project admin')
+        expect(sentence({ guards: { run: { roles: ['deployer'], groups: ['ops'] } } }).who.roles).toEqual([
+            'Deployer'
+        ])
     })
 
     it('says that nobody can press a button whose list names groups alone', () => {
-        expect(said(sentence({ guards: { run: { groups: ['ops'] } } }))).toContain(
-            'Nobody can press it yet. When someone presses Deploy on a Release release in Production, Grant'
-        )
+        const stuck = sentence({ guards: { run: { groups: ['ops'] } } })
+
+        expect(stuck.key).toBe('stuck')
+        expect(stuck.who).toEqual({ roles: [], named: 0, changed: false })
     })
 
-    it('says a role as it is written where it is none, whatever every object has under it', () => {
-        expect(said(sentence({ guards: { run: { roles: ['constructor'] } } }))).toContain(
-            'When a constructor presses'
-        )
+    it('takes the kinds of release by name, and names a place that is chosen and not there', () => {
+        const facts = sentence({
+            ...on('production', 'preview'),
+            availability: { releaseTypes: [], environments: [] }
+        })
+
+        expect(facts.release).toEqual({ kinds: [], changed: false })
+        expect(sentence(on('production', 'preview')).missing).toEqual([{ id: 'preview', changed: false }])
     })
 
-    it('takes the kinds of release by name, each with its article', () => {
-        const types = { availability: { releaseTypes: ['ota', 'release'], environments: [] } }
-
-        expect(said(sentence(types))).toContain('on an OTA or Release release,')
-        expect(said(sentence({ availability: { releaseTypes: [], environments: [] } }))).toContain(
-            'on a release of no kind yet,'
-        )
-    })
-
-    it('names a place that is chosen and not there', () => {
-        const parts = sentence(on('production', 'preview'))
-
-        expect(said(parts)).toContain('in Production or missing: preview, ')
-    })
-
-    it('says that a rule may ask for more, after it all', () => {
-        const rules = [{ id: 'late', then: { warn: ['deploy'] } }]
-
-        expect(said(sentence({}, { rules }))).toMatch(/runs deploy\.yml\. A rule may ask for more\.$/)
-    })
-
-    it('leads each part to the section that holds it', () => {
-        const parts = sentence({ ...on('production'), inputs: [{ key: 'a' }] })
-        const sections = parts.flatMap((part) => (typeof part === 'string' ? [] : [part.section]))
-
-        expect(sections).toEqual([
-            'guards',
-            'basics',
-            'availability',
-            'availability',
-            'guards',
-            'executor',
-            'inputs'
+    it('says what is asked, each with the places it is asked in, and what may ask for more', () => {
+        expect(sentence(on('production', 'dev', 'staging')).asks).toEqual([
+            { confirm: null, passkey: false, approvals: 1, on: ['Staging'], changed: false },
+            { confirm: 'dialog', passkey: true, approvals: 1, on: ['Production'], changed: false }
         ])
-        expect(parts.filter((part) => typeof part !== 'string' && part.place)).toMatchObject([
-            { place: { id: 'production', color: 'orange' } }
-        ])
+        expect(sentence({}, { rules: [{ id: 'late', then: { warn: ['deploy'] } }] }).also).toEqual(['rule'])
+    })
+
+    it('says what runs and how many inputs', () => {
+        const facts = sentence({ inputs: [{ key: 'a' }, { key: 'b' }] })
+
+        expect(facts.runs).toEqual({ name: 'Test run', value: 'deploy.yml', changed: false })
+        expect(facts.inputs).toBe(2)
     })
 
     it('marks the parts that are not live yet, and no others', () => {
         const published = { ...document, actions: [action()] }
         const changed = action({ ...on('production', 'dev'), label: 'Ship' })
+        const facts = sentenceOf(changed, document, published, executors)
 
-        expect(marked(sentenceOf(action(), document, published, executors))).toEqual([])
-        expect(marked(sentenceOf(changed, document, published, executors))).toEqual(['Ship', 'Development'])
-        expect(marked(sentenceOf(changed, document, undefined, executors))).toEqual([])
+        expect(sentenceOf(action(), document, published, executors).labelChanged).toBe(false)
+        expect(facts.labelChanged).toBe(true)
+        expect(sentenceOf(changed, document, undefined, executors).labelChanged).toBe(false)
+        expect(facts.places.map((place) => place.changed)).toEqual([true, false])
     })
 
-    it('marks what is asked, when that is not what is asked now', () => {
+    it('marks what is asked and what runs when that is not what is now', () => {
         const published = { ...document, actions: [action()] }
         const guards = { approvals: { required: 2 }, run: { roles: ['approver'] } }
-        const inputs = [{ key: 'a' }]
-        const executor = { kind: 'test.run', config: { workflow: 'ship.yml' } }
+        const facts = sentenceOf(
+            action({
+                guards,
+                inputs: [{ key: 'a' }],
+                executor: { kind: 'test.run', config: { workflow: 'ship.yml' } }
+            }),
+            document,
+            published,
+            executors
+        )
 
-        expect(
-            marked(sentenceOf(action({ guards, inputs, executor }), document, published, executors))
-        ).toEqual(['Approver', 'a confirm, a passkey and 2 approvals', 'ship.yml', '1 input'])
+        expect(facts.who.changed).toBe(true)
+        expect(facts.asks.map((ask) => ask.changed)).toEqual([true])
+        expect(facts.runs.changed).toBe(true)
+        expect(facts.inputsChanged).toBe(true)
     })
 
     it('marks every part of an action that is new since the publish', () => {
-        const published = { ...document, actions: [] }
-        const parts = sentenceOf(action(), document, published, executors)
+        const facts = sentenceOf(action(), document, { ...document, actions: [] }, executors)
 
-        expect(marked(parts)).toEqual([
-            'Deployer or Project admin',
-            'Deploy',
-            'Release',
-            'Production',
-            'a confirm, a passkey and 1 approval',
-            'deploy.yml'
-        ])
+        expect(facts.who.changed).toBe(true)
+        expect(facts.labelChanged).toBe(true)
+        expect(facts.release.changed).toBe(true)
+        expect(facts.places.map((place) => place.changed)).toEqual([true])
+        expect(facts.asks.map((ask) => ask.changed)).toEqual([true])
+        expect(facts.runs.changed).toBe(true)
     })
 })

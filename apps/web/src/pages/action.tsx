@@ -4,10 +4,19 @@
 
 import { ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { actionsOf } from '../action-facts.ts'
-import { readActionSearch, SECTIONS, sectionLines, sectionOf } from '../action-sections.ts'
-import { type Part, type SectionName, sentenceOf } from '../action-sentence.ts'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
+import { actionsOf, capital } from '../action-facts.ts'
+import {
+    asWritten,
+    readActionSearch,
+    SECTIONS,
+    type SectionLine,
+    sectionLines,
+    sectionOf
+} from '../action-sections.ts'
+import { type SectionName, type SentenceFacts, sentenceHasChanged, sentenceOf } from '../action-sentence.ts'
+import { alsoText, asksWords, askWords, joinAnd, joinList } from '../builder-words.ts'
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import { PlaceFlag } from '../place-flag.tsx'
@@ -51,6 +60,7 @@ const FORMS: Record<SectionName, Fields> = {
 }
 
 export function ProjectAction() {
+    const { t } = useTranslation('build')
     const { project, document: draft, canEdit } = useBuilder()
     const { action: id } = useParams({ from: ROUTE })
     const { at } = useSearch({ from: ROUTE })
@@ -73,7 +83,7 @@ export function ProjectAction() {
     if (written !== undefined && !isItemList(written)) {
         return (
             <div className="space-y-4">
-                <h1 className="title">Action</h1>
+                <h1 className="title">{t('action.title')}</h1>
                 <Unreadable />
             </div>
         )
@@ -82,10 +92,10 @@ export function ProjectAction() {
     if (!action) {
         return (
             <div className="space-y-4">
-                <h1 className="title">No such action</h1>
-                <p>This action is not in the {canEdit ? 'draft' : 'configuration'}.</p>
+                <h1 className="title">{t('action.noSuch')}</h1>
+                <p>{t(canEdit ? 'action.notInDraft' : 'action.notInConfig')}</p>
                 <Link to="/projects/$project/configure/actions" params={{ project }} className="underline">
-                    Back to the actions
+                    {t('action.back')}
                 </Link>
             </div>
         )
@@ -97,6 +107,7 @@ export function ProjectAction() {
 
 /** One action's page. `alike`: how many have its id; `first`: shown as the first of them, none named. */
 function Page({ action, alike, first }: { action: Record<string, unknown>; alike: number; first: boolean }) {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { document: draft, published, canEdit, issues, edit } = builder
     const search = useSearch({ from: ROUTE })
@@ -154,16 +165,16 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
         put: (path, value, kind = 'typing') => setRefused(edit(['actions', { key }, ...path], value, kind))
     }
     const lines = sectionLines(action, draft, executors)
-    const parts = sentenceOf(action, draft, published, executors)
+    const sentence = sentenceOf(action, draft, published, executors)
 
     return (
         <div className="space-y-4">
             <div className="toolbar">
-                <h1 className="title">{String(action.label || action.id || 'Without a name')}</h1>
+                <h1 className="title">{String(action.label || action.id || t('actions.unnamed'))}</h1>
             </div>
             <ErrorNote error={kinds.error}>
                 <button type="button" className="underline" onClick={() => void kinds.refetch()}>
-                    Try again
+                    {t('actions.tryAgain')}
                 </button>
             </ErrorNote>
             {refused && (
@@ -172,37 +183,32 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                     <span>{refused}</span>
                 </p>
             )}
-            {canEdit && <p className="soft phone-only">To change it, open this on a wider screen.</p>}
+            {canEdit && <p className="soft phone-only">{t('action.wide')}</p>}
             {alike > 1 && (
                 <p role="status" className="soft">
-                    {alike} actions have this id.{' '}
-                    {first
-                        ? 'This is the first of them: open another from the list.'
-                        : // The key in the address is counted anew on each load, and may name another after one.
-                          'Check that this is the one you meant: the list opens each.'}
+                    <Trans i18nKey="action.alike" ns="build" values={{ count: alike }} />{' '}
+                    {t(first ? 'action.alikeFirst' : 'action.alikeCheck')}
                 </p>
             )}
-            <Sentence parts={parts} at={search.at} onShow={show} />
+            <Sentence sentence={sentence} at={search.at} onShow={show} />
             <ToFix found={found} onShow={show} />
-            {parts.some((part) => typeof part !== 'string' && part.changed) && (
-                <p className="soft">Dashed parts are in the draft and not live yet.</p>
-            )}
+            {sentenceHasChanged(sentence) && <p className="soft">{t('action.dashed')}</p>}
             <div className="builder">
-                <nav className="builder__menu" aria-label="Sections">
-                    {SECTIONS.map(({ name, title }) => (
+                <nav className="builder__menu" aria-label={t('action.sections')}>
+                    {SECTIONS.map(({ name, titleKey }) => (
                         <button
                             key={name}
                             type="button"
                             aria-current={search.section === name ? 'true' : undefined}
                             onClick={() => show(name)}
                         >
-                            {title}
+                            {t(titleKey as never)}
                             <Count found={found.filter((issue) => sectionOf(issue) === name)} />
                         </button>
                     ))}
                 </nav>
                 <div>
-                    {SECTIONS.map(({ name, title }) => {
+                    {SECTIONS.map(({ name, titleKey }) => {
                         const { Form, says, narrow } = FORMS[name]
                         const own = found.filter((issue) => sectionOf(issue) === name)
                         const said = own.filter((issue) => says?.(issue.at.slice(2), issue.code, action))
@@ -217,8 +223,10 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                 onToggle={(event) => set(name, event.currentTarget.open)}
                             >
                                 <summary className="fold__head">
-                                    <h2 className="h">{title}</h2>
-                                    <span className="fold__line">{lines[name]}</span>
+                                    <h2 className="h">{t(titleKey as never)}</h2>
+                                    <span className="fold__line">
+                                        <Line line={lines[name]} />
+                                    </span>
                                 </summary>
                                 <div className="fold__body">
                                     {/* An empty list would still take its gap among the fields. */}
@@ -248,61 +256,329 @@ function bring(name: SectionName) {
     return node !== null
 }
 
-/** The action said in one line; each part that is its own leads to where it is set. */
+/** That list, when each of its parts is a node of the page. */
+function Joined({
+    items,
+    other,
+    last
+}: {
+    items: ReadonlyArray<{ key: string; node: ReactNode }>
+    other: string
+    last: string
+}) {
+    return (
+        <>
+            {items.map((item, at) => (
+                <Fragment key={item.key}>
+                    {at > 0 && (at === items.length - 1 ? last : other)}
+                    {item.node}
+                </Fragment>
+            ))}
+        </>
+    )
+}
+
+const vowel = (word: string) => (/^[aeiou]/i.test(word) ? 'an' : 'a')
+
+/** The action said in one sentence; each part that is its own leads to where it is set. */
 function Sentence({
-    parts,
+    sentence,
     at,
     onShow
 }: {
-    parts: readonly Part[]
+    sentence: SentenceFacts
     /** The key of the item pressed, which the address of a part keeps. */
     at: string | undefined
     onShow: (name: SectionName) => void
 }) {
+    const { t } = useTranslation('build')
+    const part = (
+        section: SectionName,
+        changed: boolean,
+        content: ReactNode,
+        place?: SentenceFacts['places'][number]
+    ) => (
+        <PartLink section={section} changed={changed} at={at} onShow={onShow} place={place}>
+            {content}
+        </PartLink>
+    )
+    const other = t('actions.asksJoinOther')
+    const last = t('actions.listOr')
+
+    const named =
+        sentence.who.named === 1
+            ? t('action.sentence.whoNamedOne')
+            : t('action.sentence.whoNamedMany', { count: sentence.who.named })
+    const people = [...sentence.who.roles, ...(sentence.who.named ? [named] : [])]
+    const whoText = people.length ? joinList(people, t) : t('action.sentence.whoSomeone')
+    const article = sentence.who.roles.length
+        ? t(
+              vowel(sentence.who.roles[0] as string) === 'an'
+                  ? 'action.sentence.articleAn'
+                  : 'action.sentence.articleA'
+          )
+        : ''
+    const who = part('guards', sentence.who.changed, whoText)
+
+    const release = sentence.release.kinds.length ? (
+        <Trans
+            i18nKey="action.sentence.release"
+            ns="build"
+            values={{
+                article: t(
+                    vowel(sentence.release.kinds[0] as string) === 'an'
+                        ? 'action.sentence.articleAn'
+                        : 'action.sentence.articleA'
+                ),
+                kinds: part('availability', sentence.release.changed, joinList(sentence.release.kinds, t))
+            }}
+        />
+    ) : (
+        t('action.sentence.releaseNone')
+    )
+
+    const where = [...sentence.places, ...sentence.missing]
+    const places = where.length ? (
+        <Trans
+            i18nKey="action.sentence.places"
+            ns="build"
+            values={{
+                places: (
+                    <Joined
+                        other={other}
+                        last={last}
+                        items={[
+                            ...sentence.places.map((place) => ({
+                                key: place.id,
+                                node: part('availability', place.changed, null, place)
+                            })),
+                            ...sentence.missing.map((place) => ({
+                                key: `missing-${place.id}`,
+                                node: part(
+                                    'availability',
+                                    place.changed,
+                                    t('actions.missing', { id: place.id })
+                                )
+                            }))
+                        ]}
+                    />
+                )
+            }}
+        />
+    ) : null
+
+    const asks = sentence.asks.length
+        ? sentence.asks.map((ask, index) => {
+              const what = askWords(ask, t)
+              const on = ask.on ? t('action.sentence.asksOn', { places: joinList(ask.on, t) }) : ''
+              const link = part('guards', ask.changed, what)
+
+              return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: asks have no other identity and hold no state
+                  <Fragment key={`${index}-${what}`}>
+                      {index === 0 ? (
+                          <Trans i18nKey="action.sentence.asksFirst" ns="build" values={{ ask: link }} />
+                      ) : (
+                          <Trans i18nKey="action.sentence.asksNext" ns="build" values={{ ask: link }} />
+                      )}
+                      {on}
+                  </Fragment>
+              )
+          })
+        : null
+
+    const runs = part('executor', sentence.runs.changed, sentence.runs.value ?? sentence.runs.name)
+
+    const inputs = sentence.inputs ? (
+        <Trans
+            i18nKey="action.sentence.withInputs"
+            ns="build"
+            values={{
+                inputs: part(
+                    'inputs',
+                    sentence.inputsChanged,
+                    t('action.sentence.inputCount', { count: sentence.inputs })
+                )
+            }}
+        />
+    ) : null
+
+    const others = sentence.also.length
+        ? t('action.sentence.mayAsk', { others: capital(alsoText(sentence.also, t)) })
+        : ''
+
     return (
         <p className="sentence">
-            {parts.map((part, place) =>
-                typeof part === 'string' ? (
-                    part
-                ) : (
-                    // A link, which wraps with the words as a button would not.
-                    <a
-                        // biome-ignore lint/suspicious/noArrayIndexKey: the parts have no other identity and hold no state
-                        key={place}
-                        href={`?${new URLSearchParams({ section: part.section, ...(at && { at }) })}`}
-                        className={[
-                            'sentence__part',
-                            part.place && 'sentence__part--place',
-                            part.changed && 'sentence__part--draft'
-                        ]
-                            .filter(Boolean)
-                            .join(' ')}
-                        onClick={(event) => {
-                            // Asked for in another tab or window, it is the browser's to do.
-                            if (event.metaKey || event.ctrlKey || event.shiftKey) return
-                            event.preventDefault()
-                            onShow(part.section)
-                        }}
-                    >
-                        {part.place ? (
-                            <PlaceFlag
-                                name={part.place.name}
-                                color={part.place.color}
-                                protected={part.place.protected}
-                            />
-                        ) : (
-                            part.text
-                        )}
-                        {part.changed && <span className="sr"> (not live yet)</span>}
-                    </a>
-                )
-            )}
+            <Trans
+                i18nKey={`action.sentence.${sentence.key}`}
+                ns="build"
+                values={{
+                    article,
+                    who,
+                    action: part('basics', sentence.labelChanged, sentence.label),
+                    release,
+                    places,
+                    asks,
+                    runs: (
+                        <Trans
+                            i18nKey={
+                                sentence.asks.length ? 'action.sentence.thenRuns' : 'action.sentence.runs'
+                            }
+                            ns="build"
+                            values={{ runs }}
+                        />
+                    ),
+                    inputs,
+                    others
+                }}
+            />
         </p>
     )
 }
 
+/** One part of the sentence, which leads to the section that holds it. */
+function PartLink({
+    section,
+    changed,
+    at,
+    onShow,
+    place,
+    children
+}: {
+    section: SectionName
+    changed: boolean
+    at: string | undefined
+    onShow: (name: SectionName) => void
+    place?: SentenceFacts['places'][number]
+    children: ReactNode
+}) {
+    const { t } = useTranslation('build')
+
+    return (
+        <a
+            href={`?${new URLSearchParams({ section, ...(at && { at }) })}`}
+            className={[
+                'sentence__part',
+                place && 'sentence__part--place',
+                changed && 'sentence__part--draft'
+            ]
+                .filter(Boolean)
+                .join(' ')}
+            onClick={(event) => {
+                // Asked for in another tab or window, it is the browser's to do.
+                if (event.metaKey || event.ctrlKey || event.shiftKey) return
+                event.preventDefault()
+                onShow(section)
+            }}
+        >
+            {place ? (
+                <PlaceFlag name={place.name} color={place.color} protected={place.protected} />
+            ) : (
+                children
+            )}
+            {changed && <span className="sr">{t('action.notLive')}</span>}
+        </a>
+    )
+}
+
+/** One line of a section, said from its key and the data it holds. */
+function Line({ line }: { line: SectionLine }) {
+    const { t } = useTranslation('build')
+
+    return <Trans i18nKey={`action.line.${line.key}` as never} ns="build" values={lineValues(line, t)} />
+}
+
+type Word = ReturnType<typeof useTranslation<'build'>>['t']
+
+/** The words of a section line: what is data is put as it is, what is a word of the page is said. */
+function lineValues(line: SectionLine, t: Word): Record<string, unknown> {
+    const values = line.values ?? {}
+    const join = (words: readonly string[]) => joinAnd(words, t)
+
+    switch (line.key) {
+        case 'basicsHasId':
+        case 'basicsNoId': {
+            const style = String(values.style)
+            const key = style === 'primary' ? 'styleMain' : style === 'danger' ? 'styleDanger' : 'stylePlain'
+
+            return { id: values.id, style: t(`action.line.${key}` as never) }
+        }
+        case 'availabilityAll':
+        case 'availabilityKinds':
+        case 'availabilityPlaces':
+        case 'availabilityNone':
+            return {
+                types: join(values.types as string[]),
+                places: join(values.where as string[]),
+                condition: values.condition ? t('action.line.withCondition') : ''
+            }
+        case 'executor':
+            return {
+                name: values.name,
+                value:
+                    values.value === undefined ? '' : t('action.line.executorValue', { value: values.value })
+            }
+        case 'guardsNothingMore':
+        case 'guardsAsksMore':
+            return {
+                asks: t('action.line.guardsAsks', { asks: asksLine(values.asks as never, t) }),
+                others: alsoText(values.others as never, t)
+            }
+        case 'guardsAsks':
+            return { asks: asksLine(values.asks as never, t) }
+        case 'lockGroup':
+            return { group: values.group, lock: lockWord(values.scope, t) }
+        case 'lock':
+            return { lock: capital(lockWord(values.scope, t)) }
+        case 'rulesNames':
+            return { count: values.naming }
+        case 'rulesUnread':
+            return { count: values.unread }
+        case 'rulesBoth':
+            return {
+                names: t('action.line.rulesNames', { count: values.naming }),
+                count: values.unread
+            }
+        case 'result':
+            return { mode: resultWord(values.mode, t), timeout: values.timeout }
+        case 'notifyAlso':
+            return { count: values.there }
+        case 'notifyMissing':
+            return { missing: missingWord(values.missing as string[], t) }
+        case 'notifyBoth':
+            return { count: values.there, missing: missingWord(values.missing as string[], t) }
+        default:
+            return values
+    }
+}
+
+const asksLine = (asks: Parameters<typeof asksWords>[0], t: Word) => {
+    const said = asksWords(asks, t)
+
+    return said === '' ? said : capital(said)
+}
+
+const lockWord = (scope: unknown, t: Word) => {
+    const known = ['release', 'release_environment', 'environment', 'none']
+    const key = typeof scope === 'string' && known.includes(scope) ? scope : undefined
+
+    return key ? t(`action.line.lockWord.${key}` as never) : String(scope)
+}
+
+const resultWord = (mode: unknown, t: Word) => {
+    if (mode === undefined) return t('action.line.mode.asExecutor')
+    const known = ['provider_status', 'callback', 'manual', 'fire_and_forget']
+    const key = typeof mode === 'string' && known.includes(mode) ? mode : undefined
+
+    return key ? t(`action.line.mode.${key}` as never) : (asWritten(mode) ?? '')
+}
+
+const missingWord = (missing: readonly string[], t: Word) =>
+    missing.map((id) => t('actions.missing', { id })).join(t('actions.asksJoinOther'))
+
 /** How much is wrong or doubtful under one heading. */
 function Count({ found }: { found: readonly Located[] }) {
+    const { t } = useTranslation('build')
     const errors = found.filter((issue) => issue.severity === 'error').length
     const warnings = found.length - errors
 
@@ -310,7 +586,7 @@ function Count({ found }: { found: readonly Located[] }) {
         return (
             <span className="fault">
                 <ErrorIcon />
-                <span>{errors} to fix</span>
+                <span>{t('actions.toFix', { count: errors })}</span>
             </span>
         )
     }
@@ -319,25 +595,26 @@ function Count({ found }: { found: readonly Located[] }) {
     return (
         <span className="care">
             <WarnIcon />
-            {warnings} {warnings === 1 ? 'warning' : 'warnings'}
+            {t('draft.warning', { count: warnings })}
         </span>
     )
 }
 
 /** The first of what is wrong with the action, or else doubtful, and the way to it. */
 function ToFix({ found, onShow }: { found: readonly Located[]; onShow: (name: SectionName) => void }) {
+    const { t } = useTranslation('build')
     const errors = found.filter((issue) => issue.severity === 'error')
     const first = errors[0] ?? found[0]
     if (!first) return null
     const many = errors.length
-        ? `${errors.length} to fix`
-        : `${found.length} ${found.length === 1 ? 'warning' : 'warnings'}`
+        ? t('actions.toFix', { count: errors.length })
+        : t('draft.warning', { count: found.length })
 
     return (
         <p className={errors.length ? 'fault' : 'care'}>
             {errors.length ? <ErrorIcon /> : <WarnIcon />}
             <button type="button" className="underline" onClick={() => onShow(sectionOf(first))}>
-                {many}: {first.message}
+                <Trans i18nKey="action.fixLine" ns="build" values={{ said: many, message: first.message }} />
             </button>
         </p>
     )
