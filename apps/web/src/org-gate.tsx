@@ -51,6 +51,22 @@ export function useAskAgainOnError(error: Error | null) {
     }, [error])
 }
 
+/**
+ * Why a page of an organization stops asking: the session works in another organization now, or in none,
+ * it ended, or someone else is signed in than the page opened for. The palette asks the same question. A page does
+ * not say `ended`: what is written on it stays, and it says itself that the session ended.
+ */
+export function organizationStopped(
+    me: Me | null,
+    organization: { id: string; viewer?: string } | undefined,
+    ended = false
+): boolean {
+    if (ended || !me || !organization) return true
+    if (organization.viewer !== undefined && organization.viewer !== me.user.id) return true
+
+    return me.workingOrganizationId !== organization.id
+}
+
 /** The organization a page opened in, which it keeps working in. */
 export interface PinnedOrganization {
     id: string
@@ -179,7 +195,7 @@ export function OrgGate({
     // The person too: someone else signing in (after this session ended, say) must not act on what the
     // previous person wrote here.
     const someoneElse = shown.user.id !== pinned.current.me.user.id
-    const stopped = someoneElse || shown.workingOrganizationId !== organization.id
+    const stopped = organizationStopped(shown, organization)
 
     if (!stopped) {
         pinned.current.me = shown

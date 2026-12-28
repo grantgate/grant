@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // A question over the page: a modal dialog, so the browser holds the focus in it and closes it with Escape.
-import { type ReactNode, useId, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, type SyntheticEvent, useId, useLayoutEffect, useRef } from 'react'
 
 interface DialogProps {
-    title: ReactNode
+    /** The heading; a dialog with none says its name with a label instead. */
+    title?: ReactNode
+    label?: string
     onClose: () => void
     children: ReactNode
-    /** The buttons under it. */
-    actions: ReactNode
+    /** The buttons, or the keys, under it. */
+    actions?: ReactNode
+    className?: string
+    bodyClassName?: string
+    footerClassName?: string
+    /** A close the browser started, which a composing input may be holding its keys back from. */
+    onCancel?: (event: SyntheticEvent<HTMLDialogElement, Event>) => void
 }
 
-export function Dialog({ title, onClose, children, actions }: DialogProps) {
+export function Dialog({
+    title,
+    label,
+    onClose,
+    children,
+    actions,
+    className,
+    bodyClassName,
+    footerClassName,
+    onCancel
+}: DialogProps) {
     const dialog = useRef<HTMLDialogElement>(null)
     const heading = useId()
 
@@ -25,18 +42,26 @@ export function Dialog({ title, onClose, children, actions }: DialogProps) {
     return (
         <dialog
             ref={dialog}
-            className="dialog"
-            aria-labelledby={heading}
+            className={className ? `dialog ${className}` : 'dialog'}
+            aria-labelledby={title ? heading : undefined}
+            aria-label={title ? undefined : label}
             // However the browser closed it; one opened again since is not closed.
             onClose={() => dialog.current?.open || onClose()}
+            onCancel={onCancel}
         >
-            <header className="dialog__head">
-                <h2 className="h" id={heading}>
-                    {title}
-                </h2>
-            </header>
-            <div className="dialog__body">{children}</div>
-            <footer className="dialog__foot">{actions}</footer>
+            {title && (
+                <header className="dialog__head">
+                    <h2 className="h" id={heading}>
+                        {title}
+                    </h2>
+                </header>
+            )}
+            <div className={bodyClassName ? `dialog__body ${bodyClassName}` : 'dialog__body'}>{children}</div>
+            {actions && (
+                <footer className={footerClassName ? `dialog__foot ${footerClassName}` : 'dialog__foot'}>
+                    {actions}
+                </footer>
+            )}
         </dialog>
     )
 }
