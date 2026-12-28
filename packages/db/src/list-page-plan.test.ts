@@ -84,6 +84,30 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         return release
     }
 
+    /**
+     * An audit event of the organization, and MANY more a second older: half in the project and by the
+     * auditor, half in another project and by someone else. All but every tenth are sealed.
+     */
+    async function fillAudit(project: string, otherProject: string) {
+        const seed = ids.next()
+        await execute(sql`INSERT INTO audit_event
+            (id, org_id, occurred_at, actor_type, actor_id, action, subject_type, subject_id, project_id)
+            VALUES (${seed}, ${orgId}, ${clock.now().toISOString()}, 'user', 'user:auditor', 'run.created',
+                    'run', ${project}, ${project})`)
+        await execute(sql`INSERT INTO audit_event
+            SELECT (jsonb_populate_record(audit_event, jsonb_build_object(
+                'id', gen_random_uuid(),
+                'occurred_at', audit_event.occurred_at - n * interval '1 second',
+                'actor_id', CASE WHEN n % 2 = 0 THEN 'user:auditor' ELSE 'user:alex' END,
+                'project_id', CASE WHEN n % 2 = 0 THEN ${project}::uuid ELSE ${otherProject}::uuid END,
+                'action', CASE WHEN n % 2 = 0 THEN 'run.finished' ELSE 'run.created' END
+            ) || CASE WHEN n % 10 = 0 THEN '{}'::jsonb ELSE jsonb_build_object(
+                'seq', n, 'prev_hash', '00', 'hash', 'ab', 'sealed_at', audit_event.occurred_at
+            ) END)).*
+            FROM audit_event, generate_series(1, ${MANY}::int) AS n
+            WHERE audit_event.id = ${seed}`)
+    }
+
     beforeAll(async () => {
         harness = (postgres as () => Harness)()
         store = await harness.open()
@@ -92,6 +116,7 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         releaseId = await fill(projectId, 'web')
         // Another project beside it, so that reading a whole table is not the cheap way to one.
         await fill(ids.next(), 'api')
+        await fillAudit(projectId, ids.next())
         await execute(sql`ANALYZE`)
     })
     afterAll(async () => {
@@ -102,16 +127,8 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         }
     })
 
-    /** The reads of `table` by the statement that `read` sends for it, as Postgres runs it. */
-    async function readsOf(table: string, read: () => Promise<unknown[]>, answered = PAGE) {
-        // What the store sends is what is explained.
-        const sent = vi.spyOn(Pool.prototype, 'query')
-        expect(await read()).toHaveLength(answered)
-        const calls = sent.mock.calls as unknown as [QueryConfig, unknown[]][]
-        const [query, values] = calls.find(([each]) => each.text?.includes(`from "${table}"`)) ?? []
-        sent.mockRestore()
-        const { rows } = await pool().query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query?.text}`, values)
-        const plan = (rows[0] as { 'QUERY PLAN': [{ Plan: PlanNode }] })['QUERY PLAN'][0].Plan
+    /** The reads of `table` by a plan as `EXPLAIN (ANALYZE, FORMAT JSON)` gives it. */
+    function tableReads(table: string, plan: PlanNode) {
         const reads = (node: PlanNode): PlanNode[] => [
             ...(node['Relation Name'] === table ? [node] : []),
             ...(node.Plans ?? []).flatMap(reads)
@@ -121,6 +138,26 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
             index: node['Index Name'],
             rows: (node['Actual Rows'] ?? 0) + (node['Rows Removed by Filter'] ?? 0)
         }))
+    }
+
+    /** The reads of `table` by a statement of the test itself, as Postgres runs it. */
+    async function planReads(table: string, text: string, values: unknown[]) {
+        const { rows } = await pool().query(`EXPLAIN (ANALYZE, FORMAT JSON) ${text}`, values)
+        const plan = (rows[0] as { 'QUERY PLAN': [{ Plan: PlanNode }] })['QUERY PLAN'][0].Plan
+
+        return tableReads(table, plan)
+    }
+
+    /** The reads of `table` by the statement that `read` sends for it, as Postgres runs it. */
+    async function readsOf(table: string, read: () => Promise<unknown[]>, answered = PAGE) {
+        // What the store sends is what is explained.
+        const sent = vi.spyOn(Pool.prototype, 'query')
+        expect(await read()).toHaveLength(answered)
+        const calls = sent.mock.calls as unknown as [QueryConfig, unknown[]][]
+        const [query, values] = calls.find(([each]) => each.text?.includes(`from "${table}"`)) ?? []
+        sent.mockRestore()
+
+        return planReads(table, query?.text as string, values ?? [])
     }
 
     /** The row this far down a list, as the position a page starts after. */
@@ -260,5 +297,42 @@ describe.runIf(postgres)('the rows Postgres reads for one page of a list', () =>
         expect(await readsOf('run', () => store.listReportableRuns({ orgId }, releaseId, PAGE))).toEqual(
             onePage('run_release')
         )
+    })
+
+    /** A page of the audit log read straight from the table, the way a reader will: newest first. */
+    const auditReads = (text: string, values: unknown[]) => planReads('audit_event', text, values)
+
+    it('the newest audit events of each list, and those to seal, come off their indexes', async () => {
+        expect(
+            await auditReads(
+                'select id from "audit_event" where org_id = $1 order by occurred_at desc, id desc limit $2',
+                [orgId, PAGE]
+            )
+        ).toEqual(onePage('audit_event_recent'))
+        expect(
+            await auditReads(
+                'select id from "audit_event" where org_id = $1 and project_id = $2 order by occurred_at desc, id desc limit $3',
+                [orgId, projectId, PAGE]
+            )
+        ).toEqual(onePage('audit_event_project'))
+        expect(
+            await auditReads(
+                'select id from "audit_event" where org_id = $1 and actor_id = $2 order by occurred_at desc, id desc limit $3',
+                [orgId, 'user:auditor', PAGE]
+            )
+        ).toEqual(onePage('audit_event_actor'))
+        expect(
+            await auditReads(
+                'select id from "audit_event" where org_id = $1 and action = $2 order by occurred_at desc, id desc limit $3',
+                [orgId, 'run.finished', PAGE]
+            )
+        ).toEqual(onePage('audit_event_action'))
+        // The sealer goes from the oldest on.
+        expect(
+            await auditReads(
+                'select id from "audit_event" where org_id = $1 and hash is null order by occurred_at, id limit $2',
+                [orgId, PAGE]
+            )
+        ).toEqual(onePage('audit_event_unsealed'))
     })
 })

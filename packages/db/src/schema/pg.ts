@@ -30,6 +30,9 @@ import {
     approvalKindCheck,
     approvalSourceCheck,
     approvalSubjectCheck,
+    auditActorTypeCheck,
+    auditEventSealCheck,
+    auditEventUnsealedPredicate,
     cardChannelModeCheck,
     cardUpdateModeCheck,
     channelModeCheck,
@@ -656,5 +659,53 @@ export const secret = pgTable(
         check('secret_name_check', sql`name ~ '^[A-Z][A-Z0-9_]{0,63}$'`),
         uniqueIndex('secret_org_scope_name').on(t.orgId, t.scope, t.name),
         index('secret_kek').on(t.kekId)
+    ]
+)
+
+/**
+ * One action of an organization, recorded for good. No foreign key to project: the record outlives the
+ * project. `payload` holds what the action needs, never a secret. The migration adds triggers that refuse
+ * to change or remove a row: the table takes plain inserts, and an unsealed row may be sealed once, by an
+ * UPDATE. Never write it with ON CONFLICT or OR IGNORE: SQLite refuses an id that is already there either way.
+ */
+export const auditEvent = pgTable(
+    'audit_event',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id')
+            .notNull()
+            .references(() => authOrganization.id, { onDelete: 'cascade' }),
+        // Given with the hash chain when the row is sealed, so a page of history has an order it keeps.
+        seq: bigint('seq', { mode: 'number' }),
+        // Milliseconds, as a page position holds them: finer times would put events between two positions
+        // and on no page.
+        occurredAt: timestamp('occurred_at', { ...tz, precision: 3 }).notNull(),
+        actorType: text('actor_type').notNull(),
+        // An id: a user, token, run token, connection or agent id, never a name or an email address.
+        actorId: text('actor_id').notNull(),
+        ip: text('ip'),
+        userAgent: text('user_agent'),
+        // No check: the catalogue of actions grows.
+        action: text('action').notNull(),
+        subjectType: text('subject_type').notNull(),
+        subjectId: text('subject_id').notNull(),
+        projectId: uuid('project_id'),
+        payload: jsonb('payload').notNull().default({}),
+        // Lowercase hex of the chain's previous hash, the row's own hash, and when it was sealed.
+        prevHash: text('prev_hash'),
+        hash: text('hash'),
+        sealedAt: timestamp('sealed_at', { ...tz, precision: 3 })
+    },
+    (t) => [
+        check('audit_event_actor_type_check', auditActorTypeCheck),
+        check('audit_event_seal_check', auditEventSealCheck),
+        uniqueIndex('audit_event_org_seq').on(t.orgId, t.seq),
+        // Newest first of an organization, a project, an actor and an action, and what is subject to a seal.
+        index('audit_event_recent').on(t.orgId, t.occurredAt, t.id),
+        index('audit_event_project').on(t.orgId, t.projectId, t.occurredAt, t.id),
+        index('audit_event_actor').on(t.orgId, t.actorId, t.occurredAt, t.id),
+        index('audit_event_action').on(t.orgId, t.action, t.occurredAt, t.id),
+        index('audit_event_subject').on(t.orgId, t.subjectType, t.subjectId),
+        index('audit_event_unsealed').on(t.orgId, t.occurredAt, t.id).where(auditEventUnsealedPredicate)
     ]
 )

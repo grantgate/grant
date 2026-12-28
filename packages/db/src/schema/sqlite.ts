@@ -22,6 +22,9 @@ import {
     approvalKindCheck,
     approvalSourceCheck,
     approvalSubjectCheck,
+    auditActorTypeCheck,
+    auditEventSealCheck,
+    auditEventUnsealedPredicate,
     cardChannelModeCheck,
     cardUpdateModeCheck,
     channelModeCheck,
@@ -46,13 +49,13 @@ import {
 import { authOrganization } from './sqlite-auth.ts'
 
 // Keep GLOB short for D1. Reject NUL explicitly; length(text) stops there.
-const approvalTime = (column: 'created_at' | 'step_up_at') => {
+const storedTime = (column: 'created_at' | 'step_up_at' | 'occurred_at' | 'sealed_at') => {
     const value = sql.identifier(column)
     return sql`coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', ${value}, '+0 seconds') = ${value}
         AND ${value} >= '0001-01-01T00:00:00.000Z', 0)`
 }
 
-const approvalUuid = (column: 'id' | 'subject_id' | 'approver_id') => {
+const storedUuid = (column: 'id' | 'subject_id' | 'approver_id' | 'project_id') => {
     const value = sql.identifier(column)
     return sql`typeof(${value}) = 'text' AND length(${value}) = 36 AND instr(${value}, char(0)) = 0
         AND ${value} GLOB '????????-????-????-????-????????????'
@@ -159,15 +162,15 @@ export const approval = sqliteTable(
     },
     (t) => [
         // The type check also disallows NULL in SQLite's non-integer primary key.
-        check('approval_id_uuid', approvalUuid('id')),
-        check('approval_subject_id_uuid', approvalUuid('subject_id')),
-        check('approval_approver_id_uuid', approvalUuid('approver_id')),
+        check('approval_id_uuid', storedUuid('id')),
+        check('approval_subject_id_uuid', storedUuid('subject_id')),
+        check('approval_approver_id_uuid', storedUuid('approver_id')),
         check('approval_subject_type_check', approvalSubjectCheck),
         check('approval_kind_check', approvalKindCheck),
         check('approval_decision_check', approvalDecisionCheck),
         check('approval_source_check', approvalSourceCheck),
-        check('approval_created_at_check', approvalTime('created_at')),
-        check('approval_step_up_at_check', sql`step_up_at IS NULL OR ${approvalTime('step_up_at')}`),
+        check('approval_created_at_check', storedTime('created_at')),
+        check('approval_step_up_at_check', sql`step_up_at IS NULL OR ${storedTime('step_up_at')}`),
         uniqueIndex('approval_one_decision').on(t.subjectType, t.subjectId, t.kind, t.approverId),
         index('approval_org').on(t.orgId),
         index('approval_approver').on(t.approverId)
@@ -658,5 +661,58 @@ export const secret = sqliteTable(
         ),
         uniqueIndex('secret_org_scope_name').on(t.orgId, t.scope, t.name),
         index('secret_kek').on(t.kekId)
+    ]
+)
+
+/**
+ * One action of an organization, recorded for good. No foreign key to project: the record outlives the
+ * project. `payload` holds what the action needs, never a secret. The migration adds triggers that refuse
+ * to change or remove a row: the table takes plain inserts, and an unsealed row may be sealed once, by an
+ * UPDATE. Never write it with ON CONFLICT or OR IGNORE: SQLite refuses an id that is already there either way.
+ */
+export const auditEvent = sqliteTable(
+    'audit_event',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id')
+            .notNull()
+            .references(() => authOrganization.id, { onDelete: 'cascade' }),
+        // Given with the hash chain when the row is sealed, so a page of history has an order it keeps.
+        seq: integer('seq'),
+        occurredAt: text('occurred_at').notNull(),
+        actorType: text('actor_type').notNull(),
+        // An id: a user, token, run token, connection or agent id, never a name or an email address.
+        actorId: text('actor_id').notNull(),
+        ip: text('ip'),
+        userAgent: text('user_agent'),
+        // No check: the catalogue of actions grows, and SQLite changes a check only by rebuilding the table.
+        action: text('action').notNull(),
+        subjectType: text('subject_type').notNull(),
+        subjectId: text('subject_id').notNull(),
+        projectId: text('project_id'),
+        payload: text('payload').notNull().default('{}'),
+        // Lowercase hex of the chain's previous hash, the row's own hash, and when it was sealed.
+        prevHash: text('prev_hash'),
+        hash: text('hash'),
+        sealedAt: text('sealed_at')
+    },
+    (t) => [
+        check('audit_event_actor_type_check', auditActorTypeCheck),
+        check('audit_event_seal_check', auditEventSealCheck),
+        check('audit_event_payload_json', sql`json_valid(payload)`),
+        // What the types of Postgres refuse: a bad id, number or time here could never be put right.
+        check('audit_event_id_uuid', storedUuid('id')),
+        check('audit_event_project_id_uuid', sql`project_id IS NULL OR (${storedUuid('project_id')})`),
+        check('audit_event_seq_integer', sql`seq IS NULL OR typeof(seq) = 'integer'`),
+        check('audit_event_occurred_at_check', storedTime('occurred_at')),
+        check('audit_event_sealed_at_check', sql`sealed_at IS NULL OR ${storedTime('sealed_at')}`),
+        uniqueIndex('audit_event_org_seq').on(t.orgId, t.seq),
+        // Newest first of an organization, a project, an actor and an action, and what is subject to a seal.
+        index('audit_event_recent').on(t.orgId, t.occurredAt, t.id),
+        index('audit_event_project').on(t.orgId, t.projectId, t.occurredAt, t.id),
+        index('audit_event_actor').on(t.orgId, t.actorId, t.occurredAt, t.id),
+        index('audit_event_action').on(t.orgId, t.action, t.occurredAt, t.id),
+        index('audit_event_subject').on(t.orgId, t.subjectType, t.subjectId),
+        index('audit_event_unsealed').on(t.orgId, t.occurredAt, t.id).where(auditEventUnsealedPredicate)
     ]
 )

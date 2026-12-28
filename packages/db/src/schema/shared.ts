@@ -115,6 +115,21 @@ export const apiTokenKindCheck = sql`kind IN ('pat', 'ci')`
 export const apiTokenSourceCheck = sql`source IN ('manual', 'oidc_exchange')`
 export const apiTokenOwnerCheck = sql`(kind = 'pat') = (user_id IS NOT NULL) AND (kind <> 'ci' OR project_id IS NOT NULL)`
 
+/** Who did what an audit event records. An id, never a name or an email address, is kept in `actor_id`. */
+export const AUDIT_ACTOR_TYPES = ['user', 'token', 'run_token', 'system', 'connection', 'agent'] as const
+export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number]
+export const auditActorTypeCheck = sql`actor_type IN (${list(AUDIT_ACTOR_TYPES)})`
+
+/**
+ * A row is sealed as a whole or not at all: its sequence number, the hash chain and the seal time arrive
+ * together. `action` is checked by the writer alone, since the catalogue of actions keeps growing.
+ */
+export const auditEventSealCheck = sql`(seq IS NULL AND prev_hash IS NULL AND hash IS NULL AND sealed_at IS NULL)
+    OR (seq IS NOT NULL AND prev_hash IS NOT NULL AND hash IS NOT NULL AND sealed_at IS NOT NULL)`
+
+/** Events whose hash the sealer has not written yet: the seal sweep reads these alone. */
+export const auditEventUnsealedPredicate = sql`hash IS NULL`
+
 /** `connection` and `secret` rules both dialects enforce (.plan/10 §6.1, §6.2). */
 export const connectionStatusCheck = sql`status IN (${list(CONNECTION_STATUSES)})`
 export const projectRoleCheck = sql`role IN (${list(PROJECT_ROLES)})`
