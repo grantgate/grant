@@ -59,6 +59,7 @@ import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
 import { type SetupChecklistOptions, setupChecklistRoutes } from './setup-checklist.ts'
 import { tagTestRoutes } from './tag-test.ts'
+import { templateRoutes } from './templates.ts'
 import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
 
 export interface AppOptions {
@@ -330,6 +331,7 @@ export function createApp(options: AppOptions): Hono {
                     onEvent: identity.projects.onProjectEvent
                 })
             )
+            app.route('/api/v1/templates', templateRoutes(identity.auth))
             app.route(
                 '/api/v1/projects',
                 exportRoutes({

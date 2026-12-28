@@ -189,6 +189,30 @@ export function summary(read: ReadExport) {
     }
 }
 
+/** Who may import: whoever may create projects and write their configuration. */
+export async function mayImport(c: Context, auth: OrgAuth) {
+    const allowed = await orgAccess(c, auth)
+
+    if (!allowed.ok) {
+        return allowed
+    }
+
+    for (const permission of ['project.create', 'project.configure'] as const) {
+        if (!allowed.access.permissions.has(permission)) {
+            return {
+                ok: false as const,
+                response: forbidden(
+                    c,
+                    permission,
+                    'Your role in this organization cannot import projects: it creates a project and writes its configuration.'
+                )
+            }
+        }
+    }
+
+    return allowed
+}
+
 /** The organization access of whoever imports, checked before the body is read. */
 type Importing = { Variables: { importer: OrgAccess } }
 
@@ -196,33 +220,9 @@ export function importRoutes(options: ImportRouteOptions) {
     const { auth, store, clock, ids, grantVersion, onEvent } = options
     const app = new Hono<Importing>()
 
-    /** Who may import: whoever may create projects and write their configuration. */
-    async function importer(c: Context) {
-        const allowed = await orgAccess(c, auth)
-
-        if (!allowed.ok) {
-            return allowed
-        }
-
-        for (const permission of ['project.create', 'project.configure'] as const) {
-            if (!allowed.access.permissions.has(permission)) {
-                return {
-                    ok: false as const,
-                    response: forbidden(
-                        c,
-                        permission,
-                        'Your role in this organization cannot import projects: it creates a project and writes its configuration.'
-                    )
-                }
-            }
-        }
-
-        return allowed
-    }
-
     /** Whoever may not import is refused before a byte of the body is read (13 §1: untrusted input). */
     const authorize: MiddlewareHandler<Importing> = async (c, next) => {
-        const allowed = await importer(c)
+        const allowed = await mayImport(c, auth)
 
         if (!allowed.ok) {
             return allowed.response

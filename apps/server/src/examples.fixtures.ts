@@ -219,6 +219,7 @@ export async function startServer({ runActions = false, reports = '', runners = 
             providers: [],
             passkey: false,
             projects: { store, clock, ids, releases: store },
+            setupChecklist: { store, roles: store, clock },
             tokens: {
                 ports: { apiTokens: store, tokens: createApiTokens(), clock, ids },
                 projects: store,
@@ -461,6 +462,7 @@ export async function startServer({ runActions = false, reports = '', runners = 
     return {
         store,
         orgId,
+        asOwner,
         pressInChat,
         confirm,
         logs,

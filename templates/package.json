@@ -1,0 +1,24 @@
+{
+    "name": "@grantgate/templates",
+    "version": "0.0.0",
+    "private": true,
+    "description": "The project templates Grant ships with, as export envelopes. Data only.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "templates"
+    },
+    "exports": {
+        ".": {
+            "types": "./index.d.ts",
+            "default": "./index.js"
+        }
+    },
+    "files": [
+        "*.json",
+        "index.js",
+        "index.d.ts"
+    ]
+}

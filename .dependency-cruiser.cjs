@@ -85,6 +85,20 @@ module.exports = {
             to: { path: '(^|/)(better-sqlite3|pg)(/|$)|^packages/db/(src|dist)/open\\.' }
         },
         {
+            name: 'templates-only-server',
+            comment: 'The built-in project templates are read by the server alone.',
+            severity: 'error',
+            from: { pathNot: '^(apps/server|templates)/' },
+            to: { path: '^@grantgate/templates(/|$)|^templates/' }
+        },
+        {
+            name: 'templates-are-data',
+            comment: 'A template is a file that is read: the package takes nothing from anywhere else.',
+            severity: 'error',
+            from: { path: '^templates/' },
+            to: { pathNot: '^templates/' }
+        },
+        {
             name: 'no-circular',
             severity: 'error',
             from: {},
