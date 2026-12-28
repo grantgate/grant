@@ -161,7 +161,7 @@ describe('the draft room', () => {
 
         expect(asked).not.toHaveBeenCalled()
         expect(server.draft?.document).toEqual(named('Web app'))
-        expect(document.body.textContent).toContain('Signed in as')
+        expect(document.body.textContent).toContain('Overview')
     })
 
     it('tells what the browser found from what the server found', async () => {
