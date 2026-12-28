@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Inputs (04 §10.4): what a press of the button asks for, in the order it asks. With none, one press runs.
 
-import { GRANT_CONTEXT, INPUT_TYPES, type InputType, inputKey, LIMITS } from '@grantgate/config-model'
+import {
+    GRANT_CONTEXT,
+    INPUT_TYPES,
+    type InputType,
+    inputKey,
+    LIMITS,
+    RUNNABLE_INPUT_TYPES
+} from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { actionsOf, capital, emptied, listed } from '../action-facts.ts'
@@ -32,16 +39,8 @@ const TYPE_NAMES: Record<InputType, string> = {
     datetime: 'Date and time',
     secret: 'Secret'
 }
-/** What a run can ask for yet: publishing refuses the rest (CFG-506), so they are not offered. */
-const RUNS = new Set<InputType>([
-    'text',
-    'textarea',
-    'number',
-    'boolean',
-    'select',
-    'multiselect',
-    'datetime'
-])
+/** Publishing refuses the types a run cannot ask for yet, so they are not offered. */
+const RUNS = new Set<InputType>(RUNNABLE_INPUT_TYPES)
 
 /** The types to choose among: one that is written already stays, said to be one that does not run. */
 const types = (written?: InputType) =>

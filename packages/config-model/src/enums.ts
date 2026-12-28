@@ -182,6 +182,17 @@ export const INPUT_TYPES = [
 ] as const
 export type InputType = (typeof INPUT_TYPES)[number]
 
+/** The input types a run can ask for in this version: publishing refuses the others (CFG-506). */
+export const RUNNABLE_INPUT_TYPES: readonly InputType[] = [
+    'text',
+    'textarea',
+    'number',
+    'boolean',
+    'select',
+    'multiselect',
+    'datetime'
+]
+
 export const RELEASE_SOURCE_KINDS = ['api', 'scm_tag', 'scm_release', 'ci_run', 'manual'] as const
 export type ReleaseSourceKind = (typeof RELEASE_SOURCE_KINDS)[number]
 

@@ -33,7 +33,7 @@ import {
     type Target
 } from '@grantgate/expression'
 import { conditionListCheck } from './condition-lists.ts'
-import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
+import { type ConditionPlace, conditionNameCheck, reasonNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
 import { conditionResultCheck, conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
@@ -96,6 +96,8 @@ interface Expression {
     run?: { action: Action; item: boolean }
     /** Of a condition that is evaluated: which one, as it decides the names there are. */
     place?: ConditionPlace
+    /** Of a rule's reason: the rule, as it decides the names there are. */
+    reasonOf?: ProjectConfig['rules'][number]
 }
 
 /** The condition and the reason of each rule. */
@@ -104,7 +106,13 @@ function* ruleExpressions({ rules }: ProjectConfig): Generator<Expression> {
         const place: ConditionPlace = { context: 'rule.when', rule }
 
         yield { pointer: ['rules', r, 'when'], source: rule.when, context: 'rule.when', place }
-        yield { pointer: ['rules', r, 'reason'], source: rule.reason, context: 'rule.reason', target: 'text' }
+        yield {
+            pointer: ['rules', r, 'reason'],
+            source: rule.reason,
+            context: 'rule.reason',
+            target: 'text',
+            reasonOf: rule
+        }
     }
 }
 
@@ -256,6 +264,7 @@ function* mappingTemplates(
 /** Reads one expression of `config` as publishing does; `forDraft` marks what only a new draft must repair. */
 function expressionJudge(config: ProjectConfig, requireBound: boolean) {
     const names = runNameCheck(config)
+    const reasonNames = reasonNameCheck(config)
     const conditionNames = conditionNameCheck(config)
     const conditionNulls = conditionNullCheck(config)
     const conditionTypes = conditionTypeCheck(config)
@@ -308,6 +317,9 @@ function expressionJudge(config: ProjectConfig, requireBound: boolean) {
                     : found
 
                 report(said, expression.held?.includes(said.code))
+            }
+            for (const found of expression.reasonOf ? reasonNames(expression.reasonOf, template.ast) : []) {
+                report(found)
             }
             // A name a published document may hold from before, so the new draft is to repair it.
             for (const found of expression.run

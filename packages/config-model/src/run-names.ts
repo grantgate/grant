@@ -3,7 +3,7 @@
 // `mapping` and a checklist's words with. Publishing judges the names of a template by this list, so a test
 // renders each namespace and fails when the two differ.
 
-import type { Action, ProjectConfig } from '@grantgate/config-model'
+import type { Action, ProjectConfig } from './schema.ts'
 
 /**
  * What a name holds when a run renders it. `value` is a value, or null, which renders as empty. An
@@ -62,7 +62,7 @@ export const RUN_INPUT_NAMES: Record<Action['inputs'][number]['type'], RunName |
     select: 'value',
     datetime: 'value',
     multiselect: { list: 'value' },
-    // These three cannot be submitted yet (run-inputs.ts): as they are to be.
+    // These three are not among RUNNABLE_INPUT_TYPES yet: as they are to be.
     release: of('id tag', all('version commit fields', 'open')),
     environment: of('id name'),
     user: of('id email name'),

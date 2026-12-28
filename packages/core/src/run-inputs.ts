@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Server-side validation of form values before admission. Only supported, visible input fields may be stored.
 
-import { type Action, parseDuration, rfc3339 } from '@grantgate/config-model'
+import { type Action, parseDuration, RUNNABLE_INPUT_TYPES, rfc3339 } from '@grantgate/config-model'
 import {
     compilingWithin,
     ExpressionError,
@@ -29,7 +29,7 @@ type InputResult =
     /** `untold`: every issue is an input of which it cannot be told whether it is shown. */
     | { ok: false; issues: RunInputIssue[]; untold?: true }
 
-const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
+const supported = new Set<string>(RUNNABLE_INPUT_TYPES)
 export const inputTypeSupported = (type: Input['type']) => supported.has(type)
 /** Whether an answer to an input of this type is a choice among the options it lists. */
 export const takesOptions = (type: Input['type']) => type === 'select' || type === 'multiselect'

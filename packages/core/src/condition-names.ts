@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The names a CEL condition reads, judged at publish by the catalog templates are judged by (run-names.ts)
+// The names a CEL condition reads, judged at publish by the catalog templates are judged by (RUN_NAMES, config-model)
 // and by CEL's own meaning (`judgeNames`): an error when no evaluation can succeed, a warning when some can
 // fail or a guard is never true. Each kind of condition is given its own names:
 //
@@ -17,18 +17,20 @@
 // (`dyn(environment)`, `size(environment)`, a computed key, a comprehension over it).
 
 import type { Action, ProjectConfig, ReleaseStatus, Rule } from '@grantgate/config-model'
+import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
 import {
+    CONTEXTS,
     compileCel,
     type Issue,
     judgeNames,
     mentionedNames,
     type NameRead,
     nullRulesOutTrue,
-    type PresenceOf
+    type PresenceOf,
+    type TemplateAst
 } from '@grantgate/expression'
 import { EVENT_PARTS, releaseEventNulls } from './release-card.ts'
 import { defaultFills } from './release-type.ts'
-import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
 import {
     type Field,
     fieldsOf,
@@ -78,6 +80,8 @@ interface Absent {
     unrecorded?: boolean
     /** A position in a list, which a guard the walk cannot read may keep the condition from. */
     position?: true
+    /** A name that is right, under an `environment` there never is. */
+    environmentless?: true
 }
 
 const EVENT_KEYS = ['type', 'status', 'release', ...EVENT_PARTS]
@@ -227,7 +231,7 @@ function noEnvironment({ place, environment }: Scope): Omit<Absent, 'fix'> | und
             ? `The action \`${place.action.id}\` has no environment`
             : 'No action of this rule has an environment'
 
-    return { presence: 'never', code: 'EXP-112', cause }
+    return { presence: 'never', code: 'EXP-112', cause, environmentless: true }
 }
 
 /** A name under `environment`, where a run may have none. */
@@ -648,8 +652,8 @@ export function whereOf(config: ProjectConfig, place: ConditionPlace): Where[] {
 /** Said of a route that reads the change list of its event. */
 const UNCARRIED = 'An event carries no change list'
 
-/** What is wrong with the names a condition that compiles reads. */
-export function conditionNameCheck(config: ProjectConfig) {
+/** What each condition of a config is judged by; what the project names is read once. */
+function scopes(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
     const shapes = factShapes(config.environments)
     const searches = { left: MAX_SUGGESTIONS }
@@ -667,7 +671,7 @@ export function conditionNameCheck(config: ProjectConfig) {
         return known
     }
 
-    const scopeOf = (place: ConditionPlace): Scope | undefined => {
+    function scopeOf(place: ConditionPlace): Scope | undefined {
         const where = whereOf(config, place)
 
         // A rule that applies to no action it names, which is said of its actions (CFG-712).
@@ -687,6 +691,72 @@ export function conditionNameCheck(config: ProjectConfig) {
             suggest: suggester(searches)
         }
     }
+
+    return scopeOf
+}
+
+/**
+ * The names a rule's reason writes that nothing has, so that it is never filled in. Warnings only, as a reason
+ * was taken before Grant said so. A name that is there for some releases is not spoken of.
+ */
+export function reasonNameCheck(config: ProjectConfig) {
+    const scopeOf = scopes(config)
+    const readable: readonly string[] = CONTEXTS['rule.reason']
+
+    /** Why a name is never filled in: asked prefix by prefix, as of a condition, up to what is not there. */
+    function neverThere(
+        scope: Scope,
+        path: readonly Segment[],
+        defaulted: boolean
+    ): (Omit<Absent, 'fix'> & { fix?: string }) | undefined {
+        // Alone it is a map, which only an environment may be without.
+        if (path.length === 1) {
+            return path[0] === 'environment' && !defaulted ? noEnvironment(scope) : undefined
+        }
+        for (let length = 2; length <= path.length; length++) {
+            const absent = lookup(scope, 'sometimes', path, length)
+
+            // A right name that no run of the rule has a value for is what a `default` is for.
+            if (absent?.presence !== 'never' || (absent.environmentless && defaulted)) continue
+
+            return absent.unrecorded || absent.position ? undefined : absent
+        }
+    }
+
+    return (rule: Rule, ast: TemplateAst): Issue[] => {
+        const scope = scopeOf({ context: 'rule.when', rule })
+
+        if (!scope) return []
+
+        return ast.parts.flatMap((part): Issue[] => {
+            // What a reason may not read at all is the context check's to refuse.
+            if (part.kind !== 'interpolation' || !readable.includes(part.path[0] as string)) return []
+
+            const defaulted = part.filters.some(({ name }) => name === 'default')
+            const absent = neverThere(scope, part.path, defaulted)
+
+            if (absent?.presence !== 'never') return []
+
+            const written = defaulted
+                ? 'only its `default` is ever written there'
+                : 'nothing is written there'
+            const fix = absent.environmentless ? 'Remove it, or give it a `default` filter.' : absent.fix
+
+            return [
+                {
+                    code: absent.code === 'CFG-210' ? 'CFG-210' : 'TPL-110',
+                    severity: 'warning',
+                    message: `${absent.cause}, so ${written}. ${fix}`,
+                    range: part.range
+                }
+            ]
+        })
+    }
+}
+
+/** What is wrong with the names a condition that compiles reads. */
+export function conditionNameCheck(config: ProjectConfig) {
+    const scopeOf = scopes(config)
 
     /** 07 §4.8: an event carries no change list, so whatever a route asks of one says nothing of the release. */
     const ofEventLists = (place: ConditionPlace, source: string, said: readonly Issue[]): Issue[] => {

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The names templates read, judged as a draft is. That a run agrees is checked in apps/server.
 
-import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { parseConfig, RUN_NAMES, type RunName, SCHEMA_VERSION } from '@grantgate/config-model'
 import { parseTemplate, type TemplateAst } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
-import { RUN_NAMES, type RunName } from './run-names.ts'
 import { runNameCheck } from './template-names.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'

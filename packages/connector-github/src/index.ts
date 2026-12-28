@@ -4,6 +4,7 @@
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateWorkflowDispatch, workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
+import { GRANT_CONTEXT_INPUT, MAX_INPUTS } from './limits.ts'
 import { GITHUB_LOOKUPS, githubLookup } from './lookups.ts'
 import { WORKFLOW_DISPATCH_SETTINGS } from './settings.ts'
 import { snippet } from './snippet.ts'
@@ -80,7 +81,8 @@ export const github: ConnectorModule = {
                 mapping: {
                     target: 'inputs',
                     valueType: 'string',
-                    maxKeys: 25,
+                    maxKeys: MAX_INPUTS,
+                    adds: [{ key: GRANT_CONTEXT_INPUT, setting: 'includeGrantContext' }],
                     secretsAllowed: 'none',
                     lookup: {
                         resource: 'workflow_inputs',

@@ -309,6 +309,31 @@ describe.each(EXECUTORS.map((executor) => [executor.kind, executor] as const))('
         }
     })
 
+    it('says which keys Grant adds, as many as its check counts against the most it takes', () => {
+        const { adds = [], maxKeys } = executor.mapping
+
+        // What turns a key off is a setting a form can draw, on where it is left out.
+        for (const { setting } of adds) {
+            const declaration = settings.find(({ key }) => key === setting)
+            expect(declaration, setting).toMatchObject({ type: 'boolean', default: true })
+        }
+        if (maxKeys === undefined) return
+
+        const config = written(settings, {}, 'required')
+        const off = { ...config, ...Object.fromEntries(adds.map(({ setting }) => [setting, false])) }
+        const takes = (count: number, written_: Config) => {
+            const mappingKeys = Array.from({ length: count }, (_, at) => `key_${at}`)
+            const check = EXECUTOR_CHECKS.get(executor.kind)
+            const issues = check?.({ config: written_, mappingKeys, resultMode: 'fire_and_forget' }) ?? []
+            return !issues.some((issue) => issue.severity === 'error' && issue.path === 'mapping')
+        }
+
+        expect(takes(maxKeys - adds.length, config)).toBe(true)
+        expect(takes(maxKeys - adds.length + 1, config)).toBe(false)
+        expect(takes(maxKeys, off)).toBe(true)
+        expect(takes(maxKeys + 1, off)).toBe(false)
+    })
+
     it('takes a config written from the declaration', () => {
         for (const config of [...variants(settings), written(settings, {}, 'required')]) {
             expect(checked(executor, config), JSON.stringify(config)).toEqual([])

@@ -3,6 +3,7 @@
 // The confirm page of a chat link, with the real router and queries against a scripted server that answers
 // as the link and run routes do.
 
+import { RUNNABLE_INPUT_TYPES } from '@grantgate/config-model'
 import { QueryClientProvider } from '@tanstack/react-query'
 import {
     createMemoryHistory,
@@ -18,6 +19,7 @@ import type { LinkView } from '../api.ts'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { ConfirmLink } from './link.tsx'
+import { DRAWN } from './link-inputs.tsx'
 import { Login, readLoginSearch } from './login.tsx'
 
 const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
@@ -1252,6 +1254,12 @@ describe('the fields an action asks for', () => {
         await press('Run Ship')
 
         expect(posts()[0]?.body).not.toHaveProperty('inputs')
+    })
+})
+
+describe('the controls of the page', () => {
+    it('has one for every type a run can ask for', () => {
+        expect([...DRAWN].toSorted()).toEqual([...RUNNABLE_INPUT_TYPES].toSorted())
     })
 })
 

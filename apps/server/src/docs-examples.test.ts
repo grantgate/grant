@@ -11,17 +11,12 @@ import {
     PROJECT_CONFIG_SCHEMA_ID,
     parseConfig,
     projectConfigJsonSchemaText,
-    SCHEMA_VERSION
+    SCHEMA_VERSION,
+    UNRECORDED_RELEASE_FACTS
 } from '@grantgate/config-model'
 import { MASK } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
-import {
-    checkConfig,
-    type ReleaseRecord,
-    releaseNamespace,
-    runRuleContext,
-    UNRECORDED_RELEASE_FACTS
-} from '@grantgate/core'
+import { checkConfig, type ReleaseRecord, releaseNamespace, runRuleContext } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { type ContextId, compileCel, evaluateCel, render } from '@grantgate/expression'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'

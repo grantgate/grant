@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import {
-    checkConfig,
-    DEFAULT_GUARDRAILS,
-    type ReleaseRecord,
+    parseConfig,
     RUN_INPUT_NAMES,
     RUN_NAMES,
     type RunName,
-    resolveFields
-} from '@grantgate/core'
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
+import { checkConfig, DEFAULT_GUARDRAILS, type ReleaseRecord, resolveFields } from '@grantgate/core'
 import { SecretRef, SecretString } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { buildDispatchRequest, type DispatchFacts, renderChecklist } from './run-dispatch-request.ts'

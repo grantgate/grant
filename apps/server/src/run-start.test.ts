@@ -7,10 +7,11 @@ import {
     documentHash,
     parseConfig,
     projectConfig,
+    RUN_NAMES,
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { parseVersion, RUN_NAMES, uuidv7Generator, versionSortKey } from '@grantgate/core'
+import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
