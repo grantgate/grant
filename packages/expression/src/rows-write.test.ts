@@ -16,7 +16,26 @@ import {
     rowFor,
     textFor
 } from './rows.fixtures.ts'
-import { type ConditionRow, writeRows } from './rows-write.ts'
+import { type ConditionRow, isDeclaredNumber, writeRows } from './rows-write.ts'
+
+describe('numbers of declared fields', () => {
+    it.each([
+        [Number('9007199254740993'), false],
+        [0.0000001, false],
+        [Number('1234567890123456789012'), false],
+        [-0.25, true],
+        [3, true],
+        [Number.POSITIVE_INFINITY, false]
+    ])('accepts %s only where it can be written without changing it: %s', (value, valid) => {
+        expect(isDeclaredNumber(value)).toBe(valid)
+        const rows = {
+            join: 'all' as const,
+            items: [{ field: 'release.fields.n', op: 'is', value } as ConditionRow]
+        }
+        if (valid) expect(writeRows(rows, { 'release.fields.n': 'number' })).toHaveProperty('source')
+        else expect(() => writeRows(rows, { 'release.fields.n': 'number' })).toThrow()
+    })
+})
 
 describe('a condition written from rows', () => {
     it.each(every)('compiles: $field $op', (row) => {

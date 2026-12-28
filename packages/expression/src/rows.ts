@@ -4,12 +4,17 @@
 
 export { type ReadRows, type Refused, type RowsRefused, readRows } from './rows-read.ts'
 export {
+    type BuiltInField,
     type ConditionRow,
     type ConditionRows,
+    type DeclaredFields,
+    type DeclaredKind,
+    isDeclaredNumber,
     ROW_FIELDS,
     type RowField,
     type RowKind,
     type RowOp,
+    rowKind,
     rowOps,
     type WrittenRows,
     writeRows

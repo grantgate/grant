@@ -249,7 +249,7 @@ function What({ builder, rule, twin }: { builder: Builder; rule: Rule; twin: boo
     const warnings = found.length - errors
     const change = changeOf(rule, builder.published)
     const reason = member(rule, 'reason')
-    const also = failingNote(rule)
+    const also = failingNote(rule, builder.document)
 
     return (
         <div className="rulerow__what">

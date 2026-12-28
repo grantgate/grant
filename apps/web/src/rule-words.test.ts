@@ -151,7 +151,8 @@ describe('a rule said in words', () => {
 })
 
 describe('where a value is missing', () => {
-    const also = (when: string, then: object = { disable: ['native'] }) => failingNote(rule(when, then))
+    const also = (when: string, then: object = { disable: ['native'] }) =>
+        failingNote(rule(when, then), document)
 
     it('says that what holds a button back applies there too', () => {
         expect(also('release.version.major > 2')).toBe(

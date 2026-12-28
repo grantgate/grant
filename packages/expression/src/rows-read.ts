@@ -6,15 +6,17 @@ import { parse } from '@marcbachmann/cel-js'
 import {
     type ConditionRow,
     type ConditionRows,
+    type DeclaredFields,
     guardOf,
     including,
+    isDeclaredNumber,
     isText,
     METHODS,
     NOTHING,
     NULLABLE,
-    ROW_FIELDS,
     type RowField,
     type RowKind,
+    rowKind,
     SOURCE_CHARS,
     SYMBOLS,
     textOf
@@ -88,23 +90,31 @@ function nameOf(node: Node): string | undefined {
 }
 
 /** The field a node reads, or why it is none. */
-function fieldOf(node: Node): { field: RowField; kind: RowKind } | Refused {
+function fieldOf(node: Node, declared: DeclaredFields): { field: RowField; kind: RowKind } | Refused {
     const name = nameOf(node)
+    const kind = name === undefined ? undefined : rowKind(name, declared)
 
     if (name === undefined) return SHAPE
-    if (!Object.hasOwn(ROW_FIELDS, name)) return { refused: 'field', name }
+    if (!kind) return { refused: 'field', name }
 
-    return { field: name as RowField, kind: ROW_FIELDS[name as RowField] }
+    return { field: name as RowField, kind }
 }
 
-/** The text, or whole number of zero or more, that a node writes out. */
+/** The text or number a node writes out. */
 function writtenOut(node: Node | undefined): string | number | null | undefined {
+    if (node?.op === '-_') {
+        const inner = writtenOut(node.args as Node)
+
+        return typeof inner === 'number' ? -inner : undefined
+    }
     if (node?.op !== 'value') return undefined
     if (node.args === null || typeof node.args === 'string') return node.args
+    if (typeof node.args === 'number') return Number.isFinite(node.args) ? node.args : undefined
+    if (typeof node.args !== 'bigint') return undefined
 
-    const number = typeof node.args === 'bigint' ? Number(node.args) : -1
+    const number = Number(node.args)
 
-    return Number.isSafeInteger(number) && number >= 0 ? number : undefined
+    return Number.isSafeInteger(number) ? number : undefined
 }
 
 const opOf = <Op extends string>(table: Record<Op, string>, written: string) =>
@@ -124,19 +134,25 @@ const TURNED: Record<Comparison, Comparison> = {
     at_most: 'at_least'
 }
 
-function comparisonOf(op: Comparison, [left, right]: [Node, Node]): ConditionRow | Refused {
+const atomic = (node: Node) => node.op === 'value' || node.op === '-_'
+
+function comparisonOf(
+    op: Comparison,
+    [left, right]: [Node, Node],
+    declared: DeclaredFields
+): ConditionRow | Refused {
     const equality = op === 'is' || op === 'is_not'
 
-    if (left.op === 'value') {
-        if (right.op === 'value') return SHAPE
+    if (atomic(left)) {
+        if (atomic(right)) return SHAPE
 
         // `0 == release.version.patch`: only written another way where a row could say it turned round.
-        const turned = comparisonOf(TURNED[op], [right, left])
+        const turned = comparisonOf(TURNED[op], [right, left], declared)
 
         return 'refused' in turned ? turned : WRITTEN
     }
 
-    const read = fieldOf(left)
+    const read = fieldOf(left, declared)
 
     if ('refused' in read) {
         // Rows do ask whether there is an environment, ahead of a row about it and never alone.
@@ -148,8 +164,8 @@ function comparisonOf(op: Comparison, [left, right]: [Node, Node]): ConditionRow
     const { field, kind } = read
 
     // A row asks of a written value; a name no row can read is the thing to say of any other side.
-    if (right.op !== 'value') {
-        const other = fieldOf(right)
+    if (!atomic(right)) {
+        const other = fieldOf(right, declared)
 
         return 'refused' in other ? other : SHAPE
     }
@@ -166,20 +182,23 @@ function comparisonOf(op: Comparison, [left, right]: [Node, Node]): ConditionRow
 
     const fits =
         kind === 'number'
-            ? typeof value === 'number'
+            ? typeof value === 'number' &&
+              (Object.hasOwn(declared, field)
+                  ? isDeclaredNumber(value)
+                  : Number.isSafeInteger(value) && value >= 0)
             : kind !== 'presence' && equality && typeof value === 'string'
 
     return fits ? ({ field, op, value } as ConditionRow) : SHAPE
 }
 
-function rowOf(node: Node): ConditionRow | Refused {
+function rowOf(node: Node, declared: DeclaredFields): ConditionRow | Refused {
     const comparison = opOf(SYMBOLS, node.op)
 
-    if (comparison) return comparisonOf(comparison, node.args as [Node, Node])
+    if (comparison) return comparisonOf(comparison, node.args as [Node, Node], declared)
 
     if (node.op === 'in') {
         const [left, right] = node.args as [Node, Node]
-        const read = fieldOf(left)
+        const read = fieldOf(left, declared)
 
         if ('refused' in read) return read
         if (read.kind !== 'text' && read.kind !== 'choice') return SHAPE
@@ -192,7 +211,7 @@ function rowOf(node: Node): ConditionRow | Refused {
     }
 
     if (node.op === '!_' && (node.args as Node).op === 'in') {
-        const row = rowOf(node.args as Node)
+        const row = rowOf(node.args as Node, declared)
 
         if ('refused' in row) return row
 
@@ -205,7 +224,7 @@ function rowOf(node: Node): ConditionRow | Refused {
 
         if (!op) return SHAPE
 
-        const read = fieldOf(receiver)
+        const read = fieldOf(receiver, declared)
 
         if ('refused' in read) return read
 
@@ -217,7 +236,7 @@ function rowOf(node: Node): ConditionRow | Refused {
     }
 
     const negated = node.op === '!_'
-    const read = fieldOf(negated ? (node.args as Node) : node)
+    const read = fieldOf(negated ? (node.args as Node) : node, declared)
 
     if ('refused' in read) return read
 
@@ -231,10 +250,17 @@ const sides = (node: Node, op: string): Node[] =>
     node.op === op ? (node.args as Node[]).flatMap((side) => sides(side, op)) : [node]
 
 /** Whether `node` is the test that a row is written behind. */
-function guards(node: Node, row: ConditionRow): boolean {
-    const guard = guardOf(row)
+function guards(node: Node, row: ConditionRow, declared: DeclaredFields): boolean {
+    const guard = guardOf(row, declared)
 
-    if (!guard || node.op !== '!=') return false
+    if (!guard) return false
+    if (Object.hasOwn(declared, guard)) {
+        const args = node.op === 'call' ? (node.args as [unknown, unknown]) : undefined
+        const callArgs = Array.isArray(args?.[1]) ? (args?.[1] as Node[]) : []
+
+        return args?.[0] === 'has' && callArgs.length === 1 && nameOf(callArgs[0] as Node) === guard
+    }
+    if (node.op !== '!=') return false
 
     const [left, right] = node.args as [Node, Node]
 
@@ -242,38 +268,38 @@ function guards(node: Node, row: ConditionRow): boolean {
 }
 
 /** The rows among the sides of an `all`, where a test and the row behind it are one; bare ones unmarked. */
-function rowsAmong(nodes: readonly Node[]): ConditionRow[] | Refused {
+function rowsAmong(nodes: readonly Node[], declared: DeclaredFields): ConditionRow[] | Refused {
     const rows: ConditionRow[] = []
 
     for (let at = 0; at < nodes.length; at++) {
         const node = nodes[at] as Node
-        const next = nodes[at + 1]
 
         if (isJoin(node)) return { refused: 'deeper' }
 
-        const behind = next && !isJoin(next) ? rowOf(next) : undefined
+        const next = nodes[at + 1]
+        const behind = next && !isJoin(next) ? rowOf(next, declared) : undefined
 
-        if (behind && !('refused' in behind) && guards(node, behind)) {
+        if (behind && !('refused' in behind) && guards(node, behind, declared)) {
             rows.push(behind)
             at++
             continue
         }
 
-        const row = rowOf(node)
+        const row = rowOf(node, declared)
 
         if ('refused' in row) return row
 
-        rows.push(guardOf(row) ? { ...row, unguarded: true } : row)
+        rows.push(guardOf(row, declared) ? { ...row, unguarded: true } : row)
     }
 
     return rows
 }
 
-function anyOf(root: Node): ReadRows {
+function anyOf(root: Node, declared: DeclaredFields): ReadRows {
     const items: ConditionRows['items'] = []
 
     for (const part of sides(root, '||')) {
-        const rows = rowsAmong(sides(part, '&&'))
+        const rows = rowsAmong(sides(part, '&&'), declared)
 
         if ('refused' in rows) return rows
 
@@ -283,7 +309,7 @@ function anyOf(root: Node): ReadRows {
     return { rows: { join: 'any', items } }
 }
 
-function allOf(root: Node): ReadRows {
+function allOf(root: Node, declared: DeclaredFields): ReadRows {
     const items: ConditionRows['items'] = []
     const parts = sides(root, '&&')
     let from = 0
@@ -294,7 +320,7 @@ function allOf(root: Node): ReadRows {
 
         if (part && part.op !== '||') continue
 
-        const rows = rowsAmong(parts.slice(from, at))
+        const rows = rowsAmong(parts.slice(from, at), declared)
 
         if ('refused' in rows) return rows
 
@@ -306,7 +332,7 @@ function allOf(root: Node): ReadRows {
         const group: ConditionRow[] = []
 
         for (const side of sides(part, '||')) {
-            const alternative = rowsAmong(sides(side, '&&'))
+            const alternative = rowsAmong(sides(side, '&&'), declared)
 
             if ('refused' in alternative) return alternative
             if (alternative.length > 1) return { refused: 'deeper' }
@@ -321,10 +347,10 @@ function allOf(root: Node): ReadRows {
 }
 
 /** Of the bare rows of what was read, marks as covered those that a row before them sees to. */
-function withCovered({ join, items }: ConditionRows): ConditionRows {
+function withCovered({ join, items }: ConditionRows, declared: DeclaredFields): ConditionRows {
     const marked = (row: ConditionRow, sure: ReadonlySet<string>): ConditionRow => {
         const { unguarded, ...plain } = row
-        const guard = guardOf(row)
+        const guard = guardOf(row, declared)
 
         return unguarded && guard && sure.has(guard) ? ({ ...plain, covered: true } as ConditionRow) : row
     }
@@ -334,7 +360,7 @@ function withCovered({ join, items }: ConditionRows): ConditionRows {
         return rows.map((row) => {
             const out = marked(row, sure)
 
-            if (of === 'all') sure = including(sure, out)
+            if (of === 'all') sure = including(sure, out, declared)
 
             return out
         })
@@ -348,7 +374,7 @@ function withCovered({ join, items }: ConditionRows): ConditionRows {
 
             const out = marked(item, sure)
 
-            if (join === 'all') sure = including(sure, out)
+            if (join === 'all') sure = including(sure, out, declared)
 
             return out
         })
@@ -363,13 +389,14 @@ const FAILS = 4
 /** What goes missing together: the numbers of a version, which a scheme of `none` has none of, and an environment. */
 function subjectOf(field: RowField): string {
     if (field.startsWith('environment.')) return 'environment'
+    if (field.startsWith('release.fields.')) return field
 
-    return ROW_FIELDS[field] === 'number' ? 'version' : field
+    return rowKind(field) === 'number' ? 'version' : field
 }
 
 /** What a row can come to where the names in `missing` have no value. */
-function rowComes(row: ConditionRow, missing: ReadonlySet<string>): number {
-    const guard = guardOf(row)
+function rowComes(row: ConditionRow, missing: ReadonlySet<string>, declared: DeclaredFields): number {
+    const guard = guardOf(row, declared)
 
     if (!missing.has(subjectOf(row.field))) return YES | NO
     if (guard) return row.covered || row.unguarded ? FAILS : NO
@@ -394,9 +421,16 @@ function comesTo(join: ConditionRows['join'], sides: readonly number[]): number 
  * Whether the condition can fail for want of a value. Each row is taken apart from the others, so rows that rule
  * each other out by their values are not seen to.
  */
-function canFail({ join, items }: ConditionRows): boolean {
+function canFail({ join, items }: ConditionRows, declared: DeclaredFields): boolean {
     const other = join === 'all' ? 'any' : 'all'
-    const subjects = [...new Set([...NULLABLE].map(subjectOf)), 'environment']
+    const used = items
+        .flatMap((item) => ('group' in item ? item.group : [item]))
+        .filter((row) => row.unguarded)
+        .map((row) => row.field)
+        .filter((field) => Object.hasOwn(declared, field))
+    const subjects = [...new Set([...NULLABLE].map(subjectOf)), 'environment', ...used]
+    // Every choice costs a power of two: above a small number the condition stays text.
+    if (subjects.length > 8) return false
 
     // Every choice of which of them have no value.
     return Array.from({ length: 2 ** subjects.length }, (_, chosen) => {
@@ -408,9 +442,9 @@ function canFail({ join, items }: ConditionRows): boolean {
                 'group' in item
                     ? comesTo(
                           other,
-                          item.group.map((row) => rowComes(row, missing))
+                          item.group.map((row) => rowComes(row, missing, declared))
                       )
-                    : rowComes(item, missing)
+                    : rowComes(item, missing, declared)
             )
         )
     }).some((outcome) => outcome & FAILS)
@@ -430,7 +464,7 @@ function parsed(source: string): Node | undefined {
 }
 
 /** The rows of a condition, or why it can only be changed as text. Nothing written yet has no row. */
-export function readRows(source: string): ReadRows {
+export function readRows(source: string, declared: DeclaredFields = {}): ReadRows {
     const none: ReadRows = { rows: { join: 'all', items: [] } }
 
     if (BLANK.test(source)) return none
@@ -445,17 +479,17 @@ export function readRows(source: string): ReadRows {
     if (tokens.includes(COMMENT)) return { refused: 'comment' }
     if (tokens.length === 1 && tokens[0] === 'true') return none
 
-    const found = root.op === '||' ? anyOf(root) : allOf(root)
+    const found = root.op === '||' ? anyOf(root, declared) : allOf(root, declared)
 
     if ('refused' in found) return found
 
-    const read = { rows: withCovered(found.rows) }
+    const read = { rows: withCovered(found.rows, declared) }
 
     // Something else keeps a bare row from failing, such as a test behind it: a change to the rows could
     // take that away unseen, so this stays text.
-    if (unmarked(read.rows.items) && !canFail(read.rows)) return { refused: 'written' }
+    if (unmarked(read.rows.items) && !canFail(read.rows, declared)) return { refused: 'written' }
 
-    const text = textOf(read.rows)
+    const text = textOf(read.rows, declared)
 
     // With the spaces rows write, it can be longer than what was typed.
     if (text.length > SOURCE_CHARS) return { refused: 'long' }

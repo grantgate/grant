@@ -4,6 +4,7 @@
 
 import { Button, ErrorIcon, Note } from '@grantgate/ui'
 import { useId, useRef, useState } from 'react'
+import { declaredFieldsOf } from '../release-fields.ts'
 import { type Form, shownAsRows, textOfForm } from '../rows-form.ts'
 import { Conditions, type Made } from './conditions.tsx'
 import { useUnfinished } from './configure.tsx'
@@ -15,7 +16,15 @@ import { coded, type Found, messageIds, Problems } from './problems.tsx'
 const none = (message: string): Found[] => [{ code: 'condition.empty', severity: 'error', message }]
 
 /** The condition with what is shown of it; `moved` once it was changed elsewhere under unfinished rows. */
-const read = (text: string) => ({ text, shown: shownAsRows(text), moved: false })
+const read = (text: string, document: unknown) => {
+    const declared = declaredFieldsOf(document)
+
+    return { text, declared, shown: shownAsRows(text, declared), moved: false }
+}
+
+/** A declaration is a set of keys and kinds, not the order the fields were written in. */
+const declaration = (declared: ReturnType<typeof declaredFieldsOf>) =>
+    JSON.stringify(Object.entries(declared).sort(([a], [b]) => a.localeCompare(b)))
 
 export function When({
     project,
@@ -37,14 +46,20 @@ export function When({
     const tabs = useId()
     const part = useRef<HTMLFieldSetElement>(null)
     const focusNext = useFocusNext()
-    const [held, setHeld] = useState(() => read(when))
+    const declared = declaredFieldsOf(document)
+    const [held, setHeld] = useState(() => read(when, document))
     const form = 'form' in held.shown ? held.shown.form : undefined
-    const said = form && textOfForm(form)
+    // Judge the held rows with what they were read with, until unfinished rows are settled.
+    const said = form && textOfForm(form, held.declared)
     const unsaved = said && 'why' in said ? said : undefined
+    const changed = held.text !== when
+    const fieldsChanged = declaration(held.declared) !== declaration(declared)
     // Written elsewhere since. Rows that are not finished stay, for the person to say which is to be.
-    if (held.text !== when) {
-        if (!held.moved && !unsaved) setHeld(read(when))
+    if (changed) {
+        if (!held.moved && !unsaved) setHeld(read(when, document))
         else if (!held.moved) setHeld({ ...held, moved: true })
+    } else if (fieldsChanged && !held.moved && !unsaved) {
+        setHeld(read(when, document))
     }
     const { shown, moved } = held
     const [asRows, setAsRows] = useState('form' in shown)
@@ -53,11 +68,12 @@ export function When({
 
     /** Takes the rows, and writes what they say where that is not `from`. */
     const apply = (next: Form, made: Made, from: string) => {
-        const now = textOfForm(next)
+        // The rows were drawn with the declaration they are held with: never judge them with another one.
+        const now = textOfForm(next, held.declared)
         // While a row lacks something, the condition stays what it was.
         const text = 'text' in now ? now.text : from
         const rows = 'text' in now ? now.rows : next.rows
-        setHeld({ text, shown: { form: { ...next, text, rows } }, moved: false })
+        setHeld({ text, declared: held.declared, shown: { form: { ...next, text, rows } }, moved: false })
         if (text !== from) onWrite(text, made)
     }
     // Nothing is written over a change made elsewhere until that has been chosen.
@@ -127,7 +143,7 @@ export function When({
                                     variant="quiet"
                                     onClick={() => {
                                         chosen()
-                                        setHeld(read(when))
+                                        setHeld(read(when, document))
                                     }}
                                 >
                                     Take the other condition
@@ -151,6 +167,7 @@ export function When({
                             project={project}
                             form={form}
                             document={document}
+                            declared={held.declared}
                             describedBy={messageIds(`${tabs}-found`, ofRows).join(' ') || undefined}
                             onEveryRelease={blank && !moved ? () => onWrite('true', 'choice') : undefined}
                             onChange={change}
@@ -176,7 +193,7 @@ export function When({
                         help="Such as release.version.patch == 0. Write true for every release."
                         onChange={(value) => {
                             // Typed by the person: it may take the place of rows they had not finished.
-                            setHeld(read(value))
+                            setHeld(read(value, document))
                             onWrite(value, 'typing')
                         }}
                     />

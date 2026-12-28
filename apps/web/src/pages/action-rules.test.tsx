@@ -103,6 +103,19 @@ describe('the rules that name an action', () => {
         expect(items()[0]?.textContent).toContain('Also where there is no version')
     })
 
+    it('says where a declared field is missing on the action page', async () => {
+        const first = starter.releaseTypes[0]
+        const held = rule('old', 'Old builds', { disable: ['deploy'] }, 'release.fields.build > 2')
+        await open(
+            document_({
+                releaseTypes: [{ ...first, fields: [{ key: 'build', label: 'Build', type: 'number' }] }],
+                rules: [held]
+            })
+        )
+
+        expect(items()[0]?.textContent).toContain('Also where there is no Build')
+    })
+
     it('goes to the page of the rule pressed', async () => {
         const router = await open()
 
