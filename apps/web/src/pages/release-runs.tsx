@@ -3,13 +3,13 @@
 // failed, and never while the tab is hidden.
 
 import { type ColorToken, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { PlaceFlag } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, isRefused, type ListedRun, type ReleaseActions, retryUnlessRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { PlaceFlag } from '../place-flag.tsx'
 import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { otherBuild } from './release-shape.ts'

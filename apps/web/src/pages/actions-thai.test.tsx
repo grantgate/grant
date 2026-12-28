@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The actions list and a new action in Thai, and a switch of language while they are shown.
+import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
@@ -43,7 +44,7 @@ describe('the list of actions in Thai', () => {
 
         expect(body()).toContain('สร้าง Action')
         expect(body()).toContain(
-            'รัน Test workflow deploy.yml บน Production, protected หลังยืนยัน ใช้ Passkey และได้รับอนุมัติ 1 ครั้ง'
+            'รัน Test workflow deploy.yml บน Production, ได้รับการป้องกัน หลังยืนยัน ใช้ Passkey และได้รับอนุมัติ 1 ครั้ง'
         )
 
         await chooseLocale('en', false)
@@ -68,6 +69,22 @@ describe('the list of actions in Thai', () => {
         await open({ ...guarded, environments, actions: [{ ...action, availability }] })
 
         expect(body()).toContain('ได้รับอนุมัติ 1 ครั้ง บน EU <b>west</b>')
+    })
+
+    it('says in Thai where a moved action is now, and follows a switch', async () => {
+        await chooseLocale('th')
+        await open({ ...guarded, actions: [action, { ...action, id: 'notify', label: 'Notify', order: 1 }] })
+        const down = document.querySelector('button[aria-label="เลื่อน Deploy ลง"]') as HTMLElement
+        await act(async () => down.click())
+        await settle()
+
+        const said = () => [...document.querySelectorAll('[role="status"]')].map((each) => each.textContent)
+        expect(said()).toContain('เลื่อน Deploy ไปอยู่ลำดับที่ 2 แล้ว')
+
+        await act(async () => {
+            await chooseLocale('en', false)
+        })
+        expect(said()).toContain('Moved Deploy to position 2.')
     })
 
     it('says the empty list in Thai', async () => {

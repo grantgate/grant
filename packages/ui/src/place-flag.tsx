@@ -7,17 +7,25 @@ export interface PlaceFlagProps {
     color: ColorToken
     protected?: boolean
     frozen?: boolean
+    /** What a screen reader says for the icons, in the language of the page. */
+    words?: { protected: string; frozen: string }
 }
 
 /** The small label of a place: a shield when protected, hatching and a snowflake when frozen. */
-export function PlaceFlag({ name, color, protected: guarded, frozen }: PlaceFlagProps) {
+export function PlaceFlag({
+    name,
+    color,
+    protected: guarded,
+    frozen,
+    words = { protected: 'protected', frozen: 'frozen' }
+}: PlaceFlagProps) {
     return (
         <span className={frozen ? 'flag flag--shut' : 'flag'} data-place={color}>
             {guarded && <ShieldIcon />}
             {name}
             {frozen && <SnowflakeIcon />}
-            {guarded && <span className="sr">, protected</span>}
-            {frozen && <span className="sr">, frozen</span>}
+            {guarded && <span className="sr">, {words.protected}</span>}
+            {frozen && <span className="sr">, {words.frozen}</span>}
         </span>
     )
 }
