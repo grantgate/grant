@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pure action availability and ordered project rules (.plan/03 §8.1 and §9, 07 §8, 12 §13.2).
 
-import type { Action, ReleaseStatus, Rule } from '@grantgate/config-model'
+import { type Action, type ReleaseStatus, type Rule, ruleApplies } from '@grantgate/config-model'
 import {
     conditionsOn,
     ExpressionError,
@@ -264,17 +264,6 @@ export interface ActionRules {
 }
 
 const MAX_REASON_LENGTH = 300
-
-/** Whether the rule is one to ask for this release in this environment, by its `appliesTo`. */
-export function ruleApplies(
-    { appliesTo: { releaseTypes, environments } }: Pick<Rule, 'appliesTo'>,
-    { release, environment }: Pick<ActionRuleContext, 'release' | 'environment'>
-) {
-    return (
-        (releaseTypes.length === 0 || releaseTypes.includes(release.type)) &&
-        (environments.length === 0 || (!!environment && environments.includes(environment.id)))
-    )
-}
 
 /** Rules are shared by all viewers: neither the actor nor their submitted inputs are in this context. */
 export function evaluateActionRules(

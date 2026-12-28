@@ -6,7 +6,16 @@
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
-import { draftAt, render, scriptedPages, sent, server, settle } from './project-pages.fixtures.tsx'
+import {
+    draftAt,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type,
+    waitInAct
+} from './project-pages.fixtures.tsx'
 
 scriptedPages()
 
@@ -53,6 +62,8 @@ const group = (words: string) => {
     if (!found) throw new Error(`No "${words}" in: ${section().textContent}`)
     return found.closest('.control') as HTMLElement
 }
+const control = (words: string) =>
+    group(words).querySelector('select, input') as HTMLInputElement & HTMLSelectElement
 const role = (words: string, name: string) => {
     const label = [...group(words).querySelectorAll('label')].find((each) => each.textContent === name)
     if (!label) throw new Error(`No role "${name}" under "${words}"`)
@@ -64,6 +75,18 @@ const ticked = (words: string) =>
         .map((label) => label.textContent)
 const click = async (node: HTMLElement) => {
     await act(async () => node.click())
+    await settle()
+}
+const choose = async (words: string, value: string) => {
+    await act(async () => {
+        const select = control(words)
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+}
+const later = async () => {
+    await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 900)))
     await settle()
 }
 /** The guards of the action as last saved; null where none are written. */
@@ -78,9 +101,15 @@ const lines = (words: string) =>
     [...group(words).querySelectorAll('.holds li')].map((each) => each.textContent)
 const RUN = 'Who can run it'
 const APPROVE = 'Who can approve it'
+const NEEDED = 'Approvals needed'
+const SELF = 'Not by whoever asked for it'
+const COUNTS = 'An approval counts for'
+/** The document whose action runs without an environment. */
+const nowhere = (guards?: unknown) =>
+    document_(guards, { availability: { releaseTypes: ['release'] }, lock: { scope: 'release' } })
 
 const radio = (words: string) => role(APPROVE, words)
-const chosen = () => radio('As each environment says').closest('.control')?.querySelector('input:checked')
+const chosen = () => group(APPROVE).querySelector('input:checked')
 const mode = () => chosen()?.closest('label')?.textContent
 const remove = (words: string, name: string) =>
     click(group(words).querySelector(`[aria-label="Remove ${name}"]`) as HTMLElement)
@@ -271,12 +300,7 @@ describe('who can approve an action', () => {
     })
 
     it('says that a run without an environment is stuck too', async () => {
-        await open(
-            document_(
-                { approve: { groups: ['ops'] }, approvals: { required: 1 } },
-                { availability: { releaseTypes: ['release'] }, lock: { scope: 'release' } }
-            )
-        )
+        await open(nowhere({ approve: { groups: ['ops'] }, approvals: { required: 1 } }))
 
         expect(group(APPROVE).textContent).toContain('Nobody can approve it, so a run cannot go ahead.')
     })
@@ -290,11 +314,153 @@ describe('who can approve an action', () => {
     })
 })
 
+/** A rule that asks for an approval of the action, where it applies. */
+const asks = (appliesTo?: unknown) => ({
+    ...document_(),
+    rules: [{ id: 'r', name: 'R', when: 'true', appliesTo, then: { requireApproval: ['deploy'] } }]
+})
+const added = 'A rule may ask for an approval on Development, where none is needed.'
+
+describe('how many have to approve', () => {
+    it('says what holds in each environment, and why', async () => {
+        await open()
+
+        expect(control(NEEDED).value).toBe('')
+        expect(control(NEEDED).selectedOptions[0]?.textContent).toBe('As the environment says')
+        expect(lines(NEEDED)).toEqual([
+            'Development: none.',
+            'Production: 1, the least a protected environment takes.',
+            'QA: 2, as the environment asks.'
+        ])
+    })
+
+    it('writes the number chosen, and says only where more is asked', async () => {
+        published(document_())
+        await open()
+
+        await choose(NEEDED, '1')
+
+        expect(saved()).toEqual({ approvals: { required: 1 } })
+        expect(lines(NEEDED)).toEqual(['QA: 2, as the environment asks.'])
+
+        await choose(NEEDED, '')
+        expect(saved()).toBeNull()
+    })
+
+    it.each([
+        ['everywhere', undefined, true],
+        ['where none is needed', { environments: ['dev'] }, true],
+        ['only where one is needed already', { environments: ['production'] }, false],
+        ['of another kind of release', { releaseTypes: ['ota'] }, false]
+    ])('says whether a rule that asks %s may add one', async (_, appliesTo, adds) => {
+        await open(asks(appliesTo))
+
+        expect(lines(NEEDED).includes(added)).toBe(adds)
+    })
+
+    it('says what holds without an environment', async () => {
+        await open(nowhere())
+        expect(control(NEEDED).selectedOptions[0]?.textContent).toBe('Not set here')
+        expect(lines(NEEDED)).toEqual(['Without an environment: none.'])
+        expect(lines(COUNTS)).toEqual([])
+
+        await choose(NEEDED, '2')
+
+        expect(lines(NEEDED)).toEqual([])
+        expect(lines(COUNTS)).toEqual(['Without an environment: 1 day.'])
+    })
+
+    it('says of a rule that it may add one to a run without an environment', async () => {
+        await open({ ...asks(), actions: nowhere().actions })
+
+        expect(lines(NEEDED)).toContain('A rule may ask for an approval where none is needed.')
+    })
+
+    it('shows what is written and cannot be chosen, and leaves it', async () => {
+        await open(document_({ approvals: { required: 9 } }))
+
+        expect(control(NEEDED).selectedOptions[0]?.textContent).toBe('As written: 9')
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+})
+
+describe('whether whoever asked can approve', () => {
+    it('says what an unset choice comes to in each environment', async () => {
+        await open()
+
+        expect(control(SELF).selectedOptions[0]?.textContent).toBe('As the environment says')
+        expect(lines(SELF)).toEqual([
+            'Development: they cannot, as the environment says.',
+            'Production: they cannot, as it is protected.',
+            'QA: they cannot, as the environment says.'
+        ])
+    })
+
+    it('says where a “no” here does not hold', async () => {
+        await open(asking(0, { preventSelfApproval: false }))
+        expect(lines(SELF)).toContain('Development: they can.')
+
+        await choose(SELF, 'false')
+
+        expect(saved()).toEqual({ approvals: { preventSelfApproval: false } })
+        expect(lines(SELF)).toEqual([
+            'Production: they still cannot, as it is protected.',
+            'QA: they still cannot, as the environment says.'
+        ])
+    })
+
+    it('is judged without an environment by what the action says', async () => {
+        await open(nowhere())
+        expect(group(SELF).textContent).toContain('Whoever asked for a run cannot approve it.')
+
+        await choose(SELF, 'false')
+
+        expect(group(SELF).textContent).toContain('Whoever asked for a run can approve it.')
+    })
+})
+
+describe('how long an approval counts', () => {
+    it('shows what holds where nothing is written, and writes what is typed', async () => {
+        published(document_())
+        await open(asking(1, { expiresAfter: '90m' }))
+        expect(control(COUNTS).value).toBe('')
+        expect(lines(COUNTS)).toEqual(['Production: 1 hour 30 minutes.', 'QA: 1 day.'])
+
+        await type(control(COUNTS), '7d')
+        await later()
+        expect(saved()).toEqual({ approvals: { expiresAfter: '7d' } })
+        expect(lines(COUNTS)).toEqual([])
+
+        await type(control(COUNTS), '')
+        await later()
+        expect(saved()).toBeNull()
+    })
+
+    it('shows what is written and is no text, and leaves it', async () => {
+        await open(document_({ approvals: { expiresAfter: 5 } }))
+
+        expect(control(COUNTS).value).toBe('5')
+        expect(lines(COUNTS)).toEqual([])
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+})
+
+describe('who can approve a run without an environment', () => {
+    it('speaks of no environment', async () => {
+        await open(nowhere())
+
+        expect(radio('Not set here').checked).toBe(true)
+        expect(group(APPROVE).textContent).toContain('So anyone who can approve in the project can.')
+        expect(group(APPROVE).textContent).not.toContain('nvironment')
+    })
+})
+
 describe('the guards on the page', () => {
     it('says what is not set here yet, and where it is', async () => {
         await open()
 
-        expect(section().textContent).toContain('how many approve')
+        expect(section().textContent).toContain('Adding a person, confirmation, a passkey')
+        expect(section().textContent).not.toContain('how many approve')
         const link = [...section().querySelectorAll('a')].find(
             (each) => each.textContent === 'the JSON of the configuration'
         )
@@ -312,6 +478,13 @@ describe('the guards on the page', () => {
                     path: 'x',
                     pointer: ['actions', 0, 'guards', 'run'],
                     message: 'Nobody can run it.'
+                },
+                {
+                    code: 'CFG-713',
+                    severity: 'warning',
+                    path: 'x',
+                    pointer: ['actions', 0, 'guards', 'approvals'],
+                    message: 'Too few can approve.'
                 }
             ]
         }
@@ -325,6 +498,8 @@ describe('the guards on the page', () => {
         )
         expect(shown.filter((each) => each.textContent?.includes('Nobody can run it.'))).toHaveLength(1)
         expect(group(RUN).textContent).toContain('Nobody can run it.')
+        expect(group(NEEDED).textContent).toContain('Too few can approve.')
+        expect(shown.filter((each) => each.textContent?.includes('Too few can approve.'))).toHaveLength(1)
     })
 
     it('leaves guards that are not written as they can be shown, and says so', async () => {

@@ -3,15 +3,14 @@
 // hand, in each environment, and what each release would then recommend. It judges with what release pages
 // and cards judge with (releasePlaces, releaseRecommendations), so it cannot say otherwise. Nothing is written.
 
-import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
+import { type ProjectConfig, parseConfig, ruleApplies } from '@grantgate/config-model'
 import {
     checkRules,
     matchingPatternsIssue,
     newWorkBudget,
     type ReleaseRecord,
     redactSecrets,
-    releasePlaces,
-    ruleApplies
+    releasePlaces
 } from '@grantgate/core'
 import type { GuardedCallbackResultStore, ProjectRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
