@@ -2276,7 +2276,7 @@ describe('a project configuration, when others act first', () => {
         server.me = 'down'
         await press('Save')
         expect(container.textContent).toContain('so nothing was done.')
-        expect(container.textContent).toContain('Choose that organization again on the home page')
+        expect(container.textContent).toContain('Choose that organization again on the Organizations page')
     })
 
     it('keeps a discarded draft until it is dismissed or the person agrees to leave', async () => {

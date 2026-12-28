@@ -13,7 +13,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { Home } from './home.tsx'
+import { Home, Organizations } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
@@ -184,6 +184,11 @@ async function render(path: string) {
     const router = createRouter({
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/organizations',
+                component: Organizations
+            }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login }),
             createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup }),
             createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
@@ -606,11 +611,53 @@ describe('home', () => {
     it('links to API tokens only for those who may manage them', async () => {
         server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
         server.permissions = ['project.create']
-        await render('/')
+        await render('/organizations')
         await settle()
 
         expect(container.textContent).toContain('working here')
         expect(container.textContent).not.toContain('API tokens')
+    })
+
+    it('sends whoever is signed out from the Organizations page to sign in', async () => {
+        server.signedIn = false
+        const router = await render('/organizations')
+
+        await settle()
+        expect(router.state.location.pathname).toBe('/login')
+    })
+
+    it('keeps a loaded page when a later read of the server or the person fails', async () => {
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        await render('/organizations')
+        await settle()
+        expect(container.textContent).toContain('working here')
+
+        const rest = globalThis.fetch
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) =>
+                url === '/api/v1/meta'
+                    ? json(500, { detail: 'The server settings could not be read.' })
+                    : rest(url, init)
+            )
+        )
+        await act(async () => queries.invalidateQueries({ queryKey: ['meta'] }))
+        await settle()
+        expect(container.textContent).toContain('working here')
+        expect(container.textContent).not.toContain('The server settings could not be read.')
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) =>
+                url === '/api/v1/me'
+                    ? json(500, { detail: 'The person could not be read.' })
+                    : rest(url, init)
+            )
+        )
+        await act(async () => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle()
+        expect(container.textContent).toContain('working here')
+        expect(container.textContent).not.toContain('The person could not be read.')
     })
 
     it('asks to choose again when the chosen organization is no longer theirs', async () => {
@@ -631,7 +678,7 @@ describe('home', () => {
             { id: 'o-1', name: 'Acme', slug: 'acme' },
             { id: 'o-2', name: 'Beta', slug: 'beta' }
         ]
-        await render('/')
+        const router = await render('/')
         await settle()
 
         expect(container.textContent).toContain('Choose the organization to work in.')
@@ -640,6 +687,9 @@ describe('home', () => {
         await act(async () => button('Work in Beta').click())
         await settle()
         expect(server.active).toBe('o-2')
+
+        await act(async () => router.navigate({ to: '/organizations' }))
+        await settle()
         expect(container.textContent).toContain('working here')
         expect(button('Work in Acme')).toBeDefined()
         expect(container.textContent).toContain('API tokens')
@@ -651,7 +701,7 @@ describe('home', () => {
         await settle()
         expect(queries.getQueryData(['projects', 'o-1'])).toBeDefined()
 
-        await act(async () => router.navigate({ to: '/' }))
+        await act(async () => router.navigate({ to: '/organizations' }))
         await settle()
         server.signedIn = false
         await act(async () => button('Sign out').click())

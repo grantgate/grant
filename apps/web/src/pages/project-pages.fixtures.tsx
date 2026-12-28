@@ -26,6 +26,7 @@ import type {
     ReleaseView
 } from '../api.ts'
 import { valueAt } from '../draft-document.ts'
+import { Home, Organizations } from '../home.tsx'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
@@ -49,6 +50,8 @@ import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
+
+type Answer = { status: number; body: unknown }
 
 export interface OpenRevision {
     id: string
@@ -118,6 +121,11 @@ export const server = {
         name: string
         archived?: boolean
     }>,
+    overviewNeeds: { status: 200, body: { items: [], more: false } } as Answer,
+    overviewRunning: { status: 200, body: { items: [], more: false } } as Answer,
+    overviewEnvironments: { status: 200, body: { items: [], nextCursor: null } } as
+        | Answer
+        | ((cursor: string | null) => Answer),
     published: null as null | { revisionId: string; number: number; publishedAt: string; document: unknown },
     revisions: [] as Array<{
         revisionId: string
@@ -235,6 +243,7 @@ export const server = {
         body: unknown
         ifMatch: string | null
         viewer: string | null
+        organization: string | null
     }>
 }
 
@@ -442,7 +451,14 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     const config = '/api/v1/projects/web/config'
     const draft = server.draft
 
-    server.requests.push({ method, url, body, ifMatch, viewer: headers.get('x-grant-viewer') })
+    server.requests.push({
+        method,
+        url,
+        body,
+        ifMatch,
+        viewer: headers.get('x-grant-viewer'),
+        organization: headers.get('x-grant-organization')
+    })
 
     // A page that says which organization it is for is refused once the session works in another.
     const pinned = headers.get('x-grant-organization')
@@ -565,6 +581,24 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             workingOrganizationId: server.inOrganization ? server.working : null,
             permissions: server.permissions
         })
+    }
+
+    if (url === '/api/v1/overview/needs-you') {
+        return json(server.overviewNeeds.status, server.overviewNeeds.body)
+    }
+
+    if (url === '/api/v1/overview/running') {
+        return json(server.overviewRunning.status, server.overviewRunning.body)
+    }
+
+    if (url.startsWith('/api/v1/overview/environments')) {
+        const cursor = new URL(url, 'https://grant.test').searchParams.get('cursor')
+        const answer =
+            typeof server.overviewEnvironments === 'function'
+                ? server.overviewEnvironments(cursor)
+                : server.overviewEnvironments
+
+        return json(answer.status, answer.body)
     }
 
     if (url.startsWith('/api/v1/projects?')) {
@@ -994,7 +1028,12 @@ export async function render(path: string, framed = false) {
         parseSearch: parsePlainSearch,
         stringifySearch: stringifyPlainSearch,
         routeTree: rootRoute.addChildren([
-            createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/organizations',
+                component: Organizations
+            }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
             createRoute({ getParentRoute: () => rootRoute, path: '/import', component: ImportProject }),
@@ -1194,6 +1233,9 @@ export function scriptedPages() {
             projectPermissions: [],
             permissions: ['project.create', 'project.configure', 'project.publish'],
             projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+            overviewNeeds: { status: 200, body: { items: [], more: false } },
+            overviewRunning: { status: 200, body: { items: [], more: false } },
+            overviewEnvironments: { status: 200, body: { items: [], nextCursor: null } },
             published: null,
             revisions: [],
             historyProblem: null,

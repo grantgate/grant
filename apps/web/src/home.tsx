@@ -2,7 +2,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
-import { api, apiFor } from './api.ts'
+import { api, apiFor, type Me, type Meta } from './api.ts'
 import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
 
@@ -34,19 +34,17 @@ function OlderReleaseRouteLink({ organization, viewer }: { organization: string;
     )
 }
 
-export function Home() {
-    const queryClient = useQueryClient()
-    const [actionError, setActionError] = useState<unknown>(null)
+function Opening({ title }: { title: string }) {
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: meta.data?.setupRequired === false })
 
     if (meta.isPending) {
-        return <Page title="Grant">Connecting to the server…</Page>
+        return <Page title={title}>Connecting to the server…</Page>
     }
 
-    if (meta.isError) {
+    if (meta.isError && !meta.data) {
         return (
-            <Page title="Grant">
+            <Page title={title}>
                 <ErrorNote error={meta.error} />
             </Page>
         )
@@ -61,12 +59,12 @@ export function Home() {
     }
 
     if (me.isPending) {
-        return <Page title="Grant">Loading…</Page>
+        return <Page title={title}>Loading…</Page>
     }
 
-    if (me.isError) {
+    if (me.isError && !me.data) {
         return (
-            <Page title="Grant">
+            <Page title={title}>
                 <ErrorNote error={me.error} />
             </Page>
         )
@@ -77,7 +75,26 @@ export function Home() {
     }
 
     // The server decides where the dashboard works and what it may offer, as it does for every route.
-    const { user, organizations, workingOrganizationId: working, permissions } = me.data
+    return (
+        <Page title={title}>
+            <AccountHome meta={meta.data} me={me.data} />
+        </Page>
+    )
+}
+
+/** The page to choose an organization or sign out from. */
+export function Home() {
+    return <Opening title="Grant" />
+}
+
+export function Organizations() {
+    return <Opening title="Organizations" />
+}
+
+function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
+    const queryClient = useQueryClient()
+    const [actionError, setActionError] = useState<unknown>(null)
+    const { user, organizations, workingOrganizationId: working, permissions } = me
 
     /** Forget every answer cached for the old user or organization, and ask again. */
     const act = async (step: () => Promise<unknown>) => {
@@ -92,7 +109,7 @@ export function Home() {
     }
 
     return (
-        <Page title="Grant">
+        <>
             <p>Signed in as {user.email}.</p>
             {organizations.length === 0 ? (
                 <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
@@ -146,7 +163,7 @@ export function Home() {
                     for your CI pipelines.
                 </p>
             )}
-            {meta.data.auth?.passkey && (
+            {meta.auth?.passkey && (
                 <p>
                     <Link to="/account/passkeys" className="underline">
                         Passkeys
@@ -155,10 +172,10 @@ export function Home() {
                 </p>
             )}
             <p className="text-sm">
-                Server {meta.data.version} ({meta.data.edition}) · pre-alpha
+                Server {meta.version} ({meta.edition}) · pre-alpha
             </p>
             <Button onClick={() => act(() => api.signOut())}>Sign out</Button>
             <ErrorNote error={actionError} />
-        </Page>
+        </>
     )
 }
