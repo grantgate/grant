@@ -236,6 +236,96 @@ export interface TemplateExport {
     [key: string]: unknown
 }
 
+/** How a connection named by a step is: a connection or connector status, or missing. */
+export interface SetupHeld {
+    id: string
+    connection: string | null
+    status: string
+}
+
+/** What publishing would refuse in a step: item id (or null for the list) and its codes. */
+export interface SetupRefused {
+    id: string | null
+    codes: string[]
+}
+
+export type SetupChecklistState = 'done' | 'not_done' | 'not_known'
+
+export type WorkflowProblemReason =
+    | 'not_configured'
+    | 'not_found'
+    | 'not_startable'
+    | 'missing_inputs'
+    | 'unsent_inputs'
+    | 'not_checked'
+    | 'templated'
+    | 'no_connection'
+    | 'unreadable'
+    | 'rate_limited'
+    | 'not_answered'
+
+export interface WorkflowProblem {
+    action: string
+    reason: WorkflowProblemReason
+    missing?: string[]
+    unsent?: string[]
+}
+
+type SetupItemBase = {
+    state: SetupChecklistState
+    skippable: boolean
+    /** Left out where the configuration cannot be read. */
+    facts?: unknown
+}
+
+/** One step of a project's setup, as the server computed it from what is stored. */
+export type SetupItem = SetupItemBase &
+    (
+        | {
+              key: 'source' | 'first_action' | 'channels'
+              facts?: { count: number; unhealthy: SetupHeld[]; refused: SetupRefused[] | null }
+          }
+        | {
+              key: 'environments'
+              facts?: { count: number; names: string[]; refused: SetupRefused[] | null }
+          }
+        | {
+              key: 'release_types'
+              facts?: {
+                  count: number
+                  names: string[]
+                  withoutSource: string[]
+                  refused: SetupRefused[] | null
+              }
+          }
+        | { key: 'workflow'; facts?: { count: number; problems: WorkflowProblem[] } }
+        | {
+              key: 'access'
+              facts?: {
+                  count: number
+                  nobodyRuns: string[]
+                  tooFewApprovers: Array<{
+                      action: string
+                      environment: string | null
+                      required: number
+                      eligible: number
+                  }>
+              }
+          }
+        | { key: 'publish'; facts?: { revision: number | null; errors: number | null } }
+        | { key: 'first_release'; facts?: { tag: string | null } }
+    )
+
+/** `GET /api/v1/projects/{project}/setup-checklist`: what the project still needs, computed now. */
+export interface SetupChecklistAnswer {
+    configuration: {
+        from: 'draft' | 'published' | null
+        unreadable: Array<'draft' | 'published'>
+        checked: boolean
+    }
+    items: SetupItem[]
+}
+
 /** A release as the server shows it (09 §13.4). */
 export interface ReleaseView {
     id: string
@@ -1293,6 +1383,13 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        /** What the project still needs; `check: 'workflow'` also reads its GitHub workflow files. */
+        setupChecklist: (project: string, check?: 'workflow') =>
+            call<SetupChecklistAnswer>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/setup-checklist${
+                    check === 'workflow' ? '?check=workflow' : ''
+                }`
+            ),
         setProjectArchived: (project: string, archived: boolean) =>
             call<Project>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}`, {
                 method: 'PATCH',
