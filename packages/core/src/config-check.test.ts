@@ -209,6 +209,44 @@ describe('checkConfig', () => {
         ])
     })
 
+    it('warns at a result title or note that reads a name the card does not hold, and not an error', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.actions[0].result = {
+                    titles: { succeeded: 'Shipped {{ release.tga }}' },
+                    note: 'Uses {{ inputs.ticket }}'
+                }
+            }),
+            context
+        )
+
+        expect(checked.errors).toEqual([])
+        const warnings = checked.warnings.filter(({ code }) => code === 'CFG-717')
+        expect(codes(warnings)).toEqual([
+            'CFG-717 actions[deploy].result.titles.succeeded',
+            'CFG-717 actions[deploy].result.note'
+        ])
+        expect(warnings.map(({ severity, pointer }) => [severity, pointer])).toEqual([
+            ['warning', ['actions', 0, 'result', 'titles', 'succeeded']],
+            ['warning', ['actions', 0, 'result', 'note']]
+        ])
+    })
+
+    it('takes result texts that read what the card of an ended run holds', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.actions[0].result = {
+                    titles: { succeeded: '{{ release.tag }} landed in {{ environment.name }}' },
+                    note: '{{ run.externalUrl | default("none") }}'
+                }
+            }),
+            context
+        )
+
+        expect(checked.errors).toEqual([])
+        expect(checked.warnings.filter(({ code }) => code === 'CFG-717')).toEqual([])
+    })
+
     it('stops at the shape when the document cannot be read', () => {
         const checked = checkConfig({ schemaVersion: SCHEMA_VERSION, project: { slug: 'web' } }, context)
 

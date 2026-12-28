@@ -47,3 +47,7 @@ request is sent; wherever the settings are shown before that, it is hidden.
 | To show                     | Write                                                     | Gives              |
 | --------------------------- | --------------------------------------------------------- | ------------------ |
 | when the run started, there | `{{ run.startedAt \| date("datetime", "Asia/Bangkok") }}` | `2026-12-07 14:05` |
+
+A result title or note reads only what the card of an ended run holds. Names the card does not have, and facts
+it has as null, render empty or as a `default` filter’s words. A list or map Grant does not record yet is there
+as `[]` or a map, and a `default` filter does not fill it. Validating or publishing warns of either (`CFG-717`).

@@ -123,7 +123,19 @@ export const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).j
 
 /** The names to suggest of these: none that publishing then refuses. */
 export const offered = (names: Readonly<Record<string, RunName>>) =>
-    Object.keys(names).filter((name) => names[name] !== 'unrecorded' && names[name] !== 'after_sending')
+    Object.keys(names).filter((name) => {
+        const held = names[name]
+
+        return (
+            held !== 'unrecorded' &&
+            held !== 'after_sending' &&
+            !(
+                typeof held === 'object' &&
+                'list' in held &&
+                (held.list === 'unrecorded' || held.list === 'after_sending')
+            )
+        )
+    })
 
 /** The inputs a template can send: not a secret one. */
 const sendable = ({ inputs }: Scope) =>

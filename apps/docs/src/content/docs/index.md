@@ -123,6 +123,12 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - A required `select` or `multiselect` that lists no options is refused too (`CFG-102`), as no run that shows it
   can answer it. Where it has a `visibleWhen`, or is optional, it is a warning to acknowledge. Checking an
   import only warns, and what is published already runs as it did.
+- Validating and publishing warn of a result title or note that reads a name the card of an ended run does not
+  hold (`CFG-717`): a misspelling, an input (`inputs.ticket`), a fact Grant does not record there, a field or
+  variable the project does not have, or one that only some of the action’s releases have. The text still
+  renders: a missing or null name is empty or its `default` filter’s words, while a list or map Grant does not
+  record yet is there as `[]` or a map, which a `default` filter does not fill. The warning says what may be
+  written instead. Like every warning, it is acknowledged, not refused.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,

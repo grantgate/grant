@@ -42,6 +42,7 @@ import { memberIssues } from './member-check.ts'
 import { PATTERNS_TOO_LARGE, type PatternCheck, patternCap } from './pattern-cap.ts'
 import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
+import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
@@ -94,6 +95,8 @@ interface Expression {
     held?: readonly string[]
     /** Of a template a run renders: its action, and whether it must say something (a checklist's item). */
     run?: { action: Action; item: boolean }
+    /** Of a result text: its action, as it decides what a card of an ended run holds. */
+    result?: Action
     /** Of a condition that is evaluated: which one, as it decides the names there are. */
     place?: ConditionPlace
     /** Of a rule's reason: the rule, as it decides the names there are. */
@@ -204,7 +207,8 @@ function* expressionsOf(config: ProjectConfig): Generator<Expression> {
                     pointer: at('result', 'titles', status),
                     source: title,
                     context: 'result',
-                    target: 'text'
+                    target: 'text',
+                    result: action
                 }
             }
         }
@@ -214,7 +218,8 @@ function* expressionsOf(config: ProjectConfig): Generator<Expression> {
                 pointer: at('result', 'note'),
                 source: action.result.note,
                 context: 'result',
-                target: 'text'
+                target: 'text',
+                result: action
             }
         }
     }
@@ -264,6 +269,7 @@ function* mappingTemplates(
 /** Reads one expression of `config` as publishing does; `forDraft` marks what only a new draft must repair. */
 function expressionJudge(config: ProjectConfig, requireBound: boolean) {
     const names = runNameCheck(config)
+    const resultNames = resultNameCheck(config)
     const reasonNames = reasonNameCheck(config)
     const conditionNames = conditionNameCheck(config)
     const conditionNulls = conditionNullCheck(config)
@@ -319,6 +325,10 @@ function expressionJudge(config: ProjectConfig, requireBound: boolean) {
                 report(said, expression.held?.includes(said.code))
             }
             for (const found of expression.reasonOf ? reasonNames(expression.reasonOf, template.ast) : []) {
+                report(found)
+            }
+            // Result texts render as empty where a name is not given, so these only warn.
+            for (const found of expression.result ? resultNames(expression.result, template.ast) : []) {
                 report(found)
             }
             // A name a published document may hold from before, so the new draft is to repair it.
