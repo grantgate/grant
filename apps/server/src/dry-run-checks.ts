@@ -8,6 +8,7 @@ import {
     type ConfigIssue,
     type Environment,
     EXECUTOR_CAPABILITIES,
+    needsStepUp,
     type ProjectConfig
 } from '@grantgate/config-model'
 import {
@@ -40,7 +41,7 @@ import { connectionOf, type Previewed, type PreviewPorts, type RequestFacts } fr
 import { CHECK_CONTEXT } from './project-config.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type DispatchFacts, sourcesTaken } from './run-dispatch-request.ts'
-import { calendarHold, liveRoles, mayRunAction, needsStepUp } from './run-shared.ts'
+import { calendarHold, liveRoles, mayRunAction } from './run-shared.ts'
 
 const MIN_REASON = 10
 /** As many publish errors as one check names. */

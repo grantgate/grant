@@ -3,8 +3,13 @@
 // and people are given by id and name, without their address. A checklist's texts are as the project's builder
 // wrote them, so they may hold an address put in the template.
 
-import { runApproverPrincipals } from '@grantgate/auth'
-import { type Action, type ProjectConfig, type RunEventType, resultModeOf } from '@grantgate/config-model'
+import {
+    type Action,
+    type ProjectConfig,
+    type RunEventType,
+    resultModeOf,
+    runApproverPrincipals
+} from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { type ExternalRunRef, redactSecrets, runUnstarted } from '@grantgate/core'
 import type { ConfigStore, ListedRun, RunDecisionRow, RunEventRow, ViewedRun } from '@grantgate/db'

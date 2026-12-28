@@ -13,6 +13,7 @@ import {
 import {
     CANCELLABLE_RUN_STATUSES,
     type Environment,
+    needsStepUp,
     type ReleaseStatus,
     type RunStatus,
     resultModeOf
@@ -47,7 +48,6 @@ import {
     calendarUnreadable,
     freezeRefusal,
     mayCancel,
-    needsStepUp,
     runView,
     timeWindowOf
 } from './run-shared.ts'

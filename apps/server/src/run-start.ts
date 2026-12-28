@@ -11,7 +11,7 @@ import {
     permissionsOfProjectRoles,
     sessionValidUntil
 } from '@grantgate/auth'
-import { canonicalJson, parseConfig, slug } from '@grantgate/config-model'
+import { canonicalJson, needsStepUp, parseConfig, slug } from '@grantgate/config-model'
 import {
     actionAvailability,
     asksApproval,
@@ -65,7 +65,6 @@ import {
     inRunList,
     liveRoles,
     mayCancel,
-    needsStepUp,
     projectRolesOf,
     recheckAccess,
     runView,
