@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Any number of a few things, each a checkbox under one heading.
 import { type ReactNode, useId } from 'react'
+import { type Found, messageIds, Problems } from './problems.tsx'
 
 interface Option {
     id: string
@@ -15,6 +16,7 @@ export function Choices({
     chosen,
     onChoose,
     error,
+    found = [],
     disabled,
     children
 }: {
@@ -24,6 +26,8 @@ export function Choices({
     /** What is chosen now, in the order of the options; what is not offered follows. */
     onChoose: (chosen: string[]) => void
     error?: string
+    /** What a check has found of the choice as a whole. */
+    found?: readonly Found[]
     disabled?: boolean
     /** What goes under the boxes: notes, and what is wrong. */
     children?: ReactNode
@@ -38,13 +42,10 @@ export function Choices({
             return { id: each, name, face: <span className="chip chip--off">{name}</span> }
         })
     const all = [...options, ...lost]
+    const by = [error && `${id}-error`, ...messageIds(`${id}-found`, found)].filter(Boolean).join(' ')
 
     return (
-        <fieldset
-            className="control"
-            disabled={disabled}
-            aria-describedby={error ? `${id}-error` : undefined}
-        >
+        <fieldset className="control" disabled={disabled} aria-describedby={by || undefined}>
             <legend className="label">{legend}</legend>
             <div className="choices">
                 {all.map((option) => (
@@ -71,6 +72,7 @@ export function Choices({
                     {error}
                 </p>
             )}
+            {found.length > 0 && <Problems id={`${id}-found`} found={found} />}
             {children}
         </fieldset>
     )

@@ -346,6 +346,10 @@ describe('the inputs of an action', () => {
         expect(chosen.value).toBe('')
         expect(chosen.options[0]?.textContent).toBe('Choose a type')
         expect(chosen.options[0]?.disabled).toBe(true)
+
+        // A type that is a word every object answers to is still no type with checks of its own.
+        await press('B')
+        expect(field<HTMLSelectElement>('Type', row(1)).value).toBe('')
     })
 
     it('keeps the key while the input reads it of itself, and still removes it', async () => {
@@ -420,5 +424,280 @@ describe('the inputs of an action', () => {
 
         expect(row(0).querySelector('fieldset')?.disabled).toBe(true)
         expect(section().querySelectorAll('.orderbtns, [data-remove], .inputs__add')).toHaveLength(0)
+    })
+})
+
+describe('the options and checks of an input', () => {
+    const select = { key: 'ring', label: 'Ring', type: 'select' }
+    const beta = { value: 'beta', label: 'Beta' }
+    const live = { value: 'live', label: 'Everyone' }
+    const values = () => (first()?.options as { static?: unknown[] } | undefined)?.static
+    const all = (words: string) =>
+        [...section().querySelectorAll('.optionrow label')]
+            .filter((label) => label.textContent === words)
+            .map((label) => document.getElementById((label as HTMLLabelElement).htmlFor) as HTMLInputElement)
+
+    it('adds options to a choice, each with a value no other has, and goes to it', async () => {
+        await open({ inputs: [select] })
+        await press('Ring')
+
+        await press('Add option')
+        expect(values()).toEqual([{ value: 'option_1', label: 'Option 1' }])
+        expect(document.activeElement).toBe(all('Value')[0])
+        await press('Add option')
+
+        expect(values()).toMatchObject([{ value: 'option_1' }, { value: 'option_2' }])
+    })
+
+    it('takes a value that none has, where one of those written is the next in turn', async () => {
+        await open({ inputs: [{ ...select, options: { static: [{ value: 'option_2', label: 'Two' }] } }] })
+        await press('Ring')
+
+        await press('Add option')
+
+        expect(values()).toMatchObject([{ value: 'option_2' }, { value: 'option_3' }])
+    })
+
+    it('says what is wrong with a check at its field', async () => {
+        await open({ inputs: [{ ...channel, validation: { minLength: -1 } }] })
+        await press('Channel')
+        const box = field('Shortest, in characters')
+
+        expect(box.closest('.control')?.querySelector('p.fault')).not.toBeNull()
+        expect(box.getAttribute('aria-invalid')).toBe('true')
+    })
+
+    it('writes what each option is and shows, and says what is wrong with it there', async () => {
+        await open({ inputs: [{ ...select, options: { static: [beta] } }] })
+        await press('Ring')
+
+        await type(all('Value')[0] as HTMLInputElement, 'early')
+        await type(all('Shown as')[0] as HTMLInputElement, '')
+        await stopTyping()
+
+        expect(values()).toEqual([{ value: 'early', label: '' }])
+        expect(all('Shown as')[0]?.closest('.control')?.textContent).toContain('Cannot be empty')
+    })
+
+    it('moves and removes options, and leaves none written once the last is gone', async () => {
+        await open({ inputs: [{ ...select, options: { static: [beta, live] } }] })
+        await press('Ring')
+
+        await press('Move option Beta down')
+        expect(values()).toEqual([live, beta])
+        expect(document.activeElement).toBe(button('Move option Beta up'))
+        await press('Remove option Everyone')
+        expect(values()).toEqual([beta])
+        expect(document.activeElement).toBe(button('Remove option Beta'))
+        await press('Remove option Beta')
+
+        expect(first()).not.toHaveProperty('options')
+        expect(document.activeElement).toBe(button('Add option'))
+    })
+
+    it('leaves options that are loaded as they are written', async () => {
+        const remote = {
+            url: 'https://hooks.acme.test/rings',
+            itemsPath: 'items',
+            valueField: 'id',
+            labelField: 'name'
+        }
+        await open({ inputs: [{ ...select, options: { remote } }] })
+        await press('Ring')
+
+        expect(row(0).textContent).toContain('they are changed in the JSON of the configuration')
+        await tick('Required')
+
+        expect(first()?.options).toEqual({ remote })
+    })
+
+    it('offers the options for the default of a choice, and says where it names none of them', async () => {
+        await open({ inputs: [{ ...select, default: 'gone', options: { static: [beta, live] } }] })
+        await press('Ring')
+        const offered = [...field<HTMLSelectElement>('Default').options].map((each) => each.textContent)
+        expect(offered).toEqual(['None', 'Beta', 'Everyone', 'missing: gone'])
+
+        await choose('Default', 'live')
+        expect(first()?.default).toBe('live')
+        await choose('Default', '')
+        expect(first()).not.toHaveProperty('default')
+    })
+
+    it('ticks the defaults of several choices', async () => {
+        await open({ inputs: [{ ...select, type: 'multiselect', options: { static: [beta, live] } }] })
+        await press('Ring')
+
+        await tick('Everyone')
+        await tick('Beta')
+        expect(first()?.default).toEqual(['beta', 'live'])
+        await tick('Everyone')
+        await tick('Beta')
+
+        expect(first()).not.toHaveProperty('default')
+    })
+
+    it('writes what a text has to satisfy, and nothing once every check is emptied', async () => {
+        await open({ inputs: [channel] })
+        await press('Channel')
+
+        await type(field('Shortest, in characters'), '2')
+        await type(field('Pattern'), '[a-z]+')
+        await stopTyping()
+        expect(first()?.validation).toEqual({ minLength: 2, pattern: '[a-z]+' })
+
+        await type(field('Shortest, in characters'), '')
+        await type(field('Pattern'), '')
+        await stopTyping()
+        expect(first()).not.toHaveProperty('validation')
+    })
+
+    it.each([
+        ['number', ['Smallest', 'Largest', 'In steps of']],
+        ['multiselect', ['Fewest choices', 'Most choices']],
+        ['datetime', ['Not before', 'Not after']],
+        ['textarea', ['Shortest, in characters', 'Longest, in characters', 'Pattern']],
+        ['boolean', []]
+    ])('asks of a %s what its type is checked by', async (kind, asked) => {
+        const every = [
+            'Smallest',
+            'Largest',
+            'In steps of',
+            'Fewest choices',
+            'Most choices',
+            'Not before',
+            'Not after'
+        ]
+        const lengths = ['Shortest, in characters', 'Longest, in characters', 'Pattern']
+        await open({ inputs: [{ ...channel, type: kind }] })
+        await press('Channel')
+
+        const shown = [...row(0).querySelectorAll('label')].map((each) => each.textContent ?? '')
+
+        expect([...every, ...lengths].filter((words) => shown.includes(words))).toEqual(asked)
+    })
+
+    it('says that what narrows the releases offered is changed in the JSON', async () => {
+        const filter = { statuses: ['ready'] }
+        await open({
+            inputs: [
+                { ...channel, type: 'release', filter },
+                { ...note, filter }
+            ]
+        })
+        await press('Channel')
+        await press('Note')
+
+        expect(row(0).textContent).toContain('It also narrows what is offered')
+        expect(row(1).textContent).not.toContain('It also narrows what is offered')
+    })
+
+    it('goes to an input’s own button once one is removed, not to an option’s', async () => {
+        await open({ inputs: [{ ...select, options: { static: [beta, live] } }, note] })
+        await press('Ring')
+
+        await press('Remove input Note')
+
+        expect(document.activeElement).toBe(button('Remove input Ring'))
+    })
+
+    it('keeps with a new type only the options and checks that type takes', async () => {
+        const options = { static: [beta, live] }
+        const validation = { minItems: 1, pattern: '(' }
+        await open({ inputs: [{ ...channel, type: 'multiselect', options, validation }] })
+        await press('Channel')
+
+        await choose('Type', 'select')
+        expect(first()).toEqual({ ...channel, type: 'select', options })
+        await choose('Type', 'text')
+        expect(first()).toEqual(channel)
+    })
+
+    it('keeps the checks two types share, and drops what narrowed a type that is left', async () => {
+        const validation = { minLength: 2, pattern: '[a-z]+' }
+        await open({
+            inputs: [
+                { ...channel, validation },
+                { ...note, type: 'release', filter: { statuses: ['ready'] } }
+            ]
+        })
+        await press('Channel')
+        await press('Note')
+
+        await choose('Type', 'textarea')
+        expect(first()?.validation).toEqual(validation)
+        await choose('Type', 'number')
+        expect(first()).not.toHaveProperty('validation')
+
+        const type = field<HTMLSelectElement>('Type', row(1))
+        await act(async () => {
+            type.value = 'text'
+            type.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+        expect(saved()?.inputs?.[1]).toEqual({ key: 'note', label: 'Note', type: 'text' })
+    })
+
+    it('leaves empty checks where the published input writes some', async () => {
+        const inputs = [{ ...channel, validation: { minLength: 2 } }]
+        published({ inputs })
+        await open({ inputs })
+        await press('Channel')
+
+        await choose('Type', 'number')
+
+        expect(first()?.validation).toEqual({})
+    })
+
+    it('says where two options have one value, or one has none, and offers each value once', async () => {
+        const options = {
+            static: [beta, { value: 'beta', label: 'Early' }, { value: '', label: 'Nobody' }]
+        }
+        await open({
+            inputs: [
+                { ...select, options },
+                { ...note, type: 'multiselect', default: ['beta'], options }
+            ]
+        })
+        await press('Ring')
+
+        const said = all('Value').map((box) => box.closest('.control')?.querySelector('p.fault')?.textContent)
+        expect(said).toEqual([
+            'Another option has this value.',
+            'Another option has this value.',
+            'Write a value: the forms use an empty one for “None”.'
+        ])
+        const offered = [...field<HTMLSelectElement>('Default').options].map((each) => each.textContent)
+        expect(offered).toEqual(['None', 'Beta'])
+
+        await press('Note')
+        const boxes = row(1).querySelectorAll('.choices input')
+        expect(boxes).toHaveLength(1)
+    })
+
+    it('shows a default of several choices that is no list as ticked, to be unticked', async () => {
+        const options = { static: [beta, live] }
+        await open({ inputs: [{ ...select, type: 'multiselect', default: 'gone', options }] })
+        await press('Ring')
+
+        expect(field('missing: gone').checked).toBe(true)
+        // The server's check is what judges a default, and what it says is tied to the group.
+        const message = 'Its default is not a list.'
+        const pointer = ['actions', 0, 'inputs', 0, 'default']
+        server.check = {
+            valid: false,
+            errors: [{ code: 'CFG-103', severity: 'error', path: 'x', pointer, message }],
+            warnings: []
+        }
+        await act(async () =>
+            [...document.querySelectorAll('button')].find((each) => each.textContent === 'Check')?.click()
+        )
+        await settle()
+        const group = field('missing: gone').closest('fieldset') as HTMLFieldSetElement
+        const described = (group.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
+        const said = described.map((id) => document.getElementById(id)?.textContent).join(' ')
+        expect(said).toContain(message)
+
+        await tick('missing: gone')
+        expect(first()).not.toHaveProperty('default')
     })
 })

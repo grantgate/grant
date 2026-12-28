@@ -5,12 +5,14 @@ import { GRANT_CONTEXT, INPUT_TYPES, type InputType, inputKey, LIMITS } from '@g
 import { Button } from '@grantgate/ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { actionsOf, capital, emptied, listed } from '../action-facts.ts'
-import { isItemList, isObject, keyOf, member, type Step } from '../draft-document.ts'
+import { isItemList, isObject, keyOf, member, type Path, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { readersOf } from '../input-readers.ts'
 import type { SectionForm } from './action-basics.tsx'
 import { ExpressionField } from './expression-field.tsx'
+import { checksOf, InputChecks } from './input-checks.tsx'
 import { InputDefault } from './input-default.tsx'
+import { InputOptions } from './input-options.tsx'
 import { Labelled } from './labelled.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -52,6 +54,28 @@ const types = (written?: InputType) =>
 
 /** The fields of an input that have a control here, which says what is wrong with it. */
 const CONTROLS = ['key', 'label', 'type', 'required', 'help', 'default', 'visibleWhen']
+const takesOptions = (type: unknown) => type === 'select' || type === 'multiselect'
+/** The types whose `filter` narrows what is offered. */
+const NARROWED = new Set<unknown>(['release', 'environment', 'user'])
+
+/** `input` with another type: without what that type has no use for, and would have no box to take out. */
+function retyped(input: Item, type: InputType, live: Item | undefined) {
+    const next: Item = { ...input, type }
+    // A value of one type is none of another; an expression stays, but for a secret, which has none.
+    if (!isObject(input.default) || type === 'secret') delete next.default
+    if (!takesOptions(type)) delete next.options
+    if (!NARROWED.has(type)) delete next.filter
+    if (isObject(input.validation)) {
+        const taken = new Set(checksOf(type).map((check) => check.key))
+        const left = Object.entries(input.validation).filter(([key]) => taken.has(key))
+        // Nothing left is written only where the published input writes checks of its own.
+        if (left.length || member(live, 'validation') !== undefined)
+            next.validation = Object.fromEntries(left)
+        else delete next.validation
+    }
+
+    return next
+}
 
 /** Whether the rows here say a problem themselves: `path` is where it stands in the action. */
 export function saidByInputs(path: readonly Step[], _code: string, action: Item) {
@@ -121,7 +145,7 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
         setKept(undefined)
         // The button that is in its place then, or in the last one's; the way to add one where none is left.
         order.focusNext(() => {
-            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove]') ?? [])]
+            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove="input"]') ?? [])]
             return left[Math.min(at, left.length - 1)] ?? select.current
         })
         // The last one gone leaves no list where the published action has none.
@@ -178,7 +202,7 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                                             variant="quiet"
                                             size="s"
                                             className="edits"
-                                            data-remove
+                                            data-remove="input"
                                             aria-label={`Remove input ${nameOf(input)}`}
                                             onClick={() => remove(at)}
                                         >
@@ -201,7 +225,7 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                                         canEdit={canEdit}
                                         found={own}
                                         put={(field, value, kind) =>
-                                            put(['inputs', { key }, field], value, kind)
+                                            put(['inputs', { key }, ...[field].flat()], value, kind)
                                         }
                                     />
                                 )}
@@ -253,22 +277,20 @@ interface InputForm {
     canEdit: boolean
     /** What is wrong with this input. */
     found: readonly Located[]
-    put: (field: string, value: unknown, kind?: 'typing' | 'choice') => void
+    /** Writes a field of the input, or what is at a path under it. */
+    put: (field: string | Path, value: unknown, kind?: 'typing' | 'choice') => void
 }
 
 function InputFields({ input, action, inputs, live, canEdit, found, put }: InputForm) {
     // Where a problem stands in the input: what follows `actions`, the action, `inputs` and the input.
     const at = (field: string) => found.filter((issue) => issue.at[4] === field)
-    const rest = found.filter((issue) => !CONTROLS.includes(String(issue.at[4])))
     const type = input.type as InputType
+    // Options and checks have their boxes only on a type that takes them; elsewhere they are listed below.
+    const checked = checksOf(type).length > 0
+    const blocks = [...(takesOptions(type) ? ['options'] : []), ...(checked ? ['validation'] : [])]
+    const rest = found.filter((issue) => ![...CONTROLS, ...blocks].includes(String(issue.at[4])))
+    const filter = member(input, 'filter')
     const when = input.visibleWhen
-    const changeType = (next: InputType) => {
-        put('type', next, 'choice')
-        // A value of one type is none of another; an expression stays, but for a secret, which has none.
-        const worked = isObject(input.default) && next !== 'secret'
-        if (input.default !== undefined && !worked) put('default', undefined, 'choice')
-    }
-
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
             <Labelled label="Label" found={at('label')}>
@@ -289,7 +311,10 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                         {...tied}
                         className="input"
                         value={INPUT_TYPES.includes(type) ? type : ''}
-                        onChange={(event) => changeType(event.target.value as InputType)}
+                        // One write, so that the input is never saved half changed.
+                        onChange={(event) =>
+                            put([], retyped(input, event.target.value as InputType, live), 'choice')
+                        }
                     >
                         {!INPUT_TYPES.includes(type) && (
                             <option value="" disabled>
@@ -330,7 +355,14 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                     />
                 )}
             </Labelled>
+            {takesOptions(type) && (
+                <InputOptions input={input} canEdit={canEdit} found={at('options')} put={put} />
+            )}
             <InputDefault input={input} live={live} found={at('default')} put={put} />
+            <InputChecks input={input} live={live} found={checked ? at('validation') : []} put={put} />
+            {NARROWED.has(type) && isObject(filter) && Object.keys(filter).length > 0 && (
+                <p className="help">It also narrows what is offered: change that in the JSON (filter).</p>
+            )}
             <ExpressionField
                 label="Asked only when"
                 context="input.visibleWhen"
