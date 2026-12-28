@@ -5,11 +5,14 @@
 import { canonicalJson } from '@grantgate/config-model'
 import { Button, ErrorIcon, PlusIcon, RulesIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import { useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
-import { failingNote, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+
+import { failingNote, ruleName, ruleSentence, rulesOf, unsaidWords } from '../rule-words.ts'
 import { countsOf, type RuleHits } from '../tried.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
@@ -20,6 +23,7 @@ import { Said, UnreadableRules } from './said.tsx'
 type Rule = Record<string, unknown>
 
 export function ProjectRules() {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { project, document: draft, canEdit, edit } = builder
     const rules = rulesOf(draft)
@@ -35,7 +39,7 @@ export function ProjectRules() {
     const [adding, setAdding] = useState(false)
     // One test of the whole list, not one for each rule; a person who may only look is not asked for it.
     const check = useRuleCheck(builder, undefined, '', '', false, undefined, !unreadable && rules.length > 0)
-    const { tried, behind, unasked, paused, again } = check
+    const { tried, behind, paused, again } = check
     const counts = useMemo(
         () => (canEdit && tried && !behind ? countsOf(tried) : undefined),
         [canEdit, tried, behind]
@@ -53,7 +57,7 @@ export function ProjectRules() {
         const [rule, other] = [next[at] as Rule, next[at + way] as Rule]
         next[at] = other
         next[at + way] = rule
-        if (change(['rules'], next)) order.moved(keyOf(rule) as string, way, ruleName(rule), at + way + 1)
+        if (change(['rules'], next)) order.moved(keyOf(rule) as string, way, ruleName(rule, t), at + way + 1)
     }
     const remove = (key: string) => {
         const at = rules.findIndex((rule) => keyOf(rule) === key)
@@ -68,7 +72,7 @@ export function ProjectRules() {
     const add = canEdit && !unreadable && (
         <Button variant="main" className="edits" onClick={() => setAdding(true)}>
             <PlusIcon />
-            New rule
+            {t('rules.newRule')}
         </Button>
     )
 
@@ -76,16 +80,13 @@ export function ProjectRules() {
         <div className="space-y-4">
             <div className="toolbar">
                 <h1 className="title" ref={heading} tabIndex={-1}>
-                    Rules
+                    {t('rules.title')}
                 </h1>
                 {add}
             </div>
-            <p className="lede">What Grant says about a button before anyone presses it.</p>
-            <p className="soft">
-                Read from the top: the first rule that matches and recommends decides, for each environment.
-                Where its action cannot be run there, nothing is recommended.
-            </p>
-            {canEdit && <p className="soft phone-only">To change the rules, open this on a wider screen.</p>}
+            <p className="lede">{t('rules.lede')}</p>
+            <p className="soft">{t('rules.readTop')}</p>
+            {canEdit && <p className="soft phone-only">{t('rules.phoneOnly')}</p>}
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
@@ -94,24 +95,24 @@ export function ProjectRules() {
             )}
             {!unreadable && rules.length > 0 && (
                 <div className="rules__check">
-                    {unasked ? (
+                    {check.unsaid ? (
                         <div className="rules__status" role="status">
                             <p className="fault fault--care">
                                 <WarnIcon />
-                                <span>{unasked}</span>
+                                <span>{unsaidWords(check.unsaid, t)}</span>
                             </p>
                             {canEdit && !paused && (
                                 <Button size="s" onClick={again}>
-                                    Check again
+                                    {t('rules.checkAgain')}
                                 </Button>
                             )}
                         </div>
                     ) : canEdit && behind ? (
                         <p className="soft" role="status">
-                            Trying the latest changes…
+                            {t('rules.trying')}
                         </p>
                     ) : counts && tried && tried.releases.length === 0 ? (
-                        <p className="soft">No releases of the kinds these rules look at yet.</p>
+                        <p className="soft">{t('rules.noReleases')}</p>
                     ) : null}
                 </div>
             )}
@@ -122,11 +123,8 @@ export function ProjectRules() {
                     <span className="empty__line" aria-hidden="true">
                         <RulesIcon />
                     </span>
-                    <h2 className="h">No rule yet</h2>
-                    <p>
-                        Without rules every button is offered the same way. A rule can say which one to press
-                        for this release, warn about one, or hold one back.
-                    </p>
+                    <h2 className="h">{t('rules.noRuleYet')}</h2>
+                    <p>{t('rules.noRuleBody')}</p>
                     {add}
                 </div>
             ) : (
@@ -134,13 +132,13 @@ export function ProjectRules() {
                     {rules.map((rule, at) => {
                         const key = keyOf(rule) as string
                         const hits = counts?.get(key)
-                        const words = hits && hits.total > 0 ? hitsWords(hits) : undefined
+                        const words = hits && hits.total > 0 ? hitsWords(hits, t) : undefined
 
                         return (
                             <li key={key} data-key={key} className="rulerow">
                                 {canEdit && (
                                     <OrderButtons
-                                        name={ruleName(rule)}
+                                        name={ruleName(rule, t)}
                                         first={at === 0}
                                         last={at === rules.length - 1}
                                         onMove={(way) => move(at, way)}
@@ -162,10 +160,10 @@ export function ProjectRules() {
                                             variant="quiet"
                                             size="s"
                                             data-delete
-                                            aria-label={`Delete ${ruleName(rule)}`}
+                                            aria-label={t('rules.deleteNamed', { name: ruleName(rule, t) })}
                                             onClick={() => setRemoving(key)}
                                         >
-                                            Delete
+                                            {t('rules.delete')}
                                         </Button>
                                     </span>
                                 )}
@@ -197,11 +195,11 @@ export function ProjectRules() {
             )}
             {doomed && (
                 <Dialog
-                    title={`Delete “${ruleName(doomed)}”?`}
+                    title={t('rules.deleteQuestion', { name: ruleName(doomed, t) })}
                     onClose={() => setRemoving(null)}
                     actions={
                         <>
-                            <Button onClick={() => setRemoving(null)}>Cancel</Button>
+                            <Button onClick={() => setRemoving(null)}>{t('rules.cancel')}</Button>
                             <Button
                                 variant="danger-main"
                                 disabled={!canEdit}
@@ -210,12 +208,12 @@ export function ProjectRules() {
                                     remove(removing as string)
                                 }}
                             >
-                                Delete
+                                {t('rules.delete')}
                             </Button>
                         </>
                     }
                 >
-                    <p>It goes from the draft, and stops applying to releases once that is published.</p>
+                    <p>{t('rules.deleteBody')}</p>
                 </Dialog>
             )}
         </div>
@@ -223,33 +221,41 @@ export function ProjectRules() {
 }
 
 /** What its matches of the latest releases say, and where it could not be judged. */
-function hitsWords({ recommends, total, matched, recommended, notJudged }: RuleHits) {
-    const releases = total === 1 ? 'release' : 'releases'
-    const counted = recommends
-        ? `Recommends on ${recommended} of the last ${total} ${releases}${matched > recommended ? `; matches ${matched}` : ''}`
-        : `Matches ${matched} of the last ${total} ${releases}`
+function hitsWords({ recommends, total, matched, recommended, notJudged }: RuleHits, t: TFunction<'build'>) {
+    const key = recommends
+        ? matched > recommended
+            ? notJudged > 0
+                ? 'rules.hitsRecommendsMatchesNotJudged'
+                : 'rules.hitsRecommendsMatches'
+            : notJudged > 0
+              ? 'rules.hitsRecommendsNotJudged'
+              : 'rules.hitsRecommends'
+        : notJudged > 0
+          ? 'rules.hitsMatchesNotJudged'
+          : 'rules.hitsMatches'
 
-    return notJudged > 0 ? `${counted}; not judged on ${notJudged}` : counted
+    return t(key, { recommended, total, matched, count: notJudged })
 }
 
 /** New or changed beside what is published; nothing where nothing was published yet. */
-function changeOf(rule: Rule, published: unknown) {
+function changeOf(rule: Rule, published: unknown, t: ReturnType<typeof useTranslation<'build'>>['t']) {
     if (published === undefined) return null
 
     const was = rulesOf(published).find((each) => member(each, 'id') === member(rule, 'id'))
-    if (!was) return 'New'
+    if (!was) return t('rules.new')
 
-    return canonicalJson(was) === canonicalJson(rule) ? null : 'Changed'
+    return canonicalJson(was) === canonicalJson(rule) ? null : t('rules.changed')
 }
 
 /** Its name, what differs or is wrong, what it says, and the reason people are given. */
 function What({ builder, rule, twin }: { builder: Builder; rule: Rule; twin: boolean }) {
+    const { t } = useTranslation('build')
     const found = issuesAt(builder.issues, ['rules', { key: keyOf(rule) as string }])
     const errors = found.filter((issue) => issue.severity === 'error').length
     const warnings = found.length - errors
-    const change = changeOf(rule, builder.published)
+    const change = changeOf(rule, builder.published, t)
     const reason = member(rule, 'reason')
-    const also = failingNote(rule, builder.document)
+    const also = failingNote(rule, builder.document, t)
 
     return (
         <div className="rulerow__what">
@@ -262,28 +268,28 @@ function What({ builder, rule, twin }: { builder: Builder; rule: Rule; twin: boo
                             // Two of one id, as a merge may leave: the key says which was pressed.
                             search={twin ? { at: keyOf(rule) } : {}}
                         >
-                            {ruleName(rule)}
+                            {ruleName(rule, t)}
                         </Link>
                     ) : (
-                        ruleName(rule)
+                        ruleName(rule, t)
                     )}
                 </h2>
                 {change && <span className="chip chip--off">{change}</span>}
                 {errors > 0 && (
                     <span className="fault">
                         <ErrorIcon />
-                        <span>{errors} to fix</span>
+                        <span>{t('rules.toFix', { count: errors })}</span>
                     </span>
                 )}
                 {warnings > 0 && (
                     <span className="rulerow__care">
                         <WarnIcon />
-                        {warnings} {warnings === 1 ? 'warning' : 'warnings'}
+                        {t('rules.warnings', { count: warnings })}
                     </span>
                 )}
             </div>
             <p className="rulerow__says">
-                <Said parts={ruleSentence(builder.document, rule)} />
+                <Said parts={ruleSentence(builder.document, rule, t)} />
             </p>
             {also && <p className="rulerow__also">{also}</p>}
             {typeof reason === 'string' && reason !== '' && <p className="rulerow__reason">“{reason}”</p>}

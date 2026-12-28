@@ -19,6 +19,7 @@ const SHORT_WAIT_S = 5
 /** How often a busy server is asked again, without a word, before that is said. */
 const BUSY_TRIES = 3
 const PAUSED = 'Checking is paused: the server takes only so many tests a minute. It goes on by itself.'
+const PAUSED_UNSAID: Unsaid = { kind: 'paused' }
 
 const lacks = (text: unknown) => text === undefined || (typeof text === 'string' && !text.trim())
 
@@ -104,9 +105,17 @@ export interface TriedAnswer {
     tried: Tried
 }
 
+/** Why a request gave no answer, as data the page writes in its own words. */
+export type Unsaid =
+    | { kind: 'paused' }
+    | { kind: 'rulesFailed'; detail?: string | undefined }
+    | { kind: 'checkFailed'; detail?: string | undefined }
+    | { kind: 'configUnreadable'; detail?: string | undefined }
+    | { kind: 'configOther'; detail?: string | undefined }
+
 export interface RequestRecord {
     asked: Asked
-    outcome: { kind: 'answer' } | { kind: 'failure'; message: string; refused: boolean }
+    outcome: { kind: 'answer' } | { kind: 'failure'; message: string; refused: boolean; unsaid?: Unsaid }
 }
 
 /** One record for the last request, the last answer, the one being asked and the pause's end. */
@@ -125,6 +134,8 @@ export interface CheckView {
     tried?: Tried | undefined
     /** Why the last request gave no answer, until another request or an answer replaces it. */
     unasked?: string | undefined
+    /** The same reason as data, so the page writes it in the language shown now. */
+    unsaid?: Unsaid | undefined
     /** For the server's limit a minute: it is asked again when the pause ends. */
     paused: boolean
     /** What is shown of the releases is of a document or tag that has changed since. */
@@ -166,10 +177,10 @@ export function shownOf(
     const failedRequest = request !== undefined && request.outcome.kind === 'failure' ? request : undefined
     const failureExact = failedRequest !== undefined && covers(failedRequest.asked, now)
     // A failure of another text is not said over the answer this text already has.
-    const failed =
-        failedRequest && failedRequest.outcome.kind === 'failure' && (paused || failureExact || !answerFresh)
-            ? failedRequest.outcome.message
-            : undefined
+    const failedOutcome =
+        failedRequest && (paused || failureExact || !answerFresh) ? failedRequest.outcome : undefined
+    const failed = failedOutcome?.kind === 'failure' ? failedOutcome.message : undefined
+    const unsaid = failedOutcome?.kind === 'failure' ? failedOutcome.unsaid : undefined
     const tried = state.tried?.tried
     const behind = state.tried !== undefined && !triedNow
     const challenged =
@@ -201,6 +212,7 @@ export function shownOf(
         ...(answerView && { answer: answerView }),
         ...(tried && { tried }),
         ...(failed && { unasked: failed }),
+        ...(unsaid && { unsaid }),
         paused,
         behind,
         waiting,
@@ -243,22 +255,31 @@ const isSampleRefusal = (error: unknown): error is ApiError => {
     )
 }
 
-const whyNot = (error: unknown, all = false) => {
+const whyNot = (error: unknown, all = false): { message: string; unsaid: Unsaid } => {
     if (!(error instanceof ApiError) || error.code !== 'config.invalid') {
-        return all
-            ? `The rules could not be tried. ${error instanceof Error ? error.message : ''}`
-            : `The expression and the reason could not be checked. ${error instanceof Error ? error.message : ''}`
+        const detail = error instanceof Error ? error.message : ''
+        const kind = all ? 'rulesFailed' : 'checkFailed'
+
+        return {
+            message: all
+                ? `The rules could not be tried. ${detail}`
+                : `The expression and the reason could not be checked. ${detail}`,
+            unsaid: { kind, detail }
+        }
     }
     const errors = member(error.body, 'errors')
     const first = Array.isArray(errors)
         ? errors.find((each) => isObject(each) && typeof each.message === 'string')
         : undefined
     const said = isObject(first) && typeof first.message === 'string' ? ` ${first.message}` : ''
-    return `${
-        all
-            ? 'The configuration cannot be read.'
-            : 'Something else in the configuration cannot be read, so the expression and the reason are not checked.'
-    }${said} Correct the errors under Configuration, then press Check again.`
+    return {
+        message: `${
+            all
+                ? 'The configuration cannot be read.'
+                : 'Something else in the configuration cannot be read, so the expression and the reason are not checked.'
+        }${said} Correct the errors under Configuration, then press Check again.`,
+        unsaid: { kind: all ? 'configUnreadable' : 'configOther', detail: said.trim() || undefined }
+    }
 }
 
 /** The document with a rule's texts left out: what its problems depend on apart from those texts. */
@@ -407,7 +428,12 @@ export function useRuleCheck(
                                 pausedUntil: until,
                                 request: {
                                     asked,
-                                    outcome: { kind: 'failure', message: PAUSED, refused: false }
+                                    outcome: {
+                                        kind: 'failure',
+                                        message: PAUSED,
+                                        refused: false,
+                                        unsaid: PAUSED_UNSAID
+                                    }
                                 }
                             })
                             break
@@ -418,6 +444,7 @@ export function useRuleCheck(
                         due.current = true
                     } else {
                         const refused = error instanceof ApiError && error.code === 'config.invalid'
+                        const why = whyNot(error, key === undefined)
                         put({
                             ...state.current,
                             asking: undefined,
@@ -425,7 +452,8 @@ export function useRuleCheck(
                                 asked,
                                 outcome: {
                                     kind: 'failure',
-                                    message: whyNot(error, key === undefined),
+                                    message: why.message,
+                                    unsaid: why.unsaid,
                                     refused
                                 }
                             }

@@ -3,10 +3,11 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The list of a project's rules (04 §11.1) against a scripted server.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Judged, TestedRelease } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { DraftSaver } from '../draft-saver.ts'
+import { chooseLocale } from '../i18n.ts'
 import { movedClock } from './conditions.fixtures.tsx'
 import {
     draftAt,
@@ -248,7 +249,59 @@ describe('the list of rules', () => {
     })
 })
 
+describe('the rules page in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the list, a sentence and a paused check in Thai', async () => {
+        await chooseLocale('th')
+        server.ruleTest = () =>
+            answer(429, { code: 'rate_limited', detail: 'Too many.' }, { 'retry-after': '60' })
+        await open()
+        await checked()
+
+        expect(window.document.querySelector('h1')?.textContent).toBe('Rules')
+        expect(page()).toContain('กำหนดว่า Grant จะบอกอะไรเกี่ยวกับปุ่ม')
+        expect(row('Patch releases')).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
+        expect(page()).toContain('หยุดตรวจชั่วคราว')
+    })
+
+    it('re-translates a rule sentence after a language switch', async () => {
+        await chooseLocale('en', false)
+        await open()
+        expect(row('Patch releases')).toContain('When patch is 0, recommend Deploy.')
+
+        await chooseLocale('th', false)
+        await settle()
+
+        expect(row('Patch releases')).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
+    })
+
+    it('says the new-rule dialog in Thai and keeps it through a switch', async () => {
+        await chooseLocale('th')
+        await open()
+        const newRule = [...window.document.querySelectorAll('button')].find(
+            (each) => each.textContent === 'Rule ใหม่'
+        )
+        await press(newRule)
+
+        const dialog = window.document.querySelector('dialog')?.textContent
+        expect(dialog).toContain('เริ่มจาก')
+        expect(dialog).toContain('Rule ว่าง')
+        await chooseLocale('en')
+        await settle()
+        const dialogEn = window.document.querySelector('dialog')?.textContent
+        expect(dialogEn).toContain('Start from')
+        expect(dialogEn).toContain('An empty rule')
+    })
+})
+
 describe('what each rule does on the latest releases', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
     it('shows a count for each rule from one test of all of them', async () => {
         server.ruleTest = () =>
             tested([
@@ -265,6 +318,21 @@ describe('what each rule does on the latest releases', () => {
         expect(row('Patch releases')).toContain('Recommends on 2 of the last 3 releases')
         expect(row('Careful at night')).toContain('Matches 2 of the last 3 releases')
         expect(row('Everything else')).toContain('Recommends on 0 of the last 3 releases')
+    })
+
+    it('draws both numbers of the hits line in Thai', async () => {
+        await chooseLocale('th')
+        server.ruleTest = () =>
+            tested([
+                release('v1', ['matched', 'matched', 'not_matched'], showing('patch')),
+                release('v2', ['matched', 'not_matched', 'not_matched'], showing('patch')),
+                release('v3', ['not_matched', 'matched', 'not_matched'])
+            ])
+        await open()
+        await checked()
+
+        expect(row('Patch releases')).toContain('แนะนำ 2 จาก Release ล่าสุด 3 รายการ')
+        expect(row('Careful at night')).toContain('ตรงเงื่อนไข 2 จาก Release ล่าสุด 3 รายการ')
     })
 
     it('says how many it matched where another rule has the recommendation', async () => {

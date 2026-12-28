@@ -5,11 +5,21 @@
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from '../action-facts.ts'
 import type { TriedTag } from '../api.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
-import { failingNote, isTextsOrAbsent, OUTCOMES, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+import {
+    failingNote,
+    isTextsOrAbsent,
+    OUTCOMES,
+    outcomeWord,
+    ruleName,
+    ruleSentence,
+    rulesOf,
+    unsaidWords
+} from '../rule-words.ts'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
 import { readAt, useFollowed } from './follow.ts'
@@ -29,14 +39,15 @@ type Rule = Record<string, unknown>
 /** What a rule can do to any number of actions, each under the words the sentences use for it. */
 const HOLDING = OUTCOMES.filter(([outcome]) => outcome !== 'recommend')
 /** What is worth knowing of one before ticking it. */
-const NOTES: Record<string, string> = {
-    warn: 'Whoever presses it is asked to confirm, with the reason in view.',
-    disable: 'Its button is shown, and cannot be pressed.',
-    hide: 'Its button is not shown.',
-    requireApproval: 'A run of it then needs at least one approval.'
-}
+const NOTES = {
+    warn: 'rules.notesWarn',
+    disable: 'rules.notesDisable',
+    hide: 'rules.notesHide',
+    requireApproval: 'rules.notesApproval'
+} as const
 
 export function ProjectRule() {
+    const { t } = useTranslation('build')
     const { project, document: draft, canEdit } = useBuilder()
     const { rule: id } = useParams({ from: ROUTE })
     const { at } = readAt(useSearch({ from: ROUTE }))
@@ -56,7 +67,7 @@ export function ProjectRule() {
     if (written !== undefined && !isItemList(written)) {
         return (
             <div className="space-y-4">
-                <h1 className="title">Rule</h1>
+                <h1 className="title">{t('rules.ruleTitle')}</h1>
                 <UnreadableRules />
             </div>
         )
@@ -65,14 +76,12 @@ export function ProjectRule() {
     if (!item) {
         return (
             <div className="space-y-4">
-                <h1 className="title">No such rule</h1>
+                <h1 className="title">{t('rules.noSuch')}</h1>
                 <p role={gone ? 'alert' : undefined}>
-                    {gone
-                        ? 'This rule is not in the draft any more: someone removed it, or gave it another id.'
-                        : `This rule is not in the ${canEdit ? 'draft' : 'configuration'}.`}
+                    {gone ? t('rules.gone') : t(canEdit ? 'rules.notInDraft' : 'rules.notInConfig')}
                 </p>
                 <Link to="/projects/$project/configure/rules" params={{ project }} className="underline">
-                    Back to the rules
+                    {t('rules.backToRules')}
                 </Link>
             </div>
         )
@@ -87,14 +96,19 @@ const isTextBox = (field: Element) =>
     field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type === 'text')
 
 /** Said in place of a field whose value is of another kind than the field writes. */
-const Unwritable = ({ what }: { what: string }) => (
-    <p className="fault">
-        <ErrorIcon />
-        <span>{what} cannot be changed here. Correct it in the JSON of the configuration.</span>
-    </p>
-)
+const Unwritable = ({ what }: { what: string }) => {
+    const { t } = useTranslation('build')
+
+    return (
+        <p className="fault">
+            <ErrorIcon />
+            <span>{t('rules.unwritable', { what })}</span>
+        </p>
+    )
+}
 
 function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolean }) {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { project, document: draft, published, canEdit, issues, edit, drops } = builder
     const [refused, setRefused] = useState<string>()
@@ -110,7 +124,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const sample =
         typed?.type === undefined || kinds.some(({ id }) => id === typed.type) ? typed : { tag: typed.tag }
     const check = useRuleCheck(builder, key, when, reason, typing, sample)
-    const { answer, unasked, paused, again } = check
+    const { answer, paused, again } = check
     const form = useRef<HTMLDivElement>(null)
     // A box that is taken away, or disabled, under the focus says nothing of having been left.
     useEffect(() => {
@@ -180,14 +194,14 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
         ...['name', 'when', 'reason'].filter((each) => writable(rule[each]))
     ]
     const listed = found().filter((issue) => !fields.includes(String(issue.at[2])))
-    const note = failingNote(rule, draft)
+    const note = failingNote(rule, draft, t)
     const twin = rulesOf(draft).some((each) => keyOf(each) !== key && each.id === rule.id)
     const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
 
     return (
         <div className="space-y-4 rulepage">
             <div className="toolbar">
-                <h1 className="title">{ruleName(rule)}</h1>
+                <h1 className="title">{ruleName(rule, t)}</h1>
             </div>
             {refused && (
                 <p role="alert" className="fault">
@@ -195,17 +209,14 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     <span>{refused}</span>
                 </p>
             )}
-            {canEdit && <p className="soft phone-only">To change it, open this on a wider screen.</p>}
+            {canEdit && <p className="soft phone-only">{t('rules.rulePhoneOnly')}</p>}
             {alike > 1 && (
                 <p role="status" className="soft">
-                    {alike} rules have this id.{' '}
-                    {first
-                        ? 'This is the first of them: open another from the list.'
-                        : 'Check that this is the one you meant: the list opens each.'}
+                    {t(first ? 'rules.alikeFirst' : 'rules.alikeOther', { count: alike })}
                 </p>
             )}
             <p className="sentence">
-                <Said parts={ruleSentence(draft, rule)} />
+                <Said parts={ruleSentence(draft, rule, t)} />
             </p>
             {note && <p className="soft">{note}</p>}
             {listed.length > 0 && <Problems found={listed} />}
@@ -231,7 +242,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
             >
                 <fieldset className="ruleform__part" disabled={!canEdit}>
                     {writable(rule.name) ? (
-                        <Labelled label="Name" found={found('name')}>
+                        <Labelled label={t('rules.name')} found={found('name')}>
                             {(tied) => (
                                 <input
                                     {...tied}
@@ -243,22 +254,18 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                             )}
                         </Labelled>
                     ) : (
-                        <Unwritable what="The name" />
+                        <Unwritable what={t('rules.whatName')} />
                     )}
                     <IdField
                         id={text(rule.id)}
-                        held={stays ? 'It stays once published.' : undefined}
-                        help="Made from the name. It can change until the rule is published."
+                        held={stays ? t('rules.idStays') : undefined}
+                        help={t('rules.idHelp')}
                         found={found('id')}
                         problemOf={(typed) => {
-                            if (!ID.test(typed)) {
-                                return 'Use lower-case letters, digits and hyphens, starting with a letter; at most 40.'
-                            }
+                            if (!ID.test(typed)) return t('rules.idBad')
                             const taken = (each: Rule) => each.id === typed && keyOf(each) !== key
-                            if (rulesOf(draft).some(taken)) return 'Another rule has this id.'
-                            return rulesOf(published).some(taken)
-                                ? 'The published configuration has a rule with this id. Choose another.'
-                                : undefined
+                            if (rulesOf(draft).some(taken)) return t('rules.idTaken')
+                            return rulesOf(published).some(taken) ? t('rules.idPublished') : undefined
                         }}
                         write={(typed) => put(['id'], typed, 'choice')}
                     />
@@ -275,8 +282,8 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     />
                 ) : (
                     <>
-                        <h2 className="h">When</h2>
-                        <Unwritable what="The condition" />
+                        <h2 className="h">{t('rules.when')}</h2>
+                        <Unwritable what={t('rules.whatTheCondition')} />
                     </>
                 )}
                 <fieldset className="ruleform__part" disabled={!canEdit}>
@@ -285,34 +292,34 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     isTextsOrAbsent(member(rule.appliesTo, 'environments')) ? (
                         <>
                             <Choices
-                                legend="Only these kinds of release"
+                                legend={t('rules.chooseKinds')}
                                 options={releaseTypesOf(draft)}
                                 chosen={chosen('releaseTypes')}
                                 onChoose={(ids) => applies('releaseTypes', ids)}
                             >
-                                <p className="help">With none ticked, every kind.</p>
+                                <p className="help">{t('rules.noneEveryKind')}</p>
                             </Choices>
                             <Choices
-                                legend="Only in these environments"
+                                legend={t('rules.choosePlaces')}
                                 options={environmentsOf(draft)}
                                 chosen={chosen('environments')}
                                 onChoose={(ids) => applies('environments', ids)}
                             >
-                                <p className="help">With none ticked, everywhere.</p>
+                                <p className="help">{t('rules.noneEverywhere')}</p>
                             </Choices>
                         </>
                     ) : (
-                        <Unwritable what="Where it applies" />
+                        <Unwritable what={t('rules.what.scope')} />
                     )}
                     <Problems found={found('appliesTo')} />
 
-                    <h2 className="h">Then</h2>
+                    <h2 className="h">{t('rules.then')}</h2>
                     {!isObject(then) ? (
-                        <Unwritable what="What it does" />
+                        <Unwritable what={t('rules.what.then')} />
                     ) : !writable(then.recommend) ? (
-                        <Unwritable what="What it recommends" />
+                        <Unwritable what={t('rules.whatRecommends')} />
                     ) : (
-                        <Labelled label="Recommend">
+                        <Labelled label={t('rules.recommend')}>
                             {(tied) => (
                                 <select
                                     {...tied}
@@ -320,62 +327,80 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                                     value={recommended}
                                     onChange={(event) => recommend(event.target.value)}
                                 >
-                                    <option value="">Nothing</option>
+                                    <option value="">{t('rules.nothingOption')}</option>
                                     {actions.map((action) => (
                                         <option key={action.id} value={action.id}>
                                             {action.name}
                                         </option>
                                     ))}
-                                    {lost && <option value={recommended}>missing: {recommended}</option>}
+                                    {lost && (
+                                        <option value={recommended}>
+                                            {t('rules.missingSaid', { value: recommended })}
+                                        </option>
+                                    )}
                                 </select>
                             )}
                         </Labelled>
                     )}
                     {actions.length === 0 && (
                         <p className="soft">
-                            The project has no action yet: add one on{' '}
-                            <Link
-                                to="/projects/$project/configure/actions"
-                                params={{ project }}
-                                className="underline"
-                            >
-                                the Actions page
-                            </Link>
-                            .
+                            <Trans
+                                ns="build"
+                                i18nKey="rules.noActions"
+                                values={{
+                                    link: (
+                                        <Link
+                                            to="/projects/$project/configure/actions"
+                                            params={{ project }}
+                                            className="underline"
+                                        >
+                                            {t('rules.actionsPage')}
+                                        </Link>
+                                    )
+                                }}
+                            />
                         </p>
                     )}
                     {isObject(then) &&
                         // With no action to offer, only a list that names something is left to untick.
                         HOLDING.filter(
                             ([outcome]) => actions.length || [then[outcome] ?? []].flat().length
-                        ).map(([outcome, words]) =>
+                        ).map(([outcome]) =>
                             isTextsOrAbsent(then[outcome]) ? (
                                 <Choices
                                     key={outcome}
-                                    legend={`${words.charAt(0).toUpperCase()}${words.slice(1)}`}
+                                    legend={
+                                        outcomeWord(outcome, t).charAt(0).toUpperCase() +
+                                        outcomeWord(outcome, t).slice(1)
+                                    }
                                     options={actions}
                                     chosen={[then[outcome] ?? []].flat().map(String)}
                                     onChoose={(ids) => holds(outcome, ids)}
                                 >
-                                    {NOTES[outcome] && <p className="help">{NOTES[outcome]}</p>}
+                                    {NOTES[outcome as keyof typeof NOTES] && (
+                                        <p className="help">{t(NOTES[outcome as keyof typeof NOTES])}</p>
+                                    )}
                                 </Choices>
                             ) : (
-                                <Unwritable key={outcome} what={`What it says to ${words}`} />
+                                <Unwritable
+                                    key={outcome}
+                                    what={t('rules.whatSaysTo', { words: outcomeWord(outcome, t) })}
+                                />
                             )
                         )}
                     <Problems found={found('then')} />
 
                     {writable(rule.reason) ? (
                         <TemplateField
-                            label="Reason, as people read it"
+                            label={t('rules.reasonLabel')}
                             context="rule.reason"
                             value={reason}
                             problems={reasonFound}
-                            help="People read it with what the rule does to a button, such as why one is held back."
+                            help={t('rules.reasonHelp')}
                             onChange={(value) => put(['reason'], value)}
                         />
                     ) : (
-                        <Unwritable what="The reason" />
+                        <Unwritable what={t('rules.whatReason')} />
                     )}
                 </fieldset>
             </div>
@@ -393,15 +418,15 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                 />
             )}
             {/* Outside the form: it is said on a narrow screen too, where what was checked is. */}
-            {unasked && (
+            {check.unsaid && (
                 <div role="status">
                     <p className="fault fault--care">
                         <WarnIcon />
-                        <span>{unasked}</span>
+                        <span>{unsaidWords(check.unsaid, t)}</span>
                     </p>
                     {canEdit && !paused && (
                         <Button size="s" onClick={again}>
-                            Check again
+                            {t('rules.checkAgain')}
                         </Button>
                     )}
                 </div>
