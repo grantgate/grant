@@ -105,7 +105,7 @@ export function ProjectActions() {
             <p className="lede">The buttons on a release, in the order people see them.</p>
             {canEdit && (
                 <p className="soft">
-                    The guards forms show named people and groups and let them be removed; adding one is done{' '}
+                    The guards forms show named groups and let them be removed; adding a group is still done{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         in the JSON of the configuration
                     </Link>

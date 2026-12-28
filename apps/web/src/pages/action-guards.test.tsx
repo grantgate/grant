@@ -3,6 +3,8 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // Who can run an action and who can approve a run of it, on its page: what each field writes, and what holds in
 // each environment.
+
+import { LIMITS } from '@grantgate/config-model'
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
@@ -195,6 +197,97 @@ describe('who can run an action', () => {
         await remove(RUN, 'ann@acme.test')
 
         expect(saved()).toEqual({ run: listed(['deployer']) })
+    })
+
+    const personBox = (words: string) =>
+        group(words).querySelector('input[aria-label^="Add a person to"]') as HTMLInputElement
+    const addButton = (words: string) =>
+        [...group(words).querySelectorAll('button')].find((each) => each.textContent === 'Add') as HTMLElement
+    const addPerson = async (words: string, address: string, enter = false) => {
+        await act(async () => personBox(words).focus())
+        await type(personBox(words), address)
+        if (enter) {
+            await act(async () => {
+                personBox(words).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+            })
+            await settle()
+        } else await click(addButton(words))
+    }
+    const runUsers = () => (saved() as { run?: { users?: string[] } }).run?.users ?? []
+
+    it('adds a person by a lowercased address, and puts the focus back in the box', async () => {
+        await open()
+        const box = personBox(RUN)
+
+        await addPerson(RUN, 'Ann@Acme.TEST')
+
+        expect(runUsers()).toEqual(['ann@acme.test'])
+        expect(document.activeElement).toBe(box)
+        expect(group(RUN).textContent).toContain('ann@acme.test')
+        expect(group(RUN).textContent).toContain('They must also be a member of this organization')
+        expect(group(RUN).textContent).toContain('verified email, without regard to case')
+    })
+
+    it('adds the person at Enter too', async () => {
+        await open()
+
+        await addPerson(RUN, 'bo@acme.test', true)
+
+        expect(runUsers()).toEqual(['bo@acme.test'])
+    })
+
+    it.each([
+        ['not an address', 'not an address', 'Enter an email address, such as name@example.com.'],
+        ['already named', 'ANN@ACME.TEST', 'That person is already on the list.']
+    ])('says %s and adds nobody', async (_, address, words) => {
+        await open(document_({ run: listed(['deployer'], ['ann@acme.test']) }))
+
+        await addPerson(RUN, address)
+
+        expect(sent('PUT', '/draft')).toEqual([])
+        expect(group(RUN).textContent).toContain(words)
+    })
+
+    it('says that a list is full at the limit', async () => {
+        const many = Array.from({ length: LIMITS.users }, (_, at) => `p${at}@acme.test`)
+        await open(document_({ run: listed(['deployer'], many) }))
+
+        await addPerson(RUN, 'one-more@acme.test')
+
+        expect(sent('PUT', '/draft')).toEqual([])
+        expect(group(RUN).textContent).toContain(`A list names at most ${LIMITS.users} people.`)
+    })
+
+    it('refuses an export placeholder where an email is asked for', async () => {
+        await open()
+        await addPerson(RUN, '${DEPLOYER}')
+
+        expect(sent('PUT', '/draft')).toEqual([])
+        expect(group(RUN).textContent).toContain('Enter an email address, such as name@example.com.')
+    })
+
+    it('does not add a person from Enter while composing', async () => {
+        await open()
+        await act(async () => personBox(RUN).focus())
+        await type(personBox(RUN), 'ann@acme.test')
+        await act(async () =>
+            personBox(RUN).dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
+            )
+        )
+
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+
+    it('adds a person to the approvers list as well', async () => {
+        await open(document_({ approve: listed([], ['cy@acme.test']) }))
+
+        await addPerson(APPROVE, 'dee@acme.test')
+
+        expect((saved() as { approve?: { users?: string[] } }).approve?.users).toEqual([
+            'cy@acme.test',
+            'dee@acme.test'
+        ])
     })
 
     it('keeps the keyboard in the list as names are removed', async () => {
@@ -468,7 +561,7 @@ describe('the guards on the page', () => {
     it('says what is not set here yet, and where it is', async () => {
         await open()
 
-        expect(section().textContent).toContain('A person is added in the JSON of the configuration.')
+        expect(section().textContent).toContain('Groups are added in the JSON of the configuration.')
         expect(section().textContent).not.toContain('passkey, a reason')
         const link = [...section().querySelectorAll('a')].find(
             (each) => each.textContent === 'the JSON of the configuration'

@@ -374,7 +374,7 @@ describe('the list of actions', () => {
             each.textContent?.includes('The guards forms show')
         )
         expect(paragraph?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-            'The guards forms show named people and groups and let them be removed; adding one is done in the JSON of the configuration. An action’s icon, an input’s section, its filter or choices loaded from a URL, and executor settings its connector does not describe are changed there too.'
+            'The guards forms show named groups and let them be removed; adding a group is still done in the JSON of the configuration. An action’s icon, an input’s section, its filter or choices loaded from a URL, and executor settings its connector does not describe are changed there too.'
         )
         expect(paragraph?.querySelector('a')?.getAttribute('href')).toBe('/projects/web')
         expect(paragraph?.querySelector('a')?.textContent).toBe('in the JSON of the configuration')
