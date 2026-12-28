@@ -2,6 +2,7 @@
 // A rule of a configuration said in words. The words for what a row asks and what a rule does are the same
 // wherever a rule is shown.
 
+import type { ReleaseSourceKind } from '@grantgate/config-model'
 import {
     type ConditionRow,
     type ConditionRows,
@@ -39,6 +40,15 @@ export const OP_WORDS: Record<RowOp, string> = {
     not_empty: 'is not empty',
     yes: 'is protected',
     no: 'is not protected'
+}
+
+/** Where a release can have come from, as a condition names it. */
+export const SOURCE_WORDS: Record<ReleaseSourceKind, string> = {
+    api: 'the API',
+    scm_tag: 'a tag',
+    scm_release: 'a published release',
+    ci_run: 'a CI run',
+    manual: 'a person'
 }
 
 /** What a rule can do to an action, in the order a configuration lists them. */
@@ -79,7 +89,9 @@ function rowWords(document: unknown, { field, op, value }: ConditionRow): string
             ? namesOf(document, 'releaseTypes', 'name')
             : field === 'environment.id'
               ? namesOf(document, 'environments', 'name')
-              : undefined
+              : field === 'release.source'
+                ? (kind: string) => String(member(SOURCE_WORDS, kind) ?? `“${kind}”`)
+                : undefined
     const said = (each: number | string) =>
         typeof each === 'number' ? String(each) : (named?.(each) ?? `“${each}”`)
     const values = value === undefined ? [] : [value].flat().map(said)
@@ -209,7 +221,7 @@ export function ruleSentence(document: unknown, rule: unknown): Part[] {
 }
 
 /** What is missing where a row has nothing to read, by the start of its name. */
-const subjectOf = (field: RowField) =>
+export const subjectOf = (field: RowField) =>
     field.startsWith('release.version')
         ? 'version'
         : field === 'release.commit.branch'
