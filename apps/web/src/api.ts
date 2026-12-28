@@ -547,6 +547,20 @@ export interface JoinedInvitation {
     role: string
 }
 
+/** The roles an organization's members can have, as its routes name them. */
+export const ORG_ROLES = ['owner', 'admin', 'member'] as const
+export type OrgRole = (typeof ORG_ROLES)[number]
+
+/** One person in the organization, as its owners and admins list them. */
+export interface MemberView {
+    /** The membership, which the organization routes take. */
+    id: string
+    userId: string
+    name: string
+    email: string
+    role: string
+}
+
 /** A field an action asks for, without what only the server works out. */
 export interface LinkInput {
     key: string
@@ -1296,6 +1310,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             post<JoinedInvitation>(`${API_BASE_PATH}/invitations/${encodeURIComponent(id)}/accept`, {
                 token
             }),
+        /** Who is in the organization, earliest first; for its owners and admins. */
+        members: () => call<{ items: MemberView[] }>(`${API_BASE_PATH}/org/members`),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(
