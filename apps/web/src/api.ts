@@ -114,7 +114,15 @@ export interface TestedPlace {
     }[]
 }
 
+/** A release typed by hand, for the rules to be tried on. */
+export interface TriedTag {
+    tag: string
+    /** The kind of release, where the tag alone does not say. */
+    type?: string
+}
+
 export interface TestedRelease {
+    /** Null: the one typed by hand. */
     id: string | null
     tag: string
     type: string
@@ -1296,10 +1304,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         checkStoredDraft: (project: string, etag: string) =>
             post<ConfigCheck>(configPath(project, '/validate'), {}, { 'if-match': etag }),
         /** Tries the rules of a document. With no release type, only what is wrong with them is said. */
-        testRules: (project: string, document: unknown, releaseTypes: readonly string[]) =>
+        testRules: (project: string, document: unknown, releaseTypes: readonly string[], sample?: TriedTag) =>
             post<RuleTest>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/rules/test`, {
                 document,
-                releaseTypes
+                releaseTypes,
+                ...(sample && { sample })
             }),
         publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
             post<PublishOutcome>(

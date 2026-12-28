@@ -2,9 +2,12 @@
 // @vitest-environment happy-dom
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // What the page of a rule asks the rule tester, and what it says of the answers.
+import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import {
+    draftAt,
     press,
+    refetchDraft,
     render,
     scriptedPages,
     sent,
@@ -13,7 +16,19 @@ import {
     type,
     waitInAct
 } from './project-pages.fixtures.tsx'
-import { answer, asked, box, document_, main, open, page, patch, published, tab } from './rule.fixtures.tsx'
+import {
+    answer,
+    asked,
+    box,
+    control,
+    document_,
+    main,
+    open,
+    page,
+    patch,
+    published,
+    tab
+} from './rule.fixtures.tsx'
 import { CHECK_AFTER_MS } from './rule-check.ts'
 
 scriptedPages()
@@ -50,8 +65,68 @@ describe('the check of a rule', () => {
 
         await type(box('Expression'), 'release.version.pach == 1')
 
-        expect(page()).toContain('There is no pach on a version.')
+        // What was said of the text before is not said of this one before it is checked.
+        expect(page()).not.toContain('There is no pach on a version.')
         expect(page()).not.toContain('Show in the text')
+
+        await checked()
+
+        expect(page()).toContain('There is no pach on a version.')
+        expect(page()).toContain('Show in the text')
+    })
+
+    it('keeps a field’s problems while only the other field is edited', async () => {
+        server.ruleTest = found
+        await open(wrong)
+        await checked()
+        expect(page()).toContain('There is no pach on a version.')
+        await act(async () => control('Reason, as people read it').focus())
+        await type(control('Reason, as people read it'), 'A different reason.')
+
+        expect(page()).toContain('There is no pach on a version.')
+        expect(page()).toContain('Show in the text')
+    })
+
+    it('asks again after reverting to a text that was only checked while typing', async () => {
+        server.ruleTest = () => {
+            const last = asked().at(-1) as { document: { rules: { when?: string }[] } } | undefined
+            const when = last?.document.rules[0]?.when
+            return when?.includes('pach')
+                ? found()
+                : answer(200, { rules: [{ ruleId: 'patch', problems: [] }], releases: [], warnings: [] })
+        }
+        await open(wrong)
+        await checked()
+        await tab('Expression')
+        await act(async () => box('Expression').focus())
+        await type(box('Expression'), 'release.version.patch == 0')
+        await checked()
+        expect(page()).not.toContain('There is no pach on a version.')
+
+        await type(box('Expression'), 'release.version.pach == 0')
+        await act(async () => box('Expression').blur())
+        await checked()
+
+        expect(page()).toContain('There is no pach on a version.')
+    })
+
+    it('does not say a typing failure over the answer of the text written now', async () => {
+        server.ruleTest = found
+        await open(wrong)
+        await checked()
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+
+        await tab('Expression')
+        await act(async () => box('Expression').focus())
+        await type(box('Expression'), 'release.version.patch == 0')
+        await checked()
+        expect(page()).toContain('could not be checked')
+
+        await type(box('Expression'), 'release.version.pach == 0')
+        await act(async () => box('Expression').blur())
+
+        expect(page()).not.toContain('could not be checked')
+        expect(page()).toContain('There is no pach on a version.')
     })
 
     it('drops what it said of an earlier text once the text there now cannot be checked', async () => {
@@ -141,6 +216,62 @@ describe('the check of a rule', () => {
         await checked()
 
         expect(page()).not.toContain('could not be checked')
+    })
+
+    it('asks once more when a typing request in flight is for older text', async () => {
+        server.ruleTest = () =>
+            answer(200, { rules: [{ ruleId: 'patch', problems: [] }], releases: [], warnings: [] })
+        await open()
+        await checked()
+        let calls = 0
+        let deliver: ((answer: Response) => void) | undefined
+        server.ruleTest = () => {
+            calls += 1
+            if (calls === 1) {
+                return new Promise<Response>((resolve) => {
+                    deliver = resolve
+                })
+            }
+            return answer(200, {
+                rules: [{ ruleId: 'patch', problems: [] }],
+                releases: [],
+                warnings: []
+            })
+        }
+        await tab('Expression')
+        await act(async () => box('Expression').focus())
+        await type(box('Expression'), 'release.version.patch ==')
+        await checked()
+        expect(calls).toBe(1)
+
+        await type(box('Expression'), 'release.version.patch == 1')
+        await act(async () =>
+            deliver?.(
+                answer(200, {
+                    rules: [{ ruleId: 'patch', problems: [] }],
+                    releases: [],
+                    warnings: []
+                })
+            )
+        )
+        await settle()
+        await checked()
+
+        const typed = asked().filter((each) => !(each as { releaseTypes?: string[] }).releaseTypes?.length)
+        expect(typed.at(-1)?.document.rules[0]).toMatchObject({ when: 'release.version.patch == 1' })
+    })
+
+    it('does not ask again from Check again once the right to edit is gone', async () => {
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+        await open()
+        await checked()
+        expect(page()).toContain('Check again')
+
+        server.draft = { ...draftAt(2, document_), status: 'pending_approval' }
+        await refetchDraft()
+        const before = sent('POST', '/rules/test').length
+        expect(page()).not.toContain('Check again')
+        expect(sent('POST', '/rules/test')).toHaveLength(before)
     })
 
     it('asks nothing for someone who may only look', async () => {

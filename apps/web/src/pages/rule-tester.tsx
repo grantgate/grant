@@ -6,7 +6,7 @@ import { ApprovalsIcon, CloseIcon, LockIcon, Note, StarIcon, WarnIcon } from '@g
 import { Link } from '@tanstack/react-router'
 import { useId, useMemo } from 'react'
 import { type Mark, type Table, tableOf } from '../tried.ts'
-import type { RuleCheck } from './rule-check.ts'
+import type { CheckView } from './rule-check.ts'
 
 const MARKS: Record<Mark, { words: string; Icon: typeof StarIcon; tone?: 'good' | 'care' }> = {
     recommended: { words: 'Recommended', Icon: StarIcon, tone: 'good' },
@@ -38,7 +38,7 @@ export function RuleTester({
 }: {
     project: string
     ruleKey: string
-    check: RuleCheck & { behind: boolean }
+    check: CheckView
     held?: Held | undefined
     /** The condition is blank or has a mistake: there is nothing to try. */
     unready: boolean
