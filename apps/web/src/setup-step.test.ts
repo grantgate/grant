@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api.ts'
+import { chooseLocale } from './i18n.ts'
 import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from './setup-step.ts'
 
 const done = <T>(data: T) => ({ isPending: false, isError: false, data })
@@ -80,6 +82,19 @@ describe('passkeyBlocker', () => {
             expect(found).not.toContain('GRANT_AUTH_PASSKEY')
         } else {
             expect(found).toBeNull()
+        }
+    })
+
+    it('says it in Thai', async () => {
+        await chooseLocale('th', false)
+
+        try {
+            expect(passkeyBlocker({ secure: false, hostname: 'grant.internal' })).toContain(
+                'Passkey ต้องใช้ https'
+            )
+            expect(passkeyBlocker({ secure: true, hostname: '10.0.0.5' })).toContain('Passkey ต้องใช้ชื่อโฮสต์')
+        } finally {
+            await chooseLocale('en', false)
         }
     })
 })

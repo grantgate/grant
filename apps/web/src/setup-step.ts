@@ -4,6 +4,7 @@
 // passkey".
 
 import type { ApiError } from './api.ts'
+import { i18n } from './i18n.ts'
 
 interface Known<T> {
     isPending: boolean
@@ -108,11 +109,11 @@ export function passkeyBlocker({ secure, hostname }: { secure: boolean; hostname
     const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
 
     if (ip) {
-        return `Passkeys need a host name, and Grant is open at the address ${host}. Open Grant at its host name, or ask whoever runs it to give it one.`
+        return i18n.t('operate:account.passkeyHost', { host })
     }
 
     if (!secure) {
-        return 'Passkeys need https (or localhost). Open Grant over https, or ask whoever runs it to serve it that way.'
+        return i18n.t('operate:account.passkeyHttps')
     }
 
     return null

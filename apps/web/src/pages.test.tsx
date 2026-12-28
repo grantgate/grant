@@ -592,6 +592,17 @@ describe('API tokens', () => {
         await settle()
     }
 
+    it('says where to choose an organization, where none is worked in', async () => {
+        server.organizations = [
+            { id: 'o-2', name: 'Beta', slug: 'beta' },
+            { id: 'o-3', name: 'Gamma', slug: 'gamma' }
+        ]
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toContain('Choose the organization to work in on the home page first.')
+    })
+
     it('says which projects are archived where one is picked', async () => {
         server.projects = [
             { id: 'p-1', slug: 'web', name: 'Web' },
@@ -969,5 +980,67 @@ describe('API tokens, who may', () => {
 
         expect(container.querySelector('select')?.value).toBe('p-0')
         expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+})
+
+describe('setup and API tokens in Thai', () => {
+    it('says the setup page in Thai when the link is missing', async () => {
+        Object.assign(server, { setupRequired: true, signedIn: false })
+        window.sessionStorage.clear()
+        await chooseLocale('th')
+
+        await render('/setup')
+        await settle()
+
+        expect(container.querySelector('h1')?.textContent).toBe('ตั้งค่า Grant')
+        expect(container.textContent).toContain('เปิดลิงก์ตั้งค่าที่เซิร์ฟเวอร์พิมพ์ตอนเริ่มทำงาน')
+    })
+
+    it('re-translates the token copy failure after a language switch', async () => {
+        await chooseLocale('en', false)
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            active: 'o-1',
+            permissions: ['token.manage', 'release.create'],
+            projects: [{ id: 'p-1', slug: 'web', name: 'Web' }]
+        })
+        await render('/tokens')
+        await settle()
+        const name = container.querySelector('input[placeholder="release pipeline"]')
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(name, 'ci')
+        name?.dispatchEvent(new Event('input', { bubbles: true }))
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await act(async () => button('Copy').click())
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('copy it yourself')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('คัดลอกเอง')
+    })
+
+    it('says API tokens in Thai when there is no project', async () => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            active: 'o-1',
+            permissions: ['token.manage', 'release.create'],
+            projects: []
+        })
+        await chooseLocale('th')
+
+        await render('/tokens')
+        await settle()
+
+        expect(container.querySelector('h1')?.textContent).toBe('API token')
+        expect(container.textContent).toContain('องค์กรนี้ยังไม่มีโปรเจกต์')
+        expect(container.textContent).toContain('สร้างโปรเจกต์')
     })
 })

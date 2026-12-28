@@ -4,12 +4,29 @@
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useTranslation } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { browserLocale, chooseLocale, i18n, localeOf, startI18n, THAI_FROM_BROWSER } from './i18n.ts'
+import {
+    browserLocale,
+    chooseLocale,
+    currentLocale,
+    i18n,
+    localeOf,
+    startI18n,
+    THAI_FROM_BROWSER
+} from './i18n.ts'
 import { LocaleSwitch } from './locale-switch.tsx'
 
 let container: HTMLElement
 let root: Root
+
+/** A page that hears of the switch through its words alone, and writes a date. */
+function Dated({ onDraw }: { onDraw: (said: string) => void }) {
+    const { i18n: used } = useTranslation()
+    onDraw(`${used.language} ${currentLocale()}`)
+
+    return null
+}
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -58,6 +75,19 @@ describe('the language of the page', () => {
         expect(i18n.hasResourceBundle('th', 'common')).toBe(true)
         expect(container.querySelector('legend')?.textContent).toBe('ภาษา')
         expect(window.localStorage.getItem('grant-locale')).toBe('th')
+    })
+
+    it('has the new language ready for a page that draws on the switch', async () => {
+        const drawn: string[] = []
+        await act(async () => root.render(<Dated onDraw={(said) => drawn.push(said)} />))
+        await act(async () => {
+            await chooseLocale('th', false)
+        })
+        await act(async () => {
+            await chooseLocale('en', false)
+        })
+
+        expect(new Set(drawn)).toEqual(new Set(['en en', 'th th']))
     })
 
     it('starts in the language picked here, and keeps a change in this browser', async () => {

@@ -6,14 +6,15 @@ import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor } from '../api.ts'
+import { currentLocale } from '../i18n.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { passkeyBlocker } from '../setup-step.ts'
 import { ErrorNote, Page } from '../ui.tsx'
 
-const TITLE = 'Passkeys'
-
 export function Passkeys() {
+    const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -34,7 +35,7 @@ export function Passkeys() {
         /** Whether it adds a passkey. */
         adds: boolean
     } | null>(null)
-    const [notice, setNotice] = useState<{ text: string; viewer: string | undefined } | null>(null)
+    const [notice, setNotice] = useState<{ viewer: string | undefined } | null>(null)
     // The server refuses a change once the session is not this person's.
     const client = apiFor(undefined, viewer)
 
@@ -58,12 +59,12 @@ export function Passkeys() {
     }
 
     if (me.isPending || meta.isPending) {
-        return <Page title={TITLE}>Loading…</Page>
+        return <Page title={t('account.passkeysTitle')}>{t('account.loading')}</Page>
     }
 
     if (me.isError || meta.isError) {
         return (
-            <Page title={TITLE}>
+            <Page title={t('account.passkeysTitle')}>
                 <ErrorNote error={me.error ?? meta.error} />
             </Page>
         )
@@ -75,11 +76,8 @@ export function Passkeys() {
 
     if (!enabled) {
         return (
-            <Page title={TITLE}>
-                <p>
-                    Passkeys are turned off on this server (GRANT_AUTH_PASSKEY=false). Ask whoever runs Grant
-                    to turn them on.
-                </p>
+            <Page title={t('account.passkeysTitle')}>
+                <p>{t('account.passkeysOff')}</p>
             </Page>
         )
     }
@@ -89,12 +87,9 @@ export function Passkeys() {
     const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
     return (
-        <Page title={TITLE} wide>
+        <Page title={t('account.passkeysTitle')} wide>
             <div className="toolbar">
-                <p className="lede">
-                    A passkey signs you in without a provider, and confirms changes that need it. Add one on
-                    each device you use, so that losing one does not lock you out.
-                </p>
+                <p className="lede">{t('account.passkeysLede')}</p>
                 {!blocked && (
                     <Button
                         variant="main"
@@ -103,7 +98,7 @@ export function Passkeys() {
                             run(() => registerPasskey(client, passkeyName(navigator.userAgent)), true)
                         }
                     >
-                        Add a passkey
+                        {t('account.addPasskey')}
                     </Button>
                 )}
             </div>
@@ -115,11 +110,17 @@ export function Passkeys() {
             {passkeys.isError && <ErrorNote error={passkeys.error} />}
             {code === 'SESSION_NOT_FRESH' ? (
                 <p role="alert" className="help">
-                    Adding your first passkey needs a sign-in from the last 5 minutes.{' '}
-                    <a href="/login?next=%2Faccount%2Fpasskeys" className="underline">
-                        Sign in again
-                    </a>
-                    , then add it.
+                    <Trans
+                        ns="operate"
+                        i18nKey="account.firstPasskey"
+                        values={{
+                            link: (
+                                <a href="/login?next=%2Faccount%2Fpasskeys" className="underline">
+                                    {t('account.signInAgain')}
+                                </a>
+                            )
+                        }}
+                    />
                 </p>
             ) : (
                 <ErrorNote
@@ -140,7 +141,7 @@ export function Passkeys() {
                                           // Some browsers give a passkey prompt only to a press, and
                                           // confirming used this one up.
                                           setFailed(null)
-                                          setNotice({ text: 'Confirmed. Press Add a passkey again.', viewer })
+                                          setNotice({ viewer })
                                       }
                                   }
                               }
@@ -150,21 +151,25 @@ export function Passkeys() {
             )}
             {notice && (
                 <p role="status" className="help">
-                    {notice.text}
+                    {t('account.confirmedAdd')}
                 </p>
             )}
-            {listed?.length === 0 && <p>You have no passkey yet.</p>}
+            {listed?.length === 0 && <p>{t('account.noPasskey')}</p>}
             {listed && listed.length > 0 && (
                 <ul className="rows">
                     {listed.map((passkey) => {
-                        const name = passkey.name || 'Unnamed passkey'
+                        const name = passkey.name || t('account.unnamedPasskey')
 
                         return (
                             <li key={passkey.id}>
                                 <span className="rows__main">
                                     {name}
                                     <span className="rows__under">
-                                        Added {new Date(passkey.createdAt).toLocaleDateString()}
+                                        {t('account.addedOn', {
+                                            date: new Intl.DateTimeFormat(
+                                                currentLocale() === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB'
+                                            ).format(new Date(passkey.createdAt))
+                                        })}
                                     </span>
                                 </span>
                                 <Button
@@ -172,17 +177,14 @@ export function Passkeys() {
                                     size="s"
                                     disabled={busy || confirming}
                                     onClick={() => {
-                                        const last =
-                                            listed.length === 1
-                                                ? ' It is your only one: until you add another, you cannot confirm changes.'
-                                                : ''
+                                        const last = listed.length === 1 ? t('account.onlyPasskey') : ''
 
-                                        if (window.confirm(`Remove ${name}?${last}`)) {
+                                        if (window.confirm(t('account.removePasskey', { name, last }))) {
                                             void run(() => client.deletePasskey(passkey.id))
                                         }
                                     }}
                                 >
-                                    Remove <span className="sr">{name}</span>
+                                    {t('account.removeAction')} <span className="sr">{name}</span>
                                 </Button>
                             </li>
                         )
@@ -191,7 +193,7 @@ export function Passkeys() {
             )}
             <p className="help">
                 <Link to="/" className="underline">
-                    Home
+                    {t('account.home')}
                 </Link>
             </p>
         </Page>

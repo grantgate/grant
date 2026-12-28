@@ -15,6 +15,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InvitationView, MemberView } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { Members } from './members.tsx'
 
@@ -333,6 +334,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.unstubAllGlobals()
     window.localStorage.clear()
     window.sessionStorage.clear()
@@ -1244,5 +1246,35 @@ describe('the members page', () => {
         })
         await settle()
         expect(button('Confirm with your passkey')?.disabled).toBe(false)
+    })
+})
+
+describe('the members page in Thai', () => {
+    it('says its words and keeps a member-list refusal', async () => {
+        await chooseLocale('th')
+        server.invitations = [openInvite]
+        server.membersError = refusal(403, 'auth.forbidden', 'Members down.')
+
+        await render('/members')
+
+        expect(container.querySelector('h1')?.textContent).toBe('สมาชิก')
+        expect(container.textContent).toContain('คำเชิญที่รอตอบรับ')
+        expect(container.textContent).toContain('สมาชิก')
+        expect(container.textContent).toContain('Members down.')
+    })
+
+    it('re-translates a clipboard refusal after a language switch', async () => {
+        await chooseLocale('en', false)
+        await render()
+        await type('Email', 'copy@acme.test')
+        await submit()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await press('Copy')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('copy it yourself')
+
+        await chooseLocale('th')
+        await settle()
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('คัดลอกเอง')
     })
 })

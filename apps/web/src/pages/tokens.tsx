@@ -7,26 +7,40 @@ import { Button, Field, WarnIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { type ApiTokenView, api } from '../api.ts'
+import { currentLocale, i18n } from '../i18n.ts'
 import { ErrorNote, Page } from '../ui.tsx'
 
 const LIFETIMES = [30, 90, 180, 365] as const
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
+const when = (iso: string | null) =>
+    iso
+        ? new Intl.DateTimeFormat(currentLocale() === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB', {
+              dateStyle: 'medium',
+              timeStyle: 'short'
+          }).format(new Date(iso))
+        : i18n.getFixedT(null, 'operate')('account.never')
 
 /** A token made earlier may have `action.run`, which nothing takes from a token yet. */
 const scopeShown = (scope: string) =>
-    scope === ('action.run' satisfies CiTokenScope) ? `${scope} (no use yet)` : scope
+    scope === ('action.run' satisfies CiTokenScope)
+        ? i18n.getFixedT(null, 'operate')('account.scopeNoUse', { scope })
+        : scope
 
 function statusOf(token: ApiTokenView, now: number) {
-    if (token.revokedAt) {
-        return `revoked ${when(token.revokedAt)}`
-    }
+    const t = i18n.getFixedT(null, 'operate')
 
-    return new Date(token.expiresAt).getTime() <= now ? 'expired' : `expires ${when(token.expiresAt)}`
+    if (token.revokedAt) return t('account.revokedAt', { when: when(token.revokedAt) })
+
+    return new Date(token.expiresAt).getTime() <= now
+        ? t('account.expiredStatus')
+        : t('account.expiresAt', { when: when(token.expiresAt) })
 }
 
 export function Tokens() {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const queryClient = useQueryClient()
     const [picked, setPicked] = useState<string | null>(null)
     const [name, setName] = useState('')
@@ -35,6 +49,7 @@ export function Tokens() {
     const [created, setCreated] = useState<{ token: string; name: string; project: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [copyFault, setCopyFault] = useState(false)
 
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     const allowed = me.data?.workingOrganizationId != null && me.data.permissions.includes('token.manage')
@@ -57,6 +72,7 @@ export function Tokens() {
     async function run(step: () => Promise<void>) {
         setBusy(true)
         setError(null)
+        setCopyFault(false)
 
         try {
             await step()
@@ -68,12 +84,12 @@ export function Tokens() {
     }
 
     if (me.isPending) {
-        return <Page title="API tokens">Loading…</Page>
+        return <Page title={t('account.tokensTitle')}>{t('account.loading')}</Page>
     }
 
     if (me.isError) {
         return (
-            <Page title="API tokens">
+            <Page title={t('account.tokensTitle')}>
                 <ErrorNote error={me.error} />
             </Page>
         )
@@ -85,13 +101,19 @@ export function Tokens() {
 
     if (!me.data.workingOrganizationId) {
         return (
-            <Page title="API tokens">
+            <Page title={t('account.tokensTitle')}>
                 <p>
-                    Choose the organization to work in on the{' '}
-                    <Link to="/" className="underline">
-                        home page
-                    </Link>{' '}
-                    first.
+                    <Trans
+                        ns="operate"
+                        i18nKey="account.chooseOrganizationFirst"
+                        values={{
+                            link: (
+                                <Link to="/" className="underline">
+                                    {common('homePage')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             </Page>
         )
@@ -99,22 +121,19 @@ export function Tokens() {
 
     if (!allowed) {
         return (
-            <Page title="API tokens">
-                <p>
-                    Only owners and admins of the organization can manage API tokens. Ask one of them for a
-                    token.
-                </p>
+            <Page title={t('account.tokensTitle')}>
+                <p>{t('account.manageTokensDenied')}</p>
             </Page>
         )
     }
 
     if (projects.isPending) {
-        return <Page title="API tokens">Loading projects…</Page>
+        return <Page title={t('account.tokensTitle')}>{t('account.loadingProjects')}</Page>
     }
 
     if (projects.isError) {
         return (
-            <Page title="API tokens">
+            <Page title={t('account.tokensTitle')}>
                 <ErrorNote error={projects.error} />
             </Page>
         )
@@ -122,13 +141,19 @@ export function Tokens() {
 
     if (projects.data.length === 0) {
         return (
-            <Page title="API tokens">
+            <Page title={t('account.tokensTitle')}>
                 <p>
-                    This organization has no project yet, and a CI token belongs to a project.{' '}
-                    <Link to="/projects" className="underline">
-                        Create a project
-                    </Link>{' '}
-                    first.
+                    <Trans
+                        ns="operate"
+                        i18nKey="account.noProject"
+                        values={{
+                            link: (
+                                <Link to="/projects" className="underline">
+                                    {t('account.createProject')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             </Page>
         )
@@ -152,10 +177,10 @@ export function Tokens() {
     }
 
     return (
-        <Page title="API tokens" wide>
+        <Page title={t('account.tokensTitle')} wide>
             <div className="control narrow">
                 <label className="label" htmlFor="token-project">
-                    Project
+                    {t('account.project')}
                 </label>
                 <select
                     id="token-project"
@@ -171,7 +196,7 @@ export function Tokens() {
                     {projects.data.map((each) => (
                         <option key={each.id} value={each.id}>
                             {each.name}
-                            {each.archived && ' (archived)'}
+                            {each.archived && t('account.archived')}
                         </option>
                     ))}
                 </select>
@@ -181,10 +206,7 @@ export function Tokens() {
                 <div role="status" className="note note--care">
                     <WarnIcon />
                     <div className="note__body">
-                        <p className="note__title">
-                            Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot
-                            show it again.
-                        </p>
+                        <p className="note__title">{t('account.copyTokenTitle', { name: created.name })}</p>
                         <code className="break-all">{created.token}</code>
                         <div className="note__actions">
                             <Button
@@ -192,9 +214,9 @@ export function Tokens() {
                                     run(async () => {
                                         // The clipboard needs a secure context (https or localhost).
                                         if (!navigator.clipboard) {
-                                            throw new Error(
-                                                'This page cannot copy (it needs https). Select the token above and copy it yourself.'
-                                            )
+                                            setCopyFault(true)
+
+                                            return
                                         }
 
                                         await navigator.clipboard.writeText(created.token)
@@ -202,30 +224,28 @@ export function Tokens() {
                                     })
                                 }
                             >
-                                {copied ? 'Copied' : 'Copy'}
+                                {copied ? t('account.copied') : t('account.copy')}
                             </Button>
-                            <Button onClick={() => setCreated(null)}>Done</Button>
+                            <Button onClick={() => setCreated(null)}>{t('account.done')}</Button>
                         </div>
                     </div>
                 </div>
             )}
 
             <form onSubmit={submit} className="form">
-                <h2 className="h">New CI token</h2>
-                <p className="help">
-                    A CI token announces releases. Starting a run takes a signed-in person.
-                </p>
+                <h2 className="h">{t('account.newCiToken')}</h2>
+                <p className="help">{t('account.ciTokenHelp')}</p>
                 <Field
-                    label="Name"
+                    label={t('account.name')}
                     value={name}
                     maxLength={100}
                     required
-                    placeholder="release pipeline"
+                    placeholder={t('account.releasePipeline')}
                     onChange={(event) => setName(event.target.value)}
                 />
                 <div className="control">
                     <label className="label" htmlFor="token-days">
-                        Expires after
+                        {t('account.expiresAfter')}
                     </label>
                     <select
                         id="token-days"
@@ -235,30 +255,30 @@ export function Tokens() {
                     >
                         {LIFETIMES.map((each) => (
                             <option key={each} value={each}>
-                                {each} days
+                                {t('account.days', { count: each })}
                             </option>
                         ))}
                     </select>
                 </div>
                 <Button type="submit" variant="main" disabled={busy}>
-                    Create token
+                    {t('account.createToken')}
                 </Button>
             </form>
 
-            <ErrorNote error={error} />
+            <ErrorNote error={copyFault ? new Error(t('account.cannotCopyToken')) : error} />
 
             {tokens.isError && <ErrorNote error={tokens.error} />}
-            {listed && listed.length === 0 && <p className="help">No token for this project yet.</p>}
+            {listed && listed.length === 0 && <p className="help">{t('account.noTokens')}</p>}
             {listed && listed.length > 0 && (
                 <table className="ledger">
                     <thead>
                         <tr>
-                            <th scope="col">Token</th>
-                            <th scope="col">May</th>
-                            <th scope="col">Status</th>
-                            <th scope="col">Last used</th>
+                            <th scope="col">{t('account.tokenColumn')}</th>
+                            <th scope="col">{t('account.may')}</th>
+                            <th scope="col">{t('account.status')}</th>
+                            <th scope="col">{t('account.lastUsed')}</th>
                             <th scope="col">
-                                <span className="sr">Revoke</span>
+                                <span className="sr">{t('account.revokeAction')}</span>
                             </th>
                         </tr>
                     </thead>
@@ -269,9 +289,11 @@ export function Tokens() {
                                     <span className="ledger__free">{token.name}</span>
                                     <code className="ledger__under">{token.display}</code>
                                 </th>
-                                <td data-label="May">{token.scopes.map(scopeShown).join(', ')}</td>
-                                <td data-label="Status">{statusOf(token, Date.now())}</td>
-                                <td data-label="Last used">{when(token.lastUsedAt)}</td>
+                                <td data-label={t('account.may')}>
+                                    {token.scopes.map(scopeShown).join(', ')}
+                                </td>
+                                <td data-label={t('account.status')}>{statusOf(token, Date.now())}</td>
+                                <td data-label={t('account.lastUsed')}>{when(token.lastUsedAt)}</td>
                                 <td className="ledger__end">
                                     {!token.revokedAt && (
                                         <Button
@@ -281,7 +303,9 @@ export function Tokens() {
                                             onClick={() => {
                                                 if (
                                                     window.confirm(
-                                                        `Revoke ${token.name}? Pipelines using it stop working at once.`
+                                                        t('account.revokeQuestion', {
+                                                            name: token.name
+                                                        })
                                                     )
                                                 ) {
                                                     run(async () => {
@@ -293,7 +317,8 @@ export function Tokens() {
                                                 }
                                             }}
                                         >
-                                            Revoke <span className="sr">{token.name}</span>
+                                            {t('account.revokeAction')}{' '}
+                                            <span className="sr">{token.name}</span>
                                         </Button>
                                     )}
                                 </td>
@@ -304,7 +329,7 @@ export function Tokens() {
             )}
             {tokens.hasNextPage && (
                 <Button disabled={tokens.isFetchingNextPage} onClick={() => tokens.fetchNextPage()}>
-                    Show older tokens
+                    {t('account.showOlderTokens')}
                 </Button>
             )}
         </Page>

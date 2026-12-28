@@ -15,6 +15,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { readLoginSearch } from './login.tsx'
@@ -146,6 +147,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.unstubAllGlobals()
 })
 
@@ -338,5 +340,31 @@ describe('the passkeys page', () => {
         const router = await render()
 
         expect(router.state.location.pathname).toBe('/login')
+    })
+})
+
+describe('the passkeys page in Thai', () => {
+    it('says that passkeys are off', async () => {
+        await chooseLocale('th')
+        server.passkeys = false
+
+        await render()
+
+        expect(container.querySelector('h1')?.textContent).toBe('Passkey')
+        expect(container.textContent).toContain('เซิร์ฟเวอร์นี้ปิด Passkey อยู่')
+    })
+
+    it('re-translates the confirmation notice after a language switch', async () => {
+        await chooseLocale('en', false)
+        passkey.register.mockRejectedValueOnce(new ApiError(403, 'auth.step_up_required', 'Confirm'))
+        await render()
+        await press('Add a passkey')
+        await press('Confirm with your passkey')
+
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('Confirmed')
+
+        await chooseLocale('th')
+        await settle()
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('ยืนยันแล้ว')
     })
 })

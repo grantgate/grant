@@ -105,7 +105,7 @@
     },
     "gate": {
         "noOrganization": "You are not in an organization yet. Ask an admin of your organization to invite you.",
-        "chooseOrganization": "Choose the organization to work in on the {link} first.",
+        "chooseOrganization": "Choose the organization to work in on {link} first.",
         "roleNeeds": "Your role in this organization does not allow this page (it needs {permission}).",
         "roleLost": "Your role in this organization no longer allows this page (it needs {permission}).",
         "sessionEnded": "Your session ended. Nothing here can be saved until you {link} in another tab; edits on this page stay as they are.",

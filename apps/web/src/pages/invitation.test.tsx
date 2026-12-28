@@ -15,6 +15,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InvitationOffer } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
@@ -266,6 +267,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     window.sessionStorage.clear()
@@ -892,5 +894,26 @@ describe('the invitation page', () => {
         ).toMatch(/has not verified your email/)
         expect(container.textContent).toContain('This browser blocked keeping the link')
         expect(window.location.search).toBe('')
+    })
+})
+
+describe('the invitation page in Thai', () => {
+    it('says the invitation in Thai and keeps an accept refusal', async () => {
+        await chooseLocale('th')
+        server.accept = {
+            status: 403,
+            body: {
+                code: 'invitation.other_address',
+                detail: 'This invitation was sent to another address.'
+            }
+        }
+
+        await render('/invitations/i-1', `#token=${TOKEN}`)
+        expect(container.textContent).toContain('คุณได้รับเชิญให้เข้าร่วม Acme ในบทบาท สมาชิก')
+        expect(container.textContent).toContain('คำเชิญนี้สำหรับ invited@acme.test')
+
+        await press('รับคำเชิญ')
+        expect(container.textContent).toContain('ส่งไปยังอีกที่อยู่')
+        expect(container.textContent).toContain('This invitation was sent to another address.')
     })
 })

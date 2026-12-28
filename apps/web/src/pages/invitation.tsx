@@ -8,8 +8,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, type InvitationOffer } from '../api.ts'
 import { Door } from '../door.tsx'
+import { i18n } from '../i18n.ts'
 import { useSignInError } from '../sign-in-errors.ts'
 import { forgetTabToken, useTabToken } from '../tab-token.ts'
 import { Button, ErrorNote, useShown } from '../ui.tsx'
@@ -17,19 +19,24 @@ import { SignInChoices } from './login.tsx'
 
 export const invitationTokenKey = (id: string) => `grant.invitationToken.${id}`
 
-const roleNames: Record<string, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' }
-const roleWords = (role: string) =>
-    role
+const ROLE_KEYS = {
+    owner: 'people.roleOwner',
+    admin: 'people.roleAdmin',
+    member: 'people.roleMember'
+} as const
+const roleWords = (role: string) => {
+    const t = i18n.getFixedT(null, 'operate')
+
+    return role
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean)
-        .map((part) => (Object.hasOwn(roleNames, part) ? roleNames[part] : part))
+        .map((part) => (Object.hasOwn(ROLE_KEYS, part) ? t(ROLE_KEYS[part as keyof typeof ROLE_KEYS]) : part))
         .join(', ')
+}
 
 const reached = (error: unknown) =>
-    error instanceof ApiError
-        ? error
-        : new Error('Grant could not be reached. Check your connection, then try again.')
+    error instanceof ApiError ? error : new Error(i18n.getFixedT(null, 'operate')('people.reachError'))
 
 export function AcceptInvitation() {
     const { id } = useParams({ strict: false }) as { id: string }
@@ -38,6 +45,7 @@ export function AcceptInvitation() {
 }
 
 function OneInvitation({ id }: { id: string }) {
+    const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const key = invitationTokenKey(id)
@@ -195,14 +203,14 @@ function OneInvitation({ id }: { id: string }) {
     }
 
     if (me.isPending && !me.data) {
-        return <Door title="Organization invitation">Checking whether you are signed in…</Door>
+        return <Door title={t('people.invitationTitle')}>{t('people.checkingSignIn')}</Door>
     }
 
     if (me.isError && !me.data) {
         return (
-            <Door title="Organization invitation">
+            <Door title={t('people.invitationTitle')}>
                 <ErrorNote error={reached(me.error)} />
-                <Button onClick={() => void me.refetch()}>Try again</Button>
+                <Button onClick={() => void me.refetch()}>{t('people.tryAgain')}</Button>
             </Door>
         )
     }
@@ -211,17 +219,9 @@ function OneInvitation({ id }: { id: string }) {
         const back = `/invitations/${encodeURIComponent(id)}`
 
         return (
-            <Door title="Sign in to open your invitation">
-                <p>Sign in to see and accept this invitation.</p>
-                {!taken.kept && (
-                    <ErrorNote
-                        error={
-                            new Error(
-                                'This browser blocked keeping the link for a provider sign-in. Open the whole link again after signing in.'
-                            )
-                        }
-                    />
-                )}
+            <Door title={t('people.signInToOpen')}>
+                <p>{t('people.signInToAccept')}</p>
+                {!taken.kept && <ErrorNote error={new Error(t('people.blockedInviteLink'))} />}
                 <SignInChoices next={back} errorTo={back} onPasskeySignedIn={() => {}} />
             </Door>
         )
@@ -248,7 +248,7 @@ function OneInvitation({ id }: { id: string }) {
 
     if (unusable) {
         return (
-            <Door title="This invitation link does not work">
+            <Door title={t('people.invitationUnusable')}>
                 <p>{unusable.message}</p>
             </Door>
         )
@@ -256,11 +256,11 @@ function OneInvitation({ id }: { id: string }) {
 
     if (other) {
         return (
-            <Door title="Sent to another address">
-                <p>Signed in as {me.data.user.email}.</p>
+            <Door title={t('people.otherAddress')}>
+                <p>{t('people.signedInAs', { email: me.data.user.email })}</p>
                 <ErrorNote error={other} />
                 <Button disabled={signingOut} onClick={() => void signOut()}>
-                    Sign out and use another address
+                    {t('people.signOutOther')}
                 </Button>
                 <ErrorNote error={signOutError} />
             </Door>
@@ -268,34 +268,35 @@ function OneInvitation({ id }: { id: string }) {
     }
 
     if (offer.isPending) {
-        return <Door title="Organization invitation">Checking the invitation…</Door>
+        return <Door title={t('people.invitationTitle')}>{t('people.checkingInvitation')}</Door>
     }
 
     if (offer.error && !offer.data) {
         if (offer.error instanceof ApiError && offer.error.status === 401) {
             return (
-                <Door title="Organization invitation">
-                    <p>Checking your sign-in…</p>
-                    <Button onClick={() => void offer.refetch()}>Try again</Button>
+                <Door title={t('people.invitationTitle')}>
+                    <p>{t('people.checkingSignInShort')}</p>
+                    <Button onClick={() => void offer.refetch()}>{t('people.tryAgain')}</Button>
                 </Door>
             )
         }
 
         return (
-            <Door title="Could not open this invitation">
+            <Door title={t('people.couldNotOpenInvitation')}>
                 <ErrorNote error={reached(offer.error)} />
-                <Button onClick={() => void offer.refetch()}>Try again</Button>
+                <Button onClick={() => void offer.refetch()}>{t('people.tryAgain')}</Button>
             </Door>
         )
     }
 
     if (closed || offer.data.member) {
-        const detail = closed?.message ?? `You are a member of ${offer.data.organization.name} already.`
+        const detail =
+            closed?.message ?? t('people.alreadyMemberDetail', { organization: offer.data.organization.name })
 
         return (
-            <Door title="Already a member">
+            <Door title={t('people.alreadyMember')}>
                 <p>{detail}</p>
-                <Button onClick={leave}>Go to Grant</Button>
+                <Button onClick={leave}>{t('people.goToGrant')}</Button>
             </Door>
         )
     }
@@ -303,22 +304,28 @@ function OneInvitation({ id }: { id: string }) {
     const invitation: InvitationOffer = offer.data
 
     return (
-        <Door title={`Join ${invitation.organization.name}`}>
+        <Door title={t('people.joinOrganization', { organization: invitation.organization.name })}>
             {me.isError && <ErrorNote error={reached(me.error)} />}
             <p>
-                You are invited to join <strong>{invitation.organization.name}</strong> as{' '}
-                {roleWords(invitation.role)}.
+                <Trans
+                    ns="operate"
+                    i18nKey="people.joinInvite"
+                    values={{
+                        organization: <strong>{invitation.organization.name}</strong>,
+                        role: roleWords(invitation.role)
+                    }}
+                />
             </p>
-            <p>This invitation is for {invitation.email}.</p>
+            <p>{t('people.inviteForEmail', { email: invitation.email })}</p>
             <p>
                 {invitation.invitedBy === null
-                    ? 'Invited by someone no longer in Grant'
-                    : `Invited by ${invitation.invitedBy}`}
+                    ? t('people.invitedByGone')
+                    : t('people.invitedBy', { name: invitation.invitedBy })}
                 .
             </p>
-            <p>Signed in as {me.data.user.email}.</p>
+            <p>{t('people.signedInAs', { email: me.data.user.email })}</p>
             <Button disabled={accepting} onClick={() => void accept()}>
-                Accept invitation
+                {t('people.acceptInvitation')}
             </Button>
             {joinError ? <ErrorNote error={reached(joinError)} /> : null}
         </Door>
@@ -326,23 +333,15 @@ function OneInvitation({ id }: { id: string }) {
 }
 
 function NoTokenDoor({ kept }: { kept: boolean }) {
+    const { t } = useTranslation('operate')
     const signInError = useSignInError()
 
     return (
-        <Door title="Open the whole invitation link">
+        <Door title={t('people.openWholeInvitation')}>
             <p>
-                Open the whole link from your invitation again, exactly as it was sent: the part after{' '}
-                <code>#</code> is needed, and a new tab or a link without it cannot open this invitation.
+                <Trans ns="operate" i18nKey="people.openWholeDetail" values={{ hash: <code>#</code> }} />
             </p>
-            {!kept && (
-                <ErrorNote
-                    error={
-                        new Error(
-                            'This browser blocked keeping the link for a provider sign-in. Open the whole link again after signing in.'
-                        )
-                    }
-                />
-            )}
+            {!kept && <ErrorNote error={new Error(t('people.blockedInviteLink'))} />}
             <ErrorNote error={signInError} />
         </Door>
     )
