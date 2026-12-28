@@ -3,10 +3,12 @@
 import { Button } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiError, apiFor, isRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { ErrorNote } from '../ui.tsx'
+import { timeText } from './shown.ts'
 
 const revisionHistoryKey = (viewer: string, org: string, project: string) =>
     ['revision-history', viewer, org, project] as const
@@ -27,6 +29,7 @@ export function RevisionHistory({
     viewer: string
     publishedId: string | null
 }) {
+    const { t } = useTranslation('settings')
     const [expanded, setExpanded] = useState(false)
     const [selected, select] = useState<string | null>(null)
     const askAgainWhenRefused = useAskAgainWhenRefused()
@@ -78,7 +81,7 @@ export function RevisionHistory({
     const items = refused ? undefined : history.data?.pages.flatMap((page) => page.items)
 
     return (
-        <section aria-label="Revision history" className="space-y-2">
+        <section aria-label={t('history.aria')} className="space-y-2">
             <Button
                 size="s"
                 aria-expanded={expanded}
@@ -87,19 +90,19 @@ export function RevisionHistory({
                     select(null)
                 }}
             >
-                {expanded ? 'Hide revision history' : 'Show revision history'}
+                {expanded ? t('history.hide') : t('history.show')}
             </Button>
             {expanded && (
                 <>
-                    {history.isPending && <p>Loading revision history…</p>}
+                    {history.isPending && <p>{t('history.loading')}</p>}
                     <ErrorNote
                         error={
                             history.error instanceof ApiError &&
                             history.error.code === 'config.history_unavailable'
                                 ? new Error(
                                       history.isFetchNextPageError
-                                          ? 'Could not load older revisions. Choose Load older revisions to try again.'
-                                          : 'Could not load configuration history. Choose Retry revision history to try again.'
+                                          ? t('history.couldNotLoadOlder')
+                                          : t('history.couldNotLoad')
                                   )
                                 : history.error
                         }
@@ -107,10 +110,10 @@ export function RevisionHistory({
                     {/* A refusal stands: what it says is the answer. Anything else may pass when asked again. */}
                     {history.isError && !history.isFetchNextPageError && !refused && (
                         <Button size="s" onClick={() => void history.refetch()}>
-                            Retry revision history
+                            {t('history.retry')}
                         </Button>
                     )}
-                    {items?.length === 0 && <p>No published revisions.</p>}
+                    {items?.length === 0 && <p>{t('history.none')}</p>}
                     <ul className="revs">
                         {items?.map((item) => (
                             <li key={item.revisionId} data-live={item.status === 'published' || undefined}>
@@ -120,13 +123,15 @@ export function RevisionHistory({
                                         className="underline"
                                         onClick={() => select(item.revisionId)}
                                     >
-                                        View revision {item.number}
+                                        {t('history.view', { number: item.number })}
                                     </button>
                                 )}
                                 {canOpen && ' — '}
-                                {item.status === 'published' ? 'Published' : 'Superseded'} revision{' '}
-                                {item.number}
-                                {item.publishedAt && ` · ${new Date(item.publishedAt).toLocaleString()}`}
+                                {item.status === 'published'
+                                    ? t('history.published')
+                                    : t('history.superseded')}{' '}
+                                {t('history.revision', { number: item.number })}
+                                {item.publishedAt && ` · ${timeText(item.publishedAt)}`}
                             </li>
                         ))}
                     </ul>
@@ -137,21 +142,21 @@ export function RevisionHistory({
                             disabled={history.isFetching}
                             onClick={() => void history.fetchNextPage()}
                         >
-                            Load older revisions
+                            {t('history.older')}
                         </Button>
                     )}
                     {!refused && canOpen && selected && (
-                        <section aria-label="Revision document" className="space-y-2">
+                        <section aria-label={t('history.documentAria')} className="space-y-2">
                             <h2 tabIndex={-1} ref={heading} className="h">
                                 {document.data && !document.error
-                                    ? `Revision ${document.data.number} document`
-                                    : 'Revision document'}
+                                    ? t('history.document', { number: document.data.number })
+                                    : t('history.documentPlain')}
                             </h2>
-                            {document.isPending && <p role="status">Loading revision document…</p>}
+                            {document.isPending && <p role="status">{t('history.loadingDocument')}</p>}
                             <ErrorNote error={document.error} />
                             {document.isError && !isRefused(document.error) && (
                                 <Button size="s" onClick={() => void document.refetch()}>
-                                    Retry revision document
+                                    {t('history.retryDocument')}
                                 </Button>
                             )}
                             {/* Kept on screen while it is asked for again; hidden as soon as that is refused. */}

@@ -124,6 +124,7 @@ export function ArchiveProject({
     organization: PinnedOrganization
     onArchived: () => void
 }) {
+    const { t } = useTranslation('settings')
     const may = useProjectPermissions(project, organization).permissions?.includes('project.configure')
     const [asking, setAsking] = useState(false)
     const { send, busy, error, clear } = useArchiving(id, organization, onArchived)
@@ -148,7 +149,7 @@ export function ArchiveProject({
         return (
             <div ref={opener} className="later">
                 <Button disabled={organization.stopped} onClick={() => setAsking(true)}>
-                    Archive project
+                    {t('archive.archive')}
                 </Button>
             </div>
         )
@@ -157,28 +158,18 @@ export function ArchiveProject({
     return (
         <section aria-labelledby="archive-question" className="sections later">
             <h2 id="archive-question" ref={question} tabIndex={-1} className="h">
-                Archive {name}?
+                {t('archive.archiveTitle', { name })}
             </h2>
-            <p>
-                An archived project starts nothing new: it takes no announcements, no run can be started or
-                approved in it, a queued run is not sent, and its new cards have no buttons and recommend
-                nothing.
-            </p>
-            <p>
-                What was already sent still runs to its end and says so: its reports, checklist ticks,
-                finishing, cancelling and rejecting all work.
-            </p>
-            <p>
-                Nothing is deleted and the slug stays. The configuration can still be edited and published:
-                publishing starts nothing while the project is archived. It can be restored here.
-            </p>
+            <p>{t('archive.stops')}</p>
+            <p>{t('archive.sent')}</p>
+            <p>{t('archive.kept')}</p>
             <div className="actions">
                 <Button
                     variant="danger"
                     disabled={busy || organization.stopped}
                     onClick={() => void send(true)}
                 >
-                    {busy ? 'Archiving…' : 'Archive project'}
+                    {busy ? t('archive.archiving') : t('archive.archive')}
                 </Button>
                 <Button
                     disabled={busy}
@@ -187,7 +178,7 @@ export function ArchiveProject({
                         setAsking(false)
                     }}
                 >
-                    Keep the project
+                    {t('archive.keep')}
                 </Button>
             </div>
             <ErrorNote error={error} />

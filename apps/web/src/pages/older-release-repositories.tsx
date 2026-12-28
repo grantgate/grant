@@ -8,6 +8,7 @@ import { Button, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { type Api, ApiError, type LegacyReleaseSettings, type Project, type PublishedConfig } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -90,6 +91,7 @@ export function Repositories({
     projects: Project[]
     settings: LegacyReleaseSettings
 }) {
+    const { t } = useTranslation('settings')
     const queryClient = useQueryClient()
     const [written, setWritten] = useState(() => copied(settings))
     const { busy, saved, error, save, fail, edited } = useSave(organization)
@@ -119,8 +121,7 @@ export function Repositories({
     })
 
     useBlocker({
-        shouldBlockFn: () =>
-            written.edited && !window.confirm('Leave this page? Changes not saved here are lost.'),
+        shouldBlockFn: () => written.edited && !window.confirm(t('repositories.leave')),
         enableBeforeUnload: () => written.edited
     })
 
@@ -188,43 +189,30 @@ export function Repositories({
 
     return (
         <form onSubmit={submit} className="sections later narrow">
-            <h2 className="h">Repositories</h2>
+            <h2 className="h">{t('repositories.heading')}</h2>
             <p>
-                The <code>repository</code> a pipeline sends, the project its releases belong to, and the
-                field of each release type that takes its <code>artifact</code>.
+                <Trans i18nKey="repositories.intro" ns="settings" components={{ code: <code /> }} />
             </p>
-            {!settings.readable && (
-                <p role="alert">
-                    What is saved for the repositories cannot be read by this version of Grant. Saving them
-                    replaces it.
-                </p>
-            )}
+            {!settings.readable && <p role="alert">{t('repositories.unreadable')}</p>}
             {written.edited && written.base !== settings.etag && (
                 <div role="status" className="caution">
                     <p>
                         <WarnIcon />
-                        Someone else saved the repositories since you began changing these. What you wrote is
-                        kept, and saving it is refused.
+                        {t('repositories.changedElsewhere')}
                     </p>
-                    <Button onClick={showTheirs}>Show what they saved, and drop what you wrote</Button>
+                    <Button onClick={showTheirs}>{t('repositories.showTheirs')}</Button>
                 </div>
             )}
-            {written.base === null && (
-                <ErrorNote
-                    error={
-                        new Error(
-                            'These cannot be saved: the answer had no usable ETag. Check that no proxy between you and Grant removes or rewrites that header.'
-                        )
-                    }
-                />
-            )}
+            {written.base === null && <ErrorNote error={new Error(t('repositories.noEtag'))} />}
             {/* Nothing is written while it saves: it would be called saved. */}
             <fieldset disabled={busy || organization.stopped} className="sections">
                 {written.rows.map((row, index) => (
                     <fieldset key={row.key} className="sections border-t pt-3">
-                        <legend className="label">Repository {index + 1}</legend>
+                        <legend className="label">
+                            {t('repositories.repository', { number: index + 1 })}
+                        </legend>
                         <label className="control">
-                            <span className="label">Name</span>
+                            <span className="label">{t('repositories.name')}</span>
                             <input
                                 id={nameId(row.key)}
                                 className="input"
@@ -235,7 +223,7 @@ export function Repositories({
                             />
                         </label>
                         <label className="control">
-                            <span className="label">Project</span>
+                            <span className="label">{t('repositories.project')}</span>
                             <select
                                 id={projectId(row.key)}
                                 className="input"
@@ -243,15 +231,17 @@ export function Repositories({
                                 required
                                 onChange={(event) => change(row.key, { project: event.target.value })}
                             >
-                                <option value="">Choose a project</option>
+                                <option value="">{t('repositories.chooseProject')}</option>
                                 {projects.map((project) => (
                                     <option key={project.id} value={project.slug}>
                                         {project.name}
-                                        {project.archived && ' (archived)'}
+                                        {project.archived && t('repositories.archived')}
                                     </option>
                                 ))}
                                 {row.project && !projects.some((project) => project.slug === row.project) && (
-                                    <option value={row.project}>{row.project} (no such project)</option>
+                                    <option value={row.project}>
+                                        {t('repositories.noSuchProject', { project: row.project })}
+                                    </option>
                                 )}
                             </select>
                         </label>
@@ -280,7 +270,7 @@ export function Repositories({
                                 write(rest)
                             }}
                         >
-                            Remove repository {index + 1}
+                            {t('repositories.remove', { number: index + 1 })}
                         </Button>
                     </fieldset>
                 ))}
@@ -294,10 +284,10 @@ export function Repositories({
                         write([...written.rows, { key, repository: '', project: '', fields: {} }])
                     }}
                 >
-                    Add a repository
+                    {t('repositories.add')}
                 </Button>
                 <Button type="submit" variant="main" disabled={written.base === null}>
-                    Save repositories
+                    {t('repositories.save')}
                 </Button>
             </fieldset>
             <Refused error={error} at={(pointer) => controlAt(pointer, written.rows)} />
@@ -346,6 +336,7 @@ function ArtifactFields({
     chosen: Record<string, string>
     onChange: (chosen: Record<string, string>) => void
 }) {
+    const { t } = useTranslation('settings')
     // The key the other pages keep a project's published configuration under.
     const config = useQuery({
         queryKey: ['config', organization.id, project?.slug],
@@ -354,14 +345,14 @@ function ArtifactFields({
     })
 
     if (project && config.data === undefined) {
-        if (!config.error) return <p className="help">Loading…</p>
+        if (!config.error) return <p className="help">{t('repositories.loading')}</p>
 
         return (
             <>
                 <ErrorNote error={config.error} />
                 {Object.entries(chosen).map(([type, field]) => (
                     <p key={type} className="help">
-                        Kept as saved: the artifact of {type} goes to {field}.
+                        {t('repositories.kept', { type, field })}
                     </p>
                 ))}
             </>
@@ -378,11 +369,11 @@ function ArtifactFields({
     const why = (id: string, field: string) => {
         const type = published.get(id)
 
-        if (type && !types.some((each) => each.id === id)) return 'this type takes nothing from the API'
+        if (type && !types.some((each) => each.id === id)) return t('repositories.whyNothing')
 
         return list(type?.fields).some((each) => each.key === field)
-            ? 'not text, a URL or an image reference'
-            : 'not in the project'
+            ? t('repositories.whyType')
+            : t('repositories.whyNotInProject')
     }
 
     return (
@@ -390,14 +381,14 @@ function ArtifactFields({
             {/* A later read that failed leaves what was read before in sight: it is still what is sent. */}
             <ErrorNote error={config.error} />
             {project && config.data === null && (
-                <p>{project.name} has no published configuration yet. Publish it first.</p>
+                <p>{t('repositories.noPublished', { project: project.name })}</p>
             )}
             {[...types, ...stale].map((type) => {
                 const value = own(chosen, type.id) ?? ''
 
                 return (
                     <label key={type.id} className="control">
-                        <span className="label">Artifact of {type.name}</span>
+                        <span className="label">{t('repositories.artifact', { name: type.name })}</span>
                         <select
                             id={artifactId(row, type.id)}
                             className="input"
@@ -409,7 +400,7 @@ function ArtifactFields({
                                 onChange(picked ? { ...others, [type.id]: picked } : others)
                             }}
                         >
-                            <option value="">No field: a build with an artifact is refused</option>
+                            <option value="">{t('repositories.noField')}</option>
                             {type.fields.map((field) => (
                                 <option key={field.key} value={field.key}>
                                     {field.label}
@@ -417,7 +408,10 @@ function ArtifactFields({
                             ))}
                             {value && !type.fields.some((field) => field.key === value) && (
                                 <option value={value}>
-                                    {value} ({why(type.id, value)})
+                                    {t('repositories.withWhy', {
+                                        value,
+                                        why: why(type.id, value)
+                                    })}
                                 </option>
                             )}
                         </select>

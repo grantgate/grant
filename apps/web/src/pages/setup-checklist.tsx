@@ -6,6 +6,7 @@ import { Stamp } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { Api, SetupChecklistAnswer, SetupItem } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import {
@@ -18,8 +19,8 @@ import {
     markOf,
     nameOf,
     refusedCount,
-    STEP_LABELS,
     setupNamesOf,
+    stepLabel,
     workflowCheckable
 } from '../setup-words.ts'
 import { ErrorNote } from '../ui.tsx'
@@ -56,6 +57,8 @@ function ItemLabel({
     focusEditor: () => void
     focusPublish: () => void
 }) {
+    const { t } = useTranslation('settings')
+
     if (
         item.key === 'source' ||
         item.key === 'environments' ||
@@ -64,7 +67,7 @@ function ItemLabel({
     ) {
         return (
             <button type="button" className="underline text-start" onClick={focusEditor}>
-                {STEP_LABELS[item.key]}
+                {stepLabel(item.key, t)}
             </button>
         )
     }
@@ -80,11 +83,11 @@ function ItemLabel({
                 search={{ section: 'guards' }}
                 className="underline"
             >
-                {STEP_LABELS.access}
+                {stepLabel('access', t)}
             </Link>
         ) : (
             <Link to="/projects/$project/configure/actions" params={{ project }} className="underline">
-                {STEP_LABELS.access}
+                {stepLabel('access', t)}
             </Link>
         )
     }
@@ -92,7 +95,7 @@ function ItemLabel({
     if (item.key === 'publish') {
         return (
             <button type="button" className="underline text-start" onClick={focusPublish}>
-                {STEP_LABELS.publish}
+                {stepLabel('publish', t)}
             </button>
         )
     }
@@ -100,14 +103,14 @@ function ItemLabel({
     if (item.key === 'first_action' || item.key === 'workflow') {
         return (
             <Link to="/projects/$project/configure/actions" params={{ project }} className="underline">
-                {STEP_LABELS[item.key]}
+                {stepLabel(item.key, t)}
             </Link>
         )
     }
 
     return (
         <Link to="/projects/$project/releases" params={{ project }} className="underline">
-            {STEP_LABELS.first_release}
+            {stepLabel('first_release', t)}
         </Link>
     )
 }
@@ -140,6 +143,7 @@ export function SetupChecklist({
     /** Whether this page renders `controls.problems` for the checklist to point at. */
     hasProblems?: boolean
 }) {
+    const { t } = useTranslation('settings')
     const askAgain = useAskAgainWhenRefused()
     const checklist = useQuery({
         queryKey: ['setup-checklist', organization.id, project, viewer],
@@ -223,18 +227,18 @@ export function SetupChecklist({
 
     if (checklist.isPending) {
         return (
-            <section aria-label="Setup checklist" className="space-y-2">
-                <p>Loading setup checklist…</p>
+            <section aria-label={t('checklist.aria')} className="space-y-2">
+                <p>{t('checklist.loading')}</p>
             </section>
         )
     }
 
     if (checklist.isError) {
         return (
-            <section aria-label="Setup checklist" className="space-y-2">
+            <section aria-label={t('checklist.aria')} className="space-y-2">
                 <ErrorNote error={checklist.error}>
                     <button type="button" className="underline" onClick={() => void checklist.refetch()}>
-                        Try again
+                        {t('checklist.tryAgain')}
                     </button>
                 </ErrorNote>
             </section>
@@ -255,9 +259,9 @@ export function SetupChecklist({
         if (hidden) return null
 
         return (
-            <section aria-label="Setup checklist" className="space-y-2">
+            <section aria-label={t('checklist.aria')} className="space-y-2">
                 <div className="toolbar">
-                    <p>{completeLine(unknown, names)}</p>
+                    <p>{completeLine(unknown, t, names)}</p>
                     <div className="flex items-center gap-3">
                         {workflowCheckable(workflowItem) && (
                             <button
@@ -266,22 +270,20 @@ export function SetupChecklist({
                                 disabled={checking || organization.stopped}
                                 onClick={() => void checkWorkflow()}
                             >
-                                {checking ? 'Checking workflow files…' : 'Check workflow files'}
+                                {checking ? t('checklist.checkingWorkflow') : t('checklist.checkWorkflow')}
                             </button>
                         )}
                         <button type="button" className="underline" onClick={hide}>
-                            Hide checklist
+                            {t('checklist.hide')}
                         </button>
                     </div>
                 </div>
-                {configurationLines(configuration).map((line) => (
+                {configurationLines(configuration, t).map((line) => (
                     <p key={line} className="help">
                         {line}
                     </p>
                 ))}
-                {moved && (
-                    <p className="help">The configuration changed since. Check the workflow files again.</p>
-                )}
+                {moved && <p className="help">{t('checklist.changed')}</p>}
                 {workflowError ? <ErrorNote error={workflowError} /> : null}
             </section>
         )
@@ -290,27 +292,23 @@ export function SetupChecklist({
     const done = doneCount(items)
 
     return (
-        <section aria-label="Setup checklist" className="space-y-3">
+        <section aria-label={t('checklist.aria')} className="space-y-3">
             <div className="toolbar">
                 <div className="space-y-1">
-                    <h2 className="h">Set up this project</h2>
-                    <p className="help">What is left before its buttons work, as the server finds it now.</p>
+                    <h2 className="h">{t('checklist.heading')}</h2>
+                    <p className="help">{t('checklist.help')}</p>
                 </div>
-                <p className="help">
-                    {done} of {items.length} done
-                </p>
+                <p className="help">{t('checklist.doneCount', { done, total: items.length })}</p>
             </div>
-            {configurationLines(configuration).map((line) => (
+            {configurationLines(configuration, t).map((line) => (
                 <p key={line} className="help">
                     {line}
                 </p>
             ))}
-            {moved && (
-                <p className="help">The configuration changed since. Check the workflow files again.</p>
-            )}
+            {moved && <p className="help">{t('checklist.changed')}</p>}
             <ul className="rows">
                 {items.map((item) => {
-                    const mark = markOf(item)
+                    const mark = markOf(item, t)
                     const refused = refusedCount(item)
 
                     return (
@@ -323,16 +321,18 @@ export function SetupChecklist({
                                         focusEditor={focusEditor}
                                         focusPublish={focusPublish}
                                     />
-                                    {item.skippable && <span className="soft"> · Optional</span>}
+                                    {item.skippable && (
+                                        <span className="soft">{t('checklist.optional')}</span>
+                                    )}
                                 </span>
-                                {itemLines(item, names).map((line) => (
+                                {itemLines(item, names, t).map((line) => (
                                     <span key={line} className="rows__under">
                                         {line}
                                     </span>
                                 ))}
                                 {refused > 0 && hasProblems && (
                                     <button type="button" className="underline" onClick={showProblems}>
-                                        Show the problems
+                                        {t('checklist.showProblems')}
                                     </button>
                                 )}
                                 {item.key === 'workflow' &&
@@ -347,7 +347,9 @@ export function SetupChecklist({
                                                 search={{ section: 'executor' }}
                                                 className="underline"
                                             >
-                                                Open {nameOf(names.actions, problem.action)} workflow setup
+                                                {t('checklist.openWorkflow', {
+                                                    action: nameOf(names.actions, problem.action)
+                                                })}
                                             </Link>
                                         </span>
                                     ))}
@@ -369,7 +371,9 @@ export function SetupChecklist({
                                         disabled={checking || organization.stopped}
                                         onClick={() => void checkWorkflow()}
                                     >
-                                        {checking ? 'Checking workflow files…' : 'Check workflow files'}
+                                        {checking
+                                            ? t('checklist.checkingWorkflow')
+                                            : t('checklist.checkWorkflow')}
                                     </button>
                                 )}
                         </li>
