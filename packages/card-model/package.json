@@ -4,6 +4,7 @@
     "description": "Card Block Model, platform limits and validators (08).",
     "license": "Apache-2.0",
     "type": "module",
+    "sideEffects": false,
     "repository": {
         "type": "git",
         "url": "git+https://github.com/grantgate/grant.git",

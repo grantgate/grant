@@ -2,7 +2,7 @@
 // What a run's card is rendered with for a channel (.plan/08 §6), the `result` texts of its action included
 // (03 §8.8). Pure, as `run-card.ts` is.
 
-import { type CardInput, type CardIssue, strings } from '@grantgate/card-model'
+import { type CardInput, type CardIssue, defaultRunTitle, strings } from '@grantgate/card-model'
 import type { Channel } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
 import { cardText } from './card-values.ts'
@@ -112,7 +112,6 @@ function resultOf(
         return storedText(cardText(rendered.trim()), max)
     }
     const key = TITLE_KEYS[run.status as keyof typeof TITLE_KEYS]
-    const word = strings(channel.locale).status[run.status]
     // Text from outside, so never a template. A title is one line.
     const reported = (value: string | undefined, max: number) =>
         storedText(cardText(value?.trim() ?? ''), max)
@@ -123,8 +122,7 @@ function resultOf(
         title:
             reported(title, MAX_TITLE) ||
             text(key && result?.titles[key], `result.titles.${key}`, MAX_TITLE) ||
-            // 03 §8.8's default, in the channel's language: "Deploy succeeded".
-            `${scope.action.label} ${word.toLocaleLowerCase(channel.locale)}`,
+            defaultRunTitle(scope.action.label, run.status, channel.locale),
         note: reported(facts.reported?.note, MAX_NOTE) || text(result?.note, 'result.note', MAX_NOTE) || null,
         duration: finishedRunCardTiming(scope.run, channel.locale).result.duration,
         // A template that reads it on a success gets nothing, whatever an earlier attempt left behind.

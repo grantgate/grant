@@ -2,7 +2,7 @@
 // The sections of an action's page (04 §10.1): their order, what each holds in one line, and which of them a
 // problem belongs to.
 
-import { EXECUTOR_CAPABILITIES } from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, type LockScope } from '@grantgate/config-model'
 import {
     afterSaid,
     capital,
@@ -54,7 +54,7 @@ export function sectionOf({ at }: Pick<Located, 'at'>): SectionName {
 type Capability = (typeof EXECUTOR_CAPABILITIES)[keyof typeof EXECUTOR_CAPABILITIES] | undefined
 
 const STYLES: Record<string, string> = { primary: 'a main button', danger: 'a danger button' }
-const LOCKS: Record<string, string> = {
+export const LOCKS: Record<LockScope, string> = {
     release: 'one at a time per release',
     release_environment: 'one at a time per release and environment',
     environment: 'one at a time per environment',
@@ -89,9 +89,12 @@ export function sectionLines(
 
     // What the configuration maps; a kind may send more of its own, such as grant_context.
     const mapped = isObject(mapping) ? Object.keys(mapping).length : 0
-    const group = member(lock, 'group')
-    const scope = member(lock, 'scope') ?? 'release_environment'
+    // A null that is written is no default: it is said as it is written.
+    const written = member(lock, 'scope')
+    const scope = written === undefined ? 'release_environment' : written
     const locked = worded(LOCKS, scope) ?? String(scope)
+    // A lock of a whole environment, or none, takes no group's.
+    const group = scope === 'environment' || scope === 'none' ? undefined : member(lock, 'group')
     const mode = member(result, 'mode')
     const rules = referrers(document, String(action.id)).filter((each) => each.kind === 'rule').length
     const channels = new Set(items(action.notify).flatMap((each) => strings(member(each, 'channels')))).size
@@ -128,7 +131,12 @@ export function sectionLines(
                 : [runs.name, ...(runs.value === undefined ? [] : [runs.value])].join(', '),
         mapping: mapped ? `${many(mapped, 'value')} mapped` : 'No values mapped',
         guards,
-        lock: typeof group === 'string' && group ? `${group}, ${locked}` : capital(locked),
+        lock:
+            lock !== undefined && !isObject(lock)
+                ? 'Not written as it can be shown'
+                : typeof group === 'string' && group
+                  ? `${group}, ${locked}`
+                  : capital(locked),
         rules: rules ? `${many(rules, 'rule')} ${rules === 1 ? 'names' : 'name'} it` : 'No rule names it',
         // What is not followed has no time it is followed for.
         result:

@@ -16,6 +16,7 @@ import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
 import { ExecutorSection, saidByExecutor } from './action-executor.tsx'
 import { GuardsSection, saidByGuards } from './action-guards.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
+import { LockSection, saidByLock } from './action-lock.tsx'
 import { MappingSection, saidByMapping } from './action-mapping.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
@@ -38,7 +39,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     inputs: { Form: Inputs, says: saidByInputs, narrow: true },
     executor: { Form: ExecutorSection, says: saidByExecutor },
     mapping: { Form: MappingSection, says: saidByMapping },
-    guards: { Form: GuardsSection, says: saidByGuards }
+    guards: { Form: GuardsSection, says: saidByGuards },
+    lock: { Form: LockSection, says: saidByLock }
 }
 
 export function ProjectAction() {
