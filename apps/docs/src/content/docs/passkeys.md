@@ -11,6 +11,8 @@ Some changes need you to confirm that it is you, now, with a passkey. This is ca
   step-up guard;
 - making someone an owner or admin of an organization, by changing their role or inviting them as one
   (lowering a role needs none);
+- making someone `project_admin` of a project, or for longer than they are one
+  (`PUT /api/v1/projects/{project}/access/{userId}`). Another role, or taking roles away, needs none;
 - setting the secret of the [older release route](/older-release-route/).
 
 Cancelling a run needs none: whoever asked for it, a project admin or an organization owner or admin can stop
@@ -44,8 +46,8 @@ ask each new member to add a passkey.
 
 Passkeys are off with `GRANT_AUTH_PASSKEY=false`, and browsers refuse them where `GRANT_BASE_URL` is plain
 `http` (other than `localhost`) or an IP address. There is no other way to step up, so on such a server every
-change listed above is refused: no protected environment can be published, and nobody can be made an owner or
-admin. Grant says so when it starts.
+change listed above is refused: no protected environment can be published, nobody can be made an owner or
+admin, and nobody can be made `project_admin` over the access route. Grant says so when it starts.
 Serve Grant over `https` on a host name, with passkeys on.
 
 ## A lost passkey

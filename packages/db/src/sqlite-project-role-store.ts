@@ -116,21 +116,42 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
             const orgId = sameId(scope.orgId)
             const projectId = sameId(write.projectId)
 
-            await driver.atomic([
-                (tx) =>
-                    tx.run(sql`
-                        DELETE FROM role_binding
-                        WHERE org_id = ${orgId} AND project_id = ${projectId}
-                          AND subject_type = 'user' AND subject_id = ${write.userId}`),
-                ...write.roles.map(
-                    (role, index) => (tx: SqliteDb) =>
-                        tx.run(sql`
-                            INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role, expires_at,
-                                                      created_by, created_at)
-                            VALUES (${write.ids[index]}, ${orgId}, ${projectId}, 'user', ${write.userId}, ${role},
-                                    ${write.expiresAt ? iso(write.expiresAt) : null}, ${write.by}, ${iso(write.now)})`)
-                )
+            const theirs = sql`org_id = ${orgId} AND project_id = ${projectId}
+                AND subject_type = 'user' AND subject_id = ${write.userId}`
+            const until = write.stillAdminUntil
+            const admin = write.roles.indexOf('project_admin')
+            // The admin binding that was judged, which the statements below leave to the last one.
+            const judged = sql`role = 'project_admin' AND expires_at IS ${until ? iso(until) : null}`
+            const held =
+                until === undefined
+                    ? sql`1 = 1`
+                    : sql`EXISTS (SELECT 1 FROM role_binding WHERE ${theirs} AND ${judged})`
+            const others = until === undefined ? sql`1 = 1` : sql`role <> 'project_admin' AND ${held}`
+            const insert = (role: string, index: number) => (tx: SqliteDb) =>
+                tx.run(sql`
+                    INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role, expires_at,
+                                              created_by, created_at)
+                    SELECT ${write.ids[index]}, ${orgId}, ${projectId}, 'user', ${write.userId}, ${role},
+                           ${write.expiresAt ? iso(write.expiresAt) : null}, ${write.by}, ${iso(write.now)}
+                    WHERE ${held}`)
+            /** With a binding to keep to, its own row is the last written: until then `held` is true. */
+            const last = (tx: SqliteDb) =>
+                admin < 0
+                    ? tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${judged}`)
+                    : tx.run(sql`
+                        UPDATE role_binding SET id = ${write.ids[admin]},
+                            expires_at = ${write.expiresAt ? iso(write.expiresAt) : null},
+                            created_by = ${write.by}, created_at = ${iso(write.now)}
+                        WHERE ${theirs} AND ${judged}`)
+            const changed = await driver.atomic([
+                (tx) => tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${others}`),
+                ...write.roles.flatMap((role, index) =>
+                    until !== undefined && index === admin ? [] : [insert(role, index)]
+                ),
+                ...(until === undefined ? [] : [last])
             ])
+
+            return until === undefined || changed.at(-1) === 1
         }
     }
 }

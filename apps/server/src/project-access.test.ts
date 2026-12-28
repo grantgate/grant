@@ -9,7 +9,7 @@ import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import type { ProjectAccessEvent } from './project-access.ts'
 
@@ -42,6 +42,7 @@ describe('project roles over HTTP', () => {
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
     let events: ProjectAccessEvent[]
+    let meanwhile: (() => Promise<void>) | undefined
     const org = ids.next()
     const other = ids.next()
 
@@ -58,6 +59,7 @@ describe('project roles over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
+        meanwhile = undefined
         app = createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -76,7 +78,21 @@ describe('project roles over HTTP', () => {
                 },
                 providers: [],
                 passkey: false,
-                projects: { store, clock, ids, onAccessEvent: (event) => events.push(event) }
+                projects: {
+                    // What a test sets `meanwhile` to happens once, between a request's checks and its write.
+                    store: {
+                        ...store,
+                        async setProjectRoles(scope, write) {
+                            const first = meanwhile
+                            meanwhile = undefined
+                            await first?.()
+                            return store.setProjectRoles(scope, write)
+                        }
+                    },
+                    clock,
+                    ids,
+                    onAccessEvent: (event) => events.push(event)
+                }
             }
         })
     })
@@ -190,6 +206,146 @@ describe('project roles over HTTP', () => {
         expect((await call(member, 'GET', '/web/config/draft')).status).toBe(403)
         expect((await writeDraft(member)).status).toBe(403)
         expect(await (await call(admin, 'GET', '/web/access')).json()).toEqual({ items: [] })
+    })
+
+    it('makes a project admin, or one for longer, only with a passkey confirmation', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        const caller = people.get(owner.id) as Person
+        const confirmed = (at: Date | null) => {
+            caller.passkeyAt = at
+        }
+        const inAnHour = new Date(now.getTime() + HOUR).toISOString()
+        const asAdmin = (expiresAt: string | null = null) =>
+            grant(owner, member.id, { roles: ['project_admin', 'builder'], expiresAt })
+        const codeOf = async (response: Response) => [
+            response.status,
+            ((await response.json()) as { code?: string }).code
+        ]
+        const needsProof = [403, 'auth.step_up_required']
+        await create(owner)
+        // A sign-in with a provider, and one with a passkey too long ago.
+        for (const at of [null, new Date(now.getTime() - 6 * 60_000)]) {
+            confirmed(at)
+            expect(await codeOf(await asAdmin())).toEqual(needsProof)
+        }
+        caller.lacks = 'passkey'
+        expect(await codeOf(await asAdmin())).toEqual([403, 'auth.passkey_required'])
+        caller.lacks = undefined
+        expect(await mine(member)).toMatchObject({ roles: [] })
+        expect(events).toEqual([])
+
+        // What gives less takes none.
+        expect((await grant(owner, member.id, { roles: ['builder', 'approver'] })).status).toBe(200)
+
+        confirmed(now)
+        expect((await asAdmin(inAnHour)).status).toBe(200)
+
+        // Held until the same time or an earlier one: nothing more. Held longer: a proof again.
+        confirmed(null)
+        expect((await asAdmin(inAnHour)).status).toBe(200)
+        const sooner = new Date(now.getTime() + HOUR / 2).toISOString()
+        expect((await asAdmin(sooner)).status).toBe(200)
+        expect(await codeOf(await asAdmin(inAnHour))).toEqual(needsProof)
+        expect(await codeOf(await asAdmin())).toEqual(needsProof)
+        expect(await mine(member)).toMatchObject({ roles: ['builder', 'project_admin'] })
+        // Taking it away needs none either.
+        expect((await grant(owner, member.id, { roles: ['deployer'] })).status).toBe(200)
+        expect((await call(owner, 'DELETE', `/web/access/${member.id}`)).status).toBe(204)
+    })
+
+    /** A grant whose body is held back, `meanwhile` happening before it arrives. */
+    async function slowGrant(who: Who, userId: string, body: object, meanwhile: () => void) {
+        const response = await app.request(`${BASE}/api/v1/projects/web/access/${userId}`, {
+            method: 'PUT',
+            // With its length declared, as clients send one, the body is not read until the handler asks.
+            headers: {
+                ...who.headers,
+                'content-type': 'application/json',
+                'content-length': String(JSON.stringify(body).length)
+            },
+            body: heldBack(body, meanwhile),
+            duplex: 'half'
+        } as RequestInit)
+
+        return [response.status, ((await response.json()) as { code?: string }).code]
+    }
+
+    it.each([
+        ['their role lowered', (caller: Person) => (caller.roles[org] = 'member'), 'auth.forbidden'],
+        ['their proof withdrawn', (caller: Person) => (caller.passkeyAt = null), 'auth.step_up_required']
+    ])('judges the caller as they are once the body is in: %s', async (_, change, code) => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        const caller = people.get(owner.id) as Person
+
+        const answered = await slowGrant(owner, member.id, { roles: ['project_admin'] }, () => change(caller))
+
+        expect(answered).toEqual([403, code])
+        expect(await mine(member)).toMatchObject({ roles: [] })
+        expect(events).toEqual([])
+    })
+
+    it('writes nothing where the admin role that let a request through has gone meanwhile', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        expect((await grant(owner, member.id, { roles: ['project_admin'] })).status).toBe(200)
+        ;(people.get(owner.id) as Person).passkeyAt = null
+        // An owner takes the role back after this request judged it, before it writes.
+        meanwhile = async () => {
+            await call(owner, 'DELETE', `/web/access/${member.id}`)
+        }
+
+        const late = await grant(owner, member.id, { roles: ['project_admin', 'builder'] })
+
+        expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([409, 'access.changed'])
+        expect(await mine(member)).toMatchObject({ roles: [] })
+    })
+
+    it('takes away a row stored with capitals as it is listed, and leaves the person’s own', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        const capitals = member.id.toUpperCase()
+        expect((await grant(owner, member.id, { roles: ['viewer'] })).status).toBe(200)
+        // As an earlier version wrote it for a request that typed the id so.
+        await store.setProjectRoles(
+            { orgId: org },
+            {
+                projectId: (await store.findProject(org, 'web'))?.id as string,
+                userId: capitals,
+                roles: ['builder'],
+                expiresAt: null,
+                ids: [ids.next()],
+                by: owner.id,
+                now: clock.now()
+            }
+        )
+
+        expect((await call(owner, 'DELETE', `/web/access/${capitals}`)).status).toBe(204)
+
+        expect(await mine(member)).toMatchObject({ roles: ['viewer'] })
+        const listed = (await (await call(owner, 'GET', '/web/access')).json()) as { items: object[] }
+        expect(listed.items).not.toContainEqual(expect.objectContaining({ userId: capitals }))
+    })
+
+    it('takes an id typed in capitals as the same person', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        expect((await grant(owner, member.id, { roles: ['project_admin'] })).status).toBe(200)
+
+        const lowered = await grant(owner, member.id.toUpperCase(), { roles: ['viewer'] })
+
+        expect([lowered.status, ((await lowered.json()) as { userId: string }).userId]).toEqual([
+            200,
+            member.id
+        ])
+        expect(await mine(member)).toMatchObject({ roles: ['viewer'] })
+        expect((await call(owner, 'DELETE', `/web/access/${member.id.toUpperCase()}`)).status).toBe(204)
+        expect(await mine(member)).toMatchObject({ roles: [] })
     })
 
     it('refuses roles it cannot give, and says what to send instead', async () => {
