@@ -310,6 +310,8 @@ export interface ExecutorSettingView {
     fromSource?: { kind: string; field: string; matching?: string }
     /** Of use only while the choice `key` beside it is one of `is`. */
     when?: { key: string; is: string[] }
+    /** Of a `group`, or of each entry of a `list`. */
+    fields?: ExecutorSettingView[]
 }
 
 /** A kind of executor an action may use. */

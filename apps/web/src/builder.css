@@ -368,6 +368,38 @@
         flex: 1 1 10rem;
     }
 
+    /* The fields of a group of settings, or of an entry of a list, under its name. */
+    .setgroup {
+        padding-inline-start: var(--s-4);
+        border-inline-start: 2px solid var(--line);
+    }
+
+    .actform .setgroup {
+        gap: var(--s-4);
+    }
+
+    .setlist {
+        display: grid;
+        gap: var(--s-4);
+    }
+
+    .setlist__entry {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-3);
+    }
+
+    .setlist__entry > .setgroup {
+        flex: 1;
+    }
+
+    .setlist__head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--s-3);
+    }
+
     .inputs__add {
         display: flex;
         flex-wrap: wrap;

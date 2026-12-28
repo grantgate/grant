@@ -52,7 +52,39 @@ const request: ExecutorKindView = {
         setting('timeoutMs', 'Timeout', { type: 'number', default: 10_000 }),
         setting('headers', 'Headers', { type: 'map' }),
         setting('query', 'Query', { when: { key: 'method', is: ['GET'] } }),
-        setting('accept', 'Accept', { default: '2xx' })
+        setting('accept', 'Accept', { default: '2xx' }),
+        setting('auth', 'Authentication', {
+            type: 'group',
+            default: { type: 'none' },
+            fields: [
+                setting('type', 'Type', {
+                    type: 'choice',
+                    options: ['none', 'bearer', 'basic'],
+                    required: true
+                }),
+                setting('username', 'Username', { when: { key: 'type', is: ['basic'] } }),
+                setting('secret', 'Secret', { when: { key: 'type', is: ['bearer', 'basic'] } })
+            ]
+        }),
+        setting('ran', 'Run at the target', {
+            type: 'group',
+            fields: [setting('pointer', 'Id', { required: true }), setting('urlPointer', 'Link')]
+        })
+    ]
+}
+const checklist: ExecutorKindView = {
+    kind: 'manual.checklist',
+    name: 'A checklist',
+    settings: [
+        setting('items', 'Items', {
+            type: 'list',
+            default: [],
+            fields: [
+                setting('id', 'Id'),
+                setting('text', 'Text'),
+                setting('required', 'Required', { type: 'boolean', default: true })
+            ]
+        })
     ]
 }
 
@@ -84,7 +116,7 @@ const open = async (over: Record<string, unknown> = {}, from: unknown[] = source
         connectionAt({ id: HOOKS, kind: 'http', name: 'Acme hooks', status: 'ok' })
     ]
     server.connectorKinds = [offer('github', [workflow]), offer('http', [request])]
-    server.localExecutors = [{ kind: 'manual.checklist', name: 'A checklist', settings: [] }]
+    server.localExecutors = [checklist]
     server.draft = draftAt(1, { ...starter, sources: from, actions: [action(over)] })
     await render('/projects/web/configure/actions/deploy?section=executor')
     await settle()
@@ -245,7 +277,7 @@ describe('what an action runs', () => {
         expect(field('Branch').placeholder).toBe('')
     })
 
-    it('draws a setting only while the choice it goes with says so, and keeps what it holds', async () => {
+    it('draws a setting only while its choice says so, and takes it away with the choice that goes', async () => {
         await open({ executor: { connection: HOOKS, kind: request.kind, config: { query: 'all' } } })
         expect(section().textContent).not.toContain('Query')
 
@@ -254,14 +286,13 @@ describe('what an action runs', () => {
         await choose('Method', '')
 
         expect(section().textContent).not.toContain('Query')
-        expect(saved()?.executor.config).toEqual({ query: 'all' })
+        expect(saved()?.executor.config).toEqual({})
     })
 
     it('says what of the settings is changed in the JSON', async () => {
         const config = { extra: 1, path: ['a'] }
         await open({ executor: { connection: HOOKS, kind: request.kind, config } })
 
-        expect(section().textContent).toContain('Headers: changed in the JSON of the configuration.')
         expect(section().textContent).toContain('Path is written as something else')
         expect(section().textContent).toContain('It also writes extra: changed in the JSON')
 
@@ -274,7 +305,7 @@ describe('what an action runs', () => {
         result: { mode }
     })
     const resultOf = () => (saved() as { result?: { mode?: string } } | undefined)?.result
-    const press = (within: ParentNode, words: string) =>
+    const pressIn = (within: ParentNode, words: string) =>
         click(
             [...within.querySelectorAll('button')].find((each) => each.textContent === words) as HTMLElement
         )
@@ -351,12 +382,12 @@ describe('what an action runs', () => {
             errors: [{ code: 'CFG-201', severity: 'error', path: 'x', pointer, message: 'Not there.' }],
             warnings: []
         }
-        await press(document, 'Check')
+        await pressIn(document, 'Check')
         expect(section().textContent).toContain('The connections could not be read.')
         expect(onWide('Not there.')).toBe(1)
 
         server.connectionsDown = false
-        await press(section(), 'Try again')
+        await pressIn(section(), 'Try again')
 
         expect(field<HTMLSelectElement>('Connection').value).toBe(CI)
     })
@@ -391,6 +422,227 @@ describe('what an action runs', () => {
         await write('Workflow', 'deploy.yml')
 
         expect(helpOf('Workflow')).toBe('The workflow.')
+    })
+
+    const openHooked = (config: Record<string, unknown>) =>
+        open({ executor: { connection: HOOKS, kind: request.kind, config } })
+    const openList = (config: Record<string, unknown>) => open({ executor: { kind: checklist.kind, config } })
+    const all = (words: string) =>
+        [...section().querySelectorAll('label')]
+            .filter((label) => label.textContent === words)
+            .map((label) => label.querySelector('input') ?? document.getElementById(label.htmlFor))
+            .map((node) => node as HTMLInputElement)
+    const press = (words: string) => {
+        const found = [...section().querySelectorAll('button')].find(
+            (each) => each.textContent === words || each.getAttribute('aria-label') === words
+        )
+        if (!found) throw new Error(`No button "${words}" in: ${section().textContent}`)
+        return click(found)
+    }
+    const put = async (node: HTMLInputElement | undefined, value: string) => {
+        await type(node as HTMLInputElement, value)
+    }
+    /** Past the pause after typing, so that what was written is saved. */
+    const later = async () => {
+        await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 900)))
+        await settle()
+    }
+
+    it('writes names and their texts, and keeps to itself a row that cannot be kept', async () => {
+        await openHooked({})
+
+        await press('Add to Headers')
+        expect(document.activeElement).toBe(all('Name')[0])
+        await put(all('Value')[0], 'grant')
+        expect(section().textContent).toContain('Name it, or it is not kept.')
+        await later()
+        expect(sent('PUT', '/draft')).toEqual([])
+        await put(all('Name')[0], 'X-Source')
+
+        await press('Add to Headers')
+        await put(all('Value')[1], 'again')
+        await put(all('Name')[1], 'X-Source')
+        expect(section().textContent).toContain('Another row has this name, so this one is not kept.')
+        await later()
+        expect(saved()?.executor.config).toEqual({ headers: { 'X-Source': 'grant' } })
+        await put(all('Name')[1], 'X-Other')
+        await later()
+        expect(saved()?.executor.config).toEqual({ headers: { 'X-Source': 'grant', 'X-Other': 'again' } })
+
+        await press('Remove X-Source from Headers')
+        await press('Remove X-Other from Headers')
+        expect(saved()?.executor.config).toEqual({})
+    })
+
+    it('marks a required field of a group only once the group is there', async () => {
+        await openHooked({})
+        expect(helpOf('Id')).toBe('The pointer.')
+
+        await write('Link', '/url')
+
+        expect(helpOf('Id')).toBe('Still to be filled in. The pointer.')
+    })
+
+    it('writes the fields of a group, and drops what another choice has no use for', async () => {
+        await openHooked({})
+        expect(options('Type')[0]).toBe('Left at none')
+        expect(section().textContent).not.toContain('Secret')
+
+        await choose('Type', 'basic')
+        await write('Username', 'deployer')
+        await write('Secret', '{{ secrets.API_TOKEN }}')
+        await choose('Type', 'bearer')
+        expect(saved()?.executor.config).toEqual({
+            auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' }
+        })
+        await choose('Type', '')
+
+        // Nothing is left of the group, and nothing was published of it.
+        expect(saved()?.executor.config).toEqual({})
+    })
+
+    it('adds, orders and removes the entries of a list', async () => {
+        await openList({})
+
+        await press('Add to Items')
+        expect(document.activeElement).toBe(all('Id')[0])
+        await put(all('Id')[0], 'notes')
+        await press('Add to Items')
+        await put(all('Id')[1], 'smoke')
+        await click(all('Required')[1] as HTMLInputElement)
+        await later()
+        expect(saved()?.executor.config).toEqual({
+            items: [{ id: 'notes' }, { id: 'smoke', required: false }]
+        })
+
+        await press('Move Items entry 2 up')
+        expect(saved()?.executor.config.items).toEqual([{ id: 'smoke', required: false }, { id: 'notes' }])
+        await press('Remove Items entry 1')
+        expect(saved()?.executor.config.items).toEqual([{ id: 'notes' }])
+        await press('Remove Items entry 1')
+
+        expect(saved()?.executor.config).toEqual({})
+    })
+
+    const published = (executor: Record<string, unknown>) => {
+        const document = { ...starter, sources, actions: [action({ executor })] }
+        server.published = { revisionId: 'r-0', number: 1, publishedAt: '2026-12-01T10:00:00.000Z', document }
+    }
+    const teammate = async (executor: Record<string, unknown>) => {
+        server.draft = draftAt(9, { ...starter, sources, actions: [action({ executor })] })
+        await refetchDraft()
+    }
+    const http = (config: Record<string, unknown>) => ({ connection: HOOKS, kind: request.kind, config })
+    const secret = '{{ secrets.API_TOKEN }}'
+
+    it.each([
+        ['writes nothing of a group emptied, published or not', { type: 'bearer' }, {}],
+        ['writes an empty group where the published one is written empty', {}, { auth: {} }]
+    ])('%s', async (_, was, left) => {
+        published(http({ auth: was }))
+        await openHooked({ auth: { type: 'bearer' } })
+
+        await choose('Type', '')
+
+        expect(saved()?.executor.config).toEqual(left)
+    })
+
+    it('goes on writing the other rows while two have one name, and says which is not kept', async () => {
+        await openHooked({ headers: { 'X-A': '1', 'X-B': '2' } })
+
+        await put(all('Name')[1], 'X-A')
+        await put(all('Value')[0], '3')
+        await later()
+
+        expect(saved()?.executor.config).toEqual({ headers: { 'X-A': '3' } })
+        const said = all('Name').map((box) => box.closest('.control')?.querySelector('.fault')?.textContent)
+        expect(said).toEqual([undefined, 'Another row has this name, so this one is not kept.'])
+    })
+
+    it('keeps the rows not written yet when the map changes from elsewhere', async () => {
+        await openHooked({ headers: { 'X-A': '1' } })
+        await press('Add to Headers')
+        await put(all('Value')[1], 'half')
+
+        await teammate(http({ headers: { 'X-A': '1', 'X-C': '3' } }))
+
+        expect(all('Name').map((box) => box.value)).toEqual(['X-A', 'X-C', ''])
+        expect(all('Value').map((box) => box.value)).toEqual(['1', '3', 'half'])
+    })
+
+    it('puts back what a choice took away when it is chosen again', async () => {
+        await openHooked({ auth: { type: 'basic', username: 'deployer', secret } })
+
+        await choose('Type', 'none')
+        expect(saved()?.executor.config).toEqual({ auth: { type: 'none' } })
+        await choose('Type', 'basic')
+
+        expect(saved()?.executor.config).toEqual({ auth: { type: 'basic', username: 'deployer', secret } })
+    })
+
+    it('puts back into a group that had gone what its choice took', async () => {
+        await openHooked({ auth: { type: 'bearer', secret } })
+
+        await choose('Type', '')
+        await choose('Type', 'bearer')
+
+        expect(saved()?.executor.config).toEqual({ auth: { type: 'bearer', secret } })
+    })
+
+    it('compares an entry of a list with the published one of its name, wherever it stands', async () => {
+        const items = [
+            { id: 'a', text: '' },
+            { id: 'b', text: 'two' }
+        ]
+        published({ kind: checklist.kind, config: { items } })
+        await openList({ items })
+
+        await press('Move Items entry 2 up')
+        await put(all('Text')[1], 'x')
+        await put(all('Text')[1], '')
+        await later()
+
+        // Emptied, it is written as the published entry of its id writes it: not as the one now in its place.
+        expect(saved()?.executor.config.items).toEqual([items[1], items[0]])
+    })
+
+    it('asks for the choice of a group that is there without it, and shows no default of the whole', async () => {
+        await openHooked({ auth: { secret } })
+
+        expect(options('Type')[0]).toBe('Choose one')
+        expect(helpOf('Type')).toBe('Still to be filled in. The type.')
+    })
+
+    it('leaves a map, a group and a list written as something else to the JSON', async () => {
+        await openHooked({ headers: 'x', auth: ['basic'] })
+
+        expect(section().textContent).toContain('Headers is written as something else')
+        expect(section().textContent).toContain('Authentication is written as something else')
+    })
+
+    it('leaves a list of something else than entries to the JSON', async () => {
+        await openList({ items: ['notes'] })
+
+        expect(section().textContent).toContain('Items is written as something else')
+    })
+
+    it('says what the server’s check found of a group under it', async () => {
+        await openHooked({ auth: { type: 'basic' } })
+        const pointer = ['actions', 0, 'executor', 'config', 'auth']
+        server.check = {
+            valid: false,
+            errors: [{ code: 'CFG-502', severity: 'error', path: 'x', pointer, message: 'No username.' }],
+            warnings: []
+        }
+
+        await click(
+            [...document.querySelectorAll('button')].find(
+                (each) => each.textContent === 'Check'
+            ) as HTMLElement
+        )
+
+        const group = field('Type').closest('.setgroup') as HTMLElement
+        expect(group.textContent).toContain('No username.')
     })
 
     it('shows a connection and a kind that are not there as what is written', async () => {

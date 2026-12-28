@@ -109,6 +109,8 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
     })
     const [asked, setAsked] = useState<{ to: Target; cleared: string[] }>()
     const left = useRef(new Map<string, Left>())
+    // What a choice in a kind's settings took away, to give back when it is made again.
+    const dropped = useRef(new Map<string, Item>())
 
     const executor = action.executor ?? {}
     if (!isObject(executor)) {
@@ -272,8 +274,14 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                     config={executor.config}
                     live={member(member(live, 'executor'), 'config')}
                     document={document}
-                    found={(key) => found(['executor', 'config', ...(key ? [key] : [])])}
-                    put={(key, value, how) => put(['executor', 'config', key], value, how)}
+                    found={(path) => found(['executor', 'config', ...path])}
+                    put={(path, value, how) => put(['executor', 'config', ...path], value, how)}
+                    kept={(at) => {
+                        const id = `${kind} ${at}`
+                        const held = dropped.current.get(id) ?? {}
+                        dropped.current.set(id, held)
+                        return held
+                    }}
                 />
             )}
             {rest.length > 0 && <Problems found={rest} />}
