@@ -3,8 +3,9 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The rules that name an action, on its page, and the way to a new one.
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     draftAt,
     press,
@@ -174,6 +175,32 @@ describe('the rules that name an action', () => {
         expect(section().textContent).not.toContain('No rule names this action.')
         expect(section().querySelector('select')).toBeNull()
         expect(line()).toBe('The rules cannot be read')
+    })
+})
+
+describe('the rules that name an action in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the sentences and the new-rule words in Thai', async () => {
+        await chooseLocale('th')
+        await open()
+
+        expect(items()[0]?.textContent).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
+        expect(section().textContent).toContain('Rule ใหม่จะทำอะไร')
+        expect(section().textContent).toContain('เพิ่ม Rule สำหรับ Action นี้')
+    })
+
+    it('re-translates the sentences after a language switch', async () => {
+        await chooseLocale('en', false)
+        await open()
+        expect(items()[0]?.textContent).toContain('When patch is 0, recommend Deploy.')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(items()[0]?.textContent).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
     })
 })
 

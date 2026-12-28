@@ -72,6 +72,14 @@ describe('rows the draft does not have', () => {
         expect(document.activeElement).toBe(field('What condition 1 looks at'))
     })
 
+    it('shows the other condition as it is written, whatever looks like markup in it', async () => {
+        await holding('release.version.patch == 0')
+        await press('Condition')
+        await elsewhere('release.commit.branch == "<main>"')
+
+        expect(page()).toContain('The other is release.commit.branch == "<main>"')
+    })
+
     it('takes the other condition over unfinished rows when that is chosen', async () => {
         await holding('release.version.patch == 0')
         await press('Condition')

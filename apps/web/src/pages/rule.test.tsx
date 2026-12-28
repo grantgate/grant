@@ -3,8 +3,9 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The page of one rule (04 §11.2) and the dialog that makes one, against a scripted server.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DraftSaver, TYPING_MS } from '../draft-saver.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     draftAt,
     press,
@@ -53,6 +54,35 @@ const turn = async (legend: string, name: string) => {
     await act(async () => input.click())
     await settle()
 }
+
+describe('the page of a rule in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the rule, its fields and its condition rows in Thai', async () => {
+        await chooseLocale('th')
+        await open()
+
+        expect(main().querySelector('h1')?.textContent).toBe('Patch releases')
+        expect(sentence()).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
+        expect(page()).toContain('เฉพาะ Release ชนิดเหล่านี้')
+        expect(page()).toContain('เฉพาะใน Environment เหล่านี้')
+        expect(main().querySelector('[aria-label="สิ่งที่เงื่อนไขที่ 1 ดู"]')).not.toBeNull()
+    })
+
+    it('re-translates the sentence and the rows after a language switch', async () => {
+        await chooseLocale('en', false)
+        await open()
+        expect(sentence()).toContain('When patch is 0, recommend Deploy and warn on Roll back.')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(sentence()).toContain('เมื่อ เลข patch เป็น 0 แนะนำ Deploy')
+        expect(main().querySelector('[aria-label="สิ่งที่เงื่อนไขที่ 1 ดู"]')).not.toBeNull()
+    })
+})
 
 describe('the page of a rule', () => {
     it('says the rule and holds what it is made of', async () => {
@@ -157,6 +187,9 @@ describe('the page of a rule', () => {
         await open({ ...document_, actions: [], rules: [{ ...patch, then: { warn: ['gone'] } }] })
 
         expect(page()).toContain('The project has no action yet')
+        expect(main().querySelector('a[href="/projects/web/configure/actions"]')?.textContent).toBe(
+            'the Actions page'
+        )
         expect(ticked('Warn on')).toEqual(['missing: gone'])
         expect(page()).not.toContain('Hold back')
     })

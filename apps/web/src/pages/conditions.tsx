@@ -12,7 +12,9 @@ import {
 } from '@grantgate/expression/rows'
 import { Button, CloseIcon, PlusIcon } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import { useId, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { environmentsOf, releaseTypesOf } from '../action-facts.ts'
 import { declaredFieldsOf, type ReleaseField, releaseFieldLabel, releaseFieldsOf } from '../release-fields.ts'
 import {
@@ -26,27 +28,27 @@ import {
     takesList,
     takesNothing
 } from '../rows-form.ts'
-import { OP_WORDS, SOURCE_WORDS, subjectOf } from '../rule-words.ts'
+import { opWord, SOURCE_WORDS, sourceWord, subjectOf } from '../rule-words.ts'
 import { Choices } from './choices.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 
-/** What each field is called in the list to choose from. */
-const FIELDS: Record<keyof typeof ROW_FIELDS, string> = {
-    'release.version.major': 'major',
-    'release.version.minor': 'minor',
-    'release.version.patch': 'patch',
-    'release.version.prerelease': 'prerelease',
-    'release.commit.branch': 'branch',
-    'release.type': 'release type',
-    'release.source': 'source',
-    'environment.id': 'environment',
-    'environment.protected': 'environment protection'
-}
+/** What each field is called in the list to choose from, by its key. */
+const FIELD_KEYS = {
+    'release.version.major': 'conditions.field.major',
+    'release.version.minor': 'conditions.field.minor',
+    'release.version.patch': 'conditions.field.patch',
+    'release.version.prerelease': 'conditions.field.prerelease',
+    'release.commit.branch': 'conditions.field.branch',
+    'release.type': 'conditions.field.releaseType',
+    'release.source': 'conditions.field.source',
+    'environment.id': 'conditions.field.environment',
+    'environment.protected': 'conditions.field.environmentProtection'
+} as const satisfies Record<keyof typeof ROW_FIELDS, string>
 
-const labelOf = (field: RowField, fields: readonly ReleaseField[]) =>
+const labelOf = (field: RowField, fields: readonly ReleaseField[], t: TFunction<'build'>): string =>
     field.startsWith('release.fields.')
         ? releaseFieldLabel(fields, field)
-        : (FIELDS[field as keyof typeof ROW_FIELDS] ?? field)
+        : ((key) => (key ? t(key) : field))(FIELD_KEYS[field as keyof typeof ROW_FIELDS])
 
 const blank = (field: RowField, declared: DeclaredFields, key = newKey()): FormRow => ({
     key,
@@ -57,7 +59,12 @@ const blank = (field: RowField, declared: DeclaredFields, key = newKey()): FormR
 })
 
 /** The few values a field can be, with what the document calls them: each once, and none without an id. */
-function optionsOf(field: RowField, document: unknown, fields: readonly ReleaseField[]) {
+function optionsOf(
+    field: RowField,
+    document: unknown,
+    fields: readonly ReleaseField[],
+    t: TFunction<'build'>
+) {
     if (field.startsWith('release.fields.')) {
         const declared = fields.find((each) => each.field === field)
 
@@ -68,7 +75,7 @@ function optionsOf(field: RowField, document: unknown, fields: readonly ReleaseF
             ? releaseTypesOf(document)
             : field === 'environment.id'
               ? environmentsOf(document)
-              : Object.entries(SOURCE_WORDS).map(([id, name]) => ({ id, name }))
+              : Object.keys(SOURCE_WORDS).map((id) => ({ id, name: sourceWord(id, t) }))
 
     return [...new Map(all.filter(({ id }) => id).map((each) => [each.id, each])).values()]
 }
@@ -97,6 +104,7 @@ export function Conditions({
     onEveryRelease?: () => void
     onChange: (form: Form, made: Made) => void
 }) {
+    const { t } = useTranslation('build')
     const list = useRef<HTMLFieldSetElement>(null)
     const focusNext = useFocusNext()
     const notes = useId()
@@ -127,42 +135,50 @@ export function Conditions({
 
     return (
         <fieldset className="conds" ref={list} aria-describedby={describedBy}>
-            <legend className="sr-only">Conditions</legend>
+            <legend className="sr-only">{t('conditions.legend')}</legend>
             {rows.length > 1 && (
                 <select
                     className="input conds__join"
-                    aria-label="How conditions join"
+                    aria-label={t('conditions.join')}
                     value={join}
                     onChange={(event) =>
                         onChange({ ...form, join: event.target.value as Form['join'] }, 'choice')
                     }
                 >
-                    <option value="all">All of these are true</option>
-                    <option value="any">Any of these is true</option>
+                    <option value="all">{t('conditions.allTrue')}</option>
+                    <option value="any">{t('conditions.anyTrue')}</option>
                 </select>
             )}
             <ul className="conds__rows">
                 {rows.map((row, at) => (
                     <li key={row.key} className="cond">
-                        <span className="cond__join">{at === 0 ? 'If' : join === 'all' ? 'and' : 'or'}</span>
+                        <span className="cond__join">
+                            {t(
+                                at === 0
+                                    ? 'conditions.if'
+                                    : join === 'all'
+                                      ? 'conditions.and'
+                                      : 'conditions.or'
+                            )}
+                        </span>
                         <select
                             className="input"
                             data-field
-                            aria-label={`What condition ${at + 1} looks at`}
+                            aria-label={t('conditions.whatLooks', { number: at + 1 })}
                             value={row.field}
                             onChange={(event) =>
                                 set(blank(event.target.value as RowField, declared, row.key))
                             }
                         >
-                            <optgroup label="Grant’s fields">
+                            <optgroup label={t('conditions.grantFields')}>
                                 {Object.keys(ROW_FIELDS).map((field) => (
                                     <option key={field} value={field}>
-                                        {labelOf(field as RowField, fields)}
+                                        {labelOf(field as RowField, fields, t)}
                                     </option>
                                 ))}
                             </optgroup>
                             {fields.length > 0 && (
-                                <optgroup label="Project release fields">
+                                <optgroup label={t('conditions.projectFields')}>
                                     {fields.map((each) => (
                                         <option key={each.field} value={each.field}>
                                             {each.label}
@@ -172,21 +188,27 @@ export function Conditions({
                             )}
                             {![...Object.keys(ROW_FIELDS), ...fields.map((each) => each.field)].includes(
                                 row.field
-                            ) && <option value={row.field}>missing: {row.field}</option>}
+                            ) && (
+                                <option value={row.field}>
+                                    {t('conditions.missingValue', { value: row.field })}
+                                </option>
+                            )}
                         </select>
                         <select
                             className="input"
-                            aria-label={`How condition ${at + 1} compares`}
+                            aria-label={t('conditions.howCompares', { number: at + 1 })}
                             value={row.op}
                             onChange={(event) => set(compared(row, event.target.value as RowOp, declared))}
                         >
                             {rowOps(row.field, declared).map((op) => (
                                 <option key={op} value={op}>
-                                    {OP_WORDS[op]}
+                                    {opWord(op, t)}
                                 </option>
                             ))}
                             {!rowOps(row.field, declared).includes(row.op) && (
-                                <option value={row.op}>missing: {row.op}</option>
+                                <option value={row.op}>
+                                    {t('conditions.missingValue', { value: row.op })}
+                                </option>
                             )}
                         </select>
                         <Value
@@ -202,7 +224,7 @@ export function Conditions({
                             type="button"
                             className="iconbtn cond__remove"
                             data-remove
-                            aria-label={`Remove condition ${at + 1}`}
+                            aria-label={t('conditions.remove', { number: at + 1 })}
                             onClick={() => remove(at)}
                         >
                             <CloseIcon />
@@ -216,7 +238,7 @@ export function Conditions({
                             bare={isBare(form, at, declared)}
                             none={
                                 isChosen(row.field, declared) &&
-                                !optionsOf(row.field, document, fields).length
+                                !optionsOf(row.field, document, fields, t).length
                             }
                             onChange={(tested) => {
                                 // The button goes with the note: on to the row's first field.
@@ -232,7 +254,7 @@ export function Conditions({
             <p className="conds__do edits">
                 <Button size="s" data-add onClick={add}>
                     <PlusIcon />
-                    Condition
+                    {t('conditions.condition')}
                 </Button>
                 {rows.length === 0 && onEveryRelease && (
                     <Button
@@ -242,7 +264,7 @@ export function Conditions({
                             onEveryRelease()
                         }}
                     >
-                        Every release
+                        {t('conditions.everyReleaseButton')}
                     </Button>
                 )}
             </p>
@@ -268,14 +290,15 @@ function Value({
     noteId: string | undefined
     onChange: (row: FormRow, made?: Made) => void
 }) {
-    const label = `Value of condition ${place}`
+    const { t } = useTranslation('build')
+    const label = t('conditions.valueOf', { place })
     const help = useId()
 
     const wrong = noteId ? { 'aria-invalid': true, 'aria-describedby': noteId } : {}
 
     if (takesNothing(row.op)) return <span />
     if (isChosen(row.field, declared)) {
-        const options = optionsOf(row.field, document, fields)
+        const options = optionsOf(row.field, document, fields, t)
 
         if (takesList(row.op)) {
             return (
@@ -297,14 +320,14 @@ function Value({
                 value={row.typed}
                 onChange={(event) => onChange({ ...row, typed: event.target.value })}
             >
-                <option value="">Choose one</option>
+                <option value="">{t('conditions.chooseOne')}</option>
                 {options.map((option) => (
                     <option key={option.id} value={option.id}>
                         {option.name}
                     </option>
                 ))}
                 {row.typed && !options.some((option) => option.id === row.typed) && (
-                    <option value={row.typed}>missing: {row.typed}</option>
+                    <option value={row.typed}>{t('conditions.missingValue', { value: row.typed })}</option>
                 )}
             </select>
         )
@@ -323,7 +346,7 @@ function Value({
                     onChange={(event) => onChange({ ...row, typed: event.target.value }, 'typing')}
                 />
                 <p className="help" id={help}>
-                    One to a line.
+                    {t('conditions.onePerLine')}
                 </p>
             </div>
         )
@@ -367,16 +390,18 @@ function Note({
     none: boolean
     onChange: (row: FormRow) => void
 }) {
+    const { t } = useTranslation('build')
     if (!rowOf(row, declared) && none) {
-        const label = labelOf(row.field, fields)
+        const label = labelOf(row.field, fields, t)
 
         return (
             <p className="cond__note fault" id={id}>
-                {row.field.startsWith('release.fields.')
-                    ? `${label} has no options yet: add one under `
-                    : `The project has no ${label} yet: add one under `}
+                {t(
+                    row.field.startsWith('release.fields.') ? 'conditions.noOptions' : 'conditions.noProject',
+                    { label }
+                )}{' '}
                 <Link to="/projects/$project" params={{ project }} className="underline">
-                    Configuration
+                    {t('conditions.configLink')}
                 </Link>
                 .
             </p>
@@ -388,14 +413,16 @@ function Note({
         return (
             <p className="cond__note fault" id={id}>
                 {!ops.length
-                    ? 'That field is not declared here: choose another.'
+                    ? t('conditions.notDeclared')
                     : !ops.includes(row.op)
-                      ? 'That comparison is not available for this field: choose another.'
+                      ? t('conditions.notAvailable')
                       : rowKind(row.field, declared) === 'number' && row.typed.trim()
-                        ? row.field.startsWith('release.fields.')
-                            ? 'Write a number, such as 3 or -0.5.'
-                            : 'Write a whole number, 0 or more.'
-                        : 'Give it a value.'}
+                        ? t(
+                              row.field.startsWith('release.fields.')
+                                  ? 'conditions.writeNumberField'
+                                  : 'conditions.writeNumber'
+                          )
+                        : t('conditions.giveValue')}
             </p>
         )
     }
@@ -405,11 +432,13 @@ function Note({
 
     return (
         <p className="cond__note soft">
-            Where there is no{' '}
-            {row.field.startsWith('release.fields.') ? labelOf(row.field, fields) : subjectOf(row.field)},
-            this cannot be judged.{' '}
+            {t('conditions.bare', {
+                what: row.field.startsWith('release.fields.')
+                    ? labelOf(row.field, fields, t)
+                    : subjectOf(row.field, t)
+            })}{' '}
             <Button variant="quiet" size="s" className="edits" onClick={() => onChange(tested)}>
-                Add the test for a missing value
+                {t('conditions.addTest')}
             </Button>
         </p>
     )
