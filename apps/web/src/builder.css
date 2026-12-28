@@ -535,6 +535,13 @@
         overflow-wrap: anywhere;
     }
 
+    /* A tag typed by hand, in the last row. */
+    .tester__try {
+        display: grid;
+        gap: var(--s-2);
+        min-width: 10rem;
+    }
+
     .tester__cell {
         display: flex;
         flex-wrap: wrap;
