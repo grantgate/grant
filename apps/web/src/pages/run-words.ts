@@ -5,6 +5,7 @@
 
 import { RUN_STATUSES } from '@grantgate/config-model'
 import type { RunDetail, RunEvent } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { runStatusWord } from '../status.tsx'
 import { providerOf } from './run-story.ts'
 import { nameOf, tailOf } from './run-who.tsx'
@@ -14,18 +15,18 @@ export type Words = [what: string, more?: string]
 /** A report from the run itself: by its token, or by the older release route. */
 const isReport = ({ actor }: RunEvent) => actor === 'run_token' || actor === 'system:legacy_shim'
 
-const OUTCOMES: Record<string, string> = {
-    running: 'it had started',
-    succeeded: 'it succeeded',
-    failed: 'it failed',
-    cancelled: 'it was cancelled'
-}
+const OUTCOMES = {
+    running: 'record.outcomeStarted',
+    succeeded: 'record.outcomeSucceeded',
+    failed: 'record.outcomeFailed',
+    cancelled: 'record.outcomeCancelled'
+} as const
 
-const EXPIRED: Record<string, string> = {
-    config_changed: 'It expired: the project’s configuration changed',
-    release_changed: 'It expired: the release was built again',
-    release_failed: 'It expired: the build of the release failed'
-}
+const EXPIRED = {
+    config_changed: 'record.expiredConfig',
+    release_changed: 'record.expiredReleaseChanged',
+    release_failed: 'record.expiredReleaseFailed'
+} as const
 
 /** A status as the server writes it: one this page has not heard of has no stamp. */
 export const known = (status: unknown) => RUN_STATUSES.find((each) => each === status)
@@ -53,16 +54,17 @@ export function eventText(
     run: RunDetail,
     { lost = false, tried = false, ended = false }: Seen = {}
 ): Words {
+    const t = i18n.getFixedT(null, 'operate')
     const { type, payload, toStatus, fromStatus, by } = event
     const tail = tailOf(actorOf(event))
     const who = tail ? `${nameOf(actorOf(event))} ·${tail}` : nameOf(actorOf(event))
     const provider = providerOf(run.executor)
-    const Provider = provider === 'GitHub' ? provider : 'The provider'
+    const Provider = provider === 'GitHub' ? provider : t('runs.providerTitle')
     const byHand = run.executor === 'manual.checklist'
     const note = text(payload.note)
     const error = (payload.error ?? {}) as { code?: unknown; message?: unknown; providerStatus?: unknown }
     // How the run got under way, as far as what was read says.
-    const got = lost === null ? 'Started at' : lost ? 'Grant found it at' : 'Sent to'
+    const got = lost === null ? t('record.startedAt') : lost ? t('record.foundAt') : t('record.sentTo')
     const decided = run.approval?.decisions.find(
         (each) =>
             by &&
@@ -71,44 +73,64 @@ export function eventText(
     )
     const quoted = (comment: unknown) => (text(comment) ? `“${String(comment)}”` : undefined)
     const vote: Words = [
-        `${who} approved, ${String(payload.approvals)} of ${String(payload.required)}`,
+        t('record.approvedCount', {
+            who,
+            count: String(payload.approvals),
+            required: String(payload.required)
+        }),
         quoted(decided?.comment)
     ]
 
     if (isVote(event)) return vote
     if (type === 'dispatch_attempt')
-        return [Number(payload.attempt) > 1 ? `Sending again, attempt ${String(payload.attempt)}` : 'Sending']
+        return [
+            Number(payload.attempt) > 1
+                ? t('record.sendingAgain', { attempt: String(payload.attempt) })
+                : t('record.sendingNow')
+        ]
     if (type === 'dispatch_result') {
         if (payload.uncertain) {
             if (payload.reason === 'accepted')
-                return [`${Provider} accepted it`, 'Grant is looking for the run it started']
+                return [t('record.providerAccepted', { provider: Provider }), t('record.lookingStarted')]
 
-            return [
-                payload.reason === 'timeout' ? 'No answer came back' : 'Grant cannot tell whether it started'
-            ]
+            return [payload.reason === 'timeout' ? t('record.noAnswer') : t('record.cannotTell')]
         }
-        if (payload.stopped) return ['Not sent: Grant was stopping', 'It is to be sent again']
-        if (payload.retry) return ['Not sent, to be tried again']
+        if (payload.stopped) return [t('record.notSentStopping'), t('record.toBeSentAgain')]
+        if (payload.retry) return [t('record.notSentRetry')]
         // A connector with no id of the provider's own keeps the run's, which names nothing there.
         const ref = payload.externalRef === run.id ? undefined : text(payload.externalRef)
 
-        return [ref ? `It is run ${ref} at ${provider}` : 'Grant recorded the answer to the send']
+        return [ref ? t('record.runAtProvider', { ref, provider }) : t('record.answerRecorded')]
     }
-    if (type === 'provider_update') return [`${Provider} said ${String(payload.providerStatus)}`, note]
+    if (type === 'provider_update')
+        return [
+            t('record.providerSaidStatus', { provider: Provider, status: String(payload.providerStatus) }),
+            note
+        ]
     if (type === 'callback_event') {
-        const outcome = OUTCOMES[String(payload.status)]
+        const outcome = OUTCOMES[String(payload.status) as keyof typeof OUTCOMES]
 
-        return [outcome ? `The run reported that ${outcome}` : 'A report from the run', note]
+        return [
+            outcome ? t('record.reportFromRunOutcome', { outcome: t(outcome) }) : t('record.reportFromRun'),
+            note
+        ]
     }
     if (type === 'late_update') {
-        const outcome = OUTCOMES[String(payload.status ?? toStatus)]
+        const outcome = OUTCOMES[String(payload.status ?? toStatus) as keyof typeof OUTCOMES]
 
-        return [outcome ? `The run reported afterwards that ${outcome}` : 'A late report from the run', note]
+        return [
+            outcome ? t('record.reportAfterwards', { outcome: t(outcome) }) : t('record.lateReport'),
+            note
+        ]
     }
     if (type === 'checklist_item') {
         const item = run.checklist?.items.find((each) => each.id === payload.itemId)?.text
 
-        return [`${who} ${payload.checked ? 'ticked' : 'unticked'} ${item ? `“${item}”` : 'a step'}`]
+        if (!item) {
+            return [t(payload.checked ? 'record.tickedStep' : 'record.untickedStep', { who })]
+        }
+
+        return [t(payload.checked ? 'record.tickedItem' : 'record.untickedItem', { who, item })]
     }
     if (type === 'error') {
         const message = text(payload.message)
@@ -117,62 +139,74 @@ export function eventText(
             // Said where the message does not have it already.
             const answered =
                 status !== undefined && !message?.split(/\W+/).includes(String(status))
-                    ? `${Provider} answered ${String(status)}.`
+                    ? t('record.providerAnswered', {
+                          provider: Provider,
+                          status: String(status)
+                      })
                     : undefined
             const more = [message, answered, text(payload.hint)].filter(Boolean).join(' ')
 
             // Written of a time-out as of an answer: it claims neither.
-            return ['Grant cannot tell whether it started', more || undefined]
+            return [t('record.cannotTell'), more || undefined]
         }
         if (payload.during === 'callback') {
-            const said = OUTCOMES[String(payload.reported)] ?? 'something else'
-            const had = OUTCOMES[String(payload.provider)] ?? 'something else'
+            const said = OUTCOMES[String(payload.reported) as keyof typeof OUTCOMES]
+            const had = OUTCOMES[String(payload.provider) as keyof typeof OUTCOMES]
 
             // Written whichever of the two came first: the provider's word is the one that counts.
             return [
-                `The run and ${provider} disagree`,
-                `The run reported that ${said}; ${provider} says that ${had}, which stands`
+                t('record.runProviderDisagree', { provider }),
+                t('record.disagreeDetail', {
+                    said: said ? t(said) : t('record.somethingElse'),
+                    provider,
+                    had: had ? t(had) : t('record.somethingElse')
+                })
             ]
         }
-        if (payload.during === 'correlation') return ['Grant could not look for the run', message]
-        if (payload.during === 'status') return [`Grant could not ask ${provider} how it goes`, message]
+        if (payload.during === 'correlation') return [t('record.couldNotLook'), message]
+        if (payload.during === 'status') return [t('record.couldNotAsk', { provider }), message]
 
-        return ['Something went wrong', message]
+        return [t('record.wentWrong'), message]
     }
-    if (type === 'note') return ['A note was added', note]
-    if (type === 'link') return ['A link was added']
-    if (type === 'card_updated') return ['A chat card was updated']
-    if (type !== 'status_changed') return ['Grant recorded something this page cannot describe']
+    if (type === 'note') return [t('record.noteAdded'), note]
+    if (type === 'link') return [t('record.linkAdded')]
+    if (type === 'card_updated') return [t('record.cardUpdated')]
+    if (type !== 'status_changed') return [t('record.cannotDescribe')]
 
-    if (fromStatus === null) return [`${who} asked to run ${run.action.label}`]
+    if (fromStatus === null) return [t('record.askedToRun', { who, action: run.action.label })]
     if (isReport(event)) {
-        const outcome = OUTCOMES[String(toStatus)]
-        if (outcome) return [`The run reported that ${outcome}`, note]
+        const outcome = OUTCOMES[String(toStatus) as keyof typeof OUTCOMES]
+        if (outcome) return [t('record.reportFromRunOutcome', { outcome: t(outcome) }), note]
     }
-    if (toStatus === 'rejected') return [`${who} rejected it`, quoted(decided?.comment)]
+    if (toStatus === 'rejected') return [t('record.rejectedIt', { who }), quoted(decided?.comment)]
     if (toStatus === 'expired') {
         const unapproved = payload.reason === 'approval_expired' && fromStatus === 'awaiting_approval'
 
         return [
             unapproved
-                ? 'It expired before it was approved'
-                : (EXPIRED[String(payload.reason)] ?? 'It expired')
+                ? t('record.expiredBeforeApproval')
+                : EXPIRED[String(payload.reason) as keyof typeof EXPIRED]
+                  ? t(EXPIRED[String(payload.reason) as keyof typeof EXPIRED])
+                  : t('record.expired')
         ]
     }
     if (toStatus === 'cancelled') {
         const still =
-            payload.confirmedMayStillBeRunning && !ended
-                ? `It may still be running at ${provider}.`
-                : undefined
+            payload.confirmedMayStillBeRunning && !ended ? t('record.mayStillAt', { provider }) : undefined
         const more = [quoted(payload.comment), still].filter(Boolean).join(' ')
 
-        return [`${payload.cancelReason === 'provider' ? Provider : who} cancelled it`, more || undefined]
+        return [
+            t('record.cancelledBy', {
+                actor: payload.cancelReason === 'provider' ? Provider : who
+            }),
+            more || undefined
+        ]
     }
     if (toStatus === 'running') {
-        if (byHand) return ['Started, to be done by hand']
+        if (byHand) return [t('record.startedByHand')]
 
         // Where the run's settings cannot be read, nothing says that it was sent anywhere.
-        return [run.executor ? `${got} ${provider}` : 'Started']
+        return [run.executor ? `${got} ${provider}` : t('runs.startedStation')]
     }
     if (toStatus === 'dispatch_failed') {
         const code = String(error.code)
@@ -181,38 +215,57 @@ export function eventText(
         // One before the send keeps its provider's status too, so the words hold for that as for a refusal.
         const what =
             code === 'correlation_timeout'
-                ? 'Grant gave up looking for it'
+                ? t('record.gaveUpLooking')
                 : run.unstarted !== 'never'
-                  ? 'Grant cannot tell whether it started'
+                  ? t('record.cannotTell')
                   : code.startsWith('dispatch_')
                     ? // Grant's own refusal, which can come after a try that a provider answered.
                       tried === null
-                        ? 'It did not start'
+                        ? t('record.didNotStartEvent')
                         : tried
-                          ? 'Grant gave up sending it'
-                          : `Grant did not ${byHand || !run.executor ? 'start' : 'send'} it`
+                          ? t('record.gaveUpSending')
+                          : byHand || !run.executor
+                            ? t('record.didNotStartAction')
+                            : t('record.didNotSend')
                     : answered !== undefined
-                      ? `${Provider} answered ${String(answered)}, and it did not start`
+                      ? t('record.answeredAndDidNotStart', {
+                            provider: Provider,
+                            status: String(answered)
+                        })
                       : run.executor
-                        ? 'It was not sent'
-                        : 'It did not start'
+                        ? t('record.wasNotSent')
+                        : t('record.didNotStartEvent')
 
         return [what, text(error.message)]
     }
-    if (toStatus === 'timed_out') return ['Grant stopped waiting', text(error.message)]
+    if (toStatus === 'timed_out') return [t('record.stoppedWaitingRun'), text(error.message)]
     if (toStatus === 'succeeded' || toStatus === 'failed') {
-        if (by) return [`${who} marked it ${toStatus}`, note]
-        if (payload.providerStatus !== undefined) return [`${Provider} reports that it ${toStatus}`, note]
-        if (fromStatus === 'queued' && run.executor && run.resultMode) {
-            const done = lost === false ? 'It answered that it was done' : `It ${toStatus}`
-
+        if (by)
+            return [t('record.markedStatus', { who, status: runStatusWord(toStatus).toLowerCase() }), note]
+        if (payload.providerStatus !== undefined)
             return [
-                `${got} ${provider}`,
-                run.resultMode === 'fire_and_forget' ? 'Grant does not follow it' : done
+                t('record.providerReports', {
+                    provider: Provider,
+                    status: runStatusWord(toStatus).toLowerCase()
+                }),
+                note
             ]
+        if (fromStatus === 'queued' && run.executor && run.resultMode) {
+            const done =
+                lost === false
+                    ? t('record.answeredDone')
+                    : t('record.itStatus', { status: runStatusWord(toStatus).toLowerCase() })
+
+            return [`${got} ${provider}`, run.resultMode === 'fire_and_forget' ? t('runs.notFollowed') : done]
         }
     }
     const status = known(toStatus)
 
-    return [`${run.action.label}: ${status ? runStatusWord(status).toLowerCase() : String(toStatus)}`, note]
+    return [
+        t('record.statusOfAction', {
+            action: run.action.label,
+            status: status ? runStatusWord(status).toLowerCase() : String(toStatus)
+        }),
+        note
+    ]
 }
