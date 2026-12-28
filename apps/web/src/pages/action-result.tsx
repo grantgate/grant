@@ -7,6 +7,7 @@ import {
     EXECUTOR_CAPABILITIES,
     LIMITS,
     offeredNames,
+    RESULT_MODES,
     RESULT_NAMES,
     type ResultMode,
     type RunStatus
@@ -23,18 +24,20 @@ import { TemplateField } from './template-field.tsx'
 import { holding, kept, Ways } from './ways.tsx'
 
 /** How Grant learns of the end, under each way a kind of executor can be followed. */
-const LEARNED: Record<ResultMode, string> = {
+const LEARNED = {
     provider_status: 'result.learnedProvider',
     callback: 'result.learnedCallback',
     manual: 'result.learnedManual',
     fire_and_forget: 'result.learnedForgotten'
-}
+} as const satisfies Record<ResultMode, string>
 /** What is said besides where the kind has a provider that can be asked: `settles`, in core. */
-const WITH_PROVIDER: Partial<Record<ResultMode, string>> = {
+const WITH_PROVIDER = {
     callback: 'result.withProviderCallback',
     manual: 'result.withProviderManual'
-}
-const KNOWN = new Set<string>(['provider_status', 'callback', 'manual', 'fire_and_forget'])
+} as const satisfies Partial<Record<ResultMode, string>>
+
+/** The way a result is followed, where it is one Grant knows. */
+const knownMode = (mode: unknown) => RESULT_MODES.find((each) => each === mode)
 const TITLES: ReadonlyArray<readonly [key: string, label: string, status: RunStatus]> = [
     ['succeeded', 'result.titleSucceeded', 'succeeded'],
     ['failed', 'result.titleFailed', 'failed'],
@@ -72,8 +75,8 @@ const written = (value: unknown) => (value === undefined ? '' : asWritten(value)
 function unoffered(kind: unknown, mode: unknown, t: TFunction<'build'>) {
     const why =
         kind === undefined ? t('result.noKind') : t('result.unknownKind', { kind: asWritten(kind) ?? '' })
-    const words =
-        typeof mode === 'string' && KNOWN.has(mode) ? t(`action.line.mode.${mode}` as never) : undefined
+    const known = knownMode(mode)
+    const words = known ? t(`action.line.mode.${known}`) : undefined
 
     return mode === undefined ? why : `${why}${t('result.written', { mode: words ?? JSON.stringify(mode) })}`
 }
@@ -106,8 +109,8 @@ export function ResultSection({ action, document, published, canEdit, found, put
     // Where no way can be offered, the written one is all there is to go by.
     const mode = modes ? holding(member(result, 'mode'), modes[0] as string) : member(result, 'mode')
     // A way Grant has, though not for this kind of executor, is said in its words.
-    const cannot =
-        typeof mode === 'string' && KNOWN.has(mode) ? t(`action.line.mode.${mode}` as never) : undefined
+    const known = knownMode(mode)
+    const cannot = known ? t(`action.line.mode.${known}`) : undefined
     const titles = member(result, 'titles')
     const names = canEdit ? offeredNames(document, action, RESULT_NAMES) : undefined
     const channels = member(document, 'channels')
@@ -141,8 +144,14 @@ export function ResultSection({ action, document, published, canEdit, found, put
                         each,
                         t(`action.line.mode.${each}` as never),
                         modes.includes('provider_status')
-                            ? `${t(LEARNED[each] as never)}${WITH_PROVIDER[each] ? t(WITH_PROVIDER[each] as never) : ''}`
-                            : t(LEARNED[each] as never)
+                            ? `${t(LEARNED[each])}${
+                                  each === 'callback'
+                                      ? t(WITH_PROVIDER.callback)
+                                      : each === 'manual'
+                                        ? t(WITH_PROVIDER.manual)
+                                        : ''
+                              }`
+                            : t(LEARNED[each])
                     ])}
                     chosen={mode}
                     otherwise={cannot && t('result.cannot', { mode: cannot })}

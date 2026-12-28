@@ -474,6 +474,19 @@ describe('the page of an action', () => {
         expect(fold('notify').querySelector('summary')?.textContent).toContain('Also to 2 channels')
     })
 
+    it('keeps a name with markup as it is written', async () => {
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...guarded,
+            environments: [{ ...guarded.environments[0], name: 'EU <west>' }],
+            actions: [action('deploy', 'Deploy')]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(fold('availability').querySelector('summary')?.textContent).toContain('EU <west>')
+    })
+
     it('is under Actions in the menu and in the way here', async () => {
         vi.stubGlobal('confirm', () => true)
         server.draft = draftAt(1, { ...guarded, actions: [deploy] })

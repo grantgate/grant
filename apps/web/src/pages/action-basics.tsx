@@ -5,7 +5,7 @@ import { ACTION_STYLES } from '@grantgate/config-model'
 import type { TFunction } from 'i18next'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
-import { actionsOf, capital } from '../action-facts.ts'
+import { actionsOf, capital, type Referrer } from '../action-facts.ts'
 import { type IdHeld, type IdProblem, idHeld, idProblem } from '../action-id.ts'
 import { joinAnd } from '../builder-words.ts'
 import { member, type Path, type Step } from '../draft-document.ts'
@@ -15,11 +15,11 @@ import { Labelled } from './labelled.tsx'
 
 type Action = Record<string, unknown>
 
-const STYLE_KEYS: Record<(typeof ACTION_STYLES)[number], string> = {
+const STYLE_KEYS = {
     primary: 'main',
     default: 'plain',
     danger: 'danger'
-}
+} as const satisfies Record<(typeof ACTION_STYLES)[number], string>
 
 export interface SectionForm {
     action: Action
@@ -46,12 +46,29 @@ export function emptied(action: Action, published: unknown, path: readonly strin
 /** The fields here that say what is wrong with them. */
 const SAYS = ['label', 'id', 'description']
 
-const NAME_KEYS = { rule: 'idNameRule', card: 'idNameCard', route: 'idNameRoute' } as const
 const UNREAD_KEYS = {
-    'the rules': 'idUnreadRules',
-    'the cards': 'idUnreadCards',
-    'the notification routes': 'idUnreadRoutes'
+    rules: 'action.unreadRules',
+    cards: 'action.unreadCards',
+    routes: 'action.unreadRoutes'
 } as const
+
+/** One of what names an action, in the words of the page. */
+function nameOfReferrer(referrer: Referrer & { kind: 'rule' | 'card' | 'route' }, t: TFunction<'build'>) {
+    if (referrer.kind === 'rule') {
+        return t('action.basics.idNameRule', { name: referrer.name || t('action.unnamed') })
+    }
+    if (referrer.kind === 'route') {
+        return t('action.basics.idNameRoute', { name: referrer.name || t('action.unnamed') })
+    }
+    const channel = referrer.channel ? t('action.cardChannel', { channel: referrer.channel }) : ''
+    const types = referrer.types?.length ? t('action.cardTypes', { types: joinAnd(referrer.types, t) }) : ''
+
+    return t('action.basics.idNameCard', {
+        event: referrer.event ?? t('action.cardFallback'),
+        channel,
+        types
+    })
+}
 
 /** Why the id stays, in the words of the page. */
 function heldWord(held: IdHeld | undefined, t: TFunction<'build'>) {
@@ -59,9 +76,7 @@ function heldWord(held: IdHeld | undefined, t: TFunction<'build'>) {
     if (held.key === 'idHeldNamed') {
         const names = capital(
             joinAnd(
-                held.names.map(
-                    (each) => `${t(`action.basics.${NAME_KEYS[each.kind]}` as never)} ${each.name}`
-                ),
+                held.names.map((each) => nameOfReferrer(each, t)),
                 t
             )
         )
@@ -71,9 +86,7 @@ function heldWord(held: IdHeld | undefined, t: TFunction<'build'>) {
     if (held.key === 'idHeldUnread') {
         const names = capital(
             joinAnd(
-                held.unread.map((each) =>
-                    t(`action.basics.${UNREAD_KEYS[each as keyof typeof UNREAD_KEYS]}` as never)
-                ),
+                held.unread.map((each) => t(UNREAD_KEYS[each])),
                 t
             )
         )
@@ -154,7 +167,7 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
                                 checked={style === each}
                                 onChange={() => put(['style'], each, 'choice')}
                             />
-                            {t(`action.basics.${STYLE_KEYS[each]}` as never)}
+                            {t(`action.basics.${STYLE_KEYS[each]}`)}
                         </label>
                     ))}
                 </div>

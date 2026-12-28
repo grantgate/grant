@@ -3,6 +3,7 @@
 
 import { Button, ErrorIcon } from '@grantgate/ui'
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { emptied } from '../action-facts.ts'
 import { isObject, member } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
@@ -23,6 +24,7 @@ interface DefaultForm {
 }
 
 export function InputDefault({ input, live, found, put }: DefaultForm) {
+    const { t } = useTranslation('build')
     if (input.type !== 'secret') return <DefaultField input={input} live={live} found={found} put={put} />
     if (input.default === undefined || input.default === null) return null
 
@@ -34,11 +36,11 @@ export function InputDefault({ input, live, found, put }: DefaultForm) {
             ) : (
                 <p className="fault">
                     <ErrorIcon />
-                    <span>A secret takes no default: every member could read it.</span>
+                    <span>{t('inputs.secretDefault')}</span>
                 </p>
             )}
             <Button size="s" onClick={() => put('default', undefined, 'choice')}>
-                Remove the default
+                {t('inputs.removeDefault')}
             </Button>
         </div>
     )
@@ -46,6 +48,7 @@ export function InputDefault({ input, live, found, put }: DefaultForm) {
 
 /** The value a field starts with: one written as it is, or worked out with an expression when it is asked. */
 function DefaultField({ input, live, found, put }: DefaultForm) {
+    const { t } = useTranslation('build')
     const written = input.default
     const expression = member(written, 'expr')
     const text = typeof expression === 'string' ? expression : undefined
@@ -62,7 +65,7 @@ function DefaultField({ input, live, found, put }: DefaultForm) {
         <>
             {worked ? (
                 <ExpressionField
-                    label="Default"
+                    label={t('inputs.default')}
                     context="input.default"
                     value={text ?? ''}
                     problems={found}
@@ -82,7 +85,7 @@ function DefaultField({ input, live, found, put }: DefaultForm) {
                         }
                     }}
                 />
-                Work out the default with an expression
+                {t('inputs.workExpression')}
             </label>
         </>
     )
@@ -90,6 +93,7 @@ function DefaultField({ input, live, found, put }: DefaultForm) {
 
 /** The box for a value written as it is: by the type, and by the options where the input lists them. */
 function WrittenDefault({ input, live, found, put }: DefaultForm) {
+    const { t } = useTranslation('build')
     const type = input.type
     const written = input.default
     const offered = member(input.options, 'static')
@@ -109,14 +113,14 @@ function WrittenDefault({ input, live, found, put }: DefaultForm) {
         const choices =
             type === 'boolean'
                 ? [
-                      { id: 'true', name: 'Yes' },
-                      { id: 'false', name: 'No' }
+                      { id: 'true', name: t('inputs.yes') },
+                      { id: 'false', name: t('inputs.no') }
                   ]
                 : options
         const lost = value !== '' && !choices.some((each) => each.id === value)
 
         return (
-            <Labelled label="Default" found={found}>
+            <Labelled label={t('inputs.default')} found={found}>
                 {(tied) => (
                     <select
                         {...tied}
@@ -128,13 +132,13 @@ function WrittenDefault({ input, live, found, put }: DefaultForm) {
                             else write(type === 'boolean' ? chosen === 'true' : chosen, 'choice')
                         }}
                     >
-                        <option value="">None</option>
+                        <option value="">{t('inputs.noValue')}</option>
                         {choices.map((each) => (
                             <option key={each.id} value={each.id}>
                                 {each.name}
                             </option>
                         ))}
-                        {lost && <option value={value}>missing: {value}</option>}
+                        {lost && <option value={value}>{t('actions.missing', { id: value })}</option>}
                     </select>
                 )}
             </Labelled>
@@ -149,7 +153,7 @@ function WrittenDefault({ input, live, found, put }: DefaultForm) {
 
         return (
             <Choices
-                legend="Default"
+                legend={t('inputs.default')}
                 options={options}
                 chosen={chosen}
                 onChoose={(next) => write(next.length ? next : undefined, 'choice')}
@@ -160,11 +164,11 @@ function WrittenDefault({ input, live, found, put }: DefaultForm) {
 
     return (
         <TypedBox
-            label="Default"
+            label={t('inputs.default')}
             kind={type === 'number' ? 'number' : type === 'multiselect' ? 'lines' : 'text'}
             value={written}
             rows={type === 'textarea' || type === 'multiselect' ? 3 : undefined}
-            help={type === 'multiselect' ? 'One value a line.' : undefined}
+            help={type === 'multiselect' ? t('inputs.oneValueLine') : undefined}
             found={found}
             onWrite={write}
         />

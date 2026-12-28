@@ -19,17 +19,23 @@ const evaluated = (input: Item) => {
     const remote = member(input.options, 'remote')
 
     return {
-        'asked only when': input.visibleWhen,
+        askedOnlyWhen: input.visibleWhen,
         default: member(input.default, 'expr'),
         options: [member(remote, 'url'), strings(member(remote, 'dependsOn')).map((key) => `inputs.${key}`)]
     }
 }
 
+/** Where an input is read, as data for the page to say: a name is the reader's own, never a sentence. */
+export type Reader =
+    | { kind: 'mapping' | 'executor' | 'result' }
+    | { kind: 'input'; name: string }
+    | { kind: 'own'; field: 'askedOnlyWhen' | 'default' | 'options' }
+
 /**
- * What of `action` reads `input`, in words: empty where nothing does. What the input reads of itself keeps
- * it from being renamed, and goes with it when it is removed: that is asked for with `own`.
+ * What of `action` reads `input`: empty where nothing does. What the input reads of itself keeps it from
+ * being renamed, and goes with it when it is removed: that is asked for with `own`.
  */
-export function readersOf(input: Item, action: Item, own = false): string[] {
+export function readersOf(input: Item, action: Item, own = false): Reader[] {
     const key = input.key
     if (typeof key !== 'string' || !key) return []
     const written = member(action, 'inputs')
@@ -42,16 +48,19 @@ export function readersOf(input: Item, action: Item, own = false): string[] {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const named = new RegExp(`\\binputs\\s*(?:\\.\\s*${escaped}(?!\\w)|\\[\\s*(["'])${escaped}\\1\\s*\\])`)
     const reads = (value: unknown) => [...texts(value)].some((text) => named.test(text))
+    const fields = Object.entries(evaluated(input)) as Array<
+        ['askedOnlyWhen' | 'default' | 'options', unknown]
+    >
 
     return [
-        ...(reads(action.mapping) ? ['the mapping'] : []),
-        ...(reads(member(action.executor, 'config')) ? ['the executor'] : []),
-        ...(reads(action.result) ? ['the result'] : []),
+        ...(reads(action.mapping) ? ([{ kind: 'mapping' }] as const) : []),
+        ...(reads(member(action.executor, 'config')) ? ([{ kind: 'executor' }] as const) : []),
+        ...(reads(action.result) ? ([{ kind: 'result' }] as const) : []),
         ...others
             .filter((each) => reads(evaluated(each)))
-            .map((each) => `the input ${each.label || each.key}`),
-        ...(own ? Object.entries(evaluated(input)) : [])
+            .map((each) => ({ kind: 'input' as const, name: String(each.label || each.key) })),
+        ...(own ? fields : [])
             .filter(([, value]) => reads(value))
-            .map(([name]) => `its own “${name}”`)
+            .map(([field]) => ({ kind: 'own' as const, field }))
     ]
 }

@@ -2,7 +2,7 @@
 // The id of an action (04 D-04.2): runs, rules and addresses go by it, so it changes only while nothing does.
 
 import { RESERVED_SLUGS, slug } from '@grantgate/config-model'
-import { actionsOf, namersUnread, type Referrer, referrers } from './action-facts.ts'
+import { actionsOf, type NamersKind, namersUnread, type Referrer, referrers } from './action-facts.ts'
 import { keyOf } from './draft-document.ts'
 
 type Action = Record<string, unknown>
@@ -35,7 +35,7 @@ export function idProblem(
 /** Why the action keeps the id it has, as a key and the data its words need. */
 export type IdHeld =
     | { key: 'idHeldPublished' }
-    | { key: 'idHeldUnread'; unread: readonly string[] }
+    | { key: 'idHeldUnread'; unread: readonly NamersKind[] }
     | { key: 'idHeldNamed'; names: readonly Referrer[]; one: boolean }
 
 /** Why the action keeps the id it has, or undefined where it may be changed. */

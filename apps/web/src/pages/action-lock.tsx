@@ -18,17 +18,17 @@ import { holding, kept, Ways } from './ways.tsx'
 type Item = Record<string, unknown>
 
 /** What each lock lets by, as `runLocks` has it. */
-const SCOPES: Record<LockScope, string> = {
+const SCOPES = {
     release: 'lock.release',
     release_environment: 'lock.releaseEnvironment',
     environment: 'lock.environment',
     none: 'lock.none'
-}
-const AGAIN: Record<RerunPolicy, readonly [name: string, what: string]> = {
+} as const satisfies Record<LockScope, string>
+const AGAIN = {
     after_failure: ['lock.afterFailure', 'lock.afterFailureWhat'],
     never_after_success: ['lock.neverAfterSuccess', 'lock.neverAfterSuccessWhat'],
     always: ['lock.always', 'lock.alwaysWhat']
-}
+} as const satisfies Record<RerunPolicy, readonly [string, string]>
 
 /** The lock scope of an action as it holds. */
 const scopeOf = (lock: unknown) => holding(member(lock, 'scope'), 'release_environment')
@@ -65,8 +65,8 @@ export function LockSection({ action, document, published, canEdit, found, put }
                         name="scope"
                         options={LOCK_SCOPES.map((scope) => [
                             scope,
-                            capital(t(`action.line.lockWord.${scope}` as never)),
-                            t(SCOPES[scope] as never)
+                            capital(t(`action.line.lockWord.${scope}`)),
+                            t(SCOPES[scope])
                         ])}
                         chosen={scopeOf(lock)}
                         onChoose={(value) =>
@@ -92,11 +92,7 @@ export function LockSection({ action, document, published, canEdit, found, put }
                 legend={t('lock.again')}
                 name="rerun"
                 help={t('lock.againHelp')}
-                options={RERUN_POLICIES.map((policy) => [
-                    policy,
-                    t(AGAIN[policy][0] as never),
-                    t(AGAIN[policy][1] as never)
-                ])}
+                options={RERUN_POLICIES.map((policy) => [policy, t(AGAIN[policy][0]), t(AGAIN[policy][1])])}
                 chosen={holding(action.rerun, 'after_failure')}
                 onChoose={(value) =>
                     put(['rerun'], kept(value, 'after_failure', member(live, 'rerun')), 'choice')

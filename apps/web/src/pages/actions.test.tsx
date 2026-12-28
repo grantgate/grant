@@ -203,6 +203,14 @@ describe('the list of actions', () => {
         expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe('/projects/web')
     })
 
+    it('names a rule with no name in the middle of a sentence', async () => {
+        const rules = [{ when: 'true', then: { recommend: 'deploy' } }]
+        await open({ ...document_, rules })
+
+        await click('Delete Deploy')
+        expect(dialog()?.textContent).toContain('The rule without a name')
+    })
+
     it('names what is known to name it, and says that there may be more', async () => {
         const rules = [{ id: 'patch', name: 'Patch releases', when: 'true', then: { recommend: 'deploy' } }]
         await open({ ...document_, rules, cards: 'all' })

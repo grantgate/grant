@@ -6,7 +6,6 @@ import {
     changeOf,
     duplicated,
     inShownOrder,
-    listed,
     moved,
     namersUnread,
     referrers,
@@ -188,7 +187,13 @@ describe('what refers to an action', () => {
             { kind: 'rule', name: 'Recommend it' },
             { kind: 'rule', name: 'r2' },
             { kind: 'rule', name: 'Hide it' },
-            { kind: 'card', name: 'release.published in ship' },
+            {
+                kind: 'card',
+                name: '',
+                event: 'release.published',
+                channel: 'ship',
+                types: []
+            },
             { kind: 'route', name: 'Deploys' },
             { kind: 'route', name: 'b' },
             { kind: 'route', name: 'c' },
@@ -218,8 +223,20 @@ describe('what refers to an action', () => {
         })
 
         expect(referrers({ cards: [card(['release']), card(['hotfix', 'beta'])] }, 'deploy')).toEqual([
-            { kind: 'card', name: 'release.published in ship for release' },
-            { kind: 'card', name: 'release.published in ship for hotfix and beta' }
+            {
+                kind: 'card',
+                name: '',
+                event: 'release.published',
+                channel: 'ship',
+                types: ['release']
+            },
+            {
+                kind: 'card',
+                name: '',
+                event: 'release.published',
+                channel: 'ship',
+                types: ['hotfix', 'beta']
+            }
         ])
     })
 
@@ -236,14 +253,14 @@ describe('what refers to an action', () => {
     })
 
     it.each([
-        ['rules that are no list', { rules: {} }, ['the rules']],
-        ['a rule that is none', { rules: [null] }, ['the rules']],
-        ['what a rule does, written as something else', { rules: [{ then: 'deploy' }] }, ['the rules']],
-        ['one outcome written as something else', { rules: [{ then: { warn: 'deploy' } }] }, ['the rules']],
-        ['cards that are no list', { cards: 'all' }, ['the cards']],
-        ['a route that is none', { routing: [1] }, ['the notification routes']],
-        ['a route whose condition is no text', { routing: [{ when: 3 }] }, ['the notification routes']],
-        ['several of them', { rules: 1, routing: 2 }, ['the rules', 'the notification routes']]
+        ['rules that are no list', { rules: {} }, ['rules']],
+        ['a rule that is none', { rules: [null] }, ['rules']],
+        ['what a rule does, written as something else', { rules: [{ then: 'deploy' }] }, ['rules']],
+        ['one outcome written as something else', { rules: [{ then: { warn: 'deploy' } }] }, ['rules']],
+        ['cards that are no list', { cards: 'all' }, ['cards']],
+        ['a route that is none', { routing: [1] }, ['routes']],
+        ['a route whose condition is no text', { routing: [{ when: 3 }] }, ['routes']],
+        ['several of them', { rules: 1, routing: 2 }, ['rules', 'routes']]
     ])('says what may name it where there are %s', (_, odd, lists) => {
         expect(namersUnread(odd)).toEqual(lists)
     })
@@ -335,13 +352,6 @@ describe('what an action does, in a line', () => {
         expect(hours('require_approval')).toEqual(['hours'])
         expect(hours('block')).toEqual([])
         expect(hours('require_approval', { guards: { approvals: { required: 1 } } })).toEqual([])
-    })
-
-    it('lists names as a sentence does', () => {
-        expect(listed([])).toBe('')
-        expect(listed(['A'])).toBe('A')
-        expect(listed(['A', 'B'])).toBe('A and B')
-        expect(listed(['A', 'B', 'C'])).toBe('A, B and C')
     })
 
     it('says nothing has to be confirmed or approved where that is so', () => {

@@ -186,12 +186,9 @@
             "idHeldUnread": "อ่าน{names}ได้ไม่ครบ ในนั้นอาจมีการอ้างถึง id นี้ จึงยังเปลี่ยนไม่ได้",
             "idHeldNamedOne": "{names} อ้างถึง id นี้ จึงยังเปลี่ยนไม่ได้",
             "idHeldNamedMany": "{names} อ้างถึง id นี้ จึงยังเปลี่ยนไม่ได้",
-            "idNameRule": "Rule",
-            "idNameCard": "การ์ดสำหรับ",
-            "idNameRoute": "เส้นทาง",
-            "idUnreadRules": "Rules",
-            "idUnreadCards": "การ์ด",
-            "idUnreadRoutes": "เส้นทางแจ้งเตือน"
+            "idNameRule": "Rule {name}",
+            "idNameCard": "การ์ดสำหรับ {event}{channel}{types}",
+            "idNameRoute": "เส้นทาง {name}"
         },
         "availability": {
             "kinds": "ใช้กับ Release ชนิดใด",
@@ -216,7 +213,18 @@
             "superseded": "ถูกแทนที่แล้ว",
             "withdrawn": "ถอนออกแล้ว"
         },
-        "writtenAs": "เขียนไว้เป็น {value} ซึ่งไม่ตรงกับตัวเลือกใดที่นี่"
+        "writtenAs": "เขียนไว้เป็น {value} ซึ่งไม่ตรงกับตัวเลือกใดที่นี่",
+        "namesRule": "Rule {name}",
+        "namesRoute": "เส้นทางแจ้งเตือน {name}",
+        "namesCard": "การ์ดสำหรับ {event}{channel}{types}",
+        "cardChannel": " ใน {channel}",
+        "cardTypes": " สำหรับ {types}",
+        "cardFallback": "การ์ด",
+        "unreadName": "อ่าน{names}ได้ไม่ครบ ในนั้นอาจมีการอ้างถึง Action นี้",
+        "unreadRules": " Rules ",
+        "unreadCards": "การ์ด",
+        "unreadRoutes": "เส้นทางแจ้งเตือน",
+        "unnamed": "ไม่มีชื่อ"
     },
     "actions": {
         "title": "Actions",
@@ -944,8 +952,21 @@
         "noType": "ไม่มีชนิด",
         "requiredSuffix": " · ต้องกรอก",
         "removeInput": "ลบอินพุต {name}",
+        "orderName": "อินพุต {name}",
         "readsOne": "{names} ใช้อินพุตนี้อยู่ เอาออกจากที่นั่นก่อน",
         "readsMany": "{names} ใช้อินพุตนี้อยู่ เอาออกจากที่นั่นก่อน",
+        "reader": {
+            "mapping": "การแมป",
+            "executor": "Executor",
+            "result": "ผลลัพธ์",
+            "input": "อินพุต {name}",
+            "own": "ของตัวเอง “{name}”",
+            "field": {
+                "askedOnlyWhen": "เงื่อนไขการขอ",
+                "default": "ค่าเริ่มต้น",
+                "options": "ตัวเลือก"
+            }
+        },
         "max": "Action หนึ่งมีอินพุตได้ไม่เกิน {count} รายการ",
         "typeNew": "ชนิดของอินพุตใหม่",
         "addInput": "เพิ่มอินพุต",

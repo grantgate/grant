@@ -2,6 +2,7 @@
 // What an answer has to satisfy, by the type of the input (03 §8.3.2).
 
 import type { InputType } from '@grantgate/config-model'
+import { useTranslation } from 'react-i18next'
 import { member, type Path } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { Problems } from './problems.tsx'
@@ -17,13 +18,13 @@ interface Check {
 }
 
 const LENGTHS: Check[] = [
-    { key: 'minLength', label: 'Shortest, in characters', kind: 'whole' },
-    { key: 'maxLength', label: 'Longest, in characters', kind: 'whole' },
+    { key: 'minLength', label: 'inputs.checkMinLength', kind: 'whole' },
+    { key: 'maxLength', label: 'inputs.checkMaxLength', kind: 'whole' },
     {
         key: 'pattern',
-        label: 'Pattern',
+        label: 'inputs.checkPattern',
         kind: 'text',
-        help: 'A regular expression (RE2) the whole value has to match.'
+        help: 'inputs.checkPatternHelp'
     }
 ]
 
@@ -31,26 +32,26 @@ const CHECKS: Partial<Record<InputType, Check[]>> = {
     text: LENGTHS,
     textarea: LENGTHS,
     number: [
-        { key: 'min', label: 'Smallest', kind: 'number' },
-        { key: 'max', label: 'Largest', kind: 'number' },
-        { key: 'step', label: 'In steps of', kind: 'number' }
+        { key: 'min', label: 'inputs.checkMin', kind: 'number' },
+        { key: 'max', label: 'inputs.checkMax', kind: 'number' },
+        { key: 'step', label: 'inputs.checkStep', kind: 'number' }
     ],
     multiselect: [
-        { key: 'minItems', label: 'Fewest choices', kind: 'whole' },
-        { key: 'maxItems', label: 'Most choices', kind: 'whole' }
+        { key: 'minItems', label: 'inputs.checkMinItems', kind: 'whole' },
+        { key: 'maxItems', label: 'inputs.checkMaxItems', kind: 'whole' }
     ],
     datetime: [
         {
             key: 'after',
-            label: 'Not before',
+            label: 'inputs.checkAfter',
             kind: 'text',
-            help: 'A length of time from now: 0s allows nothing in the past.'
+            help: 'inputs.checkAfterHelp'
         },
         {
             key: 'before',
-            label: 'Not after',
+            label: 'inputs.checkBefore',
             kind: 'text',
-            help: 'A length of time from now, such as 7d for seven days ahead.'
+            help: 'inputs.checkBeforeHelp'
         }
     ]
 }
@@ -72,6 +73,7 @@ export function InputChecks({
     /** Writes at `path` of the input. */
     put: (path: Path, value: unknown, kind?: 'typing' | 'choice') => void
 }) {
+    const { t } = useTranslation('build')
     const checks = checksOf(input.type)
     const written = (member(input, 'validation') ?? {}) as Item
     const rest = found.filter((issue) => !checks.some((check) => check.key === issue.at[5]))
@@ -88,9 +90,9 @@ export function InputChecks({
             {checks.map(({ key, label, kind, help }) => (
                 <TypedBox
                     key={key}
-                    label={label}
+                    label={t(label as never)}
                     kind={kind}
-                    help={help}
+                    help={help ? t(help as never) : undefined}
                     value={member(written, key)}
                     found={found.filter((issue) => issue.at[5] === key)}
                     onWrite={(value) => write(key, value)}
