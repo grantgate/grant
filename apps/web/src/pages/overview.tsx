@@ -3,7 +3,7 @@
 // in each place of each project. It reads only the three overview routes, as the server decides who may act.
 
 import { COLOR_TOKENS, type ColorToken } from '@grantgate/config-model'
-import { GateIcon, runStatusWord, ShieldIcon, Stamp, StatusStamp } from '@grantgate/ui'
+import { GateIcon, ShieldIcon, Stamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type CSSProperties, type ReactNode, useMemo } from 'react'
@@ -16,6 +16,7 @@ import {
     type OverviewRun
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import {
     isWaiting,

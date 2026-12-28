@@ -3,7 +3,7 @@
 // while one of them is under way.
 
 import { RUN_SOURCES, RUN_STATUSES } from '@grantgate/config-model'
-import { GateIcon, PlaceFlag, runStatusWord, SearchIcon, StatusStamp } from '@grantgate/ui'
+import { GateIcon, PlaceFlag, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
@@ -16,6 +16,7 @@ import {
     type RunRow
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { type Place, placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'

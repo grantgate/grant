@@ -3,12 +3,13 @@
 // runs. It is read again while the run is under way, and left alone once it is over.
 
 import type { ExecutorKind } from '@grantgate/config-model'
-import { ArrowIcon, Note, OutIcon, ShieldIcon, StatusStamp, Trail } from '@grantgate/ui'
+import { ArrowIcon, Note, OutIcon, ShieldIcon, Trail } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState } from 'react'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'

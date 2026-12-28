@@ -5,18 +5,20 @@ import { Button } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useId, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { api, type Me } from './api.ts'
 import { LocaleSwitch } from './locale-switch.tsx'
 import { chooseTheme, useTheme } from './theme.ts'
 import { ErrorNote } from './ui.tsx'
 
 const THEMES = [
-    ['light', 'Day'],
-    ['dark', 'Night'],
-    ['system', 'As the device']
+    ['light', 'theme.light'],
+    ['dark', 'theme.dark'],
+    ['system', 'theme.system']
 ] as const
 
 export function Person({ user }: { user: Me['user'] }) {
+    const { t } = useTranslation()
     const id = useId()
     const menu = useRef<HTMLDivElement>(null)
     const theme = useTheme()
@@ -78,7 +80,7 @@ export function Person({ user }: { user: Me['user'] }) {
             <div ref={menu} id={id} popover="auto" className="person">
                 <p className="help">{user.email}</p>
                 <fieldset>
-                    <legend className="label">Theme</legend>
+                    <legend className="label">{t('theme.label')}</legend>
                     <div className="seg">
                         {THEMES.map(([value, label]) => (
                             <label key={value}>
@@ -89,17 +91,17 @@ export function Person({ user }: { user: Me['user'] }) {
                                     checked={theme === value}
                                     onChange={() => chooseTheme(value)}
                                 />
-                                {label}
+                                {t(label)}
                             </label>
                         ))}
                     </div>
                 </fieldset>
                 <LocaleSwitch />
                 <Link to="/organizations" className="underline" onClick={() => menu.current?.hidePopover?.()}>
-                    Organizations and account
+                    {t('person.organizationsAccount')}
                 </Link>
                 <Button onClick={signOut} busy={busy}>
-                    Sign out
+                    {t('person.signOut')}
                 </Button>
                 <ErrorNote error={failed} />
             </div>

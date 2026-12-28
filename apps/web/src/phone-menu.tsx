@@ -4,8 +4,10 @@
 import { CloseIcon, MenuIcon } from '@grantgate/ui'
 import { useLocation } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 export function PhoneMenu({ children }: { children: ReactNode }) {
+    const { t } = useTranslation()
     const [open, setOpen] = useState(false)
     const button = useRef<HTMLButtonElement>(null)
     const dialog = useRef<HTMLDialogElement>(null)
@@ -33,7 +35,7 @@ export function PhoneMenu({ children }: { children: ReactNode }) {
                 ref={button}
                 type="button"
                 className="iconbtn top__menu"
-                aria-label="Open menu"
+                aria-label={t('menu.open')}
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 onClick={() => setOpen(true)}
@@ -44,7 +46,7 @@ export function PhoneMenu({ children }: { children: ReactNode }) {
             <dialog
                 ref={dialog}
                 className="drawer"
-                aria-label="Menu"
+                aria-label={t('menu.name')}
                 onClose={() => {
                     setOpen(false)
                     button.current?.focus()
@@ -57,7 +59,7 @@ export function PhoneMenu({ children }: { children: ReactNode }) {
                         <button
                             type="button"
                             className="iconbtn drawer__close"
-                            aria-label="Close menu"
+                            aria-label={t('menu.close')}
                             onClick={() => setOpen(false)}
                         >
                             <CloseIcon />

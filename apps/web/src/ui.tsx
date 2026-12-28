@@ -4,6 +4,7 @@
 import { ErrorIcon, Note, Button as UiButton, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
 import { signInWithPasskey } from './passkey.ts'
 
@@ -76,6 +77,7 @@ export function useShown() {
 
 /** Confirms with a passkey in place (12 §6), then sends again what was refused, unless the page was left. */
 export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
+    const { t } = useTranslation('errors')
     const queryClient = useQueryClient()
     const shown = useShown()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
@@ -100,14 +102,12 @@ export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
             const me = await queryClient.fetchQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 0 })
 
             if (!me) {
-                throw new Error(
-                    'This browser is signed out now, so nothing was sent again. Sign in, then try again.'
-                )
+                throw new Error(t('confirm.signedOut'))
             }
 
             // With no session left, the passkey signs in whoever it belongs to.
             if (me.user.id !== userId) {
-                throw new Error('That passkey signed in another account, so nothing was sent again.')
+                throw new Error(t('confirm.otherAccount'))
             }
 
             confirmed = true
@@ -122,7 +122,7 @@ export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
     return (
         <div className="space-y-2">
             <Button disabled={busy} onClick={confirm}>
-                Confirm with your passkey
+                {t('confirm.button')}
             </Button>
             {failed && <p role="alert">{failed}</p>}
         </div>
@@ -140,6 +140,8 @@ export function ErrorNote({
     confirm?: Confirmation
     children?: ReactNode
 }) {
+    const { t } = useTranslation('errors')
+
     if (!error) {
         return null
     }
@@ -147,14 +149,14 @@ export function ErrorNote({
     const { message, hint, code } = error as Partial<ApiError> & { message?: string }
 
     return (
-        <Note tone="error" title={message ?? 'Something went wrong. Try again.'}>
+        <Note tone="error" title={message ?? t('unexpected')}>
             {hint && <p>{hint}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
             {code === 'auth.passkey_required' && (
                 <p>
                     <a href="/account/passkeys" target="_blank" rel="noopener" className="underline">
-                        Add a passkey
+                        {t('addPasskey')}
                     </a>
                 </p>
             )}
@@ -172,21 +174,17 @@ export function ProviderButtons({
     onPick: (provider: LoginProvider) => void
     busy: boolean
 }) {
+    const { t } = useTranslation()
+
     if (providers.length === 0) {
-        return (
-            <p className="text-sm">
-                No sign-in method is set up. Set GRANT_AUTH_GITHUB_CLIENT_ID and
-                GRANT_AUTH_GITHUB_CLIENT_SECRET (or the Google or OIDC variables) on the server, restart it,
-                then reload this page.
-            </p>
-        )
+        return <p className="text-sm">{t('signIn.noMethod')}</p>
     }
 
     return (
         <div className="space-y-2">
             {providers.map((provider) => (
                 <UiButton key={provider.id} size="l" wide onClick={() => onPick(provider)} disabled={busy}>
-                    Continue with {provider.name}
+                    {t('signIn.continueWith', { provider: provider.name })}
                 </UiButton>
             ))}
         </div>

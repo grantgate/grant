@@ -123,6 +123,12 @@ describe('StatusStamp', () => {
 
         expect(one('.sr').textContent).toBe('Build failed')
     })
+
+    it('takes the word a page translates its state into', async () => {
+        await render(<StatusStamp release="failed" word="บิลด์ล้มเหลว" />)
+
+        expect(spoken(one('.stamp'))).toBe('บิลด์ล้มเหลว')
+    })
 })
 
 describe('PlaceFlag', () => {

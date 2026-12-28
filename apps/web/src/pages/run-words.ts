@@ -4,8 +4,8 @@
 // write it, and a code this page does not know gets a sentence that is true of any.
 
 import { RUN_STATUSES } from '@grantgate/config-model'
-import { runStatusWord } from '@grantgate/ui'
 import type { RunDetail, RunEvent } from '../api.ts'
+import { runStatusWord } from '../status.tsx'
 import { providerOf } from './run-story.ts'
 import { nameOf, tailOf } from './run-who.tsx'
 

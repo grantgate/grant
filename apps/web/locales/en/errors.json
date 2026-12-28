@@ -1,1 +1,14 @@
-{}
+{
+    "unexpected": "Something went wrong. Try again.",
+    "addPasskey": "Add a passkey",
+    "confirm": {
+        "button": "Confirm with your passkey",
+        "signedOut": "This browser is signed out now, so nothing was sent again. Sign in, then try again.",
+        "otherAccount": "That passkey signed in another account, so nothing was sent again."
+    },
+    "signIn": {
+        "emailUnverified": "Your identity provider has not verified your email address. Verify it there, then sign in again.",
+        "accountNotLinked": "This email already belongs to an account that signs in another way. Sign in that way first, then link this provider from your profile.",
+        "notFinished": "Sign-in did not finish ({code}). Try again."
+    }
+}

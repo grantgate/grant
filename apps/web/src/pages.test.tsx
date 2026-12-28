@@ -14,6 +14,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Home, Organizations } from './home.tsx'
+import { chooseLocale } from './i18n.ts'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
@@ -252,9 +253,10 @@ beforeEach(() => {
     root = createRoot(container)
 })
 
-afterEach(() => {
+afterEach(async () => {
     act(() => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.unstubAllGlobals()
 })
 
@@ -276,6 +278,20 @@ describe('signing in with a passkey', () => {
 describe('the sign-in page', () => {
     const passkey = 'Sign in with a passkey'
     const sso = 'Continue with Acme SSO'
+
+    it('says the sign-in page in Thai when Thai is chosen', async () => {
+        await chooseLocale('th')
+        await render('/login')
+        await settle()
+
+        expect(container.querySelector('h1')?.textContent).toBe('เข้าสู่ระบบ Grant')
+        expect([...container.querySelectorAll('button')].map((each) => each.textContent)).toEqual([
+            'เข้าสู่ระบบด้วย Passkey',
+            'ดำเนินการต่อด้วย Acme SSO'
+        ])
+        expect(container.querySelector('.or')?.textContent).toBe('หรือ')
+        expect(container.querySelector('.locale legend')?.textContent).toBe('ภาษา')
+    })
 
     it.each([
         ['passkeys only', true, false, [passkey]],

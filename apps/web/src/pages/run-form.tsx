@@ -4,10 +4,11 @@
 // through `POST /runs`, which decides; nothing is sent until the person presses.
 
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
-import { Button, Note, StatusStamp, WarnIcon } from '@grantgate/ui'
+import { Button, Note, WarnIcon } from '@grantgate/ui'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
+import { StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
     blocking,

@@ -8,6 +8,7 @@ import type { Permission } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useRouterState } from '@tanstack/react-router'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { TellFrame } from './frame-organization.ts'
 import { returnPath } from './pages/login.tsx'
@@ -90,6 +91,7 @@ export function OrgGate({
      */
     children: (me: Me, organization: PinnedOrganization) => ReactNode
 }) {
+    const { t } = useTranslation()
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     // The address the page opened at, read once: by the time of a redirect the address is changing.
     const path = useRouterState({ select: (state) => state.location.pathname })
@@ -111,7 +113,7 @@ export function OrgGate({
     }
 
     if (me.isPending) {
-        return <Page title={title}>Loading…</Page>
+        return <Page title={title}>{t('loading.generic')}</Page>
     }
 
     const shown = me.data ?? known.current
@@ -132,9 +134,7 @@ export function OrgGate({
         if (shown.organizations.length === 0) {
             return (
                 <Page title={title}>
-                    <p>
-                        You are not in an organization yet. Ask an admin of your organization to invite you.
-                    </p>
+                    <p>{t('gate.noOrganization')}</p>
                 </Page>
             )
         }
@@ -143,26 +143,23 @@ export function OrgGate({
             return (
                 <Page title={title}>
                     <p>
-                        Choose the organization to work in on the{' '}
-                        <Link to="/" className="underline">
-                            home page
-                        </Link>{' '}
-                        first.
+                        <Trans
+                            i18nKey="gate.chooseOrganization"
+                            values={{
+                                link: (
+                                    <Link to="/" className="underline">
+                                        {t('homePage')}
+                                    </Link>
+                                )
+                            }}
+                        />
                     </p>
                 </Page>
             )
         }
 
         if (permission && !shown.permissions.includes(permission)) {
-            return (
-                <Page title={title}>
-                    {denied ?? (
-                        <p>
-                            Your role in this organization does not allow this page (it needs {permission}).
-                        </p>
-                    )}
-                </Page>
-            )
+            return <Page title={title}>{denied ?? <p>{t('gate.roleNeeds', { permission })}</p>}</Page>
         }
 
         const id = shown.workingOrganizationId
@@ -170,7 +167,7 @@ export function OrgGate({
         pinned.current = {
             organization: {
                 id,
-                name: shown.organizations.find((each) => each.id === id)?.name ?? 'its organization',
+                name: shown.organizations.find((each) => each.id === id)?.name ?? t('gate.itsOrganization'),
                 client: apiFor(id),
                 viewer: shown.user.id
             },
@@ -189,11 +186,6 @@ export function OrgGate({
     }
 
     const as = pinned.current.me
-    const organizationsPage = (
-        <a href="/organizations" target="_blank" rel="noopener" className="underline">
-            the Organizations page
-        </a>
-    )
     const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
 
     return (
@@ -202,39 +194,63 @@ export function OrgGate({
                 <ErrorNote error={me.error} />
             ) : me.data === null ? (
                 <p role="alert" className="text-sm">
-                    Your session ended. Nothing here can be saved until you{' '}
-                    <a href="/login" target="_blank" rel="noopener" className="underline">
-                        sign in again
-                    </a>{' '}
-                    in another tab; edits on this page stay as they are.
+                    <Trans
+                        i18nKey="gate.sessionEnded"
+                        values={{
+                            link: (
+                                <a href="/login" target="_blank" rel="noopener" className="underline">
+                                    {t('gate.signInAgain')}
+                                </a>
+                            )
+                        }}
+                    />
                 </p>
             ) : someoneElse ? (
                 <p role="alert" className="text-sm">
-                    {shown.user.email} signed in since this page opened for {pinned.current.me.user.email}, so
-                    it stopped. Sign in again as {pinned.current.me.user.email} to go on here.
+                    {t('gate.someoneElse', {
+                        current: shown.user.email,
+                        previous: pinned.current.me.user.email
+                    })}
                 </p>
             ) : !stopped ? (
                 permission &&
                 !as.permissions.includes(permission) && (
                     <p role="alert" className="text-sm">
-                        Your role in this organization no longer allows this page (it needs {permission}).
+                        {t('gate.roleLost', { permission })}
                     </p>
                 )
             ) : !shown.organizations.some((each) => each.id === organization.id) ? (
                 <p role="alert" className="text-sm">
-                    You are no longer a member of {organization.name}, so this page stopped. Ask an admin of{' '}
-                    {organization.name} to invite you again.
+                    {t('gate.memberLost', { organization: organization.name })}
                 </p>
             ) : now ? (
                 <p role="alert" className="text-sm">
-                    You now work in {now.name}, chosen in another tab, so this page for {organization.name}{' '}
-                    stopped. Choose {organization.name} again on {organizationsPage} to go on here.
+                    <Trans
+                        i18nKey="gate.workElsewhere"
+                        values={{
+                            now: <>{now.name}</>,
+                            organization: <>{organization.name}</>,
+                            link: (
+                                <a href="/organizations" target="_blank" rel="noopener" className="underline">
+                                    {t('gate.organizationsPage')}
+                                </a>
+                            )
+                        }}
+                    />
                 </p>
             ) : (
                 <p role="alert" className="text-sm">
-                    This session works in no organization now (signing in again starts one with none chosen),
-                    so this page for {organization.name} stopped. Choose {organization.name} on{' '}
-                    {organizationsPage} to go on here.
+                    <Trans
+                        i18nKey="gate.noOrganizationNow"
+                        values={{
+                            organization: <>{organization.name}</>,
+                            link: (
+                                <a href="/organizations" target="_blank" rel="noopener" className="underline">
+                                    {t('gate.organizationsPage')}
+                                </a>
+                            )
+                        }}
+                    />
                 </p>
             )}
             {children(as, { ...organization, stopped, sessionEnded: me.data === null, someoneElse })}

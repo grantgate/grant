@@ -4,5 +4,117 @@
         "english": "English",
         "thai": "ไทย",
         "loadFailed": "โหลดภาษาไทยไม่สำเร็จ ลองอีกครั้ง"
-    }
+    },
+    "nav": {
+        "main": "เมนูหลัก",
+        "project": "Project",
+        "overview": "ภาพรวม",
+        "projects": "Projects",
+        "organizations": "องค์กร",
+        "connections": "Connections",
+        "apiTokens": "API tokens",
+        "passkeys": "Passkeys",
+        "releases": "Releases",
+        "runs": "Runs",
+        "configuration": "การตั้งค่า",
+        "actions": "Actions",
+        "rules": "Rules",
+        "export": "ส่งออก",
+        "chooseOrganization": "เลือกองค์กร",
+        "home": "หน้าแรก",
+        "organizationSuffix": ", องค์กร",
+        "allProjects": ", Project ทั้งหมด"
+    },
+    "menu": {
+        "open": "เปิดเมนู",
+        "close": "ปิดเมนู",
+        "name": "เมนู"
+    },
+    "theme": {
+        "label": "ธีม",
+        "light": "กลางวัน",
+        "dark": "กลางคืน",
+        "system": "ตามอุปกรณ์"
+    },
+    "person": {
+        "organizationsAccount": "องค์กรและบัญชี",
+        "signOut": "ออกจากระบบ"
+    },
+    "signIn": {
+        "title": "เข้าสู่ระบบ Grant",
+        "passkey": "เข้าสู่ระบบด้วย Passkey",
+        "or": "หรือ",
+        "continueWith": "ดำเนินการต่อด้วย {provider}",
+        "noMethod": "ยังไม่ได้ตั้งค่าวิธีเข้าสู่ระบบ ตั้งค่า GRANT_AUTH_GITHUB_CLIENT_ID และ GRANT_AUTH_GITHUB_CLIENT_SECRET (หรือตัวแปร Google หรือ OIDC) บนเซิร์ฟเวอร์ แล้วรีสตาร์ตและโหลดหน้านี้ใหม่"
+    },
+    "door": {
+        "openSource": "Grant {version} โอเพนซอร์ส"
+    },
+    "crumbs": {
+        "label": "เส้นทางนำทาง",
+        "action": "Action",
+        "rule": "Rule",
+        "run": "Run",
+        "release": "Release",
+        "connection": "Connection",
+        "importProject": "นำเข้า Project",
+        "createRelease": "สร้าง Release",
+        "addConnection": "เพิ่ม Connection",
+        "olderReleaseRoute": "เส้นทาง Release รุ่นเก่า",
+        "notFound": "ไม่พบ"
+    },
+    "notFound": {
+        "title": "ไม่พบที่อยู่นี้",
+        "help": "ตรวจดูว่าพิมพ์ที่อยู่ถูกหรือไม่ หรือไปที่{link}"
+    },
+    "time": {
+        "justNow": "เมื่อสักครู่",
+        "justNowTitle": "เมื่อสักครู่",
+        "today": "วันนี้",
+        "yesterday": "เมื่อวาน"
+    },
+    "status": {
+        "run": {
+            "created": "สร้างแล้ว",
+            "awaiting_approval": "รออนุมัติ",
+            "blocked": "ถูกบล็อก",
+            "rejected": "ถูกปฏิเสธ",
+            "expired": "หมดอายุ",
+            "queued": "อยู่ในคิว",
+            "cancelled": "ยกเลิกแล้ว",
+            "dispatch_failed": "ส่งไม่สำเร็จ",
+            "running": "กำลังทำงาน",
+            "succeeded": "สำเร็จ",
+            "failed": "ล้มเหลว",
+            "timed_out": "หมดเวลา"
+        },
+        "release": {
+            "building": "กำลังบิลด์",
+            "ready": "พร้อม",
+            "failed": "บิลด์ล้มเหลว",
+            "superseded": "มีรุ่นใหม่แทนแล้ว",
+            "withdrawn": "ถอนออกแล้ว"
+        }
+    },
+    "frame": {
+        "skip": "ข้ามไปยังเนื้อหา"
+    },
+    "loading": {
+        "generic": "กำลังโหลด…"
+    },
+    "gate": {
+        "noOrganization": "คุณยังไม่ได้อยู่ในองค์กร ขอให้ผู้ดูแลองค์กรเชิญคุณ",
+        "chooseOrganization": "เลือกองค์กรที่จะทำงานด้วยที่{link}ก่อน",
+        "roleNeeds": "บทบาทของคุณในองค์กรนี้ไม่อนุญาตให้เข้าหน้านี้ (ต้องมี {permission})",
+        "roleLost": "บทบาทของคุณในองค์กรนี้ไม่อนุญาตให้เข้าหน้านี้แล้ว (ต้องมี {permission})",
+        "sessionEnded": "เซสชันของคุณสิ้นสุดแล้ว จะบันทึกสิ่งใดในหน้านี้ไม่ได้จนกว่าคุณจะ{link}ในแท็บอื่น การแก้ไขในหน้านี้ยังอยู่ตามเดิม",
+        "someoneElse": "{current} เข้าสู่ระบบหลังจากที่ {previous} เปิดหน้านี้ หน้านี้จึงหยุดทำงาน เข้าสู่ระบบเป็น {previous} อีกครั้งเพื่อทำต่อ",
+        "memberLost": "คุณไม่ได้เป็นสมาชิกของ {organization} แล้ว หน้านี้จึงหยุดทำงาน ขอให้ผู้ดูแล {organization} เชิญคุณอีกครั้ง",
+        "workElsewhere": "ตอนนี้คุณทำงานใน {now} ซึ่งเลือกจากแท็บอื่น หน้านี้สำหรับ {organization} จึงหยุดทำงาน เลือก {organization} อีกครั้งที่{link}เพื่อทำต่อ",
+        "noOrganizationNow": "ตอนนี้เซสชันไม่ได้ทำงานในองค์กรใด (การเข้าสู่ระบบอีกครั้งจะเริ่มโดยยังไม่เลือกองค์กร) หน้านี้สำหรับ {organization} จึงหยุดทำงาน เลือก {organization} ที่{link}เพื่อทำต่อ",
+        "itsOrganization": "องค์กรของหน้านี้",
+        "signInAgain": "เข้าสู่ระบบอีกครั้ง",
+        "organizationsPage": "หน้าองค์กร"
+    },
+    "homePage": "หน้าแรก"
 }
