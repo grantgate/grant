@@ -631,6 +631,36 @@ export interface Me {
     permissions: Permission[]
 }
 
+/** One thing the audit log records, as the page shows it. */
+export interface AuditItem {
+    id: string
+    /** ISO 8601 time. */
+    at: string
+    /** One of `AUDIT_ACTIONS`, or a newer server's action the page does not know. */
+    action: string
+    actor: { type: string; id: string; name: string | null }
+    subject: { type: string; id: string; name?: string }
+    project: { id: string; slug: string; name: string } | null
+    /** Only for someone with `audit.read` in the organization; absent for a project reader. */
+    ip?: string | null
+    userAgent?: string | null
+    payload: Record<string, unknown>
+}
+
+export interface AuditPage {
+    items: AuditItem[]
+    nextCursor: string | null
+}
+
+/** What the audit list can be narrowed by. */
+export interface AuditFilter {
+    project?: string
+    actor?: string
+    action?: string
+    from?: string
+    to?: string
+}
+
 export interface Project {
     id: string
     slug: string
@@ -1494,6 +1524,36 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             ),
         withdrawInvitation: (id: string) =>
             call<void>(`${API_BASE_PATH}/org/invitations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+        /** A page of the audit log, newest first; `nextCursor` asks for the older page. */
+        audit: (filter: AuditFilter, cursor?: string | null) => {
+            const query = new URLSearchParams({ limit: '50' })
+
+            if (filter.project) {
+                query.set('project', filter.project)
+            }
+
+            if (filter.actor) {
+                query.set('actor', filter.actor)
+            }
+
+            if (filter.action) {
+                query.set('action', filter.action)
+            }
+
+            if (filter.from) {
+                query.set('from', filter.from)
+            }
+
+            if (filter.to) {
+                query.set('to', filter.to)
+            }
+
+            if (cursor) {
+                query.set('cursor', cursor)
+            }
+
+            return call<AuditPage>(`${API_BASE_PATH}/audit?${query}`)
+        },
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(
