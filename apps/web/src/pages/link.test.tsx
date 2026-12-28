@@ -16,6 +16,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LinkView } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { ConfirmLink } from './link.tsx'
@@ -200,9 +201,10 @@ beforeEach(() => {
     root = createRoot(container)
 })
 
-afterEach(() => {
+afterEach(async () => {
     act(() => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.unstubAllGlobals()
 })
 
@@ -987,6 +989,28 @@ describe('confirming a chat link', () => {
 
         expect(container.textContent).toContain('This link has ended.')
         expect(button('Run Ship')).toBeUndefined()
+    })
+
+    it('presses in Thai and says a refusal in Thai', async () => {
+        await chooseLocale('th')
+        server.runs = [problem(403, 'auth.passkey_required', 'No passkey.')]
+
+        await render()
+        await press('รัน Ship')
+
+        expect(container.textContent).toContain('Action นี้ต้องยืนยันด้วย Passkey และคุณยังไม่มี Passkey')
+    })
+
+    it('says the link and its refusal in Thai', async () => {
+        await chooseLocale('th')
+        const stale = view({ outdated: 'release_changed', action: null })
+        server.link = { status: 200, body: stale as unknown as Record<string, unknown> }
+
+        await render()
+
+        expect(container.querySelector('h1')?.textContent).toBe('ยืนยันใน Grant')
+        expect(container.textContent).toContain('การ์ดนี้ล้าสมัย: Release เปลี่ยนนับตั้งแต่โพสต์')
+        expect(container.textContent).toContain('ผู้ขอ')
     })
 })
 

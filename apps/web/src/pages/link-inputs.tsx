@@ -4,7 +4,9 @@
 
 import { rfc3339 } from '@grantgate/config-model'
 import { useId } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { LinkInput, RunInputs } from '../api.ts'
+import { i18n } from '../i18n.ts'
 
 /** What the controls hold, by field key. */
 export type Filled = Record<string, string | string[]>
@@ -110,7 +112,7 @@ export function unreadable(fields: LinkInput[], filled: Filled): InputIssue[] {
         return [
             {
                 pointer: pointerOf(field),
-                message: 'This is not a date and time that can be sent. Correct it or clear it.'
+                message: i18n.getFixedT(null, 'operate')('press.notAMoment')
             }
         ]
     })
@@ -127,6 +129,7 @@ export function InputFields({
     issues: InputIssue[]
     onFill: (key: string, value: string | string[]) => void
 }) {
+    const { t } = useTranslation('operate')
     const id = useId()
 
     return fields.map((field) => {
@@ -142,7 +145,7 @@ export function InputFields({
         const note = (
             <div id={noteId}>
                 {field.help && <p>{field.help}</p>}
-                {field.conditional && <p>Leave empty if it does not apply.</p>}
+                {field.conditional && <p>{t('press.leaveEmpty')}</p>}
                 {wrong.map((issue) => (
                     <p key={issue.message} className="text-fail">
                         {issue.message}
@@ -150,7 +153,7 @@ export function InputFields({
                 ))}
             </div>
         )
-        const name = `${field.label}${field.required && !field.conditional ? ' (required)' : ''}`
+        const name = `${field.label}${field.required && !field.conditional ? t('press.required') : ''}`
         const value = offered(field, filled[field.key])
         const text = typeof value === 'string' ? value : ''
         const chosen = Array.isArray(value) ? value : []
@@ -159,7 +162,7 @@ export function InputFields({
         if (!drawn(field)) {
             return (
                 <div key={field.key} className="text-sm">
-                    <p>{name} cannot be filled in here yet.</p>
+                    <p>{t('press.cannotFill', { name })}</p>
                     {note}
                 </div>
             )
@@ -197,8 +200,8 @@ export function InputFields({
         const options =
             field.type === 'boolean'
                 ? [
-                      { value: 'true', label: 'Yes' },
-                      { value: 'false', label: 'No' }
+                      { value: 'true', label: t('press.yes') },
+                      { value: 'false', label: t('press.no') }
                   ]
                 : field.options
 
@@ -211,7 +214,7 @@ export function InputFields({
                     <textarea {...control} value={text} onChange={fill} className={BOX} />
                 ) : field.type === 'select' || field.type === 'boolean' ? (
                     <select {...control} value={text} onChange={fill} className={BOX}>
-                        <option value="">Not set</option>
+                        <option value="">{t('press.notSet')}</option>
                         {options.map((option) => (
                             <option key={option.value} value={option.value}>
                                 {option.label}
@@ -236,7 +239,7 @@ export function InputFields({
                         className={BOX}
                     />
                 )}
-                {field.type === 'datetime' && <p>In this device’s time zone.</p>}
+                {field.type === 'datetime' && <p>{t('press.deviceZone')}</p>}
                 {note}
             </div>
         )

@@ -6,6 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { AskedFor, type Asking, RunForm } from './run-form.tsx'
 
@@ -431,6 +432,10 @@ describe('the run form, told before a press', () => {
 })
 
 describe('a press whose answer was lost', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
     const maybe = 'The run may have started: Grant could not confirm the press.'
     const check = 'Check what became of it'
     const lost = () => {
@@ -525,6 +530,22 @@ describe('a press whose answer was lost', () => {
         expect(button(check)).toBeUndefined()
         expect(button('Run Ship')?.disabled).toBe(false)
         expect(held()).toBe(false)
+    })
+
+    it('says once that nothing was run, and names the button as it is, in Thai', async () => {
+        await chooseLocale('th')
+        answers = [lost(), refusal(409, 'run.lock_conflict')]
+        await show()
+        await press('รัน Ship')
+
+        await press('ตรวจว่าผลเป็นอย่างไร')
+
+        expect(alerts().join()).toContain('กด รัน Ship อีกครั้ง')
+        expect(
+            alerts()
+                .join()
+                .match(/ไม่มีอะไรได้รัน/g)
+        ).toHaveLength(1)
     })
 
     it('says only that it asked before where the key has a run for another request', async () => {
