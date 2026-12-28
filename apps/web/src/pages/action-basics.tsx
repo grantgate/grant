@@ -2,9 +2,12 @@
 // Basics (04 §10.2): what the button says and how it looks, and the id it is known by.
 
 import { ACTION_STYLES } from '@grantgate/config-model'
+import type { TFunction } from 'i18next'
 import { useId } from 'react'
-import { actionsOf } from '../action-facts.ts'
-import { idHeld, idProblem } from '../action-id.ts'
+import { useTranslation } from 'react-i18next'
+import { actionsOf, capital } from '../action-facts.ts'
+import { type IdHeld, type IdProblem, idHeld, idProblem } from '../action-id.ts'
+import { joinAnd } from '../builder-words.ts'
 import { member, type Path, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { IdField } from './id-field.tsx'
@@ -12,10 +15,10 @@ import { Labelled } from './labelled.tsx'
 
 type Action = Record<string, unknown>
 
-const STYLE_NAMES: Record<(typeof ACTION_STYLES)[number], string> = {
-    primary: 'Main',
-    default: 'Plain',
-    danger: 'Danger'
+const STYLE_KEYS: Record<(typeof ACTION_STYLES)[number], string> = {
+    primary: 'main',
+    default: 'plain',
+    danger: 'danger'
 }
 
 export interface SectionForm {
@@ -43,17 +46,64 @@ export function emptied(action: Action, published: unknown, path: readonly strin
 /** The fields here that say what is wrong with them. */
 const SAYS = ['label', 'id', 'description']
 
+const NAME_KEYS = { rule: 'idNameRule', card: 'idNameCard', route: 'idNameRoute' } as const
+const UNREAD_KEYS = {
+    'the rules': 'idUnreadRules',
+    'the cards': 'idUnreadCards',
+    'the notification routes': 'idUnreadRoutes'
+} as const
+
+/** Why the id stays, in the words of the page. */
+function heldWord(held: IdHeld | undefined, t: TFunction<'build'>) {
+    if (!held) return undefined
+    if (held.key === 'idHeldNamed') {
+        const names = capital(
+            joinAnd(
+                held.names.map(
+                    (each) => `${t(`action.basics.${NAME_KEYS[each.kind]}` as never)} ${each.name}`
+                ),
+                t
+            )
+        )
+
+        return t(held.one ? 'action.basics.idHeldNamedOne' : 'action.basics.idHeldNamedMany', { names })
+    }
+    if (held.key === 'idHeldUnread') {
+        const names = capital(
+            joinAnd(
+                held.unread.map((each) =>
+                    t(`action.basics.${UNREAD_KEYS[each as keyof typeof UNREAD_KEYS]}` as never)
+                ),
+                t
+            )
+        )
+
+        return t('action.basics.idHeldUnread', { names })
+    }
+
+    return t('action.basics.idHeldPublished')
+}
+
+/** Why the id cannot be, in the words of the page. */
+function problemWord(problem: IdProblem | undefined, t: TFunction<'build'>) {
+    if (!problem) return undefined
+    if (problem.key === 'idReserved') return t('action.basics.idReserved', { id: problem.values.id })
+
+    return t(`action.basics.${problem.key}` as never) as string
+}
+
 export function saidByBasics(path: readonly Step[]) {
     return path.length === 1 && SAYS.includes(String(path[0]))
 }
 
 export function Basics({ action, document, published, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const styles = useId()
     const style = String(action.style ?? 'default')
 
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
-            <Labelled label="What the button says" found={found(['label'])}>
+            <Labelled label={t('action.basics.label')} found={found(['label'])}>
                 {(tied) => (
                     <input
                         {...tied}
@@ -66,13 +116,17 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
             </Labelled>
             <IdField
                 id={String(action.id ?? '')}
-                held={idHeld(action, document, published)}
-                help="Runs and rules refer to it, and it stays once published."
+                held={heldWord(idHeld(action, document, published), t)}
+                help={t('action.basics.idHelp')}
                 found={found(['id'])}
-                problemOf={(typed) => idProblem(typed, action, document, published)}
+                problemOf={(typed) => problemWord(idProblem(typed, action, document, published), t)}
                 write={(typed) => put(['id'], typed, 'choice')}
             />
-            <Labelled label="Description" help="More about what it does." found={found(['description'])}>
+            <Labelled
+                label={t('action.basics.description')}
+                help={t('action.basics.descriptionHelp')}
+                found={found(['description'])}
+            >
                 {(tied) => (
                     <textarea
                         {...tied}
@@ -90,7 +144,7 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
                 )}
             </Labelled>
             <fieldset className="control">
-                <legend className="label">Style</legend>
+                <legend className="label">{t('action.basics.style')}</legend>
                 <div className="choices">
                     {ACTION_STYLES.map((each) => (
                         <label key={each} className="check">
@@ -100,11 +154,11 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
                                 checked={style === each}
                                 onChange={() => put(['style'], each, 'choice')}
                             />
-                            {STYLE_NAMES[each]}
+                            {t(`action.basics.${STYLE_KEYS[each]}` as never)}
                         </label>
                     ))}
                 </div>
-                <p className="help">A rule that recommends the action shows it as the main button.</p>
+                <p className="help">{t('action.basics.styleHelp')}</p>
             </fieldset>
         </fieldset>
     )

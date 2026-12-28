@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 import { describe, expect, it } from 'vitest'
-import { sentenceKeyOf, sentenceOf } from './action-sentence.ts'
+import { sentenceHasChanged, sentenceKeyOf, sentenceOf } from './action-sentence.ts'
 
 const environments = [
     { id: 'dev', name: 'Development', color: 'cyan' },
@@ -72,6 +72,10 @@ describe('an action as a sentence', () => {
         expect(sentence({}, { rules: [{ id: 'late', then: { warn: ['deploy'] } }] }).also).toEqual(['rule'])
     })
 
+    it('gives no name where an action has none, for the page to say one', () => {
+        expect(sentence({ label: '', id: '' }).label).toBe('')
+    })
+
     it('says what runs and how many inputs', () => {
         const facts = sentence({ inputs: [{ key: 'a' }, { key: 'b' }] })
 
@@ -108,6 +112,37 @@ describe('an action as a sentence', () => {
         expect(facts.asks.map((ask) => ask.changed)).toEqual([true])
         expect(facts.runs.changed).toBe(true)
         expect(facts.inputsChanged).toBe(true)
+    })
+
+    it('marks only the changes the sentence draws', () => {
+        const published = { ...document, actions: [action({ inputs: [{ key: 'a' }] })] }
+        const noInputs = sentenceOf(action({ inputs: [] }), document, published, executors)
+        expect(noInputs.inputsChanged).toBe(true)
+        expect(sentenceHasChanged(noInputs)).toBe(false)
+
+        const noKinds = sentenceOf(
+            action({ availability: { releaseTypes: [], environments: [] } }),
+            document,
+            published,
+            executors
+        )
+        expect(noKinds.release.changed).toBe(true)
+        expect(sentenceHasChanged(noKinds)).toBe(false)
+
+        const stuck = sentenceOf(
+            action({ guards: { run: { groups: ['ops'] } } }),
+            document,
+            published,
+            executors
+        )
+        expect(stuck.key).toBe('stuck')
+        expect(stuck.who.changed).toBe(true)
+        // It is drawn, as the “someone” nobody is yet.
+        expect(sentenceHasChanged(stuck)).toBe(true)
+
+        expect(
+            sentenceHasChanged(sentenceOf(action({ label: 'Ship' }), document, published, executors))
+        ).toBe(true)
     })
 
     it('marks every part of an action that is new since the publish', () => {

@@ -40,9 +40,12 @@ describe('the sections of an action', () => {
     it('says in a line each what an action that says little does', () => {
         expect(lines({})).toEqual({
             basics: { key: 'basicsHasId', values: { id: 'deploy', style: 'default' } },
-            availability: { key: 'availabilityNone', values: { types: [], where: [], condition: false } },
+            availability: {
+                key: 'availabilityNone',
+                values: { types: [], where: [], missing: [], condition: false }
+            },
             inputs: { key: 'inputsNone', values: { count: 0 } },
-            executor: { key: 'executorNone', values: { name: 'nothing yet', value: undefined } },
+            executor: { key: 'executorNone', values: { name: undefined, value: undefined } },
             mapping: { key: 'mappingNone', values: { count: 0 } },
             guards: { key: 'guardsNothing', values: { asks: [], others: [], unknown: false } },
             lock: { key: 'lock', values: { group: undefined, scope: 'release_environment' } },
@@ -74,7 +77,12 @@ describe('the sections of an action', () => {
         expect(facts.basics.values).toMatchObject({ style: 'danger' })
         expect(facts.availability).toEqual({
             key: 'availabilityAll',
-            values: { types: ['Release'], where: ['Staging', 'Production'], condition: true }
+            values: {
+                types: ['Release'],
+                where: ['Staging', 'Production'],
+                missing: [],
+                condition: true
+            }
         })
         expect(facts.inputs).toEqual({ key: 'inputsSome', values: { count: 2 } })
         expect(facts.executor).toEqual({ key: 'executor', values: { name: 'Test run', value: 'deploy.yml' } })
@@ -115,6 +123,108 @@ describe('the sections of an action', () => {
         expect(lines({ notify: [{ events: ['run.finished'], channels: ['ship', 'gone'] }] }).notify).toEqual({
             key: 'notifyBoth',
             values: { there: 1, missing: ['gone'] }
+        })
+    })
+
+    it('names a place that is chosen and not there, to be said as missing', () => {
+        const availability = { releaseTypes: ['release'], environments: ['preview'] }
+
+        expect(lines({ availability }).availability).toEqual({
+            key: 'availabilityAll',
+            values: { types: ['Release'], where: [], missing: ['preview'], condition: false }
+        })
+    })
+
+    it('calls a condition written as nothing no condition', () => {
+        const availability = (visibleWhen: unknown) => ({
+            releaseTypes: ['release'],
+            environments: ['dev'],
+            visibleWhen
+        })
+
+        expect(lines({ availability: availability('') }).availability.values?.condition).toBe(false)
+        expect(lines({ availability: availability(null) }).availability.values?.condition).toBe(false)
+        expect(lines({ availability: availability('true') }).availability.values?.condition).toBe(true)
+    })
+
+    it('does not say no rule names it where the rules cannot be read', () => {
+        expect(lines({}, { rules: 'patch' }).rules).toEqual({
+            key: 'rulesUnreadable',
+            values: { naming: 0, unread: 0 }
+        })
+    })
+
+    it.each([[{ disable: 'deploy' }], [{ recommend: ['deploy'] }], [{ warn: [1] }], ['deploy'], [null]])(
+        'counts a rule whose outcome is %j as one that cannot be read',
+        (then) => {
+            expect(lines({}, { rules: [{ id: 'r', then }] }).rules).toEqual({
+                key: 'rulesUnread',
+                values: { naming: 0, unread: 1 }
+            })
+        }
+    )
+
+    it('writes what is no text as the box does', () => {
+        const executor = { kind: 'manual.checklist', config: {} }
+
+        expect(lines({ executor, result: { timeout: { h: 2 } } }).result).toEqual({
+            key: 'result',
+            values: { mode: 'manual', timeout: '{"h":2}' }
+        })
+        expect(lines({ executor, result: { timeout: '' } }).result.values?.timeout).toBe('""')
+        expect(lines({ lock: { scope: ['none'] } }).lock.values).toEqual({
+            group: undefined,
+            scope: ['none']
+        })
+    })
+
+    it('says a result that cannot be shown as what it is, and no time for one not followed', () => {
+        expect(lines({ result: 'done' }).result.key).toBe('resultUnreadable')
+        expect(lines({ result: { mode: 'fire_and_forget', timeout: '30m' } }).result.key).toBe(
+            'resultUnfollowed'
+        )
+    })
+
+    it('names no group for a lock of a whole environment, or of none', () => {
+        expect(lines({ lock: { scope: 'environment', group: 'ship' } }).lock.values?.group).toBeUndefined()
+        expect(lines({ lock: { scope: 'none', group: 'ship' } }).lock.values?.group).toBeUndefined()
+    })
+
+    it('names a kind of release by its id where its name is empty', () => {
+        const releaseTypes = [{ id: 'release', name: '' }]
+        const availability = { releaseTypes: ['release'], environments: [] }
+
+        expect(lines({ availability }, { releaseTypes }).availability).toEqual({
+            key: 'availabilityKinds',
+            values: { types: ['release'], where: [], missing: [], condition: false }
+        })
+    })
+
+    it('reads words of the draft as words, whatever every object has under them', () => {
+        for (const word of ['constructor', '__proto__', 'toString']) {
+            const said = lines({ style: word, lock: { scope: word }, result: { mode: word } })
+
+            expect(said.basics.values).toEqual({ id: 'deploy', style: word })
+            expect(said.lock.values?.scope).toBe(word)
+            expect(said.result.values?.mode).toBe(word)
+            expect(sectionOf({ at: ['actions', { key: 'k' }, word] as never })).toBe('basics')
+        }
+    })
+
+    it('does not call a channel missing where the channels cannot be read', () => {
+        const notify = [{ events: ['run.finished'], channels: ['ship', 'gone'] }]
+
+        expect(lines({ notify }, { channels: 'all' }).notify).toEqual({
+            key: 'notifyAlso',
+            values: { there: 2, missing: [] }
+        })
+        expect(lines({ notify }, { channels: null }).notify).toEqual({
+            key: 'notifyAlso',
+            values: { there: 2, missing: [] }
+        })
+        expect(lines({ notify }, { channels: [] }).notify).toEqual({
+            key: 'notifyMissing',
+            values: { there: 0, missing: ['ship', 'gone'] }
         })
     })
 

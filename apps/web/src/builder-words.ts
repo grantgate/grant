@@ -70,18 +70,16 @@ export function askWords({ confirm, passkey, approvals }: GuardAsk, t: TFunction
 
 /** Those asked in each place, as one line of the action's page. */
 export const asksWords = (asks: readonly GuardAsk[], t: TFunction<'build'>) =>
-    join(
-        asks.map((ask) =>
+    asks
+        .map((ask) =>
             ask.on
                 ? t('actions.asksOn', {
                       what: askWords(ask, t),
                       places: join(ask.on, t('actions.asksJoinOther'), t('actions.asksJoinLast'))
                   })
                 : askWords(ask, t)
-        ),
-        t('actions.asksJoinOther'),
-        t('actions.asksAndAfter')
-    )
+        )
+        .join(t('action.line.asksNext'))
 
 export function askText(asks: readonly GuardAsk[], t: TFunction<'build'>) {
     const said = (ask: GuardAsk) => {

@@ -65,7 +65,7 @@ export interface SentenceFacts {
     places: ReadonlyArray<Place & { changed: boolean }>
     missing: ReadonlyArray<{ id: string; changed: boolean }>
     asks: ReadonlyArray<GuardAsk & { changed: boolean }>
-    runs: { name: string; value?: string; changed: boolean }
+    runs: { name?: string; value?: string; changed: boolean }
     inputs: number
     inputsChanged: boolean
     also: readonly AlsoKey[]
@@ -75,12 +75,12 @@ export interface SentenceFacts {
 export const sentenceHasChanged = (facts: SentenceFacts) =>
     facts.who.changed ||
     facts.labelChanged ||
-    facts.release.changed ||
+    (facts.release.changed && facts.release.kinds.length > 0) ||
     facts.places.some((place) => place.changed) ||
     facts.missing.some((place) => place.changed) ||
     facts.asks.some((ask) => ask.changed) ||
     facts.runs.changed ||
-    facts.inputsChanged
+    (facts.inputsChanged && facts.inputs > 0)
 
 /** The key of an ask, as it stands in the places it is asked in, to see whether it is live. */
 const askKey = (ask: GuardAsk, places: readonly Place[]) =>
@@ -125,7 +125,7 @@ export function sentenceOf(
     return {
         key: sentenceKeyOf({ nobody: stuck(run), roles: roles.length > 0 }),
         who: { roles, named: strings(member(run, 'users')).length, changed: differs(runners) },
-        label: String(action.label || action.id || 'Without a name'),
+        label: String(action.label || action.id || ''),
         labelChanged: differs((from) => from.label),
         release: { kinds: chosen, changed: differs((from) => member(from.availability, 'releaseTypes')) },
         places: places.map((place) => ({ ...place, changed: unlived(place.id) })),

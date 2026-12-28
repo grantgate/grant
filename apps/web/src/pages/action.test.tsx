@@ -245,6 +245,235 @@ describe('the page of an action', () => {
         expect(router.state.location.pathname).toBe('/projects/web/configure/actions/deploy')
     })
 
+    it('says a release by its article, and where what is asked stands', async () => {
+        const ota = { ...starter, releaseTypes: [{ id: 'ota', name: 'OTA' }] }
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...ota,
+            actions: [
+                action('deploy', 'Deploy', {
+                    availability: { releaseTypes: ['ota'], environments: [] },
+                    lock: { scope: 'release' }
+                })
+            ]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(sentence()?.textContent).toBe(
+            'When a Deployer or Project admin presses Deploy on an OTA release, Grant runs deploy.yml.'
+        )
+    })
+
+    it('names a place that is chosen and not there, and what may ask for more', async () => {
+        const rules = [{ id: 'late', name: 'Late', when: 'true', then: { warn: ['deploy'] } }]
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...starter,
+            rules,
+            actions: [
+                action('deploy', 'Deploy', {
+                    availability: { releaseTypes: ['release'], environments: ['preview'] }
+                })
+            ]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(sentence()?.textContent).toBe(
+            'When a Deployer or Project admin presses Deploy on a Release release in missing: preview, ' +
+                'Grant runs deploy.yml. A rule may ask for more.'
+        )
+    })
+
+    it('joins the places one ask applies to with and, not or', async () => {
+        const environments = [
+            { id: 'dev', name: 'Development', color: 'cyan' },
+            { id: 'staging', name: 'Staging', color: 'yellow', policies: { approvals: { required: 1 } } },
+            {
+                id: 'production',
+                name: 'Production',
+                color: 'orange',
+                policies: { approvals: { required: 1 } }
+            }
+        ]
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...starter,
+            environments,
+            actions: [
+                action('deploy', 'Deploy', {
+                    availability: {
+                        releaseTypes: ['release'],
+                        environments: ['dev', 'staging', 'production']
+                    }
+                })
+            ]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(sentence()?.textContent).toContain('asks for 1 approval on Staging and Production')
+        expect(sentence()?.textContent).not.toContain('asks for 1 approval on Staging or Production')
+    })
+
+    it('joins every pair of asks with and after', async () => {
+        const environments = [1, 2, 3].map((required, index) => ({
+            id: ['dev', 'staging', 'production'][index] as string,
+            name: ['Development', 'Staging', 'Production'][index] as string,
+            color: ['cyan', 'yellow', 'orange'][index] as string,
+            policies: { approvals: { required } }
+        }))
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...starter,
+            environments,
+            actions: [
+                action('deploy', 'Deploy', {
+                    availability: {
+                        releaseTypes: ['release'],
+                        environments: ['dev', 'staging', 'production']
+                    }
+                })
+            ]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        const line = fold('guards').querySelector('summary')?.textContent ?? ''
+        expect(line).toContain(
+            '1 approval on Development, and after 2 approvals on Staging, and after 3 approvals on Production'
+        )
+        expect(line.split(', and after ')).toHaveLength(3)
+    })
+
+    it('writes a lock scope that is no known word as the JSON page holds it', async () => {
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...guarded,
+            actions: [action('deploy', 'Deploy', { lock: { scope: ['none'] } })]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(fold('lock').querySelector('summary')?.textContent).toContain('["none"]')
+        expect(fold('lock').querySelector('summary')?.textContent).not.toContain('None')
+    })
+
+    it('leads from a sentence nobody can press to Guards, marked as not live', async () => {
+        published({
+            ...guarded,
+            actions: [action('deploy', 'Deploy', { guards: { run: { roles: ['deployer'] } } })]
+        })
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...guarded,
+            actions: [action('deploy', 'Deploy', { guards: { run: { groups: ['ops'] } } })]
+        })
+        const router = await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        const who = part('someone')
+        expect(who).toBeDefined()
+        expect(who?.className).toContain('sentence__part--draft')
+        await click(who)
+
+        expect(fold('guards').open).toBe(true)
+        expect(router.state.location.search).toEqual({ section: 'guards' })
+    })
+
+    it('says that nobody can press it where its list names groups alone', async () => {
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...guarded,
+            actions: [action('deploy', 'Deploy', { guards: { run: { groups: ['ops'] } } })]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(sentence()?.textContent).toBe(
+            'Nobody can press it yet. When someone presses Deploy on a Release release in Production, protected, ' +
+                'Grant asks for a confirm, a passkey and 1 approval, then runs deploy.yml.'
+        )
+    })
+
+    it('names people by number where they are named', async () => {
+        server.localExecutors = kinds
+        server.draft = draftAt(1, {
+            ...guarded,
+            actions: [
+                action('deploy', 'Deploy', {
+                    guards: { run: { users: ['a@acme.test', 'b@acme.test'] } }
+                })
+            ]
+        })
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(sentence()?.textContent).toContain('When one of 2 named people presses Deploy')
+    })
+
+    it('says each section in one line', async () => {
+        const rich = {
+            ...guarded,
+            environments: [
+                { id: 'staging', name: 'Staging' },
+                { id: 'production', name: 'Production', protected: true }
+            ],
+            releaseTypes: [{ id: 'release', name: 'Release' }],
+            rules: [{ id: 'r', name: 'R', when: 'true', then: { recommend: 'deploy' } }],
+            channels: [{ id: 'ship' }, { id: 'ops' }],
+            actions: [
+                action('deploy', 'Deploy', {
+                    style: 'danger',
+                    availability: {
+                        releaseTypes: ['release'],
+                        environments: ['staging', 'production'],
+                        visibleWhen: "release.status == 'ready'"
+                    },
+                    inputs: [{ key: 'a' }, { key: 'b' }],
+                    executor: { kind: 'manual.checklist', config: { workflow: 'deploy.yml' } },
+                    mapping: { tag: '{{ release.tag }}' },
+                    lock: { scope: 'release', group: 'ship' },
+                    result: { mode: 'callback', timeout: '30m' },
+                    notify: [{ events: ['run.finished'], channels: ['ship', 'ops'] }]
+                })
+            ]
+        }
+        server.localExecutors = kinds
+        server.localExecutors = [
+            {
+                kind: 'manual.checklist',
+                name: 'Test run',
+                settings: [
+                    { key: 'workflow', label: 'Workflow', help: '', type: 'text' as const, required: true }
+                ]
+            }
+        ]
+        server.draft = draftAt(1, rich)
+        await render('/projects/web/configure/actions/deploy')
+        await settle()
+
+        expect(fold('basics').querySelector('summary')?.textContent).toContain('deploy, a danger button')
+        expect(fold('availability').querySelector('summary')?.textContent).toContain(
+            'Release, on Staging and Production, with a condition'
+        )
+        expect(fold('inputs').querySelector('summary')?.textContent).toContain('2 inputs')
+        expect(fold('executor').querySelector('summary')?.textContent).toContain('Test run, deploy.yml')
+        expect(fold('mapping').querySelector('summary')?.textContent).toContain('1 value mapped')
+        expect(fold('guards').querySelector('summary')?.textContent).toContain(
+            'A typed confirm, a passkey and 1 approval on Production'
+        )
+        expect(fold('lock').querySelector('summary')?.textContent).toContain(
+            'ship, one at a time per release'
+        )
+        expect(fold('rules').querySelector('summary')?.textContent).toContain('1 rule names it')
+        expect(fold('result').querySelector('summary')?.textContent).toContain(
+            'Reported back by a callback, up to 30m'
+        )
+        expect(fold('notify').querySelector('summary')?.textContent).toContain('Also to 2 channels')
+    })
+
     it('is under Actions in the menu and in the way here', async () => {
         vi.stubGlobal('confirm', () => true)
         server.draft = draftAt(1, { ...guarded, actions: [deploy] })
