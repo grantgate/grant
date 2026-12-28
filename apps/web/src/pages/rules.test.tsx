@@ -193,9 +193,7 @@ describe('the list of rules', () => {
 
     it('does not say a rule moved that the draft did not take', async () => {
         await open()
-        const refusing = vi
-            .spyOn(DraftSaver.prototype, 'edit')
-            .mockReturnValue('The draft is being read again.')
+        const refusing = vi.spyOn(DraftSaver.prototype, 'edit').mockReturnValue('draft.readingAgain')
 
         await press(button('Move Everything else up'))
         refusing.mockRestore()

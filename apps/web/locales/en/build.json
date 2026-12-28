@@ -57,7 +57,17 @@
         "toFixTitle": "To fix",
         "warningsTitle": "Warnings",
         "unpublishedChange": "{count, plural, one {# unpublished change} other {# unpublished changes}}",
-        "warning": "{count, plural, one {# warning} other {# warnings}}"
+        "warning": "{count, plural, one {# warning} other {# warnings}}",
+        "readingAgain": "The draft is being read again. Try again once that is done.",
+        "cannotSave": "This cannot be saved. Check that each number is finite and each entry of a list is filled in.",
+        "holdsOther": "The draft holds something else here than this writes into. Change it on the JSON page.",
+        "listGone": "This list no longer holds what can be put in that order. Dismiss this.",
+        "notInDraft": "This item is not in the draft any more, so this was not taken. Open it again from its list.",
+        "goneNotTaken": "Someone else removed this item, so this was not taken. Type it again once the item is back.",
+        "goneKept": "Someone else removed this item. What you typed is kept: put the item back to keep it.",
+        "unfinishedChanged": "a condition was changed elsewhere",
+        "unfinishedLong": "a condition is too long",
+        "unfinishedNot": "a condition is not finished"
     },
     "action": {
         "title": "Action",
@@ -302,7 +312,12 @@
         "addConnection": "Add a connection",
         "opensTab": "(opens in a new tab).",
         "create": "Create",
-        "tryAgain": "Try again"
+        "tryAgain": "Try again",
+        "fill": "Fill this in: a run cannot do without it.",
+        "wholeNumber": "Write a whole number.",
+        "jsonList": "Write a JSON list, such as [ … ].",
+        "jsonObject": "Write a JSON object, such as '{' … '}'.",
+        "asJson": "Written as JSON."
     },
     "rules": {
         "field": {

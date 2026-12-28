@@ -13,8 +13,15 @@ import { type Row, type RowProblem, useRows } from './use-rows.ts'
 
 type Texts = Record<string, string>
 
+const ROW_PROBLEM_KEYS = {
+    rowName: 'mapping.rowName',
+    rowValue: 'mapping.rowValue',
+    rowSame: 'mapping.rowSame',
+    rowDraft: 'mapping.rowDraft'
+} as const satisfies Record<RowProblem, string>
+
 const rowProblem = (problem: RowProblem | undefined, t: ReturnType<typeof useTranslation<'build'>>['t']) =>
-    problem ? t(`mapping.${problem}` as never) : undefined
+    problem ? t(ROW_PROBLEM_KEYS[problem]) : undefined
 
 export function MapSetting({
     label,

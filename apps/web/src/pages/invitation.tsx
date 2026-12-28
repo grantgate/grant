@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, type InvitationOffer } from '../api.ts'
 import { Door } from '../door.tsx'
+import { errorWord } from '../error-text.ts'
 import { i18n } from '../i18n.ts'
 import { useSignInError } from '../sign-in-errors.ts'
 import { forgetTabToken, useTabToken } from '../tab-token.ts'
@@ -134,7 +135,7 @@ function OneInvitation({ id }: { id: string }) {
             await queryClient.invalidateQueries({ queryKey: ['me'] })
             if (same()) setJoinError(null)
         } catch (caught) {
-            if (same()) setSignOutError(reached(caught))
+            if (same()) setSignOutError(caught)
         } finally {
             if (same()) setSigningOut(false)
         }
@@ -249,7 +250,7 @@ function OneInvitation({ id }: { id: string }) {
     if (unusable) {
         return (
             <Door title={t('people.invitationUnusable')}>
-                <p>{unusable.message}</p>
+                <p>{errorWord(unusable) ?? unusable.message}</p>
             </Door>
         )
     }
@@ -262,7 +263,7 @@ function OneInvitation({ id }: { id: string }) {
                 <Button disabled={signingOut} onClick={() => void signOut()}>
                     {t('people.signOutOther')}
                 </Button>
-                <ErrorNote error={signOutError} />
+                {signOutError !== null && <ErrorNote error={reached(signOutError)} />}
             </Door>
         )
     }
@@ -291,7 +292,9 @@ function OneInvitation({ id }: { id: string }) {
 
     if (closed || offer.data.member) {
         const detail =
-            closed?.message ?? t('people.alreadyMemberDetail', { organization: offer.data.organization.name })
+            (closed && errorWord(closed)) ??
+            closed?.message ??
+            t('people.alreadyMemberDetail', { organization: offer.data.organization.name })
 
         return (
             <Door title={t('people.alreadyMember')}>

@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
+import { errorHint, errorWord } from './error-text.ts'
 import { signInWithPasskey } from './passkey.ts'
 
 export function Page({
@@ -84,7 +85,9 @@ export function ConfirmWithPasskey({ userId, begin, disabled }: Confirmation) {
     const shown = useShown()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const [busy, setBusy] = useState(false)
-    const [failed, setFailed] = useState<string | null>(null)
+    const [failed, setFailed] = useState<
+        { key: 'confirm.signedOut' | 'confirm.otherAccount' } | { error: unknown } | null
+    >(null)
 
     if (!meta.data?.auth?.passkey) {
         return null
@@ -105,17 +108,15 @@ export function ConfirmWithPasskey({ userId, begin, disabled }: Confirmation) {
             const me = await queryClient.fetchQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 0 })
 
             if (!me) {
-                throw new Error(t('confirm.signedOut'))
+                setFailed({ key: 'confirm.signedOut' })
+            } else if (me.user.id !== userId) {
+                // With no session left, the passkey signs in whoever it belongs to.
+                setFailed({ key: 'confirm.otherAccount' })
+            } else {
+                confirmed = true
             }
-
-            // With no session left, the passkey signs in whoever it belongs to.
-            if (me.user.id !== userId) {
-                throw new Error(t('confirm.otherAccount'))
-            }
-
-            confirmed = true
         } catch (caught) {
-            setFailed((caught as Error).message)
+            setFailed({ error: caught })
         } finally {
             setBusy(false)
             end(confirmed && shown.current)
@@ -127,7 +128,11 @@ export function ConfirmWithPasskey({ userId, begin, disabled }: Confirmation) {
             <Button disabled={busy || disabled} onClick={confirm}>
                 {t('confirm.button')}
             </Button>
-            {failed && <p role="alert">{failed}</p>}
+            {failed && (
+                <p role="alert">
+                    {'key' in failed ? t(failed.key) : (errorWord(failed.error) ?? String(failed.error))}
+                </p>
+            )}
         </div>
     )
 }
@@ -149,11 +154,13 @@ export function ErrorNote({
         return null
     }
 
-    const { message, hint, code } = error as Partial<ApiError> & { message?: string }
+    const { code } = error as Partial<ApiError> & { message?: string }
+    const title = errorWord(error) ?? t('unexpected')
+    const beside = errorHint(error)
 
     return (
-        <Note tone="error" title={message ?? t('unexpected')}>
-            {hint && <p>{hint}</p>}
+        <Note tone="error" title={title}>
+            {beside && <p>{beside}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
             {code === 'auth.passkey_required' && (

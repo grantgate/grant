@@ -25,6 +25,7 @@ import { alsoText, askText, joinAnd, rowKeyOf } from '../builder-words.ts'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
+import type { DraftWord } from '../draft-saver.ts'
 import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { NewAction } from './action-new.tsx'
@@ -58,7 +59,7 @@ export function ProjectActions() {
     const unreadable = written !== undefined && !isItemList(written)
     const [removing, setRemoving] = useState<string | null>(null)
     const [adding, setAdding] = useState(false)
-    const [refused, setRefused] = useState<string | undefined>()
+    const [refused, setRefused] = useState<DraftWord | undefined>()
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const toolbar = useRef<HTMLDivElement>(null)
@@ -127,7 +128,7 @@ export function ProjectActions() {
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
-                    <span>{refused}</span>
+                    <span>{t(refused)}</span>
                 </p>
             )}
             <ErrorNote error={kinds.error}>

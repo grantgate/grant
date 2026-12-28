@@ -35,13 +35,16 @@ describe('errorOf', () => {
         for (const body of ['null', '[]', '"x"']) {
             expect(await errorOf(new Response(body, { status: 500 }))).toMatchObject({
                 message: 'The server answered 500. Try again.',
-                body: {}
+                body: {},
+                terms: { key: 'server.answered', values: { status: 500 } }
             })
         }
         expect(await errorOf(new Response('<html>', { status: 502 }))).toMatchObject({
             code: 'http.502',
-            message: 'The server answered 502. Try again.'
+            message: 'The server answered 502. Try again.',
+            terms: { key: 'server.answered', values: { status: 502 } }
         })
+        expect((await errorOf(json(500, { detail: 'The server wrote this.' }))).terms).toBeUndefined()
     })
 })
 
@@ -81,6 +84,31 @@ describe('createApi', () => {
                 { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/setup' }
             ]
         ])
+    })
+})
+
+describe('createApi with an ETag a proxy changed or dropped', () => {
+    it('marks the two ETag refusals with their words and the changed value', async () => {
+        const missing = createApi(async () => new Response('{}', { status: 200 }))
+        await expect(missing.draft('web')).rejects.toMatchObject({
+            code: 'etag.missing',
+            message: 'Grant answered without an ETag, so the draft cannot be changed safely.',
+            terms: { key: 'etag.missing', hintKey: 'etag.hint' }
+        })
+
+        const changed = createApi(
+            async () => new Response('{}', { status: 200, headers: { etag: '"changed-by-proxy"' } })
+        )
+        await expect(changed.draft('web')).rejects.toMatchObject({
+            code: 'etag.missing',
+            message:
+                'A proxy changed Grant’s ETag ("changed-by-proxy"), so the draft cannot be changed safely.',
+            terms: {
+                key: 'etag.changed',
+                values: { etag: '"changed-by-proxy"' },
+                hintKey: 'etag.hint'
+            }
+        })
     })
 })
 

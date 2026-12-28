@@ -20,6 +20,7 @@ import { type SectionName, type SentenceFacts, sentenceHasChanged, sentenceOf } 
 import { alsoText, asksWords, askWords, joinAnd, joinList } from '../builder-words.ts'
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
+import type { DraftWord } from '../draft-saver.ts'
 import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
@@ -117,7 +118,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
     const [open, setOpen] = useState<ReadonlySet<SectionName>>(
         () => new Set(search.section ? [search.section] : (Object.keys(FORMS) as SectionName[]))
     )
-    const [refused, setRefused] = useState<string>()
+    const [refused, setRefused] = useState<DraftWord>()
     // The section to bring into view once it is drawn open.
     const going = useRef<SectionName | null>(search.section ?? null)
     // The section the address asked for last, to follow it as the history is moved through.
@@ -181,7 +182,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
-                    <span>{refused}</span>
+                    <span>{t(refused)}</span>
                 </p>
             )}
             {canEdit && <p className="soft phone-only">{t('action.wide')}</p>}

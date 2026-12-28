@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
 import type { ActionOffer, Blocked, ListedRun } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { gateOf, latestRuns, layoutOf, nextPlace, otherBuild, type Placed } from './release-shape.ts'
+
+const t = i18n.getFixedT(null, 'operate')
 
 const offer = (id: string, patch: Partial<ActionOffer> = {}): ActionOffer => ({
     id,
@@ -111,7 +114,7 @@ describe('layoutOf', () => {
 })
 
 describe('gateOf', () => {
-    const gate = (...actions: ActionOffer[]) => gateOf(place('p', 0, ...actions))
+    const gate = (...actions: ActionOffer[]) => gateOf(place('p', 0, ...actions), t)
 
     it('is open where something can be pressed without an approval', () => {
         expect(gate(offer('a'), offer('b', { approvalsRequired: 2 }))).toEqual({
@@ -173,10 +176,13 @@ describe('gateOf', () => {
 
     it('is shut where the place itself cannot be judged', () => {
         expect(
-            gateOf({
-                ...place('p', 0),
-                blocked: { code: 'run.policy_unavailable', title: 'Policy unavailable', detail: 'x' }
-            })
+            gateOf(
+                {
+                    ...place('p', 0),
+                    blocked: { code: 'run.policy_unavailable', title: 'Policy unavailable', detail: 'x' }
+                },
+                t
+            )
         ).toEqual({ state: 'shut', title: 'Policy unavailable' })
     })
 })

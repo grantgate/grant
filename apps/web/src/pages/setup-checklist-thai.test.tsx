@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SetupChecklistAnswer, SetupItem } from '../api.ts'
-import { chooseLocale } from '../i18n.ts'
+import { chooseLocale, i18n } from '../i18n.ts'
 import {
     button,
     container,
@@ -77,6 +77,8 @@ describe('the setup checklist in Thai', () => {
         expect(container.textContent).toContain('ยังไม่เสร็จ')
         expect(container.textContent).toContain('ดูปัญหา')
         expect(button('ตรวจไฟล์ workflow')).toBeDefined()
+        expect(container.querySelector('a[href="/connections"]')?.textContent).toBe('Connections')
+        expect(i18n.getFixedT(null, 'settings')('checklist.connections')).toBe('Connections')
 
         await chooseLocale('en', false)
         await settle()

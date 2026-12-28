@@ -750,7 +750,9 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                                         name,
                                         color,
                                         gate:
-                                            place.environment.order === firstStep ? undefined : gateOf(place),
+                                            place.environment.order === firstStep
+                                                ? undefined
+                                                : gateOf(place, t),
                                         selected: id === selected,
                                         status: (
                                             <>

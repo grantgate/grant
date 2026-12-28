@@ -6,8 +6,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ExecutorSettingView } from '../api.ts'
-import { ApiError } from '../api.ts'
 import { member, same } from '../draft-document.ts'
+import { whyText } from '../error-text.ts'
 import { useBuilder } from './configure.tsx'
 
 /** One list of a connection, and what it is of. */
@@ -72,8 +72,7 @@ export function useList(ask: Ask | undefined, reached: boolean) {
 }
 
 /** What a failed read says, with what to do about it. */
-export const reasonOf = (error: Error | null) =>
-    error && `${error.message}${error instanceof ApiError && error.hint ? ` ${error.hint}` : ''}`
+export const reasonOf = (error: Error | null) => error && whyText(error)
 
 /** `text` once it has stayed the same for a moment: not a request for every key. */
 function useSettled(text: string) {

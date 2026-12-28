@@ -14,6 +14,7 @@ import {
     useParams,
     useRouterState
 } from '@tanstack/react-router'
+import type { TOptions } from 'i18next'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import {
@@ -27,6 +28,8 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
+import { termsHint, termsWord } from '../error-text.ts'
+import type { ErrorTerms, SettingsErrorWord } from '../error-words.ts'
 import { currentLocale } from '../i18n.ts'
 import { type Notice, noticeText, said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -98,8 +101,8 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
     }
 
     const say = (
-        key: string,
-        hintKey?: string,
+        key: SettingsErrorWord,
+        hintKey?: SettingsErrorWord,
         values?: Record<string, unknown>,
         hintValues?: Record<string, unknown>
     ) => {
@@ -194,11 +197,13 @@ function ConfigErrorNote({ error, confirm }: { error: unknown; confirm?: Confirm
 
     if (error instanceof ApiError && 'saidKey' in error) {
         const said = error as ApiError & {
-            saidKey: string
+            saidKey: SettingsErrorWord
             saidValues?: Record<string, unknown>
-            hintKey?: string
+            hintKey?: SettingsErrorWord
             hintValues?: Record<string, unknown>
             hintText?: string
+            detailTerms?: ErrorTerms
+            hintTerms?: ErrorTerms
         }
 
         const saidValues = { ...said.saidValues }
@@ -209,13 +214,14 @@ function ConfigErrorNote({ error, confirm }: { error: unknown; confirm?: Confirm
         ) {
             saidValues.notice = noticeText(saidValues.notice as Notice)
         }
+        if (said.detailTerms) saidValues.detail = termsWord(said.detailTerms)
         if (typeof saidValues.actionKey === 'string') {
-            saidValues.action = String(t(saidValues.actionKey as never))
+            saidValues.action = String(t(saidValues.actionKey as SettingsErrorWord))
             delete saidValues.actionKey
         }
         const hintValues = { ...said.hintValues }
         if (typeof hintValues.reloadKey === 'string') {
-            hintValues.reload = String(t(hintValues.reloadKey as never))
+            hintValues.reload = String(t(hintValues.reloadKey as SettingsErrorWord))
             delete hintValues.reloadKey
         }
 
@@ -225,11 +231,12 @@ function ConfigErrorNote({ error, confirm }: { error: unknown; confirm?: Confirm
                     code: said.code,
                     status: said.status,
                     body: said.body,
-                    message: String(t(said.saidKey as never, saidValues as never)),
-                    hint:
-                        said.hintKey && !said.hintText
-                            ? String(t(said.hintKey as never, hintValues as never))
-                            : said.hintText
+                    message: String(t(said.saidKey, saidValues as TOptions)),
+                    hint: said.hintTerms
+                        ? termsHint(said.hintTerms)
+                        : said.hintKey && !said.hintText
+                          ? String(t(said.hintKey, hintValues as TOptions))
+                          : said.hintText
                 }}
                 confirm={confirm}
             />
@@ -492,9 +499,11 @@ function ConfigEditor({
         } catch (caught) {
             // Asked again, a refusal reaches the gate through the query cache.
             void queryClient.invalidateQueries({ queryKey: draftKey })
+            const terms = caught instanceof ApiError ? caught.terms : undefined
             throw Object.assign(new ApiError(caught instanceof ApiError ? caught.status : 0, 'reload', ''), {
                 saidKey: 'config.error.pageCouldNotShow',
                 saidValues: { notice: done.notice, detail: (caught as Error).message },
+                ...(terms ? { detailTerms: terms } : {}),
                 hintKey: 'config.error.reloadPage'
             })
         }
@@ -515,7 +524,8 @@ function ConfigEditor({
                 throw Object.assign(new ApiError(0, caught.code, '', caught.hint, caught.body), {
                     saidKey: 'config.error.etagMissing',
                     saidValues: { notice: done.notice, detail: caught.message },
-                    hintText: caught.hint
+                    ...(caught.terms ? { detailTerms: caught.terms, hintTerms: caught.terms } : {}),
+                    ...(!caught.terms ? { hintText: caught.hint } : {})
                 })
             }
 

@@ -372,7 +372,8 @@
         "readFromPublished": "Read from the published configuration.",
         "whatDraft": "draft",
         "whatPublished": "published",
-        "joinAnd": " and "
+        "joinAnd": " and ",
+        "connections": "Connections"
     },
     "history": {
         "aria": "Revision history",

@@ -14,7 +14,7 @@ import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
-import { DraftBar, why } from './draft-bar.tsx'
+import { DraftBar, type UnfinishedWord, why } from './draft-bar.tsx'
 import { actionRulesChunk, ruleChunk, rulesChunk } from './lazy-page.tsx'
 
 /** What a check of the stored draft answers when that version is not the open one any more. */
@@ -41,7 +41,7 @@ export interface Builder {
     issues: Located[]
     edit: DraftSaver['edit']
     /** Why something on the page is not in the draft, such as a row not filled in; undefined once all is. */
-    setUnfinished: (why: string | undefined) => void
+    setUnfinished: (why: UnfinishedWord | undefined) => void
     /** How often what was not saved has been dropped: what a page holds of its own starts over then. */
     drops: number
 }
@@ -55,7 +55,7 @@ export function useBuilder() {
 }
 
 /** While there is a reason, the bar gives it, and leaving the page asks. */
-export function useUnfinished(why: string | undefined) {
+export function useUnfinished(why: UnfinishedWord | undefined) {
     const { setUnfinished } = useBuilder()
 
     useEffect(() => {
@@ -253,7 +253,7 @@ function Live({
     const state: DraftState = useSyncExternalStore(saver.subscribe, () => saver.state)
     const [checked, setChecked] = useState<{ etag: string; result: ConfigCheck } | null>(null)
     const [busy, setBusy] = useState(false)
-    const [unfinished, setUnfinished] = useState<string>()
+    const [unfinished, setUnfinished] = useState<UnfinishedWord>()
     const [drops, setDrops] = useState(0)
     // What is typed while the server checks would not be in what it found.
     const [reviewing, setReviewing] = useState(false)
@@ -264,7 +264,7 @@ function Live({
         shouldBlockFn: async ({ current, next }) => {
             // What the draft has not taken is on its page alone, which any other page leaves behind.
             const lost = unfinished !== undefined && next.pathname !== current.pathname
-            if (lost && !window.confirm(t('builder.leaveUnfinished', { why: unfinished }))) return true
+            if (lost && !window.confirm(t('builder.leaveUnfinished', { why: t(unfinished) }))) return true
 
             const room = `/projects/${project}/configure`
             const stays = next.pathname === room || next.pathname.startsWith(`${room}/`)
@@ -434,7 +434,10 @@ function Live({
                 onTake={(conflict) => {
                     const refused = saver.take(conflict)
                     if (refused === undefined) setFailure(null)
-                    else fail(new Error(refused))
+                    else {
+                        const error = new Error(refused)
+                        fail(Object.assign(error, { terms: { ns: 'build' as const, key: refused } }))
+                    }
                 }}
                 onDismiss={(conflict) => {
                     setFailure(null)

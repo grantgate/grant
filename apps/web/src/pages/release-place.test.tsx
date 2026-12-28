@@ -7,6 +7,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionOffer, ActionPlace } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { Place } from './release-place.tsx'
 
 const offer = (id: string, patch: Partial<ActionOffer> = {}): ActionOffer => ({
@@ -42,9 +43,10 @@ beforeEach(() => {
     root = createRoot(container)
 })
 
-afterEach(() => {
+afterEach(async () => {
     act(() => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
 })
 
 async function show(place: ActionPlace, patch: Partial<ComponentProps<typeof Place>> = {}) {
@@ -91,6 +93,38 @@ describe('an environment of the action panel', () => {
         expect(text().split('Hidden from others')).toHaveLength(2)
         expect(text()).toContain('secretHidden from others')
         expect(main().map((each) => each.textContent)).toEqual(['ota'])
+    })
+
+    it('says what its gate asks or refuses in Thai', async () => {
+        await chooseLocale('th')
+        const gate = () => container.querySelector('.place__gate')?.textContent
+        const blocked = (code: 'run.freeze_active' | 'run.lock_conflict') =>
+            offer('x', {
+                blocked:
+                    code === 'run.freeze_active'
+                        ? { code, title: 'Blocked', detail: 'Stop.', freezeReason: null, freezeEndsAt: null }
+                        : {
+                              code,
+                              title: 'Blocked',
+                              detail: 'Stop.',
+                              holder: { id: 'h', number: 1, status: 'running' }
+                          }
+            })
+
+        await show(production(offer('a', { approvalsRequired: 2 })))
+        expect(gate()).toBe('ต้องได้รับอนุมัติ 2 ครั้ง')
+
+        await show(production(blocked('run.freeze_active')))
+        expect(gate()).toBe('อยู่ระหว่าง Freeze')
+
+        await show(production(blocked('run.lock_conflict')))
+        expect(gate()).toBe('ล็อก')
+
+        await show(production(blocked('run.freeze_active'), blocked('run.lock_conflict')))
+        expect(gate()).toBe('ตอนนี้ยังรันอะไรไม่ได้ที่นี่')
+
+        await show(production(offer('a')))
+        expect(gate()).toBe('เปิด')
     })
 
     it('never gives a dangerous action the main button', async () => {

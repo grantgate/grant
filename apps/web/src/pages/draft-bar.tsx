@@ -10,6 +10,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { ConfigCheck, PublishedConfig } from '../api.ts'
 import type { Conflict } from '../draft-merge.ts'
 import type { DraftState } from '../draft-saver.ts'
+import { whyText } from '../error-text.ts'
 import { currentLocale } from '../i18n.ts'
 import { ErrorNote, Issues } from '../ui.tsx'
 
@@ -27,16 +28,17 @@ const keyFor = ({ path }: Conflict) =>
 
 /** What went wrong and, where the server said, what to do about it. */
 export function why(error: unknown) {
-    const { message, hint } = error as { message?: string; hint?: string }
-
-    return [message, hint].filter(Boolean).join(' ')
+    return whyText(error)
 }
+
+/** Why a builder page says something is not in the draft yet. */
+export type UnfinishedWord = 'draft.unfinishedChanged' | 'draft.unfinishedLong' | 'draft.unfinishedNot'
 
 export interface DraftBarProps {
     project: string
     state: DraftState
     /** Why something on the page is not in the draft. */
-    unfinished: string | undefined
+    unfinished: UnfinishedWord | undefined
     published: PublishedConfig | null
     canConfigure: boolean
     stopped: boolean
@@ -162,7 +164,7 @@ function Standing(props: DraftBarProps) {
                 ) : status !== 'saved' ? (
                     t('draft.saving')
                 ) : props.unfinished ? (
-                    t('draft.notSaved', { why: props.unfinished })
+                    t('draft.notSaved', { why: t(props.unfinished) })
                 ) : (
                     <>
                         {published

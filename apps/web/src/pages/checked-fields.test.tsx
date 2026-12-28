@@ -3,6 +3,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import { ExpressionField } from './expression-field.tsx'
 import { type Found, Problems } from './problems.tsx'
 import { TemplateField } from './template-field.tsx'
@@ -15,9 +16,10 @@ beforeEach(() => {
     page = document.body.appendChild(document.createElement('div'))
     root = createRoot(page)
 })
-afterEach(() => {
+afterEach(async () => {
     act(() => root.unmount())
     page.remove()
+    await chooseLocale('en', false)
     vi.unstubAllGlobals()
 })
 
@@ -89,6 +91,19 @@ describe('a box of checked text', () => {
 
         expect(page.querySelector('.fault')?.textContent).toBe(`Error: ${printed}`)
         expect([...page.querySelectorAll('code')].map((each) => each.textContent)).toEqual(code)
+    })
+
+    it('says its error, warning and show button in Thai', async () => {
+        await chooseLocale('th')
+        render(<ExpressionField {...when} value={text} problems={[problem]} />)
+
+        expect(described()).toContain('ข้อผิดพลาด: There is no pach on a version.')
+        expect(buttons()[0]?.textContent).toBe('แสดงในข้อความ')
+
+        const warning: Found = { code: 'TPL-120', severity: 'warning', message: 'This may be empty.' }
+        render(<TemplateField {...reason} value="x" problems={[warning]} />)
+
+        expect(page.textContent).toContain('คำเตือน: This may be empty.')
     })
 
     it('counts a line break of two characters as the box does, as one', () => {

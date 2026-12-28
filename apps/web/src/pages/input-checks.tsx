@@ -10,11 +10,26 @@ import { type BoxKind, TypedBox } from './typed-box.tsx'
 
 type Item = Record<string, unknown>
 
+type CheckWord =
+    | 'inputs.checkMinLength'
+    | 'inputs.checkMaxLength'
+    | 'inputs.checkPattern'
+    | 'inputs.checkPatternHelp'
+    | 'inputs.checkMin'
+    | 'inputs.checkMax'
+    | 'inputs.checkStep'
+    | 'inputs.checkMinItems'
+    | 'inputs.checkMaxItems'
+    | 'inputs.checkAfter'
+    | 'inputs.checkAfterHelp'
+    | 'inputs.checkBefore'
+    | 'inputs.checkBeforeHelp'
+
 interface Check {
     key: string
-    label: string
+    label: CheckWord
     kind: BoxKind
-    help?: string
+    help?: CheckWord
 }
 
 const LENGTHS: Check[] = [
@@ -90,9 +105,9 @@ export function InputChecks({
             {checks.map(({ key, label, kind, help }) => (
                 <TypedBox
                     key={key}
-                    label={t(label as never)}
+                    label={t(label)}
                     kind={kind}
-                    help={help ? t(help as never) : undefined}
+                    help={help ? t(help) : undefined}
                     value={member(written, key)}
                     found={found.filter((issue) => issue.at[5] === key)}
                     onWrite={(value) => write(key, value)}

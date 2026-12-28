@@ -16,6 +16,7 @@ import type {
     RunUnstarted
 } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
+import type { ErrorTerms } from './error-words.ts'
 
 export class ApiError extends Error {
     readonly status: number
@@ -25,6 +26,8 @@ export class ApiError extends Error {
     readonly body: Record<string, unknown>
     /** The seconds the server asks a caller to wait before sending again. */
     retryAfter?: number
+    /** The dashboard's own words, for an error it wrote rather than the server. */
+    terms?: ErrorTerms
 
     constructor(
         status: number,
@@ -1083,13 +1086,15 @@ export async function errorOf(response: Response): Promise<ApiError> {
 
     const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
 
+    const said = text(body.detail) ?? text(body.message)
     const error = new ApiError(
         response.status,
         text(body.code) ?? `http.${response.status}`,
-        text(body.detail) ?? text(body.message) ?? `The server answered ${response.status}. Try again.`,
+        said ?? `The server answered ${response.status}. Try again.`,
         text(body.hint),
         body as Record<string, unknown>
     )
+    if (!said) error.terms = { key: 'server.answered', values: { status: response.status } }
     const after = response.headers.get('retry-after')
     if (after && /^\d+$/.test(after)) error.retryAfter = Number(after)
 
@@ -1169,14 +1174,24 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         const own = etag?.match(/^(?:W\/)?"([^"]+\.\d+)(?:-[a-z]+)?"$/)
 
         if (!own) {
-            throw new ApiError(
+            const changed = etag !== null && etag !== ''
+            const error = new ApiError(
                 0,
                 'etag.missing',
-                etag
+                changed
                     ? `A proxy changed Grant’s ETag (${etag}), so the draft cannot be changed safely.`
                     : 'Grant answered without an ETag, so the draft cannot be changed safely.',
                 'Check that no proxy between you and Grant removes or rewrites the ETag header (compression can).'
             )
+            error.terms = changed
+                ? {
+                      key: 'etag.changed',
+                      values: { etag: etag ?? '' },
+                      hintKey: 'etag.hint'
+                  }
+                : { key: 'etag.missing', hintKey: 'etag.hint' }
+
+            throw error
         }
 
         return { draft: body, etag: `"${own[1]}"` }

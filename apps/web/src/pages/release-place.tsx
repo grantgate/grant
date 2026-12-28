@@ -78,7 +78,7 @@ export function Place({
     const { environment, blocked } = pressing.place
     const { leading, ...box } = layout ?? {}
     // The upright line carries the gates of its places, so the one open beside it has none.
-    const gate = box.beside || leading ? undefined : gateOf(pressing.place)
+    const gate = box.beside || leading ? undefined : gateOf(pressing.place, t)
     const body = (
         <>
             {latest && <Latest run={latest} build={build} now={now} />}
@@ -127,7 +127,7 @@ export function Place({
             name={environment.name}
             color={environment.color}
             protected={environment.protected}
-            shut={gateOf(pressing.place)?.state === 'frozen'}
+            shut={gateOf(pressing.place, t)?.state === 'frozen'}
             gate={gate}
             here={here}
         >

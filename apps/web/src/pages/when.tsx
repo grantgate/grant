@@ -86,8 +86,8 @@ export function When({
         focusNext(() => part.current?.querySelector<HTMLElement>('[data-field], [data-add], textarea'))
     useUnfinished(
         moved
-            ? 'a condition was changed elsewhere'
-            : unsaved && (unsaved.why === 'long' ? 'a condition is too long' : 'a condition is not finished')
+            ? 'draft.unfinishedChanged'
+            : unsaved && (unsaved.why === 'long' ? 'draft.unfinishedLong' : 'draft.unfinishedNot')
     )
 
     const blank = !when.trim()

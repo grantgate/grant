@@ -10,6 +10,7 @@ import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from '../acti
 import type { TriedTag } from '../api.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
+import type { DraftWord } from '../draft-saver.ts'
 import {
     failingNote,
     isTextsOrAbsent,
@@ -111,7 +112,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const { t } = useTranslation('build')
     const builder = useBuilder()
     const { project, document: draft, published, canEdit, issues, edit, drops } = builder
-    const [refused, setRefused] = useState<string>()
+    const [refused, setRefused] = useState<DraftWord>()
     const key = keyOf(rule) as string
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
     const when = text(rule.when)
@@ -206,7 +207,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
-                    <span>{refused}</span>
+                    <span>{t(refused)}</span>
                 </p>
             )}
             {canEdit && <p className="soft phone-only">{t('rules.rulePhoneOnly')}</p>}

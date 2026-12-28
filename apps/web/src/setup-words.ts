@@ -3,20 +3,100 @@
 // block completion, and the mark a step carries. The caller passes the translation function in, so this
 // module knows no language state, React or DOM.
 
-import type { TFunction } from 'i18next'
+import type { TFunction, TOptions } from 'i18next'
 import type { SetupChecklistAnswer, SetupItem, SetupRefused, WorkflowProblem } from './api.ts'
 
 export type Translate = TFunction<'settings'>
 
-const say = (t: Translate, key: string, values?: Record<string, unknown>) =>
-    String(t(key as never, values as never))
+const STEP_KEYS = {
+    source: 'checklist.step.source',
+    environments: 'checklist.step.environments',
+    release_types: 'checklist.step.release_types',
+    first_action: 'checklist.step.first_action',
+    workflow: 'checklist.step.workflow',
+    channels: 'checklist.step.channels',
+    access: 'checklist.step.access',
+    publish: 'checklist.step.publish',
+    first_release: 'checklist.step.first_release'
+} as const satisfies Record<SetupItem['key'], string>
 
-const counted = (t: Translate, key: string, count: number) => say(t, key, { count })
+const WORKFLOW_REASON_KEYS = {
+    not_configured: 'checklist.workflowReason.not_configured',
+    not_found: 'checklist.workflowReason.not_found',
+    not_startable: 'checklist.workflowReason.not_startable',
+    missing_inputs: 'checklist.workflowReason.missing_inputs',
+    unsent_inputs: 'checklist.workflowReason.unsent_inputs',
+    not_checked: 'checklist.workflowReason.not_checked',
+    templated: 'checklist.workflowReason.templated',
+    no_connection: 'checklist.workflowReason.no_connection',
+    unreadable: 'checklist.workflowReason.unreadable',
+    rate_limited: 'checklist.workflowReason.rate_limited',
+    not_answered: 'checklist.workflowReason.not_answered'
+} as const satisfies Record<WorkflowProblem['reason'], string>
 
-export const stepLabel = (key: SetupItem['key'], t: Translate) => say(t, `checklist.step.${key}`)
+const WHAT_KEYS = {
+    draft: 'checklist.whatDraft',
+    published: 'checklist.whatPublished'
+} as const
+
+const READ_FROM_KEYS = {
+    draft: 'checklist.readFromDraft',
+    published: 'checklist.readFromPublished'
+} as const
+
+type ChecklistWord =
+    | (typeof STEP_KEYS)[SetupItem['key']]
+    | (typeof WORKFLOW_REASON_KEYS)[WorkflowProblem['reason']]
+    | (typeof WHAT_KEYS)[keyof typeof WHAT_KEYS]
+    | (typeof READ_FROM_KEYS)[keyof typeof READ_FROM_KEYS]
+    | 'checklist.refusedCount'
+    | 'checklist.sourceCount'
+    | 'checklist.actionCount'
+    | 'checklist.channelCount'
+    | 'checklist.environmentLine'
+    | 'checklist.releaseTypeLine'
+    | 'checklist.workflowActionCount'
+    | 'checklist.noConnection'
+    | 'checklist.uses'
+    | 'checklist.workflowLine'
+    | 'checklist.couldNotRead'
+    | 'checklist.noSource'
+    | 'checklist.noEnvironments'
+    | 'checklist.noReleaseTypes'
+    | 'checklist.withoutSource'
+    | 'checklist.noActions'
+    | 'checklist.noWorkflowAction'
+    | 'checklist.noChannels'
+    | 'checklist.everyAction'
+    | 'checklist.nobodyRuns'
+    | 'checklist.needsApproversCount'
+    | 'checklist.anyEnvironment'
+    | 'checklist.noPublish'
+    | 'checklist.publishedUnchecked'
+    | 'checklist.publishedRevision'
+    | 'checklist.noRelease'
+    | 'checklist.newestRelease'
+    | 'checklist.joinAnd'
+    | 'checklist.configurationUnreadable'
+    | 'checklist.nothingWritten'
+    | 'checklist.checksUsed'
+    | 'checklist.complete'
+    | 'checklist.completeUnchecked'
+    | 'checklist.completeUnknown'
+    | 'checklist.mark.notSetUp'
+    | 'checklist.mark.done'
+    | 'checklist.mark.notDone'
+    | 'checklist.mark.notKnown'
+
+const say = (t: Translate, key: ChecklistWord, values?: Record<string, unknown>) =>
+    String(t(key, values as TOptions))
+
+const counted = (t: Translate, key: ChecklistWord, count: number) => say(t, key, { count })
+
+export const stepLabel = (key: SetupItem['key'], t: Translate) => say(t, STEP_KEYS[key])
 
 const workflowReason = (reason: WorkflowProblem['reason'], t: Translate) =>
-    say(t, `checklist.workflowReason.${reason}`)
+    say(t, WORKFLOW_REASON_KEYS[reason])
 
 /** The names the draft or published document gives for ids the server's facts use. */
 export interface SetupNames {
@@ -241,13 +321,13 @@ export function configurationLines(
 
     if (configuration.unreadable.length > 0) {
         const what = configuration.unreadable
-            .map((each) => say(t, `checklist.what${each === 'draft' ? 'Draft' : 'Published'}`))
+            .map((each) => say(t, WHAT_KEYS[each]))
             .join(say(t, 'checklist.joinAnd'))
         lines.push(say(t, 'checklist.configurationUnreadable', { what }))
     } else if (configuration.from === null) {
         lines.push(say(t, 'checklist.nothingWritten'))
     } else {
-        lines.push(say(t, `checklist.readFrom${configuration.from === 'draft' ? 'Draft' : 'Published'}`))
+        lines.push(say(t, READ_FROM_KEYS[configuration.from]))
     }
     if (!configuration.checked) {
         lines.push(say(t, 'checklist.checksUsed'))

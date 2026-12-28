@@ -80,24 +80,34 @@ const json = (typed: string): unknown => {
     }
 }
 
+/** What is wrong with what a setting's field holds. */
+export type SettingWord =
+    | 'newAction.fill'
+    | 'newAction.wholeNumber'
+    | 'newAction.jsonList'
+    | 'newAction.jsonObject'
+
 /** What a setting's field holds, as the value the config takes, or what is wrong with it. */
-export function readSetting(setting: Setting, typed: string | boolean): { value?: unknown; error?: string } {
+export function readSetting(
+    setting: Setting,
+    typed: string | boolean
+): { value?: unknown; error?: SettingWord } {
     if (setting.type === 'boolean') return { value: typed === true }
 
     const text = String(typed).trim()
-    if (!text) return { error: 'Fill this in: a run cannot do without it.' }
+    if (!text) return { error: 'newAction.fill' }
     if (setting.type === 'number') {
         const value = Number(text)
-        return Number.isSafeInteger(value) ? { value } : { error: 'Write a whole number.' }
+        return Number.isSafeInteger(value) ? { value } : { error: 'newAction.wholeNumber' }
     }
     if (setting.type === 'text' || setting.type === 'choice') return { value: text }
 
     const value = json(text)
     if (setting.type === 'list') {
-        return Array.isArray(value) ? { value } : { error: 'Write a JSON list, such as [ … ].' }
+        return Array.isArray(value) ? { value } : { error: 'newAction.jsonList' }
     }
 
-    return isObject(value) ? { value } : { error: 'Write a JSON object, such as { … }.' }
+    return isObject(value) ? { value } : { error: 'newAction.jsonObject' }
 }
 
 const ID_LENGTH = 40

@@ -7,6 +7,7 @@ import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { idFor } from '../action-new.ts'
 import { Dialog } from '../dialog.tsx'
+import type { DraftWord } from '../draft-saver.ts'
 import { rulesOf } from '../rule-words.ts'
 import type { Builder } from './configure.tsx'
 
@@ -37,7 +38,7 @@ export function NewRule({
     const [name, setName] = useState('')
     const [when, setWhen] = useState('')
     const [tried, setTried] = useState(false)
-    const [refused, setRefused] = useState<string>()
+    const [refused, setRefused] = useState<DraftWord>()
 
     const create = (event: FormEvent) => {
         event.preventDefault()
@@ -92,7 +93,7 @@ export function NewRule({
                 {refused && (
                     <p role="alert" className="fault">
                         <ErrorIcon />
-                        <span>{refused}</span>
+                        <span>{t(refused)}</span>
                     </p>
                 )}
             </form>

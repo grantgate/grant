@@ -355,7 +355,7 @@ export function SetupChecklist({
                                     ))}
                                 {needsConnections(item) && (
                                     <Link to="/connections" className="underline">
-                                        Connections
+                                        {t('checklist.connections')}
                                     </Link>
                                 )}
                             </div>

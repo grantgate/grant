@@ -677,6 +677,22 @@ describe('the repositories of the older release route', () => {
         expect(alerts()).toContain('acme/web is listed twice. Remove one of them.')
     })
 
+    it('says a repository listed twice in Thai', async () => {
+        await chooseLocale('th')
+        try {
+            await render()
+            await click('เพิ่ม Repository')
+            await fill(control(2, 'ชื่อ'), 'acme/web ')
+            await fill(control(2, 'โปรเจกต์'), 'web')
+            await click('บันทึก Repositories')
+
+            expect(puts()).toEqual([])
+            expect(alerts()).toContain('มี acme/web ซ้ำสองรายการ ลบอันหนึ่งออก')
+        } finally {
+            await chooseLocale('en', false)
+        }
+    })
+
     it('says in the alert what was refused, by the longest name, and goes to the field', async () => {
         server.settings = saved({
             repositories: { acme: { project: 'web', artifactField: {} }, ...mapping }
