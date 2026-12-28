@@ -12,7 +12,7 @@ import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
 import { connectorLogger, memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry, MODULES, registryOf } from './connectors.ts'
@@ -68,6 +68,10 @@ describe('connections over HTTP', () => {
         const id = ids.next()
 
         people.set(id, { id, active, roles })
+        // Creating a project takes a membership in the database, not only in the session.
+        for (const [organizationId, role] of Object.entries(roles)) {
+            seatMember(store, { id: ids.next(), userId: id, organizationId, role })
+        }
         return { cookie: `__Host-grant_session=${id}`, origin: BASE }
     }
 

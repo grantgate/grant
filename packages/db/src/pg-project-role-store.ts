@@ -6,6 +6,7 @@ import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { holdPgMember } from './pg-member-writes.ts'
 import { pgRoleExpiryMillis, pgRoleInForce } from './pg-role-expiry.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -143,22 +144,9 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                     eq(roleBinding.subjectType, 'user'),
                     eq(roleBinding.subjectId, write.userId)
                 )
+                // The project row is locked before the member's: see `holdPgMember`.
                 if (write.onlyMember && write.roles.length > 0) {
-                    // Removing a member takes this row first: either it is gone here, or what this writes
-                    // goes with it. The project row is locked before it, and a removal takes no project row.
-                    const [there] = isUuid(write.userId)
-                        ? await tx
-                              .select({ id: authMember.id })
-                              .from(authMember)
-                              .where(
-                                  and(
-                                      eq(authMember.organizationId, scope.orgId),
-                                      eq(authMember.userId, write.userId)
-                                  )
-                              )
-                              .for('share')
-                        : []
-                    if (!there) return false
+                    if (!(await holdPgMember(tx, scope.orgId, write.userId))) return false
                 }
                 const until = write.stillAdminUntil
                 if (until !== undefined) {

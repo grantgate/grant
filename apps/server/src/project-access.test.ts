@@ -9,7 +9,7 @@ import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
+import { fakeAuth, heldBack, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import type { ProjectAccessEvent } from './project-access.ts'
 
@@ -47,26 +47,13 @@ describe('project roles over HTTP', () => {
     const org = ids.next()
     const other = ids.next()
 
-    const insert = (name: string, values: object) => {
-        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
-        const db = store.authDatabase.db as any
-        db.insert(store.authDatabase.schema[name] as never)
-            .values(values)
-            .onConflictDoNothing()
-            .run()
-    }
-
     const person = (role: string, orgId = org): Who => {
         const id = ids.next()
 
         people.set(id, { id, active: orgId, roles: { [orgId]: role } })
-        // Roles are written only for a member the database knows.
-        const stamps = { createdAt: now, updatedAt: now }
-        insert('auth_organization', { id: orgId, name: 'Acme', slug: orgId, createdAt: now })
-        insert('auth_user', { id, name: role, email: `${id}@acme.test`, ...stamps })
         const memberId = ids.next()
         memberRows.set(id, memberId)
-        insert('auth_member', { id: memberId, organizationId: orgId, userId: id, role, createdAt: now })
+        seatMember(store, { id: memberId, userId: id, organizationId: orgId, role })
         return { id, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
     }
 
@@ -328,7 +315,7 @@ describe('project roles over HTTP', () => {
         meanwhile = async () => {
             await store.authDatabase
                 .memberWrites(store.authDatabase.db)
-                .remove(memberRows.get(member.id) ?? '')
+                .remove(memberRows.get(member.id) ?? '', now)
             ;(people.get(member.id) as Person).roles = {}
         }
 
@@ -340,6 +327,22 @@ describe('project roles over HTTP', () => {
         ])
         const listed = (await (await call(owner, 'GET', '/web/access')).json()) as { items: object[] }
         expect(listed.items).not.toContainEqual(expect.objectContaining({ userId: member.id }))
+    })
+
+    it('makes no project for a member removed while their request ran', async () => {
+        const member = person('member')
+        // Gone from the database after the request was checked: the fake auth still knows them.
+        await store.authDatabase
+            .memberWrites(store.authDatabase.db)
+            .remove(memberRows.get(member.id) ?? '', now)
+
+        const late = await call(member, 'POST', '', { slug: 'web', name: 'Web' })
+
+        expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([
+            403,
+            'auth.no_organization'
+        ])
+        expect(await store.findProject(org, 'web')).toBeUndefined()
     })
 
     it('takes away a row stored with capitals as it is listed, and leaves the person’s own', async () => {

@@ -220,6 +220,10 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
         'makes whoever creates a project its project_admin, with the project or not at all',
         async () => {
             const slug = `p-${project.slice(0, 8)}`
+            const [erin, frank] = [
+                await person(org, `${ids.next()}@acme.test`, true),
+                await person(org, `${ids.next()}@acme.test`, true)
+            ]
 
             await store.createProject({
                 id: project,
@@ -227,13 +231,13 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
                 slug,
                 name: 'Web',
                 now: clock.now(),
-                admin: { bindingId: ids.next(), userId: 'erin' }
+                admin: { bindingId: ids.next(), userId: erin }
             })
-            expect(await store.projectRolesOf({ orgId: org }, project, 'erin', clock.now())).toEqual([
+            expect(await store.projectRolesOf({ orgId: org }, project, erin, clock.now())).toEqual([
                 'project_admin'
             ])
             expect(await store.listProjectRoles({ orgId: org }, project, clock.now())).toMatchObject([
-                { userId: 'erin', role: 'project_admin', expiresAt: null, createdBy: 'erin' }
+                { userId: erin, role: 'project_admin', expiresAt: null, createdBy: erin }
             ])
 
             // The slug is taken: neither the project nor the binding is written.
@@ -246,10 +250,10 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
                     slug,
                     name: 'Web again',
                     now: clock.now(),
-                    admin: { bindingId: ids.next(), userId: 'frank' }
+                    admin: { bindingId: ids.next(), userId: frank }
                 })
             ).rejects.toThrow()
-            expect(await store.projectRolesOf({ orgId: org }, clash, 'frank', clock.now())).toEqual([])
+            expect(await store.projectRolesOf({ orgId: org }, clash, frank, clock.now())).toEqual([])
         }
     )
 

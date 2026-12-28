@@ -11,9 +11,10 @@ import { uuidv7Generator } from '@grantgate/core'
 import { betterAuth } from 'better-auth'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { managersList } from './member-lists.ts'
 import { keepingAnOwner } from './owner-guard.ts'
 import { passkeyRules } from './passkey-rules.ts'
-import { passkeyProofOf, passkeySessions } from './passkey-session.ts'
+import { passkeyProofOf, passkeySessions, signedIn } from './passkey-session.ts'
 import { roleStepUp } from './role-step-up.ts'
 import { safeLogLine } from './safe-log.ts'
 
@@ -23,11 +24,19 @@ export interface AuthDatabase {
     provider: 'sqlite' | 'pg'
     schema: Record<string, unknown>
     /**
-     * Removing a member, with their project roles, and changing a role, so that an organization keeps an
-     * owner (12 §11.1). `on` is `db` or a transaction opened on it, which the writes are then part of.
+     * Adding, removing and lowering members (12 §11.1): their project roles begin and end with them, and an
+     * organization keeps an owner. `on` is `db` or a transaction opened on it, which the writes are then
+     * part of.
      */
     memberWrites(on: unknown): {
-        remove(memberId: string): Promise<'removed' | 'last_owner' | null>
+        add(
+            member: { id: string; organizationId: string; userId: string; role: string; createdAt: Date },
+            now: Date
+        ): Promise<{ organizationId: string; userId: string; projectIds: string[] }>
+        remove(
+            memberId: string,
+            now: Date
+        ): Promise<{ organizationId: string; userId: string; projectIds: string[] } | 'last_owner' | null>
         setRole(memberId: string, role: string): Promise<object | 'last_owner' | null>
     }
 }
@@ -62,6 +71,14 @@ export interface AuthConfig {
     }) => boolean | Promise<boolean>
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
+    /** A project role that went with a member, or was left from before they became one. */
+    onRolesTaken?(taken: {
+        organizationId: string
+        userId: string
+        projectId: string
+        /** The person who removed them or left; null where no request of theirs did it. */
+        actor: string | null
+    }): void
     /**
      * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in with a provider
      * stays at 3 per 10 seconds, with a passkey at 20. `false` turns it off, for tests only.
@@ -299,6 +316,8 @@ export function createAuth(config: AuthConfig): Auth {
     ])
     // Better Auth does not name the provider in every line its callback logs.
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
+    // Who sent the request that a member's removal is part of, for the record of the roles it takes.
+    const asking = new AsyncLocalStorage<{ userId?: string }>()
     const passkeys = passkeySessions({ clock, log })
     const rules = passkeyRules({ clock, log, proofSeconds: SESSION.freshSeconds })
     const noPasskeys =
@@ -352,11 +371,25 @@ export function createAuth(config: AuthConfig): Auth {
         // An error that is no deliberate answer (APIError, redirect) rejects `handler`, for the app to
         // answer and log safely. Otherwise the router prints it to the console and answers an empty 500.
         onAPIError: { throw: true },
-        // A member is removed and a role changed by the database, which keeps an owner as it writes.
+        // Members are written by the database, which keeps an owner and their project roles as it writes.
         database: keepingAnOwner(config.database, {
-            remove: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER,
-            setRole: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER
+            refusals: {
+                remove: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER,
+                setRole: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER
+            },
+            clock,
+            ids,
+            report: ({ organizationId, userId, projectIds }) => {
+                const actor = asking.getStore()?.userId ?? null
+
+                for (const projectId of projectIds) {
+                    config.onRolesTaken?.({ organizationId, userId, projectId, actor })
+                }
+            }
         }),
+        // It answers any member with every member and their address, as long as the library reads. The two
+        // lists that remain are kept to owners and admins (member-lists.ts).
+        disabledPaths: ['/organization/get-full-organization'],
         emailAndPassword: { enabled: false },
         // On in every environment (Better Auth enables it only in production). The memory store is per
         // replica or isolate; Grant's shared limiter for /api/auth/* (13) replaces it in Phase 2.
@@ -430,7 +463,12 @@ export function createAuth(config: AuthConfig): Auth {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)
                 }
+                await managersList(ctx, clock, memberRole)
                 await roles.before(ctx)
+                const request = asking.getStore()
+                if (request && /^\/organization\/(remove-member|leave)$/.test(ctx.path)) {
+                    request.userId = (await signedIn(ctx, clock.now()))?.user.id
+                }
                 return rules.before(ctx)
             }),
             after: createAuthMiddleware(async (ctx) => {
@@ -495,6 +533,25 @@ export function createAuth(config: AuthConfig): Auth {
                   ])
         ]
     })
+
+    async function memberRole(userId: string, organizationId: string): Promise<string | null> {
+        // Ids are UUIDs; Postgres would fail on anything else rather than find nothing.
+        if (!UUID.test(userId) || !UUID.test(organizationId)) {
+            return null
+        }
+
+        const context = await auth.$context
+        const member = await context.adapter.findOne<{ role: string }>({
+            model: 'member',
+            // Stored lowercase; Postgres would match any case, SQLite and D1 would not (12 D-12.28).
+            where: [
+                { field: 'organizationId', value: organizationId.toLowerCase() },
+                { field: 'userId', value: userId.toLowerCase() }
+            ]
+        })
+
+        return member?.role ?? null
+    }
 
     const expiredCookie = () =>
         `${cookieName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
@@ -585,7 +642,7 @@ export function createAuth(config: AuthConfig): Auth {
             const { pathname } = new URL(request.url)
             const callback = /^\/api\/auth\/callback\/([^/]+)$/.exec(pathname)?.[1]
             let response = await callbackProvider.run(callback, () =>
-                auth.handler(new Request(request, { headers }))
+                asking.run({}, () => auth.handler(new Request(request, { headers })))
             )
 
             // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it. A call
@@ -678,24 +735,7 @@ export function createAuth(config: AuthConfig): Auth {
             return list === null ? null : list.length
         },
 
-        async memberRole(userId, organizationId) {
-            // Ids are UUIDs; Postgres would fail on anything else rather than find nothing.
-            if (!UUID.test(userId) || !UUID.test(organizationId)) {
-                return null
-            }
-
-            const context = await auth.$context
-            const member = await context.adapter.findOne<{ role: string }>({
-                model: 'member',
-                // Stored lowercase; Postgres would match any case, SQLite and D1 would not (12 D-12.28).
-                where: [
-                    { field: 'organizationId', value: organizationId.toLowerCase() },
-                    { field: 'userId', value: userId.toLowerCase() }
-                ]
-            })
-
-            return member?.role ?? null
-        },
+        memberRole,
 
         async setActiveOrganization(headers, organizationId) {
             const result = (await whileSignedIn(() =>

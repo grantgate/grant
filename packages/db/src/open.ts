@@ -97,6 +97,17 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
 
                 return changes
             },
+            async atomicTaking(take, rest) {
+                return db.transaction(() => {
+                    const rows = (take(db as unknown as SqliteDb) as { all(): unknown[] }).all()
+                    const changes = rest.map((statement) => {
+                        const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
+                        return changesOf(typeof query?.run === 'function' ? query.run() : query)
+                    })
+
+                    return { rows, changes }
+                })
+            },
             async atomicResult(statements, result) {
                 return db.transaction(() => {
                     for (const statement of statements) {

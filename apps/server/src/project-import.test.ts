@@ -9,7 +9,7 @@ import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
@@ -78,7 +78,10 @@ describe('importing a project over HTTP', () => {
         const id = ids.next()
 
         people.set(id, { id, active: org, roles: { [org]: role } })
-        return { id, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
+        // Creating a project takes a membership in the database, not only in the session.
+        const memberId = ids.next()
+        seatMember(store, { id: memberId, userId: id, organizationId: org, role })
+        return { id, memberId, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
     }
 
     beforeEach(() => {
@@ -231,6 +234,21 @@ describe('importing a project over HTTP', () => {
         expect(notOne.risks).toBeNull()
     })
 
+    it('makes nothing for someone removed while their request ran', async () => {
+        const admin = person('admin')
+        // Gone from the database after the request was checked: the fake auth still knows them.
+        await store.authDatabase.memberWrites(store.authDatabase.db).remove(admin.memberId, now)
+
+        const late = await post('/import', admin.headers, importing())
+
+        expect([late.status, (await json(late)).code]).toEqual([403, 'auth.no_organization'])
+        expect(await store.findProject(org, 'shop')).toBeUndefined()
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+        const sqlite = (store.authDatabase.db as any).$client
+        expect(sqlite.prepare('SELECT count(*) AS n FROM config_revision').get()).toEqual({ n: 0 })
+        expect(created).toEqual([])
+    })
+
     it('creates the project and its draft with the values chosen, leaving connections to bind', async () => {
         const owner = person('owner')
         const response = await post('/import', owner.headers, importing())
@@ -262,11 +280,11 @@ describe('importing a project over HTTP', () => {
             headers: owner.headers
         })
         expect(draft.status).toBe(200)
-        // Read back, it says the same as the import did. This test keeps no account row to name them by.
+        // Read back, it says the same as the import did, with the name the account row has.
         expect(await json(draft)).toMatchObject({
             ...writtenBy,
             status: 'draft',
-            savedBy: { id: owner.id, name: null }
+            savedBy: { id: owner.id, name: 'owner' }
         })
         expect(
             (await app.request(`${BASE}/api/v1/projects/shop/config`, { headers: owner.headers })).status

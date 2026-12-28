@@ -3,6 +3,7 @@
 // names, and each person's role per organization is set by the test.
 
 import { type Auth, SESSION } from '@grantgate/auth'
+import type { Store } from '@grantgate/db'
 
 export interface Person {
     id: string
@@ -95,4 +96,25 @@ export function fakeAuth(
             (people.get(userId) ?? people.get(userId.toLowerCase()))?.roles[organizationId.toLowerCase()] ??
             null
     }
+}
+
+/** The rows behind a person of `fakeAuth`, for what the store looks up itself: whether they are a member. */
+export function seatMember(
+    store: Pick<Store, 'authDatabase'>,
+    member: { id: string; userId: string; organizationId: string; role: string }
+) {
+    const { db, schema } = store.authDatabase
+    const insert = (name: string, values: object) =>
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+        (db as any)
+            .insert(schema[name] as never)
+            .values(values)
+            .onConflictDoNothing()
+            .run()
+    const { userId, organizationId } = member
+    const stamps = { createdAt: new Date(0), updatedAt: new Date(0) }
+
+    insert('auth_organization', { id: organizationId, name: 'Acme', slug: organizationId, ...stamps })
+    insert('auth_user', { id: userId, name: member.role, email: `${userId}@acme.test`, ...stamps })
+    insert('auth_member', { ...member, createdAt: stamps.createdAt })
 }

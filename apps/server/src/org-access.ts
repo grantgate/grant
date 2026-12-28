@@ -68,6 +68,13 @@ export async function memberAccess(auth: Pick<OrgAuth, 'memberRole'>, userId: st
     return role === null ? null : { orgId, orgRole: role, permissions: permissionsOfOrgRole(role) }
 }
 
+/** The answer to a person who stopped being a member while their request ran. */
+export const removedMeanwhile = (c: Context) =>
+    noOrganization(
+        c,
+        'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
+    )
+
 /** The caller's access, or the response that refuses them. */
 export async function orgAccess(
     c: Context,
@@ -136,13 +143,7 @@ export async function orgAccess(
 
     // Removed from it since the list was read.
     if (member === null) {
-        return {
-            ok: false,
-            response: noOrganization(
-                c,
-                'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
-            )
-        }
+        return { ok: false, response: removedMeanwhile(c) }
     }
 
     return { ok: true, access: { session, ...member } }

@@ -16,7 +16,7 @@ import {
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { lookupWith } from './connection-lookups.ts'
 import { connectorLogger, memoryKv } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
@@ -115,6 +115,8 @@ describe('a connection’s lists over HTTP', () => {
     }
 
     const project = async (owner: Who, slug: string) => {
+        // Creating a project takes a membership in the database, not only in the session.
+        seatMember(store, { id: ids.next(), userId: owner.id, organizationId: org, role: 'owner' })
         const response = await call(owner, 'POST', '/projects', { slug, name: slug })
 
         expect(response.status).toBe(201)

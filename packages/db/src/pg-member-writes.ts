@@ -3,14 +3,34 @@
 // and the count of owners sees what the change before it left. `db` may be a transaction the caller holds
 // open, which has to be read committed: each statement must see what was written before the locks were held.
 
-import { and, type Column, eq, exists, ne, not, or, sql } from 'drizzle-orm'
+import { and, type Column, eq, exists, ne, not, notExists, or, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import { isUuid } from './config-store.ts'
 import { holdsOwner, type MemberRow, type MemberWrites } from './member-writes.ts'
+import { pgRoleInForce } from './pg-role-expiry.ts'
 import type { PgDb, Tx } from './pg-store.ts'
 import { roleBinding } from './schema/pg.ts'
 import { pgAuthSchema } from './schema/pg-auth.ts'
 
 const isOwner = (role: Column) => sql`',' || replace(${role}, ' ', '') || ',' LIKE '%,owner,%'`
+
+/**
+ * Whether the person is a member of the organization, holding their row until `tx` ends: a removal takes it
+ * first, so either it is gone here, or what `tx` then writes for them goes with it. Lock it before writing
+ * anything a removal deletes; a removal holds no project row.
+ */
+export async function holdPgMember(tx: Tx, orgId: string, userId: string) {
+    if (!isUuid(orgId) || !isUuid(userId)) return false
+
+    const member = pgAuthSchema.auth_member
+    const [there] = await tx
+        .select({ id: member.id })
+        .from(member)
+        .where(and(eq(member.organizationId, orgId), eq(member.userId, userId)))
+        .for('share')
+
+    return there !== undefined
+}
 
 export function createPgMemberWrites(db: PgDb): MemberWrites {
     const member = pgAuthSchema.auth_member
@@ -57,8 +77,43 @@ export function createPgMemberWrites(db: PgDb): MemberWrites {
             { isolationLevel: 'read committed' }
         )
 
+    /** Deletes their bindings in the organization's projects where `only` holds: the projects of those in force. */
+    async function takeRoles(tx: Tx, orgId: string, userId: string, now: Date, only?: SQL) {
+        const gone = await tx
+            .delete(roleBinding)
+            .where(
+                and(
+                    eq(roleBinding.orgId, orgId),
+                    eq(roleBinding.subjectType, 'user'),
+                    eq(roleBinding.subjectId, userId),
+                    only
+                )
+            )
+            .returning({
+                projectId: roleBinding.projectId,
+                live: sql<boolean>`${pgRoleInForce(roleBinding.expiresAt, sql`${now.toISOString()}::timestamptz`)}`
+            })
+
+        return [...new Set(gone.filter(({ live }) => live).map(({ projectId }) => projectId))]
+    }
+
     return {
-        async remove(id) {
+        add: (row, now) =>
+            db.transaction(
+                async (tx) => {
+                    const { organizationId, userId } = row
+                    const here = and(eq(member.organizationId, organizationId), eq(member.userId, userId))
+                    // Nothing of a person who is a member is touched: the insert then fails on their row.
+                    const stranger = notExists(tx.select({ one: sql`1` }).from(member).where(here))
+                    const projectIds = await takeRoles(tx, organizationId, userId, now, stranger)
+                    await tx.insert(member).values(row)
+
+                    return { organizationId, userId, projectIds }
+                },
+                { isolationLevel: 'read committed' }
+            ),
+        async remove(id, now) {
+            let projectIds: string[] = []
             const removed = await change(id, async (tx) => {
                 const gone = await tx
                     .delete(member)
@@ -67,20 +122,13 @@ export function createPgMemberWrites(db: PgDb): MemberWrites {
                 for (const { organizationId, userId } of gone) {
                     // A grant holds the member row while it writes, so this statement, made once the row is
                     // ours, sees what such a grant wrote.
-                    await tx
-                        .delete(roleBinding)
-                        .where(
-                            and(
-                                eq(roleBinding.orgId, organizationId),
-                                eq(roleBinding.subjectType, 'user'),
-                                eq(roleBinding.subjectId, userId)
-                            )
-                        )
+                    projectIds = await takeRoles(tx, organizationId, userId, now)
                 }
                 return gone
             })
+            if (!removed || removed === 'last_owner') return removed
 
-            return removed && removed !== 'last_owner' ? 'removed' : removed
+            return { organizationId: removed.organizationId, userId: removed.userId, projectIds }
         },
         setRole: (id, role) =>
             change(id, (tx) =>

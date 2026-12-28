@@ -24,6 +24,7 @@ import {
     writesOf
 } from './config-store.ts'
 import { pgRedraws } from './pg-card-message-store.ts'
+import { holdPgMember } from './pg-member-writes.ts'
 import { expireApprovals, type PgDb } from './pg-store.ts'
 import {
     configRevision,
@@ -73,6 +74,8 @@ const OPEN = ['draft', 'pending_approval']
 
 /** The revision's editors with `id` once, at the end. */
 const withEditor = (id: string) => sql`(editors - ${id}::text) || jsonb_build_array(${id}::text)`
+
+const readCommitted = { isolationLevel: 'read committed' } as const
 
 export function createPgConfigStore(db: PgDb): ConfigStore {
     const getRevision = async (id: string, scope?: Parameters<ConfigStore['getRevision']>[1]) => {
@@ -135,8 +138,13 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
     }
 
     return {
-        async createProject({ id, orgId, slug, name, now, draft, admin }: NewProject) {
-            await db.transaction(async (tx) => {
+        async createProject({ id, orgId, slug, name, now, createdBy, draft, admin }: NewProject) {
+            return db.transaction(async (tx) => {
+                // Removed since the request was checked: they create nothing, and no role waits for them.
+                for (const userId of new Set([createdBy, admin?.userId])) {
+                    if (userId !== undefined && !(await holdPgMember(tx, orgId, userId))) return false
+                }
+
                 await tx.insert(project).values({ id, orgId, slug, name, createdAt: now, updatedAt: now })
 
                 if (draft) {
@@ -156,7 +164,9 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                         VALUES (${admin.bindingId}::uuid, ${orgId}::uuid, ${id}::uuid, 'user', ${admin.userId},
                                 'project_admin', NULL, ${admin.userId}, ${now}::timestamptz)`)
                 }
-            })
+
+                return true
+            }, readCommitted)
         },
 
         getProject,

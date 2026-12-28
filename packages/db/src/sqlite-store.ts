@@ -87,6 +87,8 @@ export interface SqliteDriver {
     db: SqliteDb
     /** Runs every statement or none of them, and returns how many rows each one changed. */
     atomic(statements: Statement[]): Promise<number[]>
+    /** As `atomic`, with one statement first that returns rows: those, and how many rows each other changed. */
+    atomicTaking(take: Statement, rest: Statement[]): Promise<{ rows: unknown[]; changes: number[] }>
     /** Run mutations, verify them, and obtain `result`'s `changed` column from the same atomic group. */
     atomicResult(statements: Statement[], result: SQL): Promise<unknown>
     close(): Promise<void>

@@ -4,7 +4,7 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
 import {
     CLOCK_SKEW_SECONDS,
     type ConfigStore,
@@ -36,6 +36,7 @@ import {
     projectReleaseType
 } from './schema/sqlite.ts'
 import { sqliteRedraws } from './sqlite-card-message-store.ts'
+import { sqliteIsMember } from './sqlite-member-writes.ts'
 import { expireApprovals, type SqliteDriver, type Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
@@ -225,11 +226,20 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     }
 
     return {
-        async createProject({ id, orgId, slug, name, now, draft, admin }: NewProject) {
+        async createProject({ id, orgId, slug, name, now, createdBy, draft, admin }: NewProject) {
             const at = iso(now)
+            // Removed since the request was checked: they create nothing, and no role waits for them.
+            const theirs = [createdBy, admin?.userId].reduce<SQL>(
+                (all, userId) =>
+                    userId === undefined ? all : sql`${all} AND ${sqliteIsMember(orgId, userId)}`,
+                sql`1 = 1`
+            )
 
-            await driver.atomic([
-                (db) => db.insert(project).values({ id, orgId, slug, name, createdAt: at, updatedAt: at }),
+            const [made] = await driver.atomic([
+                (db) =>
+                    db.run(sql`
+                        INSERT INTO project (id, org_id, slug, name, created_at, updated_at)
+                        SELECT ${id}, ${orgId}, ${slug}, ${name}, ${at}, ${at} WHERE ${theirs}`),
                 ...(draft
                     ? [
                           ((db) =>
@@ -237,8 +247,9 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                                   INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document,
                                                                base_revision_id, draft_version, author_id, editors,
                                                                created_at, updated_at)
-                                  VALUES (${draft.id}, ${orgId}, ${id}, 'draft', ${draft.schemaVersion}, ${json(draft.document)},
-                                          NULL, 1, ${draft.authorId}, ${json([draft.authorId])}, ${at}, ${at})`)) as Statement
+                                  SELECT ${draft.id}, ${orgId}, ${id}, 'draft', ${draft.schemaVersion}, ${json(draft.document)},
+                                         NULL, 1, ${draft.authorId}, ${json([draft.authorId])}, ${at}, ${at}
+                                  WHERE ${theirs}`)) as Statement
                       ]
                     : []),
                 ...(admin
@@ -247,11 +258,14 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                               db.run(sql`
                                   INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role,
                                                             expires_at, created_by, created_at)
-                                  VALUES (${admin.bindingId}, ${orgId}, ${id}, 'user', ${admin.userId}, 'project_admin',
-                                          NULL, ${admin.userId}, ${at})`)) as Statement
+                                  SELECT ${admin.bindingId}, ${orgId}, ${id}, 'user', ${admin.userId}, 'project_admin',
+                                         NULL, ${admin.userId}, ${at}
+                                  WHERE ${theirs}`)) as Statement
                       ]
                     : [])
             ])
+
+            return made === 1
         },
 
         getProject,
