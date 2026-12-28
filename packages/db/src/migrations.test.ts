@@ -11,7 +11,10 @@ import { ids } from './harness.fixtures.ts'
 import { migrationsFolder } from './open.ts'
 
 /** Separate the older migrations from the upgrade starting with a particular new table. */
-function migrations(dialect: 'sqlite' | 'pg', table: 'connection' | 'approval' = 'connection') {
+function migrations(
+    dialect: 'sqlite' | 'pg',
+    table: 'connection' | 'approval' | 'audit_event' = 'connection'
+) {
     const folder = migrationsFolder(dialect)
     const all = readdirSync(folder)
         .sort()
@@ -211,6 +214,89 @@ describe('upgrading to approval storage', () => {
                 } finally {
                     await db.end()
                     await admin.query(`DROP DATABASE ${name} WITH (FORCE)`)
+                }
+            } finally {
+                await admin.end()
+            }
+        }
+    )
+})
+
+const AUDIT_EVENT_SQLITE = `INSERT INTO audit_event
+    (id, org_id, occurred_at, actor_type, actor_id, action, subject_type, subject_id)
+    VALUES (?, ?, ?, 'user', 'user:alex', 'run.created', 'project', ?)`
+const AUDIT_EVENT_PG = `INSERT INTO audit_event
+    (id, org_id, occurred_at, actor_type, actor_id, action, subject_type, subject_id)
+    VALUES ($1, $2, $3, 'user', 'user:alex', 'run.created', 'project', $4)`
+
+describe('upgrading to audit events', () => {
+    it('on SQLite, keeps existing rows and refuses to remove an event afterwards', () => {
+        const db = new Database(':memory:')
+        try {
+            db.pragma('foreign_keys = ON')
+            const { before, rest } = migrations('sqlite', 'audit_event')
+            for (const statement of before.flat()) db.exec(statement)
+            db.prepare('INSERT INTO auth_organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)').run(
+                ORG,
+                'Acme',
+                'acme',
+                AT
+            )
+            db.prepare(
+                'INSERT INTO project (id, org_id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+            ).run(PROJECT, ORG, 'web', 'Web', AT, AT)
+            for (const statement of rest.flat()) db.exec(statement)
+            expect(db.prepare('SELECT id, name FROM auth_organization').all()).toEqual([
+                { id: ORG, name: 'Acme' }
+            ])
+            expect(db.prepare('SELECT id, name FROM project').all()).toEqual([{ id: PROJECT, name: 'Web' }])
+            db.prepare(AUDIT_EVENT_SQLITE).run(NOWHERE, ORG, AT, PROJECT)
+            expect(() => db.prepare('DELETE FROM audit_event WHERE id = ?').run(NOWHERE)).toThrow(
+                /audit_event is append-only/
+            )
+        } finally {
+            db.close()
+        }
+    })
+
+    const pgUrl = process.env.GRANT_TEST_PG_URL
+    it.skipIf(!pgUrl)(
+        'on Postgres, keeps existing rows and refuses to remove an event afterwards',
+        async () => {
+            const name = `grant_audit_${ids.next().replaceAll('-', '')}_${process.pid}`
+            const admin = new Client({ connectionString: pgUrl })
+            const url = new URL(pgUrl as string)
+            url.pathname = `/${name}`
+            await admin.connect()
+            try {
+                await admin.query(`CREATE DATABASE ${name}`)
+                const db = new Client({ connectionString: url.toString() })
+                try {
+                    await db.connect()
+                    const { before, rest } = migrations('pg', 'audit_event')
+                    for (const statement of before.flat()) await db.query(statement)
+                    await db.query(
+                        'INSERT INTO auth_organization (id, name, slug, created_at) VALUES ($1, $2, $3, $4)',
+                        [ORG, 'Acme', 'acme', AT]
+                    )
+                    await db.query(
+                        'INSERT INTO project (id, org_id, slug, name, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)',
+                        [PROJECT, ORG, 'web', 'Web', AT]
+                    )
+                    for (const statement of rest.flat()) await db.query(statement)
+                    expect((await db.query('SELECT id, name FROM auth_organization')).rows).toEqual([
+                        { id: ORG, name: 'Acme' }
+                    ])
+                    expect((await db.query('SELECT id, name FROM project')).rows).toEqual([
+                        { id: PROJECT, name: 'Web' }
+                    ])
+                    await db.query(AUDIT_EVENT_PG, [NOWHERE, ORG, AT, PROJECT])
+                    await expect(
+                        db.query('DELETE FROM audit_event WHERE id = $1', [NOWHERE])
+                    ).rejects.toThrow(/audit_event is append-only/)
+                } finally {
+                    await db.end()
+                    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                 }
             } finally {
                 await admin.end()

@@ -87,7 +87,12 @@ export type {
     RunWorkStore,
     TickOutcome
 } from './run-work.ts'
-export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
+export {
+    AUDIT_ACTOR_TYPES,
+    type AuditActorType,
+    REVISION_STATUSES,
+    type RevisionStatus
+} from './schema/shared.ts'
 export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export {
     type AuthDatabase,

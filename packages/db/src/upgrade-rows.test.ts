@@ -251,7 +251,16 @@ describe('upgrading a database that holds releases and runs', () => {
             try {
                 expect((await dump(read(db), before.columns)).rows).toEqual(before.rows)
                 await expectFilledIn(read(db))
-                expect(named(db, 'trigger')).toEqual(triggers)
+                expect(named(db, 'trigger')).toEqual(
+                    [
+                        ...triggers,
+                        // Apart from what was there, a table added since: audit_event's append-only rules.
+                        'audit_event_delete',
+                        'audit_event_insert_existing',
+                        'audit_event_update_sealed',
+                        'audit_event_update_unsealed'
+                    ].sort()
+                )
                 expect(named(db, 'index')).toEqual(expect.arrayContaining([...indexes, 'run_card_due']))
                 expect(named(db, 'table')).not.toContain('__new_release_event')
                 expect(db.pragma('foreign_key_check')).toEqual([])
@@ -307,6 +316,11 @@ describe('upgrading a database that holds releases and runs', () => {
             const [added] = await query(`${releaseEvent(NEW_RELEASE, 'enriched')} RETURNING id`)
             expect(added?.id).toBe(issued?.seq)
             await expectOldWritesAndNewRules(query)
+            expect(
+                await query(
+                    "SELECT name FROM sqlite_master WHERE name LIKE 'audit_event_%' AND type = 'trigger'"
+                )
+            ).toHaveLength(4)
         } finally {
             await mf.dispose()
         }
@@ -345,6 +359,13 @@ describe('upgrading a database that holds releases and runs', () => {
                         'run_waiting')
                     ORDER BY indexname`)
                 expect(indexes.map((row) => row.indexdef)).toEqual(PG_INDEXES)
+                const guards = await query(`SELECT tgname FROM pg_trigger
+                    WHERE tgrelid = 'audit_event'::regclass AND NOT tgisinternal ORDER BY tgname`)
+                expect(guards.map((row) => row.tgname)).toEqual([
+                    'audit_event_delete',
+                    'audit_event_truncate',
+                    'audit_event_update'
+                ])
                 await expectOldWritesAndNewRules(query)
             } finally {
                 await db.end()
