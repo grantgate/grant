@@ -551,6 +551,17 @@ describe('the options and checks of an input', () => {
         expect(first()).not.toHaveProperty('validation')
     })
 
+    it('takes no fraction for a length or a count', async () => {
+        await open({ inputs: [channel] })
+        await press('Channel')
+
+        await type(field('Shortest, in characters'), '1.5')
+        await stopTyping()
+
+        expect(row(0).textContent).toContain('Write a whole number')
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+
     it.each([
         ['number', ['Smallest', 'Largest', 'In steps of']],
         ['multiselect', ['Fewest choices', 'Most choices']],

@@ -113,11 +113,27 @@ interface OneSetting {
     put: Put
 }
 
+/** What a setting's help says, with what an empty box stands for, or that something has to be in it. */
+function helpOf(
+    { type, help, required, default: unwritten }: ExecutorSettingView,
+    value: unknown,
+    from?: string
+) {
+    if (type === 'boolean') return help
+    if (from) return `${help} Left empty, it is ${from}, from the project’s sources.`
+    if (unwritten !== undefined) {
+        const said = (type === 'text' && unwritten !== '') || type === 'number'
+        return said ? `${help} Left empty, it is ${String(unwritten)}.` : help
+    }
+    const empty = value === undefined || value === null || value === ''
+
+    // A hint only: what a run cannot do without is for the server's check to say.
+    return required && empty ? `Still to be filled in. ${help}` : help
+}
+
 function Setting({ setting, value, live, from, found, put }: OneSetting) {
     const { key, label, type } = setting
-    const help = from
-        ? `${setting.help} Left empty, it is ${from}, from the project’s sources.`
-        : setting.help
+    const help = helpOf(setting, value, from)
     const elsewhere = (words: string) => (
         <div>
             <p className="help">{words}</p>
@@ -138,7 +154,7 @@ function Setting({ setting, value, live, from, found, put }: OneSetting) {
         return (
             <TypedBox
                 label={label}
-                kind="number"
+                kind="whole"
                 value={value}
                 help={help}
                 found={found}
