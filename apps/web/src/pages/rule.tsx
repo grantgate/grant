@@ -50,6 +50,8 @@ export function ProjectRule() {
         void navigate({
             params: { project, rule: now },
             search: readAt({ at: key }),
+            // The same rule under its new id: nothing on the page is left behind.
+            ignoreBlocker: true,
             replace: true,
             resetScroll: false
         })
@@ -207,121 +209,126 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     ].map(({ code, severity, message }) => ({ code, severity, message }))}
                 />
             </div>
-            <fieldset className="ruleform edits" disabled={!canEdit}>
-                {writable(rule.name) ? (
-                    <Labelled label="Name" found={found('name')}>
-                        {(tied) => (
-                            <input
-                                {...tied}
-                                className="input"
-                                value={text(rule.name)}
-                                maxLength={60}
-                                onChange={(event) => put(['name'], event.target.value)}
-                            />
-                        )}
-                    </Labelled>
-                ) : (
-                    <Unwritable what="The name" />
-                )}
-                <IdField
-                    id={text(rule.id)}
-                    held={stays ? 'It stays once published.' : undefined}
-                    help="Made from the name. It can change until the rule is published."
-                    found={found('id')}
-                    problemOf={(typed) => {
-                        if (!ID.test(typed)) {
-                            return 'Use lower-case letters, digits and hyphens, starting with a letter; at most 40.'
-                        }
-                        const taken = (each: Rule) => each.id === typed && keyOf(each) !== key
-                        if (rulesOf(draft).some(taken)) return 'Another rule has this id.'
-                        return rulesOf(published).some(taken)
-                            ? 'The published configuration has a rule with this id. Choose another.'
-                            : undefined
-                    }}
-                    write={(typed) => put(['id'], typed, 'choice')}
-                />
-
+            <div className="ruleform edits">
+                <fieldset className="ruleform__part" disabled={!canEdit}>
+                    {writable(rule.name) ? (
+                        <Labelled label="Name" found={found('name')}>
+                            {(tied) => (
+                                <input
+                                    {...tied}
+                                    className="input"
+                                    value={text(rule.name)}
+                                    maxLength={60}
+                                    onChange={(event) => put(['name'], event.target.value)}
+                                />
+                            )}
+                        </Labelled>
+                    ) : (
+                        <Unwritable what="The name" />
+                    )}
+                    <IdField
+                        id={text(rule.id)}
+                        held={stays ? 'It stays once published.' : undefined}
+                        help="Made from the name. It can change until the rule is published."
+                        found={found('id')}
+                        problemOf={(typed) => {
+                            if (!ID.test(typed)) {
+                                return 'Use lower-case letters, digits and hyphens, starting with a letter; at most 40.'
+                            }
+                            const taken = (each: Rule) => each.id === typed && keyOf(each) !== key
+                            if (rulesOf(draft).some(taken)) return 'Another rule has this id.'
+                            return rulesOf(published).some(taken)
+                                ? 'The published configuration has a rule with this id. Choose another.'
+                                : undefined
+                        }}
+                        write={(typed) => put(['id'], typed, 'choice')}
+                    />
+                </fieldset>
                 <h2 className="h">When</h2>
                 {rule.when === undefined || typeof rule.when === 'string' ? (
-                    <ExpressionField
-                        label="Expression"
-                        context="rule.when"
-                        value={when}
-                        problems={when.trim() ? conditionFound : [NO_CONDITION]}
-                        help="Such as release.version.patch == 0. Write true for every release."
-                        onChange={(value) => put(['when'], value)}
-                    />
+                    <fieldset className="ruleform__part" disabled={!canEdit}>
+                        <ExpressionField
+                            label="Expression"
+                            context="rule.when"
+                            value={when}
+                            problems={when.trim() ? conditionFound : [NO_CONDITION]}
+                            help="Such as release.version.patch == 0. Write true for every release."
+                            onChange={(value) => put(['when'], value)}
+                        />
+                    </fieldset>
                 ) : (
                     <Unwritable what="The condition" />
                 )}
-                {isObject(rule.appliesTo ?? {}) &&
-                isTextsOrAbsent(member(rule.appliesTo, 'releaseTypes')) &&
-                isTextsOrAbsent(member(rule.appliesTo, 'environments')) ? (
-                    <>
-                        <Choices
-                            legend="Only these kinds of release"
-                            options={releaseTypesOf(draft)}
-                            chosen={chosen('releaseTypes')}
-                            onChoose={(ids) => applies('releaseTypes', ids)}
-                        >
-                            <p className="help">With none ticked, every kind.</p>
-                        </Choices>
-                        <Choices
-                            legend="Only in these environments"
-                            options={environmentsOf(draft)}
-                            chosen={chosen('environments')}
-                            onChoose={(ids) => applies('environments', ids)}
-                        >
-                            <p className="help">With none ticked, everywhere.</p>
-                        </Choices>
-                    </>
-                ) : (
-                    <Unwritable what="Where it applies" />
-                )}
-                <Problems found={found('appliesTo')} />
-
-                <h2 className="h">Then</h2>
-                {!isObject(then) ? (
-                    <Unwritable what="What it does" />
-                ) : !writable(then.recommend) ? (
-                    <Unwritable what="What it recommends" />
-                ) : (
-                    <Labelled label="Recommend">
-                        {(tied) => (
-                            <select
-                                {...tied}
-                                className="input"
-                                value={recommended}
-                                onChange={(event) => recommend(event.target.value)}
+                <fieldset className="ruleform__part" disabled={!canEdit}>
+                    {isObject(rule.appliesTo ?? {}) &&
+                    isTextsOrAbsent(member(rule.appliesTo, 'releaseTypes')) &&
+                    isTextsOrAbsent(member(rule.appliesTo, 'environments')) ? (
+                        <>
+                            <Choices
+                                legend="Only these kinds of release"
+                                options={releaseTypesOf(draft)}
+                                chosen={chosen('releaseTypes')}
+                                onChoose={(ids) => applies('releaseTypes', ids)}
                             >
-                                <option value="">Nothing</option>
-                                {actions.map((action) => (
-                                    <option key={action.id} value={action.id}>
-                                        {action.name}
-                                    </option>
-                                ))}
-                                {lost && <option value={recommended}>missing: {recommended}</option>}
-                            </select>
-                        )}
-                    </Labelled>
-                )}
-                {actions.length === 0 && (
-                    <p className="soft">
-                        The project has no action yet: add one on{' '}
-                        <Link
-                            to="/projects/$project/configure/actions"
-                            params={{ project }}
-                            className="underline"
-                        >
-                            the Actions page
-                        </Link>
-                        .
-                    </p>
-                )}
-                {isObject(then) &&
-                    // With no action to offer, only a list that names something is left to untick.
-                    HOLDING.filter(([outcome]) => actions.length || [then[outcome] ?? []].flat().length).map(
-                        ([outcome, words]) =>
+                                <p className="help">With none ticked, every kind.</p>
+                            </Choices>
+                            <Choices
+                                legend="Only in these environments"
+                                options={environmentsOf(draft)}
+                                chosen={chosen('environments')}
+                                onChoose={(ids) => applies('environments', ids)}
+                            >
+                                <p className="help">With none ticked, everywhere.</p>
+                            </Choices>
+                        </>
+                    ) : (
+                        <Unwritable what="Where it applies" />
+                    )}
+                    <Problems found={found('appliesTo')} />
+
+                    <h2 className="h">Then</h2>
+                    {!isObject(then) ? (
+                        <Unwritable what="What it does" />
+                    ) : !writable(then.recommend) ? (
+                        <Unwritable what="What it recommends" />
+                    ) : (
+                        <Labelled label="Recommend">
+                            {(tied) => (
+                                <select
+                                    {...tied}
+                                    className="input"
+                                    value={recommended}
+                                    onChange={(event) => recommend(event.target.value)}
+                                >
+                                    <option value="">Nothing</option>
+                                    {actions.map((action) => (
+                                        <option key={action.id} value={action.id}>
+                                            {action.name}
+                                        </option>
+                                    ))}
+                                    {lost && <option value={recommended}>missing: {recommended}</option>}
+                                </select>
+                            )}
+                        </Labelled>
+                    )}
+                    {actions.length === 0 && (
+                        <p className="soft">
+                            The project has no action yet: add one on{' '}
+                            <Link
+                                to="/projects/$project/configure/actions"
+                                params={{ project }}
+                                className="underline"
+                            >
+                                the Actions page
+                            </Link>
+                            .
+                        </p>
+                    )}
+                    {isObject(then) &&
+                        // With no action to offer, only a list that names something is left to untick.
+                        HOLDING.filter(
+                            ([outcome]) => actions.length || [then[outcome] ?? []].flat().length
+                        ).map(([outcome, words]) =>
                             isTextsOrAbsent(then[outcome]) ? (
                                 <Choices
                                     key={outcome}
@@ -335,22 +342,23 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                             ) : (
                                 <Unwritable key={outcome} what={`What it says to ${words}`} />
                             )
-                    )}
-                <Problems found={found('then')} />
+                        )}
+                    <Problems found={found('then')} />
 
-                {writable(rule.reason) ? (
-                    <TemplateField
-                        label="Reason, as people read it"
-                        context="rule.reason"
-                        value={reason}
-                        problems={reasonFound}
-                        help="People read it with what the rule does to a button, such as why one is held back."
-                        onChange={(value) => put(['reason'], value)}
-                    />
-                ) : (
-                    <Unwritable what="The reason" />
-                )}
-            </fieldset>
+                    {writable(rule.reason) ? (
+                        <TemplateField
+                            label="Reason, as people read it"
+                            context="rule.reason"
+                            value={reason}
+                            problems={reasonFound}
+                            help="People read it with what the rule does to a button, such as why one is held back."
+                            onChange={(value) => put(['reason'], value)}
+                        />
+                    ) : (
+                        <Unwritable what="The reason" />
+                    )}
+                </fieldset>
+            </div>
             {/* Outside the form: it is said on a narrow screen too, where what was checked is. */}
             {unasked && (
                 <div role="status">

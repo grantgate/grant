@@ -38,6 +38,10 @@ export interface Builder {
     /** Of the server's last check while nothing changed since it, else of the browser's. */
     issues: Located[]
     edit: DraftSaver['edit']
+    /** Why something on the page is not in the draft, such as a row not filled in; undefined once all is. */
+    setUnfinished: (why: string | undefined) => void
+    /** How often what was not saved has been dropped: what a page holds of its own starts over then. */
+    drops: number
 }
 
 const BuilderContext = createContext<Builder | null>(null)
@@ -46,6 +50,18 @@ export function useBuilder() {
     const builder = useContext(BuilderContext)
     if (!builder) throw new Error('useBuilder is for the pages under /projects/$project/configure')
     return builder
+}
+
+/** While there is a reason, the bar gives it, and leaving the page asks. */
+export function useUnfinished(why: string | undefined) {
+    const { setUnfinished } = useBuilder()
+
+    useEffect(() => {
+        if (!why) return
+
+        setUnfinished(why)
+        return () => setUnfinished(undefined)
+    }, [why, setUnfinished])
 }
 
 /** The builder's address by itself holds no page: it goes on to the first of them. */
@@ -233,13 +249,19 @@ function Live({
     const state: DraftState = useSyncExternalStore(saver.subscribe, () => saver.state)
     const [checked, setChecked] = useState<{ etag: string; result: ConfigCheck } | null>(null)
     const [busy, setBusy] = useState(false)
+    const [unfinished, setUnfinished] = useState<string>()
+    const [drops, setDrops] = useState(0)
     // What is typed while the server checks would not be in what it found.
     const [reviewing, setReviewing] = useState(false)
     const [failure, setFailure] = useState<{ error: unknown; version: unknown } | null>(null)
 
     // A save that waits for typing to stop goes now. Only what still cannot be saved is asked about.
     useBlocker({
-        shouldBlockFn: async ({ next }) => {
+        shouldBlockFn: async ({ current, next }) => {
+            // What the draft has not taken is on its page alone, which any other page leaves behind.
+            const lost = unfinished !== undefined && next.pathname !== current.pathname
+            if (lost && !window.confirm(`Leave this page? Not saved: ${unfinished}.`)) return true
+
             const room = `/projects/${project}/configure`
             const stays = next.pathname === room || next.pathname.startsWith(`${room}/`)
             if (!saver.state.unsaved || stays) return false
@@ -248,7 +270,7 @@ function Live({
                 !(await saver.flush()) && !window.confirm('Leave this page? Changes not saved yet are lost.')
             )
         },
-        enableBeforeUnload: () => saver.state.unsaved
+        enableBeforeUnload: () => saver.state.unsaved || unfinished !== undefined
     })
 
     // What the queries read in the background goes to the saver, which decides what it says.
@@ -285,7 +307,9 @@ function Live({
         published: published.data?.document,
         canEdit,
         issues,
-        edit: (...change) => saver.edit(...change)
+        edit: (...change) => saver.edit(...change),
+        setUnfinished,
+        drops
     }
 
     // Said until something else is done, or the saver holds another version than it was about.
@@ -379,6 +403,7 @@ function Live({
                 await saver.reread()
                 throw caught
             })
+        setDrops((was) => was + 1)
     }
 
     return (
@@ -386,6 +411,7 @@ function Live({
             <DraftBar
                 project={project}
                 state={state}
+                unfinished={unfinished}
                 published={published.data ?? null}
                 canConfigure={canConfigure}
                 stopped={organization.stopped}
@@ -401,7 +427,10 @@ function Live({
                 onDiscard={act(discard)}
                 onReview={act(review)}
                 onReopen={act(async () => saver.reopen())}
-                onDrop={act(async () => saver.drop())}
+                onDrop={act(async () => {
+                    await saver.drop()
+                    setDrops((was) => was + 1)
+                })}
                 onTake={(conflict) => {
                     const refused = saver.take(conflict)
                     if (refused === undefined) setFailure(null)

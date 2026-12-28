@@ -17,6 +17,7 @@ export function Choices({
     onChoose,
     error,
     found = [],
+    describedBy,
     disabled,
     children
 }: {
@@ -28,6 +29,8 @@ export function Choices({
     error?: string
     /** What a check has found of the choice as a whole. */
     found?: readonly Found[]
+    /** Of what is said of the choice outside it. */
+    describedBy?: string
     disabled?: boolean
     /** What goes under the boxes: notes, and what is wrong. */
     children?: ReactNode
@@ -44,7 +47,9 @@ export function Choices({
             return { id: each, name, face: <span className="chip chip--off">{name}</span> }
         })
     const all = [...once, ...lost]
-    const by = [error && `${id}-error`, ...messageIds(`${id}-found`, found)].filter(Boolean).join(' ')
+    const by = [describedBy, error && `${id}-error`, ...messageIds(`${id}-found`, found)]
+        .filter(Boolean)
+        .join(' ')
 
     return (
         <fieldset className="control" disabled={disabled} aria-describedby={by || undefined}>
