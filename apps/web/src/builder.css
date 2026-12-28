@@ -438,6 +438,23 @@
         padding-top: var(--s-4);
     }
 
+    /* What an action sends: a key and its value a row. */
+    .maprows {
+        display: grid;
+        gap: var(--s-4);
+    }
+
+    .maprow {
+        display: grid;
+        gap: var(--s-2);
+        padding-bottom: var(--s-3);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .maprow > .btn {
+        justify-self: end;
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;
