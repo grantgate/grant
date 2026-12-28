@@ -13,6 +13,7 @@ import {
 } from '@grantgate/config-model'
 import { isItemList, isObject, keyOf, member, strings } from './draft-document.ts'
 import { environmentOf, guardedAction } from './guard-facts.ts'
+import { i18n } from './i18n.ts'
 
 type Item = Record<string, unknown>
 
@@ -25,24 +26,18 @@ const itemsAt = (value: unknown, name: string): Item[] => {
 export { strings }
 
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
-const nameOf = (item: Item) => text(item.name) ?? text(item.id) ?? 'without a name'
+const nameOf = (item: Item) => text(item.name) ?? text(item.id) ?? ''
+/** The same for what is offered to choose from, which needs a word there; in the language shown now. */
+const offeredName = (item: Item) => nameOf(item) || i18n.getFixedT(null, 'build')('action.unnamed')
 
 export const actionsOf = (document: unknown) => itemsAt(document, 'actions')
-
-/** "A", "A and B", "A, B and C". */
-export const listed = (names: readonly string[]) =>
-    names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('')
 
 /** As a sentence starts. */
 export const capital = (text: string) => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`
 
-/** "a confirm on A, and after a passkey on B": what runs start after, for a sentence to hold. */
-export const afterSaid = (before: ReadonlyArray<{ what: string; on: readonly string[] | null }>) =>
-    before.map(({ what, on }) => (on ? `${what} on ${listed(on)}` : what)).join(', and after ')
-
 /** The kinds of release of the document, as they are written. */
 export const releaseTypesOf = (document: unknown) =>
-    itemsAt(document, 'releaseTypes').map((type) => ({ id: text(type.id) ?? '', name: nameOf(type) }))
+    itemsAt(document, 'releaseTypes').map((type) => ({ id: text(type.id) ?? '', name: offeredName(type) }))
 
 /** As publishing orders them: by `order`, and by the place in the list where that says nothing (03). */
 export function inShownOrder(actions: readonly Item[]) {
@@ -122,7 +117,11 @@ export function duplicated(actions: readonly Item[], key: string, others: readon
 
 export interface Referrer {
     kind: 'rule' | 'card' | 'route'
+    /** The rule's or route's name; empty for a card, which has an event, a channel and kinds instead. */
     name: string
+    event?: string
+    channel?: string
+    types?: readonly string[]
 }
 
 /** The outcomes of a rule that each name any number of actions. */
@@ -154,8 +153,10 @@ export function rulesOfAction(document: unknown, id: string) {
     return { naming, unread: unread.filter((rule) => !naming.includes(rule)).length }
 }
 
-/** What may name an action and cannot all be read for whether it does, in words (D-04.7). */
-export function namersUnread(document: unknown) {
+export type NamersKind = 'rules' | 'cards' | 'routes'
+
+/** What may name an action and cannot all be read for whether it does (D-04.7). */
+export function namersUnread(document: unknown): NamersKind[] {
     const unread = (name: string, read: (item: Item) => boolean = () => true) => {
         const list = member(document, name)
 
@@ -163,17 +164,13 @@ export function namersUnread(document: unknown) {
     }
 
     return [
-        ...(unread('rules', (rule) => outcomesRead(rule.then)) ? ['the rules'] : []),
-        ...(unread('cards') ? ['the cards'] : []),
+        ...(unread('rules', (rule) => outcomesRead(rule.then)) ? (['rules'] as const) : []),
+        ...(unread('cards') ? (['cards'] as const) : []),
         ...(unread('routing', (route) => route.when === undefined || typeof route.when === 'string')
-            ? ['the notification routes']
+            ? (['routes'] as const)
             : [])
     ]
 }
-
-/** Said of those, which `namersUnread` gave. */
-export const mayName = (lists: readonly string[]) =>
-    `${capital(listed(lists))} cannot all be read, so something there may name it`
 
 /** Whether anything in a card's blocks, however deep, is a button for this action. */
 const hasButton = (value: unknown, id: string): boolean => {
@@ -209,17 +206,13 @@ export function referrers(document: unknown, id: string): Referrer[] {
 
     return [
         ...rules.map((rule) => ({ kind: 'rule' as const, name: nameOf(rule) })),
-        ...cards.map((card) => {
-            const channel = text(card.channel)
-            const types = strings(card.releaseTypes)
-            const name = [
-                text(card.event) ?? 'a card',
-                channel && `in ${channel}`,
-                types.length > 0 && `for ${listed(types)}`
-            ]
-
-            return { kind: 'card' as const, name: name.filter(Boolean).join(' ') }
-        }),
+        ...cards.map((card) => ({
+            kind: 'card' as const,
+            name: '',
+            event: text(card.event),
+            channel: text(card.channel),
+            types: strings(card.releaseTypes)
+        })),
         ...routes.map((route) => ({ kind: 'route' as const, name: nameOf(route) }))
     ]
 }
@@ -251,7 +244,7 @@ export function environmentsOf(document: unknown): Place[] {
         .map((environment, index) => ({
             order: typeof environment.order === 'number' ? environment.order : index,
             id: text(environment.id) ?? '',
-            name: text(environment.name) ?? text(environment.id) ?? 'without a name',
+            name: offeredName(environment),
             color: (text(environment.color) ??
                 ENVIRONMENT_COLORS[Math.min(index, ENVIRONMENT_COLORS.length - 1)]) as ColorToken,
             protected: environment.protected === true,

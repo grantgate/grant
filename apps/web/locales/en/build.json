@@ -186,12 +186,9 @@
             "idHeldUnread": "{names} cannot all be read, so something there may name it, and it stays while that is so.",
             "idHeldNamedOne": "{names} names it, so it stays while that does.",
             "idHeldNamedMany": "{names} name it, so it stays while they do.",
-            "idNameRule": "the rule",
-            "idNameCard": "the card for",
-            "idNameRoute": "the route",
-            "idUnreadRules": "the rules",
-            "idUnreadCards": "the cards",
-            "idUnreadRoutes": "the notification routes"
+            "idNameRule": "the rule {name}",
+            "idNameCard": "the card for {event}{channel}{types}",
+            "idNameRoute": "the route {name}"
         },
         "availability": {
             "kinds": "Kinds of release it is for",
@@ -216,7 +213,18 @@
             "superseded": "Superseded",
             "withdrawn": "Withdrawn"
         },
-        "writtenAs": "Written as {value}, which is none of these."
+        "writtenAs": "Written as {value}, which is none of these.",
+        "namesRule": "The rule {name}",
+        "namesRoute": "The notification route {name}",
+        "namesCard": "The card for {event}{channel}{types}",
+        "cardChannel": " in {channel}",
+        "cardTypes": " for {types}",
+        "cardFallback": "a card",
+        "unreadName": "{names} cannot all be read, so something there may name it.",
+        "unreadRules": "the rules",
+        "unreadCards": "the cards",
+        "unreadRoutes": "the notification routes",
+        "unnamed": "without a name"
     },
     "actions": {
         "title": "Actions",
@@ -944,8 +952,21 @@
         "noType": "No type",
         "requiredSuffix": ", required",
         "removeInput": "Remove input {name}",
+        "orderName": "input {name}",
         "readsOne": "{names} reads it: take it out there first.",
         "readsMany": "{names} read it: take it out there first.",
+        "reader": {
+            "mapping": "the mapping",
+            "executor": "the executor",
+            "result": "the result",
+            "input": "the input {name}",
+            "own": "its own “{name}”",
+            "field": {
+                "askedOnlyWhen": "asked only when",
+                "default": "default",
+                "options": "options"
+            }
+        },
         "max": "An action takes {count} inputs at most.",
         "typeNew": "Type of a new input",
         "addInput": "Add input",

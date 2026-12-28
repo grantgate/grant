@@ -88,7 +88,7 @@ export function Availability({ action, document, published, canEdit, found, put 
                                 <Trans
                                     i18nKey="action.availability.asksRunOn"
                                     ns="build"
-                                    values={{ places: joinAnd(ask.on, t), asks: what }}
+                                    values={{ places: <>{joinAnd(ask.on, t)}</>, asks: <>{what}</> }}
                                 />
                             </p>
                         ) : (
@@ -97,7 +97,7 @@ export function Availability({ action, document, published, canEdit, found, put 
                                 <Trans
                                     i18nKey="action.availability.asksRun"
                                     ns="build"
-                                    values={{ asks: what }}
+                                    values={{ asks: <>{what}</> }}
                                 />
                             </p>
                         )

@@ -2,6 +2,7 @@
 // One action (04 §10): what it does as a sentence, and its sections, each with what it holds in a line. A
 // part of the sentence, and the menu beside the sections, open the section it comes from.
 
+import { LOCK_SCOPES, RESULT_MODES } from '@grantgate/config-model'
 import { ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
@@ -311,13 +312,17 @@ function Sentence({
             : t('action.sentence.whoNamedMany', { count: sentence.who.named })
     const people = [...sentence.who.roles, ...(sentence.who.named ? [named] : [])]
     const whoText = people.length ? joinList(people, t) : t('action.sentence.whoSomeone')
-    const article = sentence.who.roles.length
-        ? t(
-              vowel(sentence.who.roles[0] as string) === 'an'
-                  ? 'action.sentence.articleAn'
-                  : 'action.sentence.articleA'
-          )
-        : ''
+    const article = sentence.who.roles.length ? (
+        <>
+            {t(
+                vowel(sentence.who.roles[0] as string) === 'an'
+                    ? 'action.sentence.articleAn'
+                    : 'action.sentence.articleA'
+            )}
+        </>
+    ) : (
+        ''
+    )
     const who = part('guards', sentence.who.changed, whoText)
     const nobody = part('guards', sentence.who.changed, t('action.sentence.nobody'))
 
@@ -408,9 +413,11 @@ function Sentence({
         />
     ) : null
 
-    const others = sentence.also.length
-        ? t('action.sentence.mayAsk', { others: capital(alsoText(sentence.also, t)) })
-        : ''
+    const others = sentence.also.length ? (
+        <>{t('action.sentence.mayAsk', { others: capital(alsoText(sentence.also, t)) })}</>
+    ) : (
+        ''
+    )
 
     return (
         <p className="sentence">
@@ -491,7 +498,7 @@ function PartLink({
 function Line({ line }: { line: SectionLine }) {
     const { t } = useTranslation('build')
 
-    return <Trans i18nKey={`action.line.${line.key}` as never} ns="build" values={lineValues(line, t)} />
+    return <Trans i18nKey={`action.line.${line.key}`} ns="build" values={lineValues(line, t)} />
 }
 
 type Word = ReturnType<typeof useTranslation<'build'>>['t']
@@ -507,57 +514,69 @@ function lineValues(line: SectionLine, t: Word): Record<string, unknown> {
             const style = String(values.style)
             const key = style === 'primary' ? 'styleMain' : style === 'danger' ? 'styleDanger' : 'stylePlain'
 
-            return { id: values.id, style: t(`action.line.${key}` as never) }
+            return {
+                id: <>{String(values.id ?? '')}</>,
+                style: <>{t(`action.line.${key}`)}</>
+            }
         }
         case 'availabilityAll':
         case 'availabilityKinds':
         case 'availabilityPlaces':
         case 'availabilityNone':
             return {
-                types: join(values.types as string[]),
-                places: join([
-                    ...(values.where as string[]),
-                    ...((values.missing as string[] | undefined) ?? []).map((id) =>
-                        t('actions.missing', { id })
-                    )
-                ]),
-                condition: values.condition ? t('action.line.withCondition') : ''
+                types: <>{join(values.types as string[])}</>,
+                places: (
+                    <>
+                        {join([
+                            ...(values.where as string[]),
+                            ...((values.missing as string[] | undefined) ?? []).map((id) =>
+                                t('actions.missing', { id })
+                            )
+                        ])}
+                    </>
+                ),
+                condition: <>{values.condition ? t('action.line.withCondition') : ''}</>
             }
         case 'executor':
             return {
-                name: values.name,
-                value:
-                    values.value === undefined ? '' : t('action.line.executorValue', { value: values.value })
+                name: <>{String(values.name ?? '')}</>,
+                value: (
+                    <>
+                        {values.value === undefined
+                            ? ''
+                            : t('action.line.executorValue', { value: String(values.value) })}
+                    </>
+                )
             }
         case 'guardsNothingMore':
         case 'guardsAsksMore':
             return {
-                asks: t('action.line.guardsAsks', { asks: asksLine(values.asks as never, t) }),
-                others: alsoText(values.others as never, t)
+                asks: <>{asksLine(values.asks as never, t)}</>,
+                others: <>{alsoText(values.others as never, t)}</>
             }
         case 'guardsAsks':
-            return { asks: asksLine(values.asks as never, t) }
+            return { asks: <>{asksLine(values.asks as never, t)}</> }
         case 'lockGroup':
-            return { group: values.group, lock: lockWord(values.scope, t) }
+            return { group: <>{String(values.group ?? '')}</>, lock: <>{lockWord(values.scope, t)}</> }
         case 'lock':
-            return { lock: capital(lockWord(values.scope, t)) }
+            return { lock: <>{capital(lockWord(values.scope, t))}</> }
         case 'rulesNames':
             return { count: values.naming }
         case 'rulesUnread':
             return { count: values.unread }
         case 'rulesBoth':
             return {
-                names: t('action.line.rulesNames', { count: values.naming }),
+                names: <>{t('action.line.rulesNames', { count: values.naming })}</>,
                 count: values.unread
             }
         case 'result':
-            return { mode: resultWord(values.mode, t), timeout: values.timeout }
+            return { mode: <>{resultWord(values.mode, t)}</>, timeout: <>{String(values.timeout)}</> }
         case 'notifyAlso':
             return { count: values.there }
         case 'notifyMissing':
-            return { missing: missingWord(values.missing as string[], t) }
+            return { missing: <>{missingWord(values.missing as string[], t)}</> }
         case 'notifyBoth':
-            return { count: values.there, missing: missingWord(values.missing as string[], t) }
+            return { count: values.there, missing: <>{missingWord(values.missing as string[], t)}</> }
         default:
             return values
     }
@@ -570,24 +589,16 @@ const asksLine = (asks: Parameters<typeof asksWords>[0], t: Word) => {
 }
 
 const lockWord = (scope: unknown, t: Word): string => {
-    const known = ['release', 'release_environment', 'environment', 'none'] as const
-    const key =
-        typeof scope === 'string' && (known as readonly string[]).includes(scope)
-            ? (scope as (typeof known)[number])
-            : undefined
+    const known = LOCK_SCOPES.find((each) => each === scope)
 
-    return key ? t(`action.line.lockWord.${key}` as never) : (asWritten(scope) ?? '')
+    return known ? t(`action.line.lockWord.${known}`) : (asWritten(scope) ?? '')
 }
 
 const resultWord = (mode: unknown, t: Word): string => {
     if (mode === undefined) return t('action.line.mode.asExecutor')
-    const known = ['provider_status', 'callback', 'manual', 'fire_and_forget'] as const
-    const key =
-        typeof mode === 'string' && (known as readonly string[]).includes(mode)
-            ? (mode as (typeof known)[number])
-            : undefined
+    const known = RESULT_MODES.find((each) => each === mode)
 
-    return key ? t(`action.line.mode.${key}` as never) : (asWritten(mode) ?? '')
+    return known ? t(`action.line.mode.${known}`) : (asWritten(mode) ?? '')
 }
 
 const missingWord = (missing: readonly string[], t: Word) =>
@@ -631,7 +642,11 @@ function ToFix({ found, onShow }: { found: readonly Located[]; onShow: (name: Se
         <p className={errors.length ? 'fault' : 'care'}>
             {errors.length ? <ErrorIcon /> : <WarnIcon />}
             <button type="button" className="underline" onClick={() => onShow(sectionOf(first))}>
-                <Trans i18nKey="action.fixLine" ns="build" values={{ said: many, message: first.message }} />
+                <Trans
+                    i18nKey="action.fixLine"
+                    ns="build"
+                    values={{ said: <>{many}</>, message: <>{first.message}</> }}
+                />
             </button>
         </p>
     )

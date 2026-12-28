@@ -14,12 +14,14 @@ import {
     duplicated,
     type Executor,
     inShownOrder,
-    mayName,
     moved,
+    type NamersKind,
     namersUnread,
+    type Referrer,
     referrers,
     summaryOf
 } from '../action-facts.ts'
+import { alsoText, askText, joinAnd, rowKeyOf } from '../builder-words.ts'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
@@ -30,8 +32,6 @@ import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 
 type Action = ReturnType<typeof actionsOf>[number]
-
-import { alsoText, askText, rowKeyOf } from '../builder-words.ts'
 
 const nameOf = (action: Action, unnamed: string) => String(action.label || action.id || unnamed)
 const FACES: Record<string, string> = { primary: 'btn btn--main', danger: 'btn btn--danger' }
@@ -345,6 +345,55 @@ function Name({ project, action, twin }: { project: string; action: Action; twin
     )
 }
 
+const NAME_OF_UNREAD = {
+    rules: 'action.unreadRules',
+    cards: 'action.unreadCards',
+    routes: 'action.unreadRoutes'
+} as const satisfies Record<NamersKind, string>
+
+const unreadNames = (kinds: readonly NamersKind[], t: ReturnType<typeof useTranslation<'build'>>['t']) =>
+    capital(
+        joinAnd(
+            kinds.map((each) => t(NAME_OF_UNREAD[each])),
+            t
+        )
+    )
+
+/** One of what names an action, in a whole sentence. */
+function ReferrerName({ referrer }: { referrer: Referrer }) {
+    const { t } = useTranslation('build')
+    const name = <b>{referrer.name || t('action.unnamed')}</b>
+
+    if (referrer.kind === 'rule') {
+        return <Trans i18nKey="action.namesRule" ns="build" values={{ name }} />
+    }
+    if (referrer.kind === 'route') {
+        return <Trans i18nKey="action.namesRoute" ns="build" values={{ name }} />
+    }
+    const channel = referrer.channel ? (
+        <Trans i18nKey="action.cardChannel" ns="build" values={{ channel: <>{referrer.channel}</> }} />
+    ) : (
+        ''
+    )
+    const types = referrer.types?.length ? (
+        <Trans i18nKey="action.cardTypes" ns="build" values={{ types: <>{joinAnd(referrer.types, t)}</> }} />
+    ) : (
+        ''
+    )
+
+    return (
+        <Trans
+            i18nKey="action.namesCard"
+            ns="build"
+            values={{
+                event: <>{referrer.event ?? t('action.cardFallback')}</>,
+                channel,
+                types
+            }}
+        />
+    )
+}
+
 /** Nothing that something else names is deleted: what names it is said instead (D-04.7). */
 function Remove({
     builder,
@@ -383,19 +432,20 @@ function Remove({
                     {named.map((each, at) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: two rules may have one name, and the list only is read
                         <li key={at}>
-                            {t(
-                                each.kind === 'rule'
-                                    ? 'actions.ruleNames'
-                                    : each.kind === 'card'
-                                      ? 'actions.cardNames'
-                                      : 'actions.routeNames'
-                            )}{' '}
-                            <b>{each.name}</b>
+                            <ReferrerName referrer={each} />
                         </li>
                     ))}
                 </ul>
                 <p>
-                    {unread.length > 0 && `${mayName(unread)}. `}
+                    {unread.length > 0 && (
+                        <>
+                            <Trans
+                                i18nKey="action.unreadName"
+                                ns="build"
+                                values={{ names: <>{unreadNames(unread, t)}</> }}
+                            />{' '}
+                        </>
+                    )}
                     {named.length
                         ? t(named.length === 1 ? 'actions.namedNothing' : 'actions.namedNothingMany')
                         : t('actions.unreadNothing')}{' '}

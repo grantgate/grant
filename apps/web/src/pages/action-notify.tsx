@@ -14,11 +14,11 @@ import { Unreadable } from './action-guards.tsx'
 import { useBuilder } from './configure.tsx'
 import { messageIds, Problems } from './problems.tsx'
 
-const WHEN: Record<RunEvent, string> = {
+const WHEN = {
     'run.awaiting_approval': 'notify.needsApproval',
     'run.started': 'notify.starts',
     'run.finished': 'notify.ends'
-}
+} as const satisfies Record<RunEvent, string>
 
 export const saidByNotify = (path: readonly Step[]) => path[0] === 'notify'
 
@@ -102,7 +102,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                             i18nKey="notify.noChannelAdd"
                             ns="build"
                             values={{
-                                what: t('notify.noChannel'),
+                                what: <>{t('notify.noChannel')}</>,
                                 channels: <code>channels</code>,
                                 link: (
                                     <Link to="/projects/$project" params={{ project }} className="underline">
@@ -126,7 +126,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                                 <th scope="col">{t('notify.channel')}</th>
                                 {RUN_EVENTS.map((event) => (
                                     <th key={event} scope="col">
-                                        {t(WHEN[event] as never)}
+                                        {t(WHEN[event])}
                                     </th>
                                 ))}
                             </tr>
@@ -141,7 +141,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                                         <td key={event}>
                                             <input
                                                 type="checkbox"
-                                                aria-label={`${name}: ${t(WHEN[event] as never)}`}
+                                                aria-label={`${name}: ${t(WHEN[event])}`}
                                                 checked={told.has(`${event} ${id}`)}
                                                 onChange={({ target }) => tick(event, id, target.checked)}
                                             />

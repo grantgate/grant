@@ -3,6 +3,7 @@
 
 import { Button } from '@grantgate/ui'
 import { useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { Labelled } from './labelled.tsx'
@@ -30,6 +31,7 @@ function freeValue(options: readonly Item[]) {
 }
 
 export function InputOptions({ input, canEdit, found, put }: Options) {
+    const { t } = useTranslation('build')
     const list = useRef<HTMLOListElement>(null)
     const add = useRef<HTMLDivElement>(null)
     const order = useOrder(list)
@@ -39,17 +41,14 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
     if (member(options, 'remote') !== undefined || !isItemList(written)) {
         return (
             <>
-                <p className="help">
-                    Its options are not a list written here: they are changed in the JSON of the
-                    configuration.
-                </p>
+                <p className="help">{t('inputs.optionsUnreadable')}</p>
                 {found.length > 0 && <Problems found={found} />}
             </>
         )
     }
 
     const rows: readonly Item[] = written
-    const nameOf = (option: Item) => String(option.label || option.value || 'without a name')
+    const nameOf = (option: Item) => String(option.label || option.value || t('inputs.unnamed'))
     // Said of one option's field, or else of the list.
     const at = (key: string, field: string) =>
         found.filter((issue) => (issue.at[6] as { key?: string })?.key === key && issue.at[7] === field)
@@ -57,9 +56,9 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
     /** What no check says of a value: it is what an answer is, so it is there, and one option's alone. */
     const valueProblem = (option: Item) => {
         const value = String(option.value ?? '')
-        if (value === '') return 'Write a value: the forms use an empty one for “None”.'
+        if (value === '') return t('inputs.emptyValue')
         const twin = rows.some((other) => other !== option && String(other.value ?? '') === value)
-        return twin ? 'Another option has this value.' : undefined
+        return twin ? t('inputs.twinValue') : undefined
     }
 
     const append = () => {
@@ -87,7 +86,7 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
 
     return (
         <fieldset className="control">
-            <legend className="label">Options</legend>
+            <legend className="label">{t('inputs.options')}</legend>
             {rest.length > 0 && <Problems found={rest} />}
             <ol className="optionrows" ref={list}>
                 {rows.map((option, place) => {
@@ -97,7 +96,7 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
                         <li key={key} data-key={key} className="optionrow">
                             {canEdit && (
                                 <OrderButtons
-                                    name={`option ${nameOf(option)}`}
+                                    name={t('inputs.optionName', { name: nameOf(option) })}
                                     first={place === 0}
                                     last={place === rows.length - 1}
                                     onMove={(way) => move(place, way)}
@@ -106,7 +105,7 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
                             {(['value', 'label'] as const).map((field) => (
                                 <Labelled
                                     key={field}
-                                    label={field === 'value' ? 'Value' : 'Shown as'}
+                                    label={field === 'value' ? t('mapping.value') : t('inputs.shownAs')}
                                     error={field === 'value' ? valueProblem(option) : undefined}
                                     found={at(key, field)}
                                 >
@@ -130,10 +129,10 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
                                     size="s"
                                     className="edits"
                                     data-remove
-                                    aria-label={`Remove option ${nameOf(option)}`}
+                                    aria-label={t('inputs.removeOption', { name: nameOf(option) })}
                                     onClick={() => remove(place)}
                                 >
-                                    Remove
+                                    {t('mapping.remove')}
                                 </Button>
                             )}
                         </li>
@@ -144,7 +143,7 @@ export function InputOptions({ input, canEdit, found, put }: Options) {
             {canEdit && (
                 <div ref={add} className="edits">
                     <Button size="s" onClick={append}>
-                        Add option
+                        {t('inputs.addOption')}
                     </Button>
                 </div>
             )}

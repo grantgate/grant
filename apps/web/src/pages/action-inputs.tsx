@@ -10,11 +10,14 @@ import {
     RUNNABLE_INPUT_TYPES
 } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
+import type { TFunction } from 'i18next'
 import { useEffect, useId, useRef, useState } from 'react'
-import { actionsOf, capital, emptied, listed } from '../action-facts.ts'
+import { useTranslation } from 'react-i18next'
+import { actionsOf, capital, emptied } from '../action-facts.ts'
+import { joinAnd } from '../builder-words.ts'
 import { isItemList, isObject, keyOf, member, type Path, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
-import { readersOf } from '../input-readers.ts'
+import { type Reader, readersOf } from '../input-readers.ts'
 import type { SectionForm } from './action-basics.tsx'
 import { ExpressionField } from './expression-field.tsx'
 import { checksOf, InputChecks } from './input-checks.tsx'
@@ -26,28 +29,15 @@ import { Problems } from './problems.tsx'
 
 type Item = Record<string, unknown>
 
-const TYPE_NAMES: Record<InputType, string> = {
-    text: 'Text',
-    textarea: 'Long text',
-    number: 'Number',
-    boolean: 'Yes or no',
-    select: 'Choice',
-    multiselect: 'Choices',
-    release: 'Release',
-    environment: 'Environment',
-    user: 'Person',
-    datetime: 'Date and time',
-    secret: 'Secret'
-}
 /** Publishing refuses the types a run cannot ask for yet, so they are not offered. */
 const RUNS = new Set<InputType>(RUNNABLE_INPUT_TYPES)
 
 /** The types to choose among: one that is written already stays, said to be one that does not run. */
-const types = (written?: InputType) =>
+const types = (written: InputType | undefined, t: TFunction<'build'>) =>
     INPUT_TYPES.filter((each) => RUNS.has(each) || each === written).map((each) => (
         <option key={each} value={each}>
-            {TYPE_NAMES[each]}
-            {!RUNS.has(each) && ' (not available yet)'}
+            {t(`inputs.type.${each}`)}
+            {!RUNS.has(each) && t('inputs.notAvailable')}
         </option>
     ))
 
@@ -81,7 +71,15 @@ export function saidByInputs(path: readonly Step[], _code: string, action: Item)
     return path[0] === 'inputs' && path.length > 1 && isItemList(action.inputs)
 }
 
-const nameOf = (input: Item) => String(input.label || input.key || 'without a name')
+const nameOf = (input: Item, unnamed: string) => String(input.label || input.key || unnamed)
+/** What reads an input, as the page says it. */
+const readerWords = (reader: Reader, t: TFunction<'build'>) => {
+    if (reader.kind === 'input') return t('inputs.reader.input', { name: reader.name })
+    if (reader.kind === 'own')
+        return t('inputs.reader.own', { name: t(`inputs.reader.field.${reader.field}`) })
+
+    return t(`inputs.reader.${reader.kind}`)
+}
 /** The key no input of `inputs` has, to start a new one with. */
 function freeKey(inputs: readonly Item[]) {
     const taken = new Set(inputs.map((input) => input.key))
@@ -92,6 +90,7 @@ function freeKey(inputs: readonly Item[]) {
 }
 
 export function Inputs({ action, published, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const list = useRef<HTMLOListElement>(null)
     const select = useRef<HTMLSelectElement>(null)
     const order = useOrder(list)
@@ -116,22 +115,20 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
     })
 
     if (!isItemList(written)) {
-        return (
-            <p className="soft">The inputs are not a list the builder can show. Correct them in the JSON.</p>
-        )
+        return <p className="soft">{t('inputs.notList')}</p>
     }
 
     const was = actionsOf(published).find((each) => each.id === action.id)
     const add = () => {
         const key = freeKey(inputs)
         added.current = key
-        put(['inputs'], [...inputs, { key, label: 'New input', type }], 'choice')
+        put(['inputs'], [...inputs, { key, label: t('inputs.newInput'), type }], 'choice')
     }
     const move = (at: number, way: -1 | 1) => {
         const next = [...inputs]
         const [input] = next.splice(at, 1) as [Item]
         next.splice(at + way, 0, input)
-        order.moved(keyOf(input) as string, way, nameOf(input), at + way + 1)
+        order.moved(keyOf(input) as string, way, nameOf(input, t('inputs.unnamed')), at + way + 1)
         put(['inputs'], next, 'choice')
     }
     const remove = (at: number) => {
@@ -154,9 +151,7 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
 
     return (
         <div className="inputs">
-            {!inputs.length && (
-                <p className="soft">With no inputs, the button asks nothing before it runs.</p>
-            )}
+            {!inputs.length && <p className="soft">{t('inputs.empty')}</p>}
             <ol className="inputrows" ref={list}>
                 {inputs.map((input, at) => {
                     const key = keyOf(input) as string
@@ -168,7 +163,9 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                         <li key={key} data-key={key} className="inputrow">
                             {canEdit && (
                                 <OrderButtons
-                                    name={`input ${nameOf(input)}`}
+                                    name={t('inputs.orderName', {
+                                        name: nameOf(input, t('inputs.unnamed'))
+                                    })}
                                     first={at === 0}
                                     last={at === inputs.length - 1}
                                     onMove={(way) => move(at, way)}
@@ -176,7 +173,9 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                             )}
                             <div className="inputrow__what">
                                 <div className="inputrow__head">
-                                    <span className="inputrow__name phone-only">{nameOf(input)}</span>
+                                    <span className="inputrow__name phone-only">
+                                        {nameOf(input, t('inputs.unnamed'))}
+                                    </span>
                                     <button
                                         type="button"
                                         className="inputrow__name edits"
@@ -189,12 +188,16 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                                             })
                                         }
                                     >
-                                        {nameOf(input)}
+                                        {nameOf(input, t('inputs.unnamed'))}
                                     </button>
                                     <span className="soft">
-                                        {(member(TYPE_NAMES, String(input.type)) as string | undefined) ??
-                                            (input.type ? String(input.type) : 'No type')}
-                                        {input.required === true && ', required'}
+                                        {typeof input.type === 'string' &&
+                                        (INPUT_TYPES as readonly string[]).includes(input.type)
+                                            ? t(`inputs.type.${input.type as InputType}`)
+                                            : input.type
+                                              ? String(input.type)
+                                              : t('inputs.noType')}
+                                        {input.required === true && t('inputs.requiredSuffix')}
                                     </span>
                                     {canEdit && (
                                         <Button
@@ -202,17 +205,25 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                                             size="s"
                                             className="edits"
                                             data-remove="input"
-                                            aria-label={`Remove input ${nameOf(input)}`}
+                                            aria-label={t('inputs.removeInput', {
+                                                name: nameOf(input, t('inputs.unnamed'))
+                                            })}
                                             onClick={() => remove(at)}
                                         >
-                                            Remove
+                                            {t('mapping.remove')}
                                         </Button>
                                     )}
                                 </div>
                                 {readers.length > 0 && (
                                     <p className="help" role="alert">
-                                        {capital(listed(readers))} {readers.length === 1 ? 'reads' : 'read'}{' '}
-                                        it: take it out there first.
+                                        {t(readers.length === 1 ? 'inputs.readsOne' : 'inputs.readsMany', {
+                                            names: capital(
+                                                joinAnd(
+                                                    readers.map((reader) => readerWords(reader, t)),
+                                                    t
+                                                )
+                                            )
+                                        })}
                                     </p>
                                 )}
                                 {opened && (
@@ -241,11 +252,11 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
             </ol>
             {order.status}
             {canEdit && inputs.length >= LIMITS.inputs && (
-                <p className="soft edits">An action takes {LIMITS.inputs} inputs at most.</p>
+                <p className="soft edits">{t('inputs.max', { count: LIMITS.inputs })}</p>
             )}
             {canEdit && inputs.length < LIMITS.inputs && (
                 <div className="inputs__add edits">
-                    <label htmlFor={id}>Type of a new input</label>
+                    <label htmlFor={id}>{t('inputs.typeNew')}</label>
                     <select
                         ref={select}
                         id={id}
@@ -253,9 +264,9 @@ export function Inputs({ action, published, canEdit, found, put }: SectionForm) 
                         value={type}
                         onChange={(event) => setType(event.target.value as InputType)}
                     >
-                        {types()}
+                        {types(undefined, t)}
                     </select>
-                    <Button onClick={add}>Add input</Button>
+                    <Button onClick={add}>{t('inputs.addInput')}</Button>
                 </div>
             )}
         </div>
@@ -281,6 +292,7 @@ interface InputForm {
 }
 
 function InputFields({ input, action, inputs, live, canEdit, found, put }: InputForm) {
+    const { t } = useTranslation('build')
     // Where a problem stands in the input: what follows `actions`, the action, `inputs` and the input.
     const at = (field: string) => found.filter((issue) => issue.at[4] === field)
     const type = input.type as InputType
@@ -292,7 +304,7 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
     const when = input.visibleWhen
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
-            <Labelled label="Label" found={at('label')}>
+            <Labelled label={t('inputs.label')} found={at('label')}>
                 {(tied) => (
                     <input
                         {...tied}
@@ -304,7 +316,7 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                 )}
             </Labelled>
             <KeyField input={input} action={action} inputs={inputs} found={at('key')} put={put} />
-            <Labelled label="Type" found={at('type')}>
+            <Labelled label={t('inputs.typeLabel')} found={at('type')}>
                 {(tied) => (
                     <select
                         {...tied}
@@ -317,18 +329,14 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                     >
                         {!INPUT_TYPES.includes(type) && (
                             <option value="" disabled>
-                                Choose a type
+                                {t('inputs.chooseType')}
                             </option>
                         )}
-                        {types(type)}
+                        {types(type, t)}
                     </select>
                 )}
             </Labelled>
-            {type === 'secret' && (
-                <p className="help">
-                    Values are never stored. They can only be sent in headers or auth of HTTP requests.
-                </p>
-            )}
+            {type === 'secret' && <p className="help">{t('inputs.secretHelp')}</p>}
             <label className="check">
                 <input
                     type="checkbox"
@@ -339,10 +347,10 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
                         put('required', event.target.checked || none, 'choice')
                     }}
                 />
-                Required
+                {t('inputs.required')}
             </label>
             {at('required').length > 0 && <Problems found={at('required')} />}
-            <Labelled label="Help" help="Shown under the field when the button asks." found={at('help')}>
+            <Labelled label={t('inputs.help')} help={t('inputs.helpHelp')} found={at('help')}>
                 {(tied) => (
                     <textarea
                         {...tied}
@@ -360,14 +368,14 @@ function InputFields({ input, action, inputs, live, canEdit, found, put }: Input
             <InputDefault input={input} live={live} found={at('default')} put={put} />
             <InputChecks input={input} live={live} found={checked ? at('validation') : []} put={put} />
             {NARROWED.has(type) && isObject(filter) && Object.keys(filter).length > 0 && (
-                <p className="help">It also narrows what is offered: change that in the JSON (filter).</p>
+                <p className="help">{t('inputs.filterNarrow')}</p>
             )}
             <ExpressionField
-                label="Asked only when"
+                label={t('inputs.askedWhen')}
                 context="input.visibleWhen"
                 value={typeof when === 'string' ? when : ''}
                 problems={at('visibleWhen')}
-                help="An expression (CEL) that is true where it is asked for. Empty: it always is."
+                help={t('inputs.askedHelp')}
                 onChange={(value) => put('visibleWhen', value || emptied(live, 'visibleWhen'))}
             />
             {rest.length > 0 && <Problems found={rest} />}
@@ -383,6 +391,7 @@ function KeyField({
     found,
     put
 }: Pick<InputForm, 'input' | 'action' | 'inputs' | 'found' | 'put'>) {
+    const { t } = useTranslation('build')
     const key = String(input.key ?? '')
     const [typed, setTyped] = useState(key)
     useEffect(() => setTyped(key), [key])
@@ -392,23 +401,36 @@ function KeyField({
 
     let problem: string | undefined
     if (typed !== key) {
-        if (typed === GRANT_CONTEXT) problem = `“${GRANT_CONTEXT}” is added by Grant itself. Choose another.`
-        else if (!inputKey.safeParse(typed).success) {
-            problem = 'Use lower-case letters, digits and underscores, starting with a letter; at most 40.'
+        if (typed === GRANT_CONTEXT) {
+            problem = t('inputs.keyReserved', { name: GRANT_CONTEXT })
+        } else if (!inputKey.safeParse(typed).success) {
+            problem = t('inputs.keyFormat')
         } else if (inputs.some((each) => keyOf(each) !== keyOf(input) && each.key === typed)) {
-            problem = 'Another input has this key.'
+            problem = t('inputs.keyTaken')
         }
     }
     const one = readers.length === 1
     const held = readers.length
-        ? `${capital(listed(readers))} ${one ? 'reads' : 'read'} it, so it stays while ${one ? 'that does' : 'they do'}.`
+        ? t(one ? 'inputs.heldOne' : 'inputs.heldMany', {
+              names: capital(
+                  joinAnd(
+                      readers.map((reader) => readerWords(reader, t)),
+                      t
+                  )
+              )
+          })
         : undefined
     const write = () => {
         if (typed !== key && !problem) put('key', typed, 'choice')
     }
 
     return (
-        <Labelled label="Key" help={held ?? `Read as inputs.${key}.`} error={problem} found={found}>
+        <Labelled
+            label={t('inputs.key')}
+            help={held ?? t('inputs.keyHelp', { key })}
+            error={problem}
+            found={found}
+        >
             {(tied) => (
                 <input
                     {...tied}

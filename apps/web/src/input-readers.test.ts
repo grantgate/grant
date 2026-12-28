@@ -19,7 +19,7 @@ describe('what reads an input', () => {
         'inputs["channel"] == "beta"',
         "has(inputs['channel'])"
     ])('is found where it is written as %s', (text) => {
-        expect(read({ inputs: [channel], mapping: { to: text } })).toEqual(['the mapping'])
+        expect(read({ inputs: [channel], mapping: { to: text } })).toEqual([{ kind: 'mapping' }])
     })
 
     it.each(['{{ inputs.channels }}', 'myinputs.channel', 'inputs["channel_2"]', 'channel'])(
@@ -44,12 +44,12 @@ describe('what reads an input', () => {
         }
 
         expect(read(action)).toEqual([
-            'the mapping',
-            'the executor',
-            'the result',
-            'the input Note',
-            'the input why',
-            'the input build'
+            { kind: 'mapping' },
+            { kind: 'executor' },
+            { kind: 'result' },
+            { kind: 'input', name: 'Note' },
+            { kind: 'input', name: 'why' },
+            { kind: 'input', name: 'build' }
         ])
     })
 
@@ -70,9 +70,9 @@ describe('what reads an input', () => {
 
         expect(read({ inputs: [self] })).toEqual([])
         expect(read({ inputs: [self] }, true)).toEqual([
-            'its own “asked only when”',
-            'its own “default”',
-            'its own “options”'
+            { kind: 'own', field: 'askedOnlyWhen' },
+            { kind: 'own', field: 'default' },
+            { kind: 'own', field: 'options' }
         ])
     })
 

@@ -111,9 +111,16 @@ describe('the sections of an action', () => {
         ).toMatchObject({
             mode: 'provider_status'
         })
+        expect(lines({ executor: { kind: 'http.request', config: {} } }).result.values?.mode).toBe('callback')
+        expect(lines({ executor: { kind: 'manual.checklist', config: {} } }).result.values?.mode).toBe(
+            'manual'
+        )
         expect(lines({ executor: { kind: 'grant.internal', config: {} } }).result.key).toBe(
             'resultUnfollowed'
         )
+        expect(
+            lines({ executor: { kind: 'a.kind.to.come', config: {} } }).result.values?.mode
+        ).toBeUndefined()
         expect(lines({ result: 'done' }).result.key).toBe('resultUnreadable')
     })
 
@@ -183,6 +190,12 @@ describe('the sections of an action', () => {
         expect(lines({ result: { mode: 'fire_and_forget', timeout: '30m' } }).result.key).toBe(
             'resultUnfollowed'
         )
+        expect(
+            lines({ executor: { kind: 'manual.checklist', config: {} }, result: { timeout: null } }).result
+        ).toEqual({
+            key: 'result',
+            values: { mode: 'manual', timeout: 'null' }
+        })
     })
 
     it('names no group for a lock of a whole environment, or of none', () => {

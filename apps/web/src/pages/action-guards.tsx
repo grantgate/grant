@@ -861,7 +861,7 @@ export function Unreadable({
     return (
         <div>
             <p className="soft">
-                <Trans i18nKey="guards.unreadable.notShown" ns="build" values={{ what }} />{' '}
+                <Trans i18nKey="guards.unreadable.notShown" ns="build" values={{ what: <>{what}</> }} />{' '}
                 {t(many ? 'guards.unreadable.leftMany' : 'guards.unreadable.leftOne')}
             </p>
             {/* A narrow screen lists them above, with all that the form draws. */}
