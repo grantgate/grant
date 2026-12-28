@@ -903,6 +903,54 @@ describe('home', () => {
     })
 })
 
+describe('home in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the organizations page in Thai, and switches back while it is shown', async () => {
+        server.signedIn = true
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.permissions = ['org.manage']
+        await chooseLocale('th')
+        await render('/organizations')
+        await settle()
+
+        expect(container.textContent).toContain('เข้าสู่ระบบในชื่อ owner@acme.test')
+        expect(container.textContent).toContain('ทำงานที่นี่')
+        expect(container.textContent).toContain('เซิร์ฟเวอร์ t (node) · พรีอัลฟา')
+        expect(container.querySelector('a[href="/projects"]')?.textContent).toBe('โปรเจกต์')
+        expect(container.querySelector('a[href="/members"]')?.textContent).toBe('สมาชิก')
+        expect(button('ออกจากระบบ')).toBeDefined()
+
+        await chooseLocale('en', false)
+        await settle()
+        expect(container.textContent).toContain('Signed in as owner@acme.test.')
+        expect(container.textContent).toContain('working here')
+        expect(button('Sign out')).toBeDefined()
+    })
+
+    it('says an organization nobody joined in Thai, and passes on the words of a refusal', async () => {
+        server.signedIn = true
+        server.organizations = []
+        await chooseLocale('th')
+        await render('/organizations')
+        await settle()
+
+        expect(container.textContent).toContain('คุณยังไม่ได้อยู่ในองค์กร ขอให้ผู้ดูแลองค์กรเชิญคุณ')
+
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.signOut = 429
+        await act(async () => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle()
+        await act(async () => button('ออกจากระบบ').click())
+        await settle()
+
+        expect(container.textContent).toContain('Too many requests.')
+        expect(container.textContent).toContain('ออกจากระบบ')
+    })
+})
+
 describe('API tokens, who may', () => {
     it('sends whoever is signed out to sign in', async () => {
         const router = await render('/tokens')

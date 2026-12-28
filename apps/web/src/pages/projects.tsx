@@ -6,13 +6,16 @@ import { Button, Field, Stamp } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiError, apiFor } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
 export function Projects() {
+    const { t } = useTranslation('settings')
+
     return (
-        <OrgGate title="Projects" wide>
+        <OrgGate title={t('projects.title')} wide>
             {(me, organization) => (
                 // The gate says why it stopped; the list and the form belong to the organization it opened in,
                 // and stay (what was typed included) until it works there again.
@@ -35,6 +38,7 @@ function ProjectList({
     canCreate: boolean
     canConfigure: boolean
 }) {
+    const { t } = useTranslation('settings')
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const { client, viewer } = organization
@@ -92,9 +96,9 @@ function ProjectList({
 
     return (
         <>
-            {projects.isPending && <p>Loading projects…</p>}
+            {projects.isPending && <p>{t('projects.loading')}</p>}
             <ErrorNote error={projects.error} />
-            {projects.data?.length === 0 && <p>This organization has no project yet.</p>}
+            {projects.data?.length === 0 && <p>{t('projects.empty')}</p>}
             {projects.data && projects.data.length > 0 && (
                 <ul className="rows">
                     {projects.data.map((project) => (
@@ -111,16 +115,16 @@ function ProjectList({
                             </div>
                             {project.archived && (
                                 <Stamp tone="quiet" glyph="stop">
-                                    Archived
+                                    {t('projects.archived')}
                                 </Stamp>
                             )}
                             <Link
                                 to="/projects/$project/releases"
                                 params={{ project: project.slug }}
                                 className="underline"
-                                aria-label={`Releases of ${project.name}`}
+                                aria-label={t('projects.releasesOf', { project: project.name })}
                             >
-                                releases
+                                {t('projects.releases')}
                             </Link>
                         </li>
                     ))}
@@ -128,27 +132,27 @@ function ProjectList({
             )}
             {canCreate ? (
                 <section className="space-y-4">
-                    <h2 className="h">New project</h2>
+                    <h2 className="h">{t('projects.newProject')}</h2>
                     {canConfigure ? (
                         <div className="space-y-4" hidden={organization.stopped}>
-                            <p className="lede">
-                                Start from a template, or import an export from another Grant.
-                            </p>
-                            {templates.isPending && !organization.stopped && <p>Loading templates…</p>}
+                            <p className="lede">{t('projects.intro')}</p>
+                            {templates.isPending && !organization.stopped && (
+                                <p>{t('projects.loadingTemplates')}</p>
+                            )}
                             <ErrorNote error={templates.error}>
                                 <button
                                     type="button"
                                     className="underline"
                                     onClick={() => void templates.refetch()}
                                 >
-                                    Try again
+                                    {t('projects.tryAgain')}
                                 </button>
                             </ErrorNote>
                             {templates.data?.items.length === 0 && (
-                                <p className="help">No templates are available.</p>
+                                <p className="help">{t('projects.noTemplates')}</p>
                             )}
                             {templates.data && templates.data.items.length > 0 && (
-                                <ul className="rows" aria-label="Templates">
+                                <ul className="rows" aria-label={t('projects.templates')}>
                                     {templates.data.items.map((template) => (
                                         <li key={template.id}>
                                             <div className="rows__main">
@@ -162,8 +166,19 @@ function ProjectList({
                                                 <span className="rows__under">{template.description}</span>
                                                 <span className="rows__under">
                                                     {template.requires.connectors.length === 0
-                                                        ? 'Needs no connection'
-                                                        : `Needs a ${template.requires.connectors.map(connectorName).join(' and ')} connection${template.requires.connectors.length === 1 ? '' : 's'}`}
+                                                        ? t('projects.noConnection')
+                                                        : template.requires.connectors.length === 1
+                                                          ? t('projects.needsConnection', {
+                                                                connector: connectorName(
+                                                                    template.requires.connectors[0] as string
+                                                                )
+                                                            })
+                                                          : t('projects.needsConnections', {
+                                                                connectors:
+                                                                    template.requires.connectors
+                                                                        .map(connectorName)
+                                                                        .join(t('projects.and')) || ''
+                                                            })}
                                                 </span>
                                             </div>
                                         </li>
@@ -172,42 +187,38 @@ function ProjectList({
                             )}
                             <p>
                                 <Link to="/import" className="underline">
-                                    Import a project
+                                    {t('projects.importLink')}
                                 </Link>{' '}
-                                from an export of another Grant.
+                                {t('projects.importRest')}
                             </p>
                         </div>
                     ) : (
-                        <p className="help">
-                            Starting from a template or importing an export also writes the new project's
-                            configuration, which needs the project.configure permission. Ask an owner or admin
-                            of the organization for it, or start with an empty project below.
-                        </p>
+                        <p className="help">{t('projects.cannotConfigure')}</p>
                     )}
                     <form onSubmit={create} className="form">
-                        <h3 className="h">Empty project</h3>
+                        <h3 className="h">{t('projects.emptyProject')}</h3>
                         <Field
-                            label="Name"
+                            label={t('projects.name')}
                             value={name}
                             onChange={(event) => setName(event.target.value)}
-                            placeholder="Web app"
+                            placeholder={t('projects.namePlaceholder')}
                         />
                         <Field
-                            label="Slug"
-                            hint="Lowercase letters, digits and dashes; used in URLs and the API."
+                            label={t('projects.slug')}
+                            hint={t('projects.slugHint')}
                             className="font-mono"
                             value={slug}
                             onChange={(event) => setSlug(event.target.value)}
-                            placeholder="web-app"
+                            placeholder={t('projects.slugPlaceholder')}
                         />
                         <Button type="submit" variant="main" disabled={busy || organization.stopped}>
-                            Create project
+                            {t('projects.create')}
                         </Button>
                         <ErrorNote error={error} />
                     </form>
                 </section>
             ) : (
-                <p className="help">Your role in this organization cannot create projects.</p>
+                <p className="help">{t('projects.cannotCreate')}</p>
             )}
         </>
     )

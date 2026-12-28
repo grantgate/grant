@@ -8,6 +8,7 @@ import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     ApiError,
     apiFor,
@@ -37,13 +38,14 @@ export function readImportSearch(search: Record<string, unknown>): ImportSearch 
 }
 
 export function ImportProject() {
+    const { t } = useTranslation('settings')
     const search = useSearch({ strict: false }) as ImportSearch
     const templateId = search.template
     const invalid = search.templateInvalid
 
     return (
         <OrgGate
-            title="Import a project"
+            title={t('import.title')}
             permission="project.create"
             wide
             ownHeading={templateId !== undefined}
@@ -52,24 +54,29 @@ export function ImportProject() {
                 <>
                     {invalid !== undefined && (
                         <p role="alert" className="fault">
-                            The template id <code>{invalid}</code> is not one Grant ships. Open{' '}
-                            <Link to="/projects" className="underline">
-                                Projects
-                            </Link>{' '}
-                            to choose a template
-                            {me.permissions.includes('project.configure') ? ', or import a file below.' : '.'}
+                            <Trans
+                                i18nKey="import.invalidId"
+                                ns="settings"
+                                values={{
+                                    id: <code>{invalid}</code>,
+                                    tail: me.permissions.includes('project.configure')
+                                        ? t('import.orFile')
+                                        : t('import.period'),
+                                    link: (
+                                        <Link to="/projects" className="underline">
+                                            {t('import.projectsLink')}
+                                        </Link>
+                                    )
+                                }}
+                            />
                         </p>
                     )}
                     {me.permissions.includes('project.configure') ? (
                         <Importer key={templateId ?? 'plain'} organization={organization} />
                     ) : (
                         <>
-                            {templateId !== undefined && <h1 className="title">Import a project</h1>}
-                            <p>
-                                Your role in this organization can create projects but not write their
-                                configuration, which importing does. Ask an owner or admin of the organization
-                                to import it.
-                            </p>
+                            {templateId !== undefined && <h1 className="title">{t('import.title')}</h1>}
+                            <p>{t('import.plainRole')}</p>
                         </>
                     )}
                 </>
@@ -98,7 +105,47 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
     return value === '' ? null : value
 }
 
+/** A page-written problem, kept as a key and its values so a language switch still follows. */
+interface SaidProblem {
+    saidKey: string
+    saidValues?: Record<string, unknown>
+    hintKey?: string
+    code: string
+    status: number
+    body: Record<string, unknown>
+}
+
+const saidProblem = (
+    code: string,
+    saidKey: string,
+    saidValues?: Record<string, unknown>,
+    hintKey?: string
+): SaidProblem => ({ code, status: 0, body: {}, saidKey, saidValues, hintKey })
+
+function ImportErrorNote({ error }: { error: unknown }) {
+    const { t } = useTranslation('settings')
+
+    if (error !== null && typeof error === 'object' && 'saidKey' in error) {
+        const said = error as SaidProblem
+
+        return (
+            <ErrorNote
+                error={{
+                    code: said.code,
+                    status: said.status,
+                    body: said.body,
+                    message: t(said.saidKey as never, said.saidValues as never),
+                    hint: said.hintKey ? t(said.hintKey as never) : undefined
+                }}
+            />
+        )
+    }
+
+    return <ErrorNote error={error} />
+}
+
 function Importer({ organization }: { organization: PinnedOrganization }) {
+    const { t } = useTranslation('settings')
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const search = useSearch({ strict: false }) as ImportSearch
@@ -165,11 +212,11 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             try {
                 envelope = JSON.parse(text)
             } catch (caught) {
-                throw new ApiError(
-                    0,
+                throw saidProblem(
                     'json',
-                    `The export is not JSON: ${(caught as Error).message}`,
-                    'Grant reads exports as JSON for now: export the project or template as JSON.'
+                    'import.notJson',
+                    { detail: (caught as Error).message },
+                    'import.notJsonHint'
                 )
             }
 
@@ -294,11 +341,11 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             setText(await file.text())
         } catch (caught) {
             setError(
-                new ApiError(
-                    0,
+                saidProblem(
                     'file',
-                    `${file.name} could not be read: ${(caught as Error).message}`,
-                    'Choose the file again, or paste its text instead.'
+                    'import.fileUnread',
+                    { name: file.name, detail: (caught as Error).message },
+                    'import.fileUnreadHint'
                 )
             )
         }
@@ -344,23 +391,22 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     if (templateId !== undefined && template.isError && template.data === undefined) {
         return (
             <>
-                <h1 className="title">Import a project</h1>
-                <section className="sections" aria-label="Template">
-                    <ErrorNote error={template.error}>
-                        <button type="button" className="underline" onClick={() => void template.refetch()}>
-                            Try again
-                        </button>
-                    </ErrorNote>
+                <h1 className="title">{t('import.title')}</h1>
+                <section className="sections" aria-label={t('import.template')}>
+                    <ImportErrorNote error={template.error} />
+                    <button type="button" className="underline" onClick={() => void template.refetch()}>
+                        {t('import.tryAgain')}
+                    </button>
                     <p>
-                        Grant could not read that template. Choose one on{' '}
+                        {t('import.cannotReadTemplate')}{' '}
                         <Link to="/projects" className="underline">
-                            Projects
+                            {t('import.projectsLink')}
                         </Link>
-                        , or use the{' '}
+                        {t('import.orPlainForm')}{' '}
                         <Link to="/import" className="underline">
-                            plain import form
+                            {t('import.plainForm')}
                         </Link>
-                        .
+                        {t('import.period')}
                     </p>
                 </section>
             </>
@@ -373,31 +419,32 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     return (
         <>
             {templateId && (
-                <h1 className="title">New project from {template.data?.metadata?.name ?? 'a template'}</h1>
+                <h1 className="title">
+                    {t('import.newFrom', {
+                        template: template.data?.metadata?.name ?? t('import.aTemplate')
+                    })}
+                </h1>
             )}
             <div className="sections">
                 {templateId && (
-                    <section className="sections" aria-label="Template">
-                        {template.isPending && <p>Loading template…</p>}
+                    <section className="sections" aria-label={t('import.template')}>
+                        {template.isPending && <p>{t('import.loadingTemplate')}</p>}
                         <ErrorNote error={template.error}>
                             <button
                                 type="button"
                                 className="underline"
                                 onClick={() => void template.refetch()}
                             >
-                                Try again
+                                {t('import.tryAgain')}
                             </button>
                         </ErrorNote>
                         {orgConnections.isError && (
-                            <p className="help">
-                                Grant could not read this organization&apos;s connections, so it cannot say
-                                whether the ones this template needs are there.
-                            </p>
+                            <p className="help">{t('import.connectionsUnreadTemplate')}</p>
                         )}
                         <details className="sections">
-                            <summary>The template, as JSON</summary>
+                            <summary>{t('import.templateJson')}</summary>
                             <textarea
-                                aria-label="The export"
+                                aria-label={t('import.export')}
                                 className="input input--code h-64"
                                 value={text}
                                 onChange={(event) => setText(event.target.value)}
@@ -408,16 +455,16 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 {!templateId && (
                     <>
                         <label className="control">
-                            <span className="label">The export, as JSON</span>
+                            <span className="label">{t('import.exportLabel')}</span>
                             <textarea
-                                aria-label="The export"
+                                aria-label={t('import.export')}
                                 className="input input--code h-64"
                                 value={text}
                                 onChange={(event) => setText(event.target.value)}
                             />
                         </label>
                         <label>
-                            Or open a file:{' '}
+                            {t('import.orFilePick')}{' '}
                             <input
                                 type="file"
                                 accept=".json,application/json"
@@ -442,17 +489,24 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         onClick={check}
                         disabled={busy || stopped || text.trim() === ''}
                     >
-                        Check
+                        {t('import.check')}
                     </Button>
                 )}
 
                 {result && result.errors.length > 0 && (
                     <section className="sections">
-                        <p>
-                            This export cannot be imported as it is. Fix it in the file, then check it again.
-                        </p>
-                        <Issues title="Errors" issues={result.errors} whole="(the export)" />
-                        <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
+                        <p>{t('import.cannotImport')}</p>
+                        <Issues
+                            title={t('import.errors')}
+                            issues={result.errors}
+                            whole={t('import.exportWhole')}
+                        />
+                        <Issues
+                            title={t('import.warnings')}
+                            tone="care"
+                            issues={result.warnings}
+                            whole={t('import.exportWhole')}
+                        />
                     </section>
                 )}
 
@@ -460,17 +514,29 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                     <form onSubmit={create} className="sections draft">
                         {result.metadata && (
                             <p>
-                                Template <strong>{result.metadata.name}</strong> {result.metadata.version}:{' '}
-                                {result.metadata.description}
+                                <Trans
+                                    i18nKey="import.templateLine"
+                                    ns="settings"
+                                    values={{
+                                        name: <strong>{result.metadata.name}</strong>,
+                                        version: <>{result.metadata.version}</>,
+                                        description: <>{result.metadata.description}</>
+                                    }}
+                                />
                             </p>
                         )}
                         {result.docs?.summary && <p className="help">{result.docs.summary}</p>}
-                        <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
+                        <Issues
+                            title={t('import.warnings')}
+                            tone="care"
+                            issues={result.warnings}
+                            whole={t('import.exportWhole')}
+                        />
 
                         <section className="sections narrow">
-                            <h2 className="h">The project</h2>
+                            <h2 className="h">{t('import.project')}</h2>
                             <label className="control">
-                                <span className="label">Name</span>
+                                <span className="label">{t('import.name')}</span>
                                 <input
                                     className="input"
                                     value={name}
@@ -478,7 +544,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                                 />
                             </label>
                             <label className="control">
-                                <span className="label">Slug</span>
+                                <span className="label">{t('import.slug')}</span>
                                 <input
                                     className="input"
                                     value={slug}
@@ -489,7 +555,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
 
                         {valuesNeeded.length > 0 && (
                             <section className="sections narrow">
-                                <h2 className="h">Values</h2>
+                                <h2 className="h">{t('import.values')}</h2>
                                 {valuesNeeded.map((placeholder) => (
                                     <PlaceholderField
                                         key={placeholder.name}
@@ -505,18 +571,14 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
 
                         {connections.length > 0 && (
                             <section className="sections narrow">
-                                <h2 className="h">Connections</h2>
-                                <p className="help">
-                                    Choose which of this organization's connections each one is. One left for
-                                    later stays as it is in the draft, and publishing reports it until it is
-                                    chosen.
-                                </p>
+                                <h2 className="h">{t('import.connections')}</h2>
+                                <p className="help">{t('import.connectionsHelp')}</p>
                                 {orgConnections.isError && (
                                     <>
                                         <p>
                                             {templateId
-                                                ? "Grant could not read this organization's connections, so it cannot say whether the ones this template needs are there."
-                                                : "The organization's connections could not be read, so each is left for later."}
+                                                ? t('import.connectionsUnreadTemplate')
+                                                : t('import.connectionsUnreadPlain')}
                                         </p>
                                         <ErrorNote error={orgConnections.error} />
                                     </>
@@ -539,17 +601,26 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
 
                         {result.secrets.length > 0 && (
                             <section className="sections">
-                                <h2 className="h">Set later</h2>
-                                <p>
-                                    Grant cannot store a project's secret values yet. Publishing does not
-                                    check secrets: actions that use one fail when run until Grant can store
-                                    it.
-                                </p>
+                                <h2 className="h">{t('import.setLater')}</h2>
+                                <p>{t('import.secretsHelp')}</p>
                                 <ul className="list-disc pl-6">
                                     {result.secrets.map((secret) => (
                                         <li key={secret.name}>
-                                            Secret <code>{secret.name}</code>
-                                            {secret.description && `: ${secret.description}`}
+                                            <Trans
+                                                i18nKey="import.secret"
+                                                ns="settings"
+                                                values={{
+                                                    name: <code>{secret.name}</code>,
+                                                    description: (
+                                                        <>
+                                                            {secret.description &&
+                                                                t('import.description', {
+                                                                    description: secret.description
+                                                                })}
+                                                        </>
+                                                    )
+                                                }}
+                                            />
                                         </li>
                                     ))}
                                 </ul>
@@ -563,19 +634,24 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                                 checked={reviewed}
                                 onChange={(event) => setReviewedFor(event.target.checked ? reviewKey : null)}
                             />
-                            I read what this configuration runs and who may run it.
+                            {t('import.readRisks')}
                         </label>
                         <Button type="submit" variant="main" disabled={busy || stopped || !reviewed}>
-                            Create the project with this draft
+                            {t('import.createDraft')}
                         </Button>
                     </form>
                 )}
 
-                <ErrorNote error={error} />
-                {refused.length > 0 && <Issues title="What to fix" issues={refused} whole="(the export)" />}
+                <ImportErrorNote error={error} />
+                {refused.length > 0 && (
+                    <Issues title={t('import.whatToFix')} issues={refused} whole={t('import.exportWhole')} />
+                )}
                 {notes && (
-                    <section className="sections" aria-label={templateId ? 'Template notes' : 'Notes'}>
-                        <h2 className="h">{templateId ? 'Template notes' : 'Notes'}</h2>
+                    <section
+                        className="sections"
+                        aria-label={templateId ? t('import.templateNotes') : t('import.notes')}
+                    >
+                        <h2 className="h">{templateId ? t('import.templateNotes') : t('import.notes')}</h2>
                         <Markdown text={notes} />
                     </section>
                 )}
@@ -593,15 +669,16 @@ function PlaceholderField({
     value: string
     onValue: (value: string) => void
 }) {
+    const { t } = useTranslation('settings')
     const hint = [
         placeholder.description,
-        placeholder.optional ? 'Optional.' : '',
+        placeholder.optional ? t('import.optional') : '',
         placeholder.multiple && !placeholder.options
-            ? 'One email per line.'
+            ? t('import.oneEmail')
             : placeholder.format === 'email' && !placeholder.multiple
-              ? 'An email address.'
+              ? t('import.email')
               : '',
-        placeholder.pattern ? `Expected to match ${placeholder.pattern}.` : ''
+        placeholder.pattern ? t('import.expectedToMatch', { pattern: placeholder.pattern }) : ''
     ]
         .filter((part) => part !== '')
         .join(' ')
@@ -650,7 +727,7 @@ function PlaceholderField({
                     value={value}
                     onChange={(event) => onValue(event.target.value)}
                 >
-                    <option value="">Choose…</option>
+                    <option value="">{t('import.choose')}</option>
                     {placeholder.options.map((option) => (
                         <option key={option} value={option}>
                             {option}
@@ -691,6 +768,7 @@ function Risks({
     /** A value as importing will bind it: a whole `${NAME}` filled in, anything else as it is. */
     fill: (text: string) => string
 }) {
+    const { t } = useTranslation('settings')
     /**
      * What a button reaches, its repository as import will bind it: only the trailing ` in <repo>` a
      * workflow target ends with is filled, never text the workflow's own name happens to hold.
@@ -700,7 +778,7 @@ function Risks({
         const tail = executor.repo ? ` in ${executor.repo}` : null
 
         return tail && target.endsWith(tail)
-            ? `${target.slice(0, -tail.length)} in ${fill(executor.repo as string)}`
+            ? `${target.slice(0, -tail.length)}${t('import.inRepo', { repo: fill(executor.repo as string) })}`
             : target
     }
 
@@ -709,72 +787,124 @@ function Risks({
 
         return runners
             ? [
-                  ...runners.roles.map((role) => `role ${role}`),
+                  ...runners.roles.map((role) => t('import.role', { role })),
                   ...runners.users.flatMap(resolve),
-                  ...runners.groups.map((group) => `group ${group}`)
+                  ...runners.groups.map((group) => t('import.group', { group }))
               ]
             : []
     }
 
     return (
         <section className="sections">
-            <h2 className="h">What it would run</h2>
+            <h2 className="h">{t('import.whatWouldRun')}</h2>
             {risks.executors.length === 0 ? (
-                <p>No button runs anything.</p>
+                <p>{t('import.noButton')}</p>
             ) : (
                 <ul className="list-disc pl-6">
                     {risks.executors.map((executor) => (
                         <li key={executor.action}>
-                            <strong>{executor.label}</strong>
-                            {executor.danger && ' (dangerous)'}: {executor.kind}
-                            {executor.target && `, ${targetOf(executor)}`}
-                            {executor.environments.length > 0 && ` in ${executor.environments.join(', ')}`}.
-                            Who may press it: {runnersOf(executor.action).join(', ') || 'nobody'}.
+                            <Trans
+                                i18nKey="import.executor"
+                                ns="settings"
+                                values={{
+                                    label: <strong>{executor.label}</strong>,
+                                    dangerous: executor.danger ? t('import.dangerous') : '',
+                                    kind: <>{executor.kind}</>,
+                                    target: (
+                                        <>
+                                            {executor.target &&
+                                                `${t('import.listJoin')}${targetOf(executor)}`}
+                                        </>
+                                    ),
+                                    environments: (
+                                        <>
+                                            {executor.environments.length > 0 &&
+                                                t('import.inEnvironments', {
+                                                    environments: executor.environments.join(
+                                                        t('import.listJoin')
+                                                    )
+                                                })}
+                                        </>
+                                    )
+                                }}
+                            />{' '}
+                            {t('import.whoMayPress', {
+                                runners:
+                                    runnersOf(executor.action).join(t('import.listJoin')) ||
+                                    t('import.nobody')
+                            })}
                         </li>
                     ))}
                 </ul>
             )}
-            {risks.hosts.length > 0 && <p>Hosts it calls: {risks.hosts.join(', ')}.</p>}
+            {risks.hosts.length > 0 && (
+                <p>{t('import.hosts', { hosts: risks.hosts.join(t('import.listJoin')) })}</p>
+            )}
             {risks.unconfirmed.map(({ action, environment }) => (
                 <p key={`${action}@${environment}`}>
-                    <strong>{action}</strong> runs in protected {environment} without asking to confirm.
+                    <Trans
+                        i18nKey="import.unconfirmed"
+                        ns="settings"
+                        values={{ action: <strong>{action}</strong>, environment: <>{environment}</> }}
+                    />
                 </p>
             ))}
             {risks.approvers.map(({ scope, id, ...principals }) => (
                 <p key={`${scope}:${id}`}>
-                    Who may approve {scope === 'action' ? 'button' : 'environment'} <strong>{id}</strong>:{' '}
-                    {[
-                        ...principals.roles.map((role) => `role ${role}`),
-                        ...principals.users.flatMap(resolve),
-                        ...principals.groups.map((group) => `group ${group}`)
-                    ].join(', ') || 'nobody'}
-                    .
+                    <Trans
+                        i18nKey="import.whoMayApprove"
+                        ns="settings"
+                        values={{
+                            scope: scope === 'action' ? t('import.button') : t('import.environment'),
+                            id: <strong>{id}</strong>,
+                            principals: (
+                                <>
+                                    {[
+                                        ...principals.roles.map((role) => t('import.role', { role })),
+                                        ...principals.users.flatMap(resolve),
+                                        ...principals.groups.map((group) => t('import.group', { group }))
+                                    ].join(t('import.listJoin')) || t('import.nobody')}
+                                </>
+                            )
+                        }}
+                    />
                 </p>
             ))}
             {risks.remoteOptions.map(({ action, input, connection, path }) => (
                 <p key={`${action}:${input}`}>
-                    Input <strong>{input}</strong> of <strong>{action}</strong> loads its options from{' '}
-                    <code>{path}</code>
-                    {connection ? (
-                        <>
-                            {' '}
-                            on the host of connection <code>{connection}</code>
-                        </>
-                    ) : (
-                        ' as written'
-                    )}
-                    .
+                    <Trans
+                        i18nKey={
+                            connection ? 'import.remoteOptionsOnConnection' : 'import.remoteOptionsAsWritten'
+                        }
+                        ns="settings"
+                        values={{
+                            input: <strong>{input}</strong>,
+                            action: <strong>{action}</strong>,
+                            path: <code>{path}</code>,
+                            connection: <code>{connection}</code>
+                        }}
+                    />
                 </p>
             ))}
             {risks.webhooks.map(({ channel, secret }) => (
                 <p key={channel}>
-                    Channel <strong>{channel}</strong> posts to the URL kept in secret{' '}
-                    <code>{fill(secret)}</code>.
+                    <Trans
+                        i18nKey="import.webhook"
+                        ns="settings"
+                        values={{ channel: <strong>{channel}</strong>, secret: <code>{fill(secret)}</code> }}
+                    />
                 </p>
             ))}
             {risks.hidingRules.map(({ rule, hides }) => (
                 <p key={rule}>
-                    Rule <strong>{rule}</strong> can hide {hides.join(', ')}.
+                    <Trans
+                        i18nKey="import.hidingRule"
+                        ns="settings"
+                        values={{
+                            rule: <strong>{rule}</strong>,
+                            hides: <>{hides.join(t('import.listJoin'))}</>
+                        }}
+                    />
                 </p>
             ))}
         </section>
@@ -799,6 +929,7 @@ function ConnectionField({
     value: string
     onValue: (value: string) => void
 }) {
+    const { t } = useTranslation('settings')
     const id = useId()
     const fitting = connections.filter(
         (each) => placeholder.connectorKind === undefined || each.kind === placeholder.connectorKind
@@ -811,7 +942,7 @@ function ConnectionField({
             </label>
             {placeholder.description && <p className="help">{placeholder.description}</p>}
             <select id={id} className="input" value={value} onChange={(event) => onValue(event.target.value)}>
-                <option value="">Leave for later</option>
+                <option value="">{t('import.leaveForLater')}</option>
                 {fitting.map((each) => (
                     <option key={each.id} value={each.id}>
                         {each.name} ({each.kindName})
@@ -820,17 +951,23 @@ function ConnectionField({
             </select>
             {fitting.length === 0 && !readFailed && (
                 <p className="help">
-                    This organization has no {kindName ? `${kindName} ` : ''}
-                    connection yet: leave it for later. Add one on the{' '}
-                    <a
-                        href="/connections"
-                        target="_blank"
-                        rel="noopener"
-                        className="underline whitespace-nowrap"
-                    >
-                        Connections
-                    </a>{' '}
-                    page; what you type here is kept.
+                    <Trans
+                        i18nKey={kindName ? 'import.noConnectionYet' : 'import.noConnectionYetNoKind'}
+                        ns="settings"
+                        values={{
+                            kind: <>{kindName}</>,
+                            link: (
+                                <a
+                                    href="/connections"
+                                    target="_blank"
+                                    rel="noopener"
+                                    className="underline whitespace-nowrap"
+                                >
+                                    {t('import.connections')}
+                                </a>
+                            )
+                        }}
+                    />
                 </p>
             )}
         </div>
