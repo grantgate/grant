@@ -24,6 +24,7 @@ import type {
     ReleaseChangeView,
     ReleaseEventView,
     ReleaseView,
+    SetupChecklistAnswer,
     TemplateExport,
     TemplateSummary
 } from '../api.ts'
@@ -112,6 +113,23 @@ function testedOk(connection: ConnectionView): Record<string, unknown> {
     }
 }
 
+const doneChecklist = (): SetupChecklistAnswer => ({
+    configuration: { from: null, unreadable: [], checked: true },
+    items: (
+        [
+            'source',
+            'environments',
+            'release_types',
+            'first_action',
+            'workflow',
+            'channels',
+            'access',
+            'publish',
+            'first_release'
+        ] as const
+    ).map((key) => ({ key, state: 'done' as const, skippable: false })) as SetupChecklistAnswer['items']
+})
+
 export const server = {
     userId: 'u-owner',
     signOut: 200,
@@ -162,8 +180,15 @@ export const server = {
     templateExports: {} as Record<string, TemplateExport>,
     /** What listing the templates answers instead, while set. */
     templateListProblem: null as Problem | null,
+
     /** What reading one template answers instead, while set. */
     templateProblem: null as Problem | null,
+
+    /** What the setup checklist answers, and what its explicit workflow check answers. */
+    setupChecklist: doneChecklist(),
+    setupChecklistWorkflow: null as SetupChecklistAnswer | null,
+    setupChecklistProblem: null as Problem | null,
+
     /** The organization's connections. */
     connections: [] as ConnectionView[],
     /** The kinds of connection the server offers. */
@@ -641,6 +666,17 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
                   title: 'No such template',
                   detail: 'Grant ships no template of this id. List them with GET /api/v1/templates.'
               })
+    }
+
+    if (url.startsWith('/api/v1/projects/web/setup-checklist') && method === 'GET') {
+        if (server.setupChecklistProblem) {
+            return json(server.setupChecklistProblem.status, server.setupChecklistProblem.body)
+        }
+        const checked = url.includes('check=workflow')
+        return json(
+            200,
+            checked && server.setupChecklistWorkflow ? server.setupChecklistWorkflow : server.setupChecklist
+        )
     }
 
     if (url === '/api/v1/projects/import/check' && method === 'POST') {
@@ -1290,7 +1326,13 @@ export function scriptedPages() {
             templates: [],
             templateExports: {},
             templateListProblem: null,
+
             templateProblem: null,
+
+            setupChecklist: doneChecklist(),
+            setupChecklistWorkflow: null,
+            setupChecklistProblem: null,
+
             connections: [],
             connectorKinds: [],
             localExecutors: [],
