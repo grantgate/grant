@@ -68,6 +68,7 @@ const identity: Everything = {
         projects: unused,
         releases: unused,
         onEvent: nothing,
+        onReleaseEvent: nothing,
         announceLimit: unlimited
     }
 }

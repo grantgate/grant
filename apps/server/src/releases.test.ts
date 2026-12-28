@@ -19,9 +19,11 @@ import {
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
+import { seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { rateLimit } from './rate-limit.ts'
-import { ANNOUNCE_BODY_LIMIT } from './releases.ts'
+import { ANNOUNCE_BODY_LIMIT, type ReleaseEvent } from './releases.ts'
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-09T10:00:00Z')
@@ -173,7 +175,11 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         return { token: issued.token, id }
     }
 
-    function build(limit?: ReturnType<typeof rateLimit>, getPublished?: Store['getPublished']) {
+    function build(
+        limit?: ReturnType<typeof rateLimit>,
+        getPublished?: Store['getPublished'],
+        onReleaseEvent?: (event: ReleaseEvent) => void
+    ) {
         return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -202,6 +208,7 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                           }
                         : store,
                     releases: { releases: store, clock, ids },
+                    ...(onReleaseEvent && { onReleaseEvent }),
                     ...(limit && { announceLimit: limit })
                 }
             }
@@ -212,6 +219,7 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         now = new Date('2026-12-09T10:00:00Z')
         dir = mkdtempSync(join(tmpdir(), 'grant-releases-'))
         store = openSqlite(join(dir, 'grant.db'))
+        seatMember(store, { id: ids.next(), userId: ids.next(), organizationId: org, role: 'owner' })
         await store.createProject({ id: project, orgId: org, slug: 'web', name: 'web', now })
         await store.createProject({ id: unpublished, orgId: org, slug: 'draft', name: 'draft', now })
         await publish(store, org, project, 'web')
@@ -232,6 +240,42 @@ describe('POST /api/v1/projects/{project}/releases', () => {
             },
             body: typeof body === 'string' ? body : JSON.stringify(body)
         })
+
+    it('records an announcement once, nothing for the same send, and a change as announced again', async () => {
+        const { token, id } = await issue()
+        const recorded: Promise<void>[] = []
+        const recorder = createAuditRecorder({
+            audit: store,
+            clock,
+            ids,
+            log: { error: () => {} }
+        })
+        const told = (event: ReleaseEvent) => void recorded.push(recorder.record(event as AuditEvent))
+        const target = build(undefined, undefined, told)
+        const rows = async () => {
+            await Promise.all(recorded)
+            recorded.length = 0
+            return store.listAuditEvents({ orgId: org, limit: 20 })
+        }
+
+        expect((await announce(token, { tag: 'v1.2.3' }, 'web', target)).status).toBe(201)
+        expect(await rows()).toMatchObject([
+            {
+                action: 'release.announced',
+                actorType: 'token',
+                actorId: id,
+                subjectType: 'release',
+                projectId: project,
+                payload: { tag: 'v1.2.3', source: 'api' }
+            }
+        ])
+        // The same send changes nothing, so nothing more is recorded.
+        expect((await announce(token, { tag: 'v1.2.3' }, 'web', target)).status).toBe(200)
+        expect(await rows()).toHaveLength(1)
+        // A changed status is announced again.
+        expect((await announce(token, { tag: 'v1.2.3', status: 'failed' }, 'web', target)).status).toBe(200)
+        expect((await rows()).map((row) => row.action)).toEqual(['release.reannounced', 'release.announced'])
+    })
 
     it('announces a release, and answers the same announce again without changing it', async () => {
         const { token, id } = await issue()

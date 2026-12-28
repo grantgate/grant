@@ -49,11 +49,13 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type ClientIp, callerOf } from './client-ip.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
+import { type RunAuditEvent, runAuditEvent } from './run-audit.ts'
 import {
     accessOnceSent,
     calendarHold,
@@ -80,11 +82,14 @@ export interface RunStartOptions {
     store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
-        Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest'> &
-        Pick<GuardedCallbackResultStore, 'databaseTime'>
+        Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest' | 'getRunAdmission'> &
+        Pick<GuardedCallbackResultStore, 'databaseTime' | 'getRunDetail'>
     clock: Clock
     ids: IdGenerator
     log?: { error(message: string): void }
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: RunAuditEvent) => void
 }
 
 const uuid = z.string().transform((value, ctx) => {
@@ -166,7 +171,7 @@ const stale = (c: Context) =>
         detail: 'Reload the release and its published configuration before starting a run.'
     })
 
-export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions) {
+export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent }: RunStartOptions) {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
     const runRate = rateLimit({ max: 30, windowMs: 60_000, clock })
     const limit = bodyLimit({
@@ -351,6 +356,22 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const read = await readRequester()
                 return read.ok ? { ...read, next, until } : read
             }
+            /** A replay confirms a start that was stored: record it if the first answer never got to. */
+            const toldReplay = async (runId: string) => {
+                if (!onEvent) return
+                try {
+                    const event = await runAuditEvent(store, {
+                        type: 'run.started',
+                        orgId: scope.orgId,
+                        actor: actorId,
+                        runId,
+                        ...callerOf(c, clientIp)
+                    })
+                    if (event) onEvent(event)
+                } catch {
+                    log?.error('could not read a replayed run for its audit event')
+                }
+            }
             const checkReplay = async (run: RunRow, requestHash: string | null | undefined) => {
                 if (requestHash !== hash) return replay(c, run, requestHash, hash)
                 const target = { projectId: project.id, releaseId: release.id }
@@ -428,14 +449,19 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         const existing = await readAuthorizedRun()
                         if (!existing.run) return existing.response
                         const { approvalDueAt, now } = existing
-                        if (existing.run.status !== 'awaiting_approval' || approvalDueAt === null)
+                        if (existing.run.status !== 'awaiting_approval' || approvalDueAt === null) {
+                            await toldReplay(existing.run.id)
                             return c.json({ run: runView(existing.run) })
+                        }
                         if (approvalDueAt === undefined || Number.isNaN(approvalDueAt)) break
                         const due =
                             typeof approvalDueAt === 'string'
                                 ? approvalDueAt <= now.toISOString()
                                 : approvalDueAt <= now.getTime()
-                        if (!due) return c.json({ run: runView(existing.run) })
+                        if (!due) {
+                            await toldReplay(existing.run.id)
+                            return c.json({ run: runView(existing.run) })
+                        }
                         if (attempt === 2) break
                         try {
                             await store.expireRunApprovalForReplay(scope, existing.expiry, now)
@@ -443,9 +469,11 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                             log?.error('could not confirm replay approval expiry')
                             const refreshed = await readAuthorizedRun()
                             if (!refreshed.run) return refreshed.response
-                            return refreshed.run.status !== 'awaiting_approval'
-                                ? c.json({ run: runView(refreshed.run) })
-                                : replayUnavailable()
+                            if (refreshed.run.status !== 'awaiting_approval') {
+                                await toldReplay(refreshed.run.id)
+                                return c.json({ run: runView(refreshed.run) })
+                            }
+                            return replayUnavailable()
                         }
                     }
                     return problem(c, {
@@ -906,6 +934,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     actionId: action.id,
                     environmentId: environment?.id ?? null
                 }
+                const storedReason = request.reason ? storedText(request.reason, MAX_STORED_REASON) : null
                 const newRun: Parameters<RunStore['createRun']>[0] = {
                     ...scope,
                     ...target,
@@ -941,7 +970,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         inputs: inputs.inputs,
                         // Free text is where a token gets pasted by mistake, and the reason reaches the
                         // workflow and chat cards. Replays still match: their hash is of the request.
-                        reason: request.reason ? storedText(request.reason, MAX_STORED_REASON) : null,
+                        reason: storedReason,
                         approvalsRequired,
                         expiresAt,
                         queuedAt: runAt ? now : null,
@@ -972,7 +1001,33 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     })
                 }
 
-                if (created.created) return c.json({ run: runView(created.run) }, 201)
+                if (created.created) {
+                    const caller = callerOf(c, clientIp)
+                    const event = {
+                        orgId: scope.orgId,
+                        actor: actorId,
+                        runId: created.run.id,
+                        projectId: project.id,
+                        actionId: action.id,
+                        environmentId: environment?.id ?? null,
+                        number: created.run.number,
+                        releaseTag: release.tag,
+                        ...(storedReason !== null && { reason: storedReason }),
+                        at: now,
+                        ...caller
+                    }
+                    onEvent?.({ type: 'run.started', ...event })
+                    if (effects.visibility === 'warned') {
+                        onEvent?.({
+                            type: 'run.warning_acknowledged',
+                            ...event,
+                            ruleIds: effects.reasons
+                                .filter(({ outcomes }) => outcomes.warn.includes(action.id))
+                                .map(({ ruleId }) => ruleId)
+                        })
+                    }
+                    return c.json({ run: runView(created.run) }, 201)
+                }
                 if (created.reason === 'session_changed')
                     return (await clockSkewAnswer(c, store, access.session)) ?? problem(c, sessionChanged)
                 if (created.reason === 'key_conflict') return problem(c, keyUsed)

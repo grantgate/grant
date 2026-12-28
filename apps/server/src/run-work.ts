@@ -23,6 +23,7 @@ export type RunWorkReads = Pick<
     | 'databaseTime'
     | 'listApprovalCandidates'
     | 'getRunAdmission'
+    | 'getReleaseSummary'
     | 'getRevision'
 >
 

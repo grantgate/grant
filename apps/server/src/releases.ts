@@ -21,10 +21,21 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
 import { readBody } from './body.ts'
-import type { ClientIp } from './client-ip.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
 import * as api from './releases.docs.ts'
+
+export type ReleaseEvent = Caller & {
+    type: 'release.announced' | 'release.reannounced'
+    orgId: string
+    actor: string
+    releaseId: string
+    projectId: string
+    tag: string
+    /** `api` for a CI token, `manual` for a person signed in. */
+    source: 'api' | 'manual'
+}
 
 export interface ReleaseRouteOptions {
     tokens: ApiTokenPorts
@@ -35,6 +46,29 @@ export interface ReleaseRouteOptions {
     limit?: RateLimit
     /** Creating a release signed in, on the announce's own path (`release-by-hand.ts`). */
     byHand?: ReleaseByHand
+    onEvent?: (event: ReleaseEvent) => void
+}
+
+/** What a successful announce records: nothing for a send that changed nothing. */
+export function releaseAuditEvent(
+    c: Context,
+    clientIp: ClientIp | undefined,
+    result: Extract<AnnounceResult, { ok: true }>,
+    actor: string,
+    source: ReleaseEvent['source']
+): ReleaseEvent | undefined {
+    if (result.outcome === 'unchanged') return undefined
+
+    return {
+        type: result.outcome === 'created' ? 'release.announced' : 'release.reannounced',
+        orgId: result.release.orgId,
+        actor,
+        releaseId: result.release.id,
+        projectId: result.release.projectId,
+        tag: result.release.tag,
+        source,
+        ...callerOf(c, clientIp ?? (() => null))
+    }
 }
 
 export interface ReleaseByHand {
@@ -356,7 +390,12 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 actor: `token:${token.id}`
             })
 
-            return answered(c, result, 'Release not announced')
+            const answer = answered(c, result, 'Release not announced')
+            if (result.ok) {
+                const event = releaseAuditEvent(c, options.clientIp, result, `token:${token.id}`, 'api')
+                if (event) options.onEvent?.(event)
+            }
+            return answer
         }
     )
 

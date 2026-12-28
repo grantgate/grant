@@ -206,6 +206,7 @@ function workReads(store: RunWorkReads): RunWorkReads {
         databaseTime: once(store.databaseTime),
         listApprovalCandidates: once(store.listApprovalCandidates),
         getRunAdmission: once(store.getRunAdmission),
+        getReleaseSummary: once(store.getReleaseSummary),
         getRevision: once(store.getRevision)
     }
 }

@@ -51,7 +51,7 @@ import type { RateLimit } from './rate-limit.ts'
 import { type ReleaseActionOptions, releaseActionRoutes } from './release-action-routes.ts'
 import { releaseByHand } from './release-by-hand.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
-import { releaseRoutes } from './releases.ts'
+import { type ReleaseRouteOptions, releaseRoutes } from './releases.ts'
 import { type RuleTestOptions, ruleTestRoutes } from './rule-test.ts'
 import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
 import { type RunReadOptions, runReadRoutes } from './run-read-routes.ts'
@@ -114,7 +114,7 @@ export interface AppOptions {
             log?: ConnectionRouteOptions['log']
             onEvent?: ConnectionRouteOptions['onEvent']
         }
-        runStart?: Omit<RunStartOptions, 'auth'>
+        runStart?: Omit<RunStartOptions, 'auth' | 'clientIp'>
         /** Trying an action against a release, without running it. */
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** What each rule of a draft says of the latest releases. */
@@ -144,9 +144,9 @@ export interface AppOptions {
         /** Inviting people to an organization, and accepting (12 §11.2). */
         invitations?: Omit<InvitationRouteOptions, 'auth' | 'baseUrl' | 'clientIp'>
         /** Deciding on runs that await approval (12 §14). */
-        runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
+        runDecisions?: Omit<RunDecisionRouteOptions, 'auth' | 'clientIp'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
-        runWork?: Omit<RunWorkRouteOptions, 'auth' | 'signedIn' | 'callbacks'>
+        runWork?: Omit<RunWorkRouteOptions, 'auth' | 'signedIn' | 'callbacks' | 'clientIp'>
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
@@ -155,6 +155,8 @@ export interface AppOptions {
             /** Announcing releases with a CI token (09 §7.1); absent in tests that need none of it. */
             releases?: AnnouncePorts
             announceLimit?: RateLimit
+            /** What is announced through a token or by hand. */
+            onReleaseEvent?: ReleaseRouteOptions['onEvent']
         }
     }
 }
@@ -417,7 +419,7 @@ export function createApp(options: AppOptions): Hono {
         }
 
         if (identity.runStart) {
-            app.route('/api/v1/runs', runStartRoutes({ auth: identity.auth, ...identity.runStart }))
+            app.route('/api/v1/runs', runStartRoutes({ auth: identity.auth, ...identity.runStart, clientIp }))
         }
 
         if (identity.dryRun) {
@@ -452,7 +454,10 @@ export function createApp(options: AppOptions): Hono {
 
         // Before the run callbacks below, whose token check would otherwise answer this path.
         if (identity.runDecisions) {
-            app.route('/api/v1/runs', runDecisionRoutes({ auth: identity.auth, ...identity.runDecisions }))
+            app.route(
+                '/api/v1/runs',
+                runDecisionRoutes({ auth: identity.auth, ...identity.runDecisions, clientIp })
+            )
         }
 
         // Before the run callbacks too: a session's `finish` shares their path.
@@ -461,7 +466,8 @@ export function createApp(options: AppOptions): Hono {
                 auth: identity.auth,
                 signedIn,
                 callbacks: runs !== undefined,
-                ...identity.runWork
+                ...identity.runWork,
+                clientIp
             }
             app.route('/api/v1/runs', runWorkRoutes(routes))
         }
@@ -484,6 +490,7 @@ export function createApp(options: AppOptions): Hono {
                         releases: identity.tokens.releases,
                         clientIp,
                         limit: identity.tokens.announceLimit,
+                        onEvent: identity.tokens.onReleaseEvent,
                         byHand:
                             identity.projects &&
                             releaseByHand({
@@ -491,7 +498,9 @@ export function createApp(options: AppOptions): Hono {
                                 signedIn,
                                 roles: identity.projects.store,
                                 projects: identity.tokens.projects,
-                                releases: identity.tokens.releases
+                                releases: identity.tokens.releases,
+                                clientIp,
+                                onEvent: identity.tokens.onReleaseEvent
                             })
                     })
                 )
