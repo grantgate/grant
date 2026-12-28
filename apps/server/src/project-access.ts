@@ -13,20 +13,24 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { problem } from './problem.ts'
 import * as api from './project-access.docs.ts'
+import { UNSTORABLE } from './unstorable.ts'
 
-export interface ProjectAccessEvent {
+export type ProjectAccessEvent = {
     type: 'project.role.changed'
     orgId: string
     projectId: string
     userId: string
+    /** Every role the user held in the project before: empty when they held none. */
+    before: readonly ProjectRole[]
     /** Every role the user holds in the project afterwards: empty when they were all taken back. */
     roles: readonly ProjectRole[]
     expiresAt: string | null
     actor: string
-}
+} & Caller
 
 export interface ProjectAccessOptions {
     auth: OrgAuth
@@ -34,7 +38,8 @@ export interface ProjectAccessOptions {
         Pick<ProjectRoleStore, 'projectRolesOf' | 'listProjectRoles' | 'setProjectRoles'>
     clock: Clock
     ids: IdGenerator
-    /** `project.role.changed`, until the audit log exists (12 §19). */
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
     onEvent?: (event: ProjectAccessEvent) => void
 }
 
@@ -86,7 +91,7 @@ export function byUser(rows: readonly RoleBindingRow[]) {
 }
 
 export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
-    const { auth, store, clock, ids, onEvent } = options
+    const { auth, store, clock, ids, clientIp, onEvent } = options
     const app = new Hono()
 
     /** The caller, the project they name, and their access in it; `manage` also requires project.access.manage. */
@@ -278,7 +283,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 stillAdminUntil = held.expiresAt
             }
 
-            const written = await store.setProjectRoles(
+            const result = await store.setProjectRoles(
                 { orgId: access.orgId },
                 {
                     projectId: project.id,
@@ -292,7 +297,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     ...(stillAdminUntil !== undefined && { stillAdminUntil })
                 }
             )
-            if (!written) {
+            if (!result.written) {
                 // What was judged has changed since: they may be no member by now.
                 if ((await auth.memberRole(userId, access.orgId)) === null) return notAMember()
 
@@ -303,15 +308,18 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     detail: `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
                 })
             }
-            onEvent?.({
-                type: 'project.role.changed',
-                orgId: access.orgId,
-                projectId: project.id,
-                userId,
-                roles,
-                expiresAt: expiresAt?.toISOString() ?? null,
-                actor: `user:${access.session.user.id}`
-            })
+            if (result.changed)
+                onEvent?.({
+                    type: 'project.role.changed',
+                    orgId: access.orgId,
+                    projectId: project.id,
+                    userId,
+                    before: result.before,
+                    roles,
+                    expiresAt: expiresAt?.toISOString() ?? null,
+                    actor: `user:${access.session.user.id}`,
+                    ...callerOf(c, clientIp)
+                })
 
             return c.json({
                 userId,
@@ -337,18 +345,17 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         const rolesOf = (id: string) => store.projectRolesOf({ orgId: access.orgId }, project.id, id, now)
         // As written where that holds roles, so that a row stored with capitals can still be taken away.
         const written = c.req.param('userId')
-        const userId = (await rolesOf(written)).length > 0 ? written : written.toLowerCase()
-
-        if ((await rolesOf(userId)).length === 0) {
-            return problem(c, {
+        const nothingHeld = () =>
+            problem(c, {
                 status: 404,
                 code: 'not_found',
                 title: 'No roles to take back',
-                detail: `User ${userId} holds no roles in project ${project.slug}, so nothing was changed.`
+                detail: `User ${written} holds no roles in project ${project.slug}, so nothing was changed.`
             })
-        }
-
-        await store.setProjectRoles(
+        // Postgres takes no such text, and no role is held under it.
+        if (UNSTORABLE.test(written)) return nothingHeld()
+        const userId = (await rolesOf(written)).length > 0 ? written : written.toLowerCase()
+        const result = await store.setProjectRoles(
             { orgId: access.orgId },
             {
                 projectId: project.id,
@@ -360,14 +367,18 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 now
             }
         )
+
+        if (!result.changed) return nothingHeld()
         onEvent?.({
             type: 'project.role.changed',
             orgId: access.orgId,
             projectId: project.id,
             userId,
+            before: result.before,
             roles: [],
             expiresAt: null,
-            actor: `user:${access.session.user.id}`
+            actor: `user:${access.session.user.id}`,
+            ...callerOf(c, clientIp)
         })
 
         return c.body(null, 204)

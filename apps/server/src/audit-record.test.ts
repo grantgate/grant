@@ -138,6 +138,83 @@ describe('the audit recorder', () => {
             revisionId: otherId,
             actor,
             source: { revisionId: projectId, number: 3 }
+        },
+        {
+            type: 'project.role.changed',
+            orgId: org,
+            projectId,
+            userId: actor.slice(5),
+            before: ['viewer'],
+            roles: ['builder', 'viewer'],
+            expiresAt: '2026-12-19T10:00:00.000Z',
+            actor
+        },
+        {
+            type: 'org.member.invited',
+            orgId: org,
+            invitationId: otherId,
+            role: 'member',
+            actor
+        },
+        {
+            type: 'org.member.invitation_withdrawn',
+            orgId: org,
+            invitationId: otherId,
+            actor
+        },
+        {
+            type: 'org.member.joined',
+            orgId: org,
+            invitationId: otherId,
+            role: 'member',
+            actor
+        },
+        {
+            type: 'connection.created',
+            connectionId: otherId,
+            orgId: org,
+            actor,
+            kind: 'github',
+            secretsWritten: ['GITHUB_TOKEN']
+        },
+        {
+            type: 'connection.updated',
+            connectionId: otherId,
+            orgId: org,
+            actor,
+            kind: 'github',
+            secretsWritten: ['GITHUB_TOKEN'],
+            secretsRemoved: ['OLD_TOKEN']
+        },
+        {
+            type: 'connection.deleted',
+            connectionId: otherId,
+            orgId: org,
+            actor,
+            kind: 'github',
+            name: 'GitHub'
+        },
+        {
+            type: 'token.created',
+            tokenId: otherId,
+            orgId: org,
+            actor,
+            scopes: ['release.create'],
+            projectId
+        },
+        { type: 'token.revoked', tokenId: otherId, orgId: org, actor, projectId },
+        {
+            type: 'legacy_shim.settings_saved',
+            orgId: org,
+            actor,
+            repositories: [{ repository: 'acme/web', before: null, after: { project: 'web' } }]
+        },
+        {
+            type: 'legacy_shim.secret_written',
+            orgId: org,
+            actor,
+            version: 2,
+            fingerprint: 'abcdef'
         }
     ].map((each) => ({ ...each, ...caller, ...leaks })) as unknown as AuditEvent[]
 
@@ -180,6 +257,42 @@ describe('the audit recorder', () => {
             expect(rows.at(-1)).toMatchObject(revision)
             expect(rows.at(-1)?.payload).toEqual(payloadOf(each))
         }
+
+        await event(by('project.role.changed') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({ subjectType: 'user', subjectId: actor.slice(5), projectId })
+        expect(rows.at(-1)?.payload).toEqual({
+            before: ['viewer'],
+            after: ['builder', 'viewer'],
+            expiresAt: '2026-12-19T10:00:00.000Z'
+        })
+
+        for (const each of [
+            'org.member.invited',
+            'org.member.invitation_withdrawn',
+            'org.member.joined'
+        ] as const) {
+            await event(by(each) as AuditEvent)
+            expect(rows.at(-1)).toMatchObject({ subjectType: 'invitation', subjectId: otherId })
+        }
+
+        await event(by('connection.updated') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({ subjectType: 'connection', subjectId: otherId })
+        expect(rows.at(-1)?.payload).toEqual({
+            kind: 'github',
+            secretsWritten: ['GITHUB_TOKEN'],
+            secretsRemoved: ['OLD_TOKEN']
+        })
+        await event(by('connection.deleted') as AuditEvent)
+        expect(rows.at(-1)?.payload).toEqual({ kind: 'github', name: 'GitHub' })
+
+        await event(by('token.created') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({ subjectType: 'token', subjectId: otherId, projectId })
+        expect(rows.at(-1)?.payload).toEqual({ scopes: ['release.create'], projectId })
+        await event(by('token.revoked') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({ subjectType: 'token', projectId })
+
+        await event(by('legacy_shim.secret_written') as AuditEvent)
+        expect(rows.at(-1)?.payload).toEqual({ version: 2, fingerprint: 'abcdef' })
 
         await event(by('setup.completed') as AuditEvent)
         expect(rows.at(-1)).toMatchObject({ subjectType: 'organization', subjectId: org })

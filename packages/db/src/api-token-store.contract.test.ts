@@ -156,10 +156,12 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
         const input = token()
 
         await store.createApiToken(input)
-        expect(await store.revokeApiToken({ orgId: ids.next() }, input.id, clock.now())).toBe(false)
-        expect(await store.revokeApiToken({ orgId: org }, 'not-a-uuid', clock.now())).toBe(false)
-        expect(await store.revokeApiToken({ orgId: org }, input.id.toUpperCase(), clock.now())).toBe(true)
-        expect(await store.revokeApiToken({ orgId: org }, input.id, clock.now())).toBe(false)
+        expect(await store.revokeApiToken({ orgId: ids.next() }, input.id, clock.now())).toBeUndefined()
+        expect(await store.revokeApiToken({ orgId: org }, 'not-a-uuid', clock.now())).toBeUndefined()
+        expect(await store.revokeApiToken({ orgId: org }, input.id.toUpperCase(), clock.now())).toMatchObject(
+            { id: input.id, revokedAt: clock.now() }
+        )
+        expect(await store.revokeApiToken({ orgId: org }, input.id, clock.now())).toBeUndefined()
         expect(await store.findApiTokenByHash(input.hash)).toMatchObject({ revokedAt: clock.now() })
     })
 

@@ -224,7 +224,9 @@ describe('saving the mapping', () => {
             type: 'legacy_shim.settings_saved',
             orgId: org,
             actor: expect.stringMatching(/^user:/),
-            repositories: [{ repository: 'acme/web', before: null, after: mapping['acme/web'] }]
+            repositories: [{ repository: 'acme/web', before: null, after: mapping['acme/web'] }],
+            ip: null,
+            userAgent: null
         })
     })
 
@@ -497,7 +499,9 @@ describe('the shared secret', () => {
                 orgId: org,
                 actor: expect.stringMatching(/^user:/),
                 version: 1,
-                fingerprint: written.body.secret.fingerprint
+                fingerprint: written.body.secret.fingerprint,
+                ip: null,
+                userAgent: null
             }
         ])
     })

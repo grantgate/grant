@@ -10,22 +10,29 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import * as api from './tokens.docs.ts'
 
+export type TokenEvent = {
+    type: 'token.created' | 'token.revoked'
+    tokenId: string
+    orgId: string
+    actor: string
+    /** Created: what the token may do, and the project it acts for. */
+    scopes?: readonly string[]
+    projectId?: string | null
+} & Caller
+
 export interface TokenRouteOptions {
     auth: OrgAuth
     ports: ApiTokenPorts & { ids: IdGenerator }
     projects: Pick<ConfigStore, 'findProject'>
-    /** `token.created` and `token.revoked`, until the audit log exists. */
-    onEvent?: (event: {
-        type: 'token.created' | 'token.revoked'
-        tokenId: string
-        orgId: string
-        actor: string
-    }) => void
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: TokenEvent) => void
 }
 
 /** What the dashboard shows of a token: never its hash. */
@@ -191,7 +198,10 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
                 type: 'token.created',
                 tokenId: issued.record.id,
                 orgId,
-                actor: `user:${session.user.id}`
+                actor: `user:${session.user.id}`,
+                scopes: issued.record.scopes,
+                projectId: issued.record.projectId,
+                ...callerOf(c, options.clientIp)
             })
             // The only time the token itself leaves the server.
             const answer: z.infer<typeof api.created> = {
@@ -219,9 +229,11 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             return forbidden(c, 'token.manage', NOT_ALLOWED)
         }
 
-        const id = c.req.param('id')
+        // An id typed in capitals is the same token; the audit row keeps it as stored.
+        const id = c.req.param('id').toLowerCase()
+        const revoked = await options.ports.apiTokens.revokeApiToken({ orgId }, id, options.ports.clock.now())
 
-        if (!(await options.ports.apiTokens.revokeApiToken({ orgId }, id, options.ports.clock.now()))) {
+        if (!revoked) {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
@@ -230,7 +242,14 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             })
         }
 
-        options.onEvent?.({ type: 'token.revoked', tokenId: id, orgId, actor: `user:${session.user.id}` })
+        options.onEvent?.({
+            type: 'token.revoked',
+            tokenId: revoked.id,
+            orgId,
+            actor: `user:${session.user.id}`,
+            projectId: revoked.projectId,
+            ...callerOf(c, options.clientIp)
+        })
         return c.body(null, 204)
     })
 

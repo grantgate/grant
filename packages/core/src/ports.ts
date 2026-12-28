@@ -513,8 +513,11 @@ export interface ApiTokenRepository {
      * live at `since`: revoked or expired before it, they are left out.
      */
     listApiTokens(scope: OrgScope, query: ApiTokenQuery): Promise<ApiTokenRecord[]>
-    /** False when there is no such token in the scope, or it was revoked already. */
-    revokeApiToken(scope: OrgScope, id: string, now: Date): Promise<boolean>
+    /**
+     * Revokes a live token and returns it as revoked (with its project), or undefined when there is no such
+     * token in the scope or it was revoked already.
+     */
+    revokeApiToken(scope: OrgScope, id: string, now: Date): Promise<ApiTokenRecord | undefined>
     /** Records a use, unless one was recorded after `since` (writes at most once a minute per token). */
     touchApiToken(id: string, use: { at: Date; ip: string | null; since: Date }): Promise<void>
 }

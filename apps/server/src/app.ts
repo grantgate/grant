@@ -299,7 +299,8 @@ export function createApp(options: AppOptions): Hono {
                     ...legacy,
                     auth: identity.auth,
                     clock: legacy.releases.clock,
-                    ids: legacy.releases.ids
+                    ids: legacy.releases.ids,
+                    clientIp
                 })
             )
         }
@@ -358,6 +359,7 @@ export function createApp(options: AppOptions): Hono {
                     store,
                     clock,
                     ids,
+                    clientIp,
                     onEvent: identity.projects.onAccessEvent
                 })
             )
@@ -404,6 +406,7 @@ export function createApp(options: AppOptions): Hono {
                     auth: identity.auth,
                     baseUrl,
                     ...identity.connections,
+                    clientIp,
                     ...(lists && { lists })
                 })
             )
@@ -499,6 +502,7 @@ export function createApp(options: AppOptions): Hono {
                     auth: identity.auth,
                     ports: identity.tokens.ports,
                     projects: identity.tokens.projects,
+                    clientIp,
                     onEvent: identity.tokens.onEvent
                 })
             )

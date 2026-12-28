@@ -24,7 +24,13 @@ describe('API tokens over HTTP', () => {
     let store: Store
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
-    let events: Array<{ type: string; tokenId: string; orgId: string; actor: string }>
+    let events: Array<{
+        type: string
+        tokenId: string
+        orgId: string
+        actor: string
+        projectId?: string | null
+    }>
     const org = ids.next()
     const otherOrg = ids.next()
     const project = ids.next()
@@ -116,7 +122,11 @@ describe('API tokens over HTTP', () => {
                 type: 'token.created',
                 tokenId: apiToken.id,
                 orgId: org,
-                actor: expect.stringMatching(/^user:/)
+                actor: expect.stringMatching(/^user:/),
+                scopes: ['release.create'],
+                projectId: project,
+                ip: null,
+                userAgent: null
             }
         ])
 
@@ -259,14 +269,18 @@ describe('API tokens over HTTP', () => {
         const { apiToken } = (await (await create(owner, { project: 'web', name: 'ci' })).json()) as {
             apiToken: { id: string }
         }
-        const revoke = (headers: Record<string, string>) =>
-            app.request(`${BASE}/api/v1/tokens/${apiToken.id}`, { method: 'DELETE', headers })
+        const revoke = (headers: Record<string, string>, id = apiToken.id.toUpperCase()) =>
+            app.request(`${BASE}/api/v1/tokens/${id}`, { method: 'DELETE', headers })
 
         expect((await revoke(person({ [otherOrg]: 'owner' }, otherOrg))).status).toBe(404)
         expect((await revoke(person({ [org]: 'member' }))).status).toBe(403)
         expect((await revoke(owner)).status).toBe(204)
         expect((await revoke(owner)).status).toBe(404)
-        expect(events.map((event) => event.type)).toEqual(['token.created', 'token.revoked'])
+        // The token was named in capitals: the event keeps its id as stored, and its project.
+        expect(events).toMatchObject([
+            { type: 'token.created', tokenId: apiToken.id, projectId: project },
+            { type: 'token.revoked', tokenId: apiToken.id, projectId: project }
+        ])
 
         const listed = (await (await app.request(`${BASE}/api/v1/tokens`, { headers: owner })).json()) as {
             items: Array<{ revokedAt: string | null }>

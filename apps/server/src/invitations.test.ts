@@ -246,7 +246,9 @@ describe('an invitation', () => {
             orgId: owner.orgId,
             invitationId: id,
             role: 'member',
-            actor: `user:${actor}`
+            actor: `user:${actor}`,
+            ip: address,
+            userAgent: null
         })
         expect(events).toEqual([event('invited', owner), event('joined', hire)])
     })
@@ -406,7 +408,9 @@ describe('an invitation', () => {
             type: 'org.member.invitation_withdrawn',
             orgId: owner.orgId,
             invitationId: link.id,
-            actor: `user:${admin.id}`
+            actor: `user:${admin.id}`,
+            ip: address,
+            userAgent: null
         })
     })
 

@@ -62,7 +62,11 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
                 [ids.next(), org, project, clock.now()]
             )
             await holder.client.query('COMMIT')
-            await revoking
+            expect(await revoking).toMatchObject({
+                written: true,
+                before: ['deployer'],
+                changed: true
+            })
             expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         })
 
@@ -83,7 +87,7 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
             await locks.waitsFor(writer.pid, holder.pid)
             await holder.client.query(`DELETE FROM role_binding WHERE project_id = $1`, [project])
             await holder.client.query('COMMIT')
-            expect(await writing).toBe(false)
+            expect(await writing).toMatchObject({ written: false, changed: false })
             expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         })
     })
@@ -123,15 +127,24 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
     })
 
     scenario('replaces a user’s roles in a project, all at once', async () => {
-        await store.setProjectRoles({ orgId: org }, write('alice', ['deployer', 'approver']))
+        expect(await store.setProjectRoles({ orgId: org }, write('alice', ['deployer', 'approver']))).toEqual(
+            { written: true, before: [], changed: true }
+        )
 
         expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([
             'approver',
             'deployer'
         ])
 
-        await store.setProjectRoles({ orgId: org }, write('alice', ['viewer']))
+        expect(await store.setProjectRoles({ orgId: org }, write('alice', ['viewer']))).toEqual({
+            written: true,
+            before: ['approver', 'deployer'],
+            changed: true
+        })
         expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual(['viewer'])
+        // Written with what it held, and ending when it did: nothing changed.
+        const again = await store.setProjectRoles({ orgId: org }, write('alice', ['viewer']))
+        expect(again).toEqual({ written: true, before: ['viewer'], changed: false })
 
         await store.setProjectRoles({ orgId: org }, write('alice', []))
         expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
@@ -154,13 +167,17 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
 
         // Nothing held: nothing is written, and somebody else's admin role is not theirs.
         await store.setProjectRoles({ orgId: org }, write('bob', ['project_admin']))
-        expect(await keep(['project_admin', 'builder'], null)).toBe(false)
+        expect((await keep(['project_admin', 'builder'], null)).written).toBe(false)
         expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         await store.setProjectRoles({ orgId: org }, write('bob', []))
 
         // Held with no end, and judged so: the write goes through and may shorten it.
         await store.setProjectRoles({ orgId: org }, write('alice', ['project_admin', 'viewer']))
-        expect(await keep(['project_admin', 'builder'], null, later)).toBe(true)
+        expect(await keep(['project_admin', 'builder'], null, later)).toMatchObject({
+            written: true,
+            before: ['project_admin', 'viewer'],
+            changed: true
+        })
         expect(await rows()).toEqual([
             ['builder', later],
             ['project_admin', later]
@@ -168,19 +185,19 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
 
         // The term judged has changed since, shorter or longer: nothing is written.
         for (const judged of [null, sooner, new Date(later.getTime() + 1)]) {
-            expect(await keep(['project_admin', 'deployer'], judged)).toBe(false)
+            expect((await keep(['project_admin', 'deployer'], judged)).written).toBe(false)
         }
         expect(await rows()).toEqual([
             ['builder', later],
             ['project_admin', later]
         ])
 
-        expect(await keep(['project_admin'], later, sooner)).toBe(true)
+        expect((await keep(['project_admin'], later, sooner)).written).toBe(true)
         expect(await rows()).toEqual([['project_admin', sooner]])
 
         // A write without project_admin takes it away, under the same condition.
-        expect(await keep(['viewer'], later)).toBe(false)
-        expect(await keep(['viewer'], sooner)).toBe(true)
+        expect((await keep(['viewer'], later)).written).toBe(false)
+        expect((await keep(['viewer'], sooner)).written).toBe(true)
         expect(await rows()).toEqual([['viewer', null]])
     })
 

@@ -68,6 +68,16 @@ export function groupApprovalCandidates(
     return [...candidates.values()]
 }
 
+/** What a write of project roles did, for the caller to answer and to record. */
+export interface ProjectRolesWriteResult {
+    /** False where a precondition did not hold: nothing was written. */
+    written: boolean
+    /** The live roles the user held before the write, sorted. */
+    before: ProjectRole[]
+    /** True when what the user holds from the write differs from before: the roles, or when they end. */
+    changed: boolean
+}
+
 export interface ProjectRoleStore {
     /**
      * Read current membership and live bindings together. Use the exact authorized stored IDs on
@@ -89,8 +99,9 @@ export interface ProjectRoleStore {
     /** Every binding of a project in force now, by user then role. */
     listProjectRoles(scope: OrgScope, projectId: string, now: Date): Promise<RoleBindingRow[]>
     /**
-     * Replaces the user's roles in the project, all at once. False, with nothing written, where
-     * `stillAdminUntil` or `onlyMember` does not hold.
+     * Replaces the user's roles in the project, all at once. Reports the roles it replaced, read in the
+     * same transaction; `written` is false, with nothing written, where `stillAdminUntil` or `onlyMember`
+     * does not hold.
      */
-    setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<boolean>
+    setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<ProjectRolesWriteResult>
 }

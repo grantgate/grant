@@ -19,6 +19,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
 import { type ConnectionLists, connectionLists, lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
@@ -37,10 +38,14 @@ export type ConnectionEvent = {
     connectionId: string
     orgId: string
     actor: string
+    /** The connector's kind: `github`, `google_chat`, … */
+    kind?: string
+    /** Deleted only: its name, which can no longer be looked up once the row is gone. */
+    name?: string
     /** Secrets written (created or given a new version) and removed, by name: never their values. */
     secretsWritten?: string[]
     secretsRemoved?: string[]
-}
+} & Caller
 
 export interface ConnectionRouteOptions {
     auth: OrgAuth
@@ -72,6 +77,8 @@ export interface ConnectionRouteOptions {
     lists?: ConnectionLists
     /** Told of a list that could not be read, never of what it was of. */
     log?: Pick<Logger, 'warn'>
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
     onEvent?: (event: ConnectionEvent) => void
 }
 
@@ -232,7 +239,7 @@ export function connectionRoutes(
     options: ConnectionRouteOptions
 ): Hono<{ Variables: { access: OrgAccess } }> {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
-    const { store, vault, clock, ids, registry = CONNECTORS } = options
+    const { store, vault, clock, ids, registry = CONNECTORS, clientIp } = options
     const view = (row: ConnectionRow) => connectionView(row, options.baseUrl, registry)
 
     const member = async (c: Context, next: () => Promise<void>) => {
@@ -416,7 +423,9 @@ export function connectionRoutes(
             connectionId: id,
             orgId,
             actor: `user:${session.user.id}`,
-            secretsWritten: secrets.map((item) => item.name)
+            kind: manifest.id,
+            secretsWritten: secrets.map((item) => item.name),
+            ...callerOf(c, clientIp)
         })
         return c.json(view(row), 201)
     })
@@ -619,8 +628,10 @@ export function connectionRoutes(
             connectionId: current.id,
             orgId,
             actor: `user:${session.user.id}`,
+            kind: current.kind,
             secretsWritten: put.map((item) => item.name),
-            secretsRemoved: remove
+            secretsRemoved: remove,
+            ...callerOf(c, clientIp)
         })
         return c.json(view(row))
     })
@@ -710,6 +721,7 @@ export function connectionRoutes(
         const { orgId, session } = c.get('access')
         // As stored: an id typed in capitals is the same connection, and the event names it as created.
         const id = idOf(c).toLowerCase()
+        const current = await store.getConnection({ orgId }, id)
         let result = await store.deleteConnection({ orgId }, id)
         let usages = result === 'in_use' ? await store.connectionUsages({ orgId }, id, USAGES_SHOWN) : []
 
@@ -742,7 +754,10 @@ export function connectionRoutes(
             type: 'connection.deleted',
             connectionId: id,
             orgId,
-            actor: `user:${session.user.id}`
+            actor: `user:${session.user.id}`,
+            kind: current?.kind,
+            name: current?.name,
+            ...callerOf(c, clientIp)
         })
         return c.body(null, 204)
     })
