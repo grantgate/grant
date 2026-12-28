@@ -561,6 +561,23 @@ export interface MemberView {
     role: string
 }
 
+/** An open invitation; its link is sent only when it is made. */
+export interface InvitationView {
+    id: string
+    email: string
+    role: string
+    invitedBy: string | null
+    /** False once whoever sent it may no longer give its role: the link no longer works. */
+    usable: boolean
+    expiresAt: string
+    createdAt: string
+}
+
+export interface NewInvitation {
+    email: string
+    role: OrgRole
+}
+
 /** A field an action asks for, without what only the server works out. */
 export interface LinkInput {
     key: string
@@ -1312,6 +1329,14 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             }),
         /** Who is in the organization, earliest first; for its owners and admins. */
         members: () => call<{ items: MemberView[] }>(`${API_BASE_PATH}/org/members`),
+        /** Open invitations of the organization, newest first; for its owners and admins. */
+        invitations: () => call<{ items: InvitationView[] }>(`${API_BASE_PATH}/org/invitations`),
+        /** The link is in this answer only: Grant keeps no copy of it. */
+        invite: (invitation: NewInvitation) =>
+            post<{ invitation: InvitationView; link: string }>(
+                `${API_BASE_PATH}/org/invitations`,
+                invitation
+            ),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(

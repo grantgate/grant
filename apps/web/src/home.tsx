@@ -170,7 +170,7 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
                         <Link to="/members" className="underline">
                             Members
                         </Link>{' '}
-                        of your organization: who is in it.
+                        of your organization, and invitations to join it.
                     </p>
                     <OlderReleaseRouteLink organization={working} viewer={user.id} />
                 </>
