@@ -136,6 +136,13 @@ function rekey(
     })
 }
 
+/**
+ * A list whose two changes cannot be put together item by item: an action's `notify`. Its entries have no
+ * name, and each tells its events by its channels, so that two changes of one would tell what neither made, or
+ * bring back what one took out. It is taken whole, and said where both changed it.
+ */
+const whole = ({ path }: At) => path.length === 3 && path[0] === 'actions' && path[2] === 'notify'
+
 function merge(
     b: unknown,
     m: unknown,
@@ -147,12 +154,15 @@ function merge(
     if (same(m, l)) return m
 
     // In doubt each place is judged by itself, so an object or a list of items is never taken whole.
-    if (!doubt || !((isObject(m) && isObject(l)) || (isItemList(m) && isItemList(l)))) {
+    const lists = !whole(at) && isItemList(m) && isItemList(l)
+    if (!doubt || !((isObject(m) && isObject(l)) || lists)) {
         // Theirs holding just what we sent is ours there, whatever was judged of the save as a whole.
         const base = doubt && same(l, doubt.sent) ? doubt.sent : b
         // Theirs holding what our save changed: they put it back, or it never arrived. Not without a word.
         const undone = doubt !== undefined && same(l, doubt.was) && !same(doubt.sent, doubt.was)
-        if (!undone && identical(m, base)) return l
+        // A whole list is compared by what it holds: a tick and its untick may key it anew.
+        const unchanged = whole(at) ? same(m, base) : identical(m, base)
+        if (!undone && unchanged) return l
         if (!undone && same(l, base)) return m
     }
 
@@ -167,7 +177,7 @@ function merge(
 
         return Object.fromEntries(entries)
     }
-    if (isItemList(m) && isItemList(l)) return mergeList(b, m, l, doubt, at, told)
+    if (lists) return mergeList(b, m as object[], l as object[], doubt, at, told)
 
     const kind = m === undefined ? 'we-removed' : l === undefined ? 'they-removed' : 'changed'
     const other = { value: l, ...(at.after !== undefined && { after: at.after }) }

@@ -18,6 +18,7 @@ import { GuardsSection, saidByGuards } from './action-guards.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
 import { LockSection, saidByLock } from './action-lock.tsx'
 import { MappingSection, saidByMapping } from './action-mapping.tsx'
+import { NotifySection, saidByNotify } from './action-notify.tsx'
 import { ResultSection, saidByResult } from './action-result.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
@@ -34,8 +35,8 @@ interface Fields {
     narrow?: boolean
 }
 
-/** The sections with a form of their own; the others say what they hold. */
-const FORMS: Partial<Record<SectionName, Fields>> = {
+/** What each section is set with. */
+const FORMS: Record<SectionName, Fields> = {
     basics: { Form: Basics, says: saidByBasics },
     availability: { Form: Availability, says: saidByAvailability },
     inputs: { Form: Inputs, says: saidByInputs, narrow: true },
@@ -44,7 +45,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     guards: { Form: GuardsSection, says: saidByGuards },
     lock: { Form: LockSection, says: saidByLock },
     rules: { Form: ActionRules },
-    result: { Form: ResultSection, says: saidByResult }
+    result: { Form: ResultSection, says: saidByResult },
+    notify: { Form: NotifySection, says: saidByNotify }
 }
 
 export function ProjectAction() {
@@ -95,7 +97,7 @@ export function ProjectAction() {
 /** One action's page. `alike`: how many have its id; `first`: shown as the first of them, none named. */
 function Page({ action, alike, first }: { action: Record<string, unknown>; alike: number; first: boolean }) {
     const builder = useBuilder()
-    const { project, document: draft, published, canEdit, issues, edit } = builder
+    const { document: draft, published, canEdit, issues, edit } = builder
     const search = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
     const { kinds, executors } = useExecutors(builder)
@@ -200,7 +202,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                 </nav>
                 <div>
                     {SECTIONS.map(({ name, title }) => {
-                        const { Form, says, narrow } = FORMS[name] ?? {}
+                        const { Form, says, narrow } = FORMS[name]
                         const own = found.filter((issue) => sectionOf(issue) === name)
                         const said = own.filter((issue) => says?.(issue.at.slice(2), issue.code, action))
                         const listed = own.filter((issue) => !said.includes(issue))
@@ -226,20 +228,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                             <Problems found={said} />
                                         </div>
                                     )}
-                                    {Form && <Form action={action} {...form} />}
-                                    {canEdit && !Form && (
-                                        <p className="soft">
-                                            For now this is changed in{' '}
-                                            <Link
-                                                to="/projects/$project"
-                                                params={{ project }}
-                                                className="underline"
-                                            >
-                                                the JSON of the configuration
-                                            </Link>
-                                            .
-                                        </p>
-                                    )}
+                                    <Form action={action} {...form} />
                                 </div>
                             </details>
                         )

@@ -21,6 +21,7 @@ import {
 import type { SectionName } from './action-sentence.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
 import type { Located } from './draft-issues.ts'
+import { isEntry } from './notify-entries.ts'
 
 type Action = Record<string, unknown>
 
@@ -87,6 +88,25 @@ const worded = (table: Record<string, string>, key: unknown) =>
     typeof key === 'string' ? (member(table, key) as string | undefined) : undefined
 const items = (value: unknown) => (Array.isArray(value) ? value : [])
 
+/** The channels the action adds to the project's routing, and those it names that the project has not. */
+function notifyLine(document: unknown, notify: unknown) {
+    if (notify !== undefined && !Array.isArray(notify)) return 'Not written as it can be shown'
+    const entries: readonly unknown[] = notify ?? []
+    if (!entries.every(isEntry)) return 'Partly not written as it can be shown'
+    const named = [...new Set(entries.flatMap((entry) => entry.channels))]
+    const list = member(document, 'channels')
+    // No channels written is none; channels written as something else are not known to be missing.
+    const known = list === undefined ? [] : isItemList(list) ? list : undefined
+    const missing = known ? named.filter((id) => !known.some((channel) => channel.id === id)) : []
+    const there = named.length - missing.length
+    const parts = [
+        ...(there ? [`Also to ${many(there, 'channel')}`] : []),
+        ...missing.map((id) => `missing: ${id}`)
+    ]
+
+    return parts.join(', ') || 'As the project routes it'
+}
+
 /** How many rules name the action, and how many cannot be read for whether they do. */
 function rulesLine(document: unknown, id: string) {
     const list = member(document, 'rules')
@@ -127,7 +147,6 @@ export function sectionLines(
     const group = scope === 'environment' || scope === 'none' ? undefined : member(lock, 'group')
     const mode = member(result, 'mode')
     const timeout = member(result, 'timeout')
-    const channels = new Set(items(action.notify).flatMap((each) => strings(member(each, 'channels')))).size
     const inputs = items(action.inputs).length
 
     const others = also.join(' or ')
@@ -177,6 +196,6 @@ export function sectionLines(
                 : how === 'fire_and_forget'
                   ? String(followed)
                   : `${followed}, up to ${timeout === undefined ? RESULT_DEFAULTS.timeout : asWritten(timeout)}`,
-        notify: channels ? `Also to ${many(channels, 'channel')}` : 'As the project routes it'
+        notify: notifyLine(document, action.notify)
     }
 }

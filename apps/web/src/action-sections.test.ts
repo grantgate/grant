@@ -66,8 +66,9 @@ describe('the sections of an action', () => {
             ]
         }
         const rules = [{ id: 'r', then: { recommend: 'deploy' } }]
+        const channels = [{ id: 'ship' }, { id: 'ops' }]
 
-        expect(lines(action, { rules })).toEqual({
+        expect(lines(action, { rules, channels })).toEqual({
             basics: 'deploy, a danger button',
             availability: 'Release, on Staging and Production, with a condition',
             inputs: '2 inputs',
@@ -142,6 +143,24 @@ describe('the sections of an action', () => {
         expect(lines({ result: 'done' }).result).toBe('Not written as it can be shown')
         const executor = { kind: 'manual.checklist', config: {} }
         expect(lines({ executor, result: { timeout: null } }).result).toBe('Said by a person, up to null')
+    })
+
+    it('says where what it notifies cannot be shown, whole or in part', () => {
+        expect(lines({ notify: 'ops' }).notify).toBe('Not written as it can be shown')
+        const notify = [{ events: 'all', channels: ['ops'] }]
+        expect(lines({ notify }).notify).toBe('Partly not written as it can be shown')
+    })
+
+    it('says of a channel the project has not that it is missing', () => {
+        const notify = [{ events: ['run.finished'], channels: ['ship', 'gone'] }]
+
+        expect(lines({ notify }, { channels: [{ id: 'ship' }] }).notify).toBe(
+            'Also to 1 channel, missing: gone'
+        )
+        expect(lines({ notify }).notify).toBe('missing: ship, missing: gone')
+        // Where the channels cannot be read, none is known to be missing.
+        expect(lines({ notify }, { channels: 'all' }).notify).toBe('Also to 2 channels')
+        expect(lines({ notify }, { channels: null }).notify).toBe('Also to 2 channels')
     })
 
     it('says no time for a result that is not followed', () => {

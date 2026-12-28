@@ -74,8 +74,7 @@ describe('the page of an action', () => {
         expect(fold('guards').querySelector('summary')?.textContent).toBe(
             'GuardsA confirm, a passkey and 1 approval'
         )
-        // One with no form of its own starts folded.
-        expect(fold('notify').open).toBe(false)
+        expect(document.querySelectorAll('details.fold[open]')).toHaveLength(10)
     })
 
     it('opens the section a part of the sentence comes from, and takes the keyboard there', async () => {
@@ -135,11 +134,12 @@ describe('the page of an action', () => {
             await act(async () => router.navigate({ to: path, search } as never))
             await settle()
         }
-        await click(nav()[9])
+        await click(fold('lock').querySelector('summary'))
+        expect(fold('lock').open).toBe(false)
 
         await to('/projects/web/configure/actions/rollback')
         expect(document.querySelector('h1')?.textContent).toBe('Roll back')
-        expect(fold('notify').open).toBe(false)
+        expect(fold('lock').open).toBe(true)
 
         await to('/projects/web/configure/actions/rollback', { section: 'lock' })
         expect(fold('lock').open).toBe(true)
@@ -154,26 +154,6 @@ describe('the page of an action', () => {
 
         expect(text()).toContain('The actions in the draft are not a list the builder can show.')
         expect(text()).not.toContain('No such action')
-    })
-
-    it('says where a section not built yet is changed, to who may change it', async () => {
-        await open('/projects/web/configure/actions/deploy?section=notify')
-
-        expect(fold('notify').textContent).toContain(
-            'For now this is changed in the JSON of the configuration.'
-        )
-        expect(fold('notify').querySelector('a')?.getAttribute('href')).toBe('/projects/web')
-    })
-
-    it('says nothing of changing to someone who may only look', async () => {
-        server.permissions = []
-        published({ ...guarded, actions: [deploy] })
-        server.localExecutors = kinds
-        await render('/projects/web/configure/actions/deploy?section=notify')
-        await settle()
-
-        expect(document.querySelector('h1')?.textContent).toBe('Deploy')
-        expect(text()).not.toContain('For now this is changed')
     })
 
     it('names the rules that name the action', async () => {

@@ -104,8 +104,8 @@ export function ProjectActions() {
             {canEdit && (
                 <p className="soft">
                     Opening an action edits its basics, where it shows, its inputs, what it runs, what it
-                    sends, its guards, its lock and its result, and lists the rules that name it. The rest is
-                    changed{' '}
+                    sends, its guards, its lock, its result and whom it notifies, and lists the rules that
+                    name it. The rest is changed{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         in the JSON of the configuration
                     </Link>

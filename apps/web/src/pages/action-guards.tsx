@@ -724,7 +724,12 @@ export function Unreadable({ what, found = [] }: { what: string; found?: readonl
                     ? 'They are left as they are: change them in the JSON of the configuration.'
                     : 'It is left as it is: change it in the JSON of the configuration.'}
             </p>
-            {found.length > 0 && <Problems found={found} />}
+            {/* A narrow screen lists them above, with all that the form draws. */}
+            {found.length > 0 && (
+                <div className="edits">
+                    <Problems found={found} />
+                </div>
+            )}
         </div>
     )
 }

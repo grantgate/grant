@@ -197,6 +197,16 @@ describe('how the end of a run becomes known', () => {
     })
 })
 
+describe('a result that is no result', () => {
+    it('is said once, wide or narrow, with what a check finds wrong', async () => {
+        await open(document_({ result: 'done' }))
+
+        const all = [...section().querySelectorAll('p.fault')]
+        expect(faults()).toHaveLength(1)
+        expect(all.filter((each) => !each.closest('.edits'))).toHaveLength(1)
+    })
+})
+
 describe('how long it is waited for', () => {
     it('says the time that holds, and writes and takes out another', async () => {
         await open()
