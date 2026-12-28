@@ -27,7 +27,7 @@ import { PhoneMenu } from './phone-menu.tsx'
 import { Page } from './ui.tsx'
 
 /** The routes that stand on their own. */
-const ALONE = new Set(['/login', '/setup', '/l/$token'])
+const ALONE = new Set(['/login', '/setup', '/l/$token', '/invitations/$id'])
 /** Stands for the route where there is none. */
 const MISSING = 'not-found'
 

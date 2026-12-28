@@ -328,6 +328,7 @@ describe('opening a chat link', () => {
         // Stands in for the dashboard's files, which main.ts serves after the API routes.
         served.get('*', (c) => c.html('<!doctype html>'))
         confidential(await served.request(`${BASE}/l/${link().token}`))
+        confidential(await served.request(`${BASE}/invitations/${ids.next()}`))
         // A provider's failed sign-in comes back with the link to return to.
         confidential(await served.request(`${BASE}/login?next=%2Fl%2F${link().token}&error=no_code`))
         expect((await served.request(`${BASE}/projects`)).headers.get('referrer-policy')).toBeNull()

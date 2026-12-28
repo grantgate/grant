@@ -75,6 +75,7 @@ const PATHS = [
     '/login',
     '/setup',
     '/l/$token',
+    '/invitations/$id',
     '/connections',
     '/tokens',
     '/account/passkeys',
@@ -257,7 +258,7 @@ describe('the frame', () => {
         expect(texts('.crumbs [aria-current="page"]')).toEqual(['Not found'])
     })
 
-    it.each(['/login', '/setup', '/l/abc.def'])('leaves %s on its own', async (path) => {
+    it.each(['/login', '/setup', '/l/abc.def', '/invitations/i-1'])('leaves %s on its own', async (path) => {
         await render(path)
 
         expect(container.querySelector('.side, header, .skip')).toBeNull()
