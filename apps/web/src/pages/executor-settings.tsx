@@ -4,7 +4,7 @@
 
 import { identityOf } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
-import { useRef } from 'react'
+import { useId, useRef } from 'react'
 import { emptied, listed } from '../action-facts.ts'
 import type { ExecutorSettingView } from '../api.ts'
 import {
@@ -18,6 +18,7 @@ import {
     sameName
 } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { type Ask, askOf, useSuggestions } from './executor-lookup.ts'
 import { MapSetting } from './executor-map.tsx'
 import { Labelled } from './labelled.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
@@ -41,6 +42,8 @@ interface Settings {
     /** The published `executor.config`. */
     live: unknown
     document: unknown
+    /** The connection whose lists may suggest values; absent where none can be asked. */
+    connection: string | undefined
     /** What is wrong at `path` of the config. */
     found: (path: Path) => Located[]
     put: PutAt
@@ -109,7 +112,16 @@ function written(fields: Fields, values: Item, key: string, value: unknown, kept
     return { next, more }
 }
 
-export function ExecutorSettings({ settings, config, live, document, found, put, kept }: Settings) {
+export function ExecutorSettings({
+    settings,
+    config,
+    live,
+    document,
+    connection,
+    found,
+    put,
+    kept
+}: Settings) {
     if (config !== undefined && !isObject(config)) {
         return (
             <>
@@ -153,12 +165,16 @@ export function ExecutorSettings({ settings, config, live, document, found, put,
                     return <List key={setting.key} {...common} found={found} put={put} kept={kept} />
                 }
 
+                const stands = (other: ExecutorSettingView) =>
+                    member(values, other.key) || given(other, settings, values, document)
+
                 return (
                     <Setting
                         key={setting.key}
                         {...common}
                         live={live}
                         from={given(setting, settings, values, document)}
+                        ask={askOf(setting, settings, stands, connection)}
                         put={(value, kind) => write(setting.key, value, kind)}
                     />
                 )
@@ -401,6 +417,8 @@ interface OneSetting {
     live: unknown
     /** What the sources give where it is left out. */
     from?: string
+    /** The list that suggests values for it. */
+    ask?: Ask
     found: readonly Located[]
     put: Put
 }
@@ -423,9 +441,13 @@ function helpOf(
     return required && empty ? `Still to be filled in. ${help}` : help
 }
 
-function Setting({ setting, value, live, from, found, put }: OneSetting) {
+function Setting({ setting, value, live, from, ask, found, put }: OneSetting) {
     const { key, label, type } = setting
-    const help = helpOf(setting, value, from)
+    const list = useId()
+    const text = typeof value === 'string' ? value : ''
+    const suggested = useSuggestions(type === 'text' && !setting.multiline ? ask : undefined, text)
+    const said = helpOf(setting, value, from)
+    const help = suggested.note ? `${said} ${suggested.note}` : said
     const none = () => emptied(live, key)
 
     if (type === 'map') {
@@ -489,8 +511,6 @@ function Setting({ setting, value, live, from, found, put }: OneSetting) {
         )
     }
 
-    const text = typeof value === 'string' ? value : ''
-
     return (
         <Labelled label={label} help={help} found={found}>
             {(tied) => {
@@ -523,10 +543,32 @@ function Setting({ setting, value, live, from, found, put }: OneSetting) {
                 }
                 const write = (next: string) => put(next || none())
 
-                return setting.multiline ? (
-                    <textarea {...common} rows={3} onChange={(event) => write(event.target.value)} />
-                ) : (
-                    <input {...common} onChange={(event) => write(event.target.value)} />
+                if (setting.multiline) {
+                    return <textarea {...common} rows={3} onChange={(event) => write(event.target.value)} />
+                }
+
+                return (
+                    <>
+                        <input
+                            {...common}
+                            list={ask ? list : undefined}
+                            onFocus={suggested.focus}
+                            onBlur={suggested.blur}
+                            onChange={(event) => write(event.target.value)}
+                        />
+                        {ask && (
+                            <datalist id={list}>
+                                {suggested.items.map((item) => (
+                                    // Some browsers show the text alone: it says what is stored.
+                                    <option key={item.value} value={item.value}>
+                                        {item.label === item.value
+                                            ? item.label
+                                            : `${item.value} (${item.label})`}
+                                    </option>
+                                ))}
+                            </datalist>
+                        )}
+                    </>
                 )
             }}
         </Labelled>

@@ -274,6 +274,8 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                     config={executor.config}
                     live={member(member(live, 'executor'), 'config')}
                     document={document}
+                    // One that does not run this kind has no list of it.
+                    connection={offered.some((each) => each.kind === kind) ? connection : undefined}
                     found={(path) => found(['executor', 'config', ...path])}
                     put={(path, value, how) => put(['executor', 'config', ...path], value, how)}
                     kept={(at) => {
