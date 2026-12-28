@@ -189,9 +189,9 @@ export function OrgGate({
     }
 
     const as = pinned.current.me
-    const home = (
-        <a href="/" target="_blank" rel="noopener" className="underline">
-            the home page
+    const organizationsPage = (
+        <a href="/organizations" target="_blank" rel="noopener" className="underline">
+            the Organizations page
         </a>
     )
     const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
@@ -228,13 +228,13 @@ export function OrgGate({
             ) : now ? (
                 <p role="alert" className="text-sm">
                     You now work in {now.name}, chosen in another tab, so this page for {organization.name}{' '}
-                    stopped. Choose {organization.name} again on {home} to go on here.
+                    stopped. Choose {organization.name} again on {organizationsPage} to go on here.
                 </p>
             ) : (
                 <p role="alert" className="text-sm">
                     This session works in no organization now (signing in again starts one with none chosen),
-                    so this page for {organization.name} stopped. Choose {organization.name} on {home} to go
-                    on here.
+                    so this page for {organization.name} stopped. Choose {organization.name} on{' '}
+                    {organizationsPage} to go on here.
                 </p>
             )}
             {children(as, { ...organization, stopped, sessionEnded: me.data === null, someoneElse })}

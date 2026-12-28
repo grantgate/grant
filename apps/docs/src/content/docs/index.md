@@ -290,7 +290,7 @@ const answer = await fetch('/api/v1/projects/web/actions/deploy/dry-run', {
 await answer.json()
 ```
 
-If you belong to several organizations, the call goes to the one your session is in, which the home page
+If you belong to several organizations, the call goes to the one your session is in, which the Organizations page
 marks "working here".
 
 Send `release`, as `{"id": "…"}`, or `sample`: a `tag`, and optionally `type`, `commit` and `fields`, by key.

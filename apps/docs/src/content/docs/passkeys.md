@@ -25,7 +25,7 @@ anything.
 
 ## Add a passkey when you join
 
-Open **Passkeys** from the home page and add one, and one more on a second device so that losing a device does
+Open **Passkeys** from the menu and add one, and one more on a second device so that losing a device does
 not lock you out. The first passkey needs a sign-in from the last 5 minutes. After that, adding, renaming and
 removing one needs a passkey confirmation.
 

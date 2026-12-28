@@ -15,7 +15,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LegacyReleaseSettings } from '../api.ts'
-import { Home } from '../home.tsx'
+import { Organizations } from '../home.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { OlderReleaseRoute } from './older-release-route.tsx'
 
@@ -235,7 +235,11 @@ async function render(path = '/older-release-route') {
     const rootRoute = createRootRoute()
     router = createRouter({
         routeTree: rootRoute.addChildren([
-            createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/organizations',
+                component: Organizations
+            }),
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/older-release-route',
@@ -913,19 +917,19 @@ describe('the repositories of the older release route', () => {
     })
 })
 
-describe('the link on the home page', () => {
+describe('the link on the Organizations page', () => {
     const link = () => container.querySelector('a[href="/older-release-route"]')
     const asked = () => server.requests.filter((request) => request.url === '/api/v1/legacy-release')
 
     it('is there for whom the server gives the settings, asked for the organization shown', async () => {
-        await render('/')
+        await render('/organizations')
 
         expect(link()?.textContent).toBe('Older release route')
         expect(asked()[0]?.headers).toMatchObject({ 'x-grant-organization': 'o-1', 'x-grant-viewer': 'u-1' })
     })
 
     it('is not left from the owner for another who signs in, who is asked about anew', async () => {
-        await render('/')
+        await render('/organizations')
         // An admin, who manages the organization and is no owner.
         server.user = other
         server.settings = problem(403, 'auth.forbidden', forbidden)
@@ -937,7 +941,7 @@ describe('the link on the home page', () => {
     })
 
     it.each([403, 404])('goes when the server answers %d later', async (status) => {
-        await render('/')
+        await render('/organizations')
         server.settings = problem(status, 'x', 'No.')
 
         await readAgainAll('older-release-route')
@@ -948,7 +952,7 @@ describe('the link on the home page', () => {
 
     it.each([403, 404])('is not there when the server answers %d, and says nothing', async (status) => {
         server.settings = problem(status, 'x', 'No.')
-        await render('/')
+        await render('/organizations')
 
         expect(link()).toBeNull()
         expect(alerts()).toEqual([])
@@ -956,7 +960,7 @@ describe('the link on the home page', () => {
 
     it('says what went wrong with any other refusal', async () => {
         server.settings = problem(400, 'x', 'The settings could not be asked for.')
-        await render('/')
+        await render('/organizations')
 
         expect(link()).toBeNull()
         expect(alerts()).toEqual(['The settings could not be asked for.'])
@@ -964,7 +968,7 @@ describe('the link on the home page', () => {
 
     it('is not asked for by someone who manages no organization', async () => {
         server.permissions = ['token.manage']
-        await render('/')
+        await render('/organizations')
 
         expect(asked()).toEqual([])
         expect(link()).toBeNull()

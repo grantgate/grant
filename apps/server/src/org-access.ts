@@ -72,7 +72,7 @@ export async function memberAccess(auth: Pick<OrgAuth, 'memberRole'>, userId: st
 export const removedMeanwhile = (c: Context) =>
     noOrganization(
         c,
-        'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
+        'You are no longer a member of this organization. Choose another one on the Organizations page, or ask to be invited again.'
     )
 
 /** The caller's access, or the response that refuses them. */
@@ -119,7 +119,7 @@ export async function orgAccess(
                 code: 'auth.organization_changed',
                 title: 'Working in another organization',
                 detail: 'This session no longer works in the organization the request was made for.',
-                hint: 'Choose that organization on the home page again, or open the page anew.',
+                hint: 'Choose that organization on the Organizations page again, or open the page anew.',
                 organizationId: orgId
             })
         }

@@ -542,7 +542,7 @@ describe('a press whose answer was lost', () => {
     const notYet = 'Grant could not say yet. Check again in a moment.'
     const signIn = 'Sign in again in another tab, keep this page open, then check again.'
     const choose =
-        'Choose the organization this press was made for on the home page again, in another tab, keep this page open, then check again.'
+        'Choose the organization this press was made for on the Organizations page again, in another tab, keep this page open, then check again.'
     const asWho =
         'This press was made as alice@acme.test. Make sure that you are signed in as alice@acme.test in another tab, keep this page open, then check again.'
 

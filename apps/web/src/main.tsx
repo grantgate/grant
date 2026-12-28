@@ -4,7 +4,7 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readActionSearch } from './action-sections.ts'
-import { Home } from './home.tsx'
+import { Home, Organizations } from './home.tsx'
 import { ProjectAction } from './pages/action.tsx'
 import { ProjectActions } from './pages/actions.tsx'
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
@@ -34,6 +34,11 @@ import './styles.css'
 
 const rootRoute = createRootRoute({ component: Frame, notFoundComponent: NotFound })
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
+const organizationsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/organizations',
+    component: Organizations
+})
 const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
@@ -158,6 +163,7 @@ const router = createRouter({
     stringifySearch: stringifyPlainSearch,
     routeTree: rootRoute.addChildren([
         homeRoute,
+        organizationsRoute,
         loginRoute,
         linkRoute,
         setupRoute,

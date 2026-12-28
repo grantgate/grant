@@ -294,6 +294,17 @@ describe('the person at the foot of the menu', () => {
         expect(router.state.location.pathname).toBe('/login')
     })
 
+    it('closes the person menu when its link opens', async () => {
+        await render('/connections')
+        const panel = one('.person')
+        const hide = vi.fn()
+        Object.defineProperty(panel, 'hidePopover', { value: hide, configurable: true })
+
+        await click(panel.querySelector('a[href="/organizations"]'))
+
+        expect(hide).toHaveBeenCalled()
+    })
+
     it('takes its initials by letter, not by half of one', async () => {
         server.name = '\u{20BB7}野 \u{1F980} third'
         await render('/connections')

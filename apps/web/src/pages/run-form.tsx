@@ -269,7 +269,7 @@ function notTold(error: Error | null, account: string) {
     // Signing in again would start a session in no organization.
     if (error.code === 'auth.organization_changed') {
         return {
-            message: `Choose the organization this press was made for on the home page again, ${stay}`
+            message: `Choose the organization this press was made for on the Organizations page again, ${stay}`
         }
     }
     // Someone else is signed in, or this person's session is another than before.

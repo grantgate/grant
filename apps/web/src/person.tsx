@@ -3,8 +3,8 @@
 
 import { Button } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useRouter } from '@tanstack/react-router'
-import { useId, useState } from 'react'
+import { Link, useNavigate, useRouter } from '@tanstack/react-router'
+import { useId, useRef, useState } from 'react'
 import { api, type Me } from './api.ts'
 import { chooseTheme, useTheme } from './theme.ts'
 import { ErrorNote } from './ui.tsx'
@@ -17,6 +17,7 @@ const THEMES = [
 
 export function Person({ user }: { user: Me['user'] }) {
     const id = useId()
+    const menu = useRef<HTMLDivElement>(null)
     const theme = useTheme()
     const router = useRouter()
     const navigate = useNavigate()
@@ -73,7 +74,7 @@ export function Person({ user }: { user: Me['user'] }) {
                 </span>
                 <span className="side__label">{name}</span>
             </button>
-            <div id={id} popover="auto" className="person">
+            <div ref={menu} id={id} popover="auto" className="person">
                 <p className="help">{user.email}</p>
                 <fieldset>
                     <legend className="label">Theme</legend>
@@ -92,6 +93,9 @@ export function Person({ user }: { user: Me['user'] }) {
                         ))}
                     </div>
                 </fieldset>
+                <Link to="/organizations" className="underline" onClick={() => menu.current?.hidePopover?.()}>
+                    Organizations and account
+                </Link>
                 <Button onClick={signOut} busy={busy}>
                     Sign out
                 </Button>

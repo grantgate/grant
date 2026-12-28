@@ -166,7 +166,7 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
         case 'auth.organization_changed':
             return say(
                 'This session now works in another organization than the one this page is for, so nothing was done.',
-                'Choose that organization again on the home page, then try again here.'
+                'Choose that organization again on the Organizations page, then try again here.'
             )
         case 'auth.step_up_required':
             return say(

@@ -687,6 +687,65 @@ export interface RunRow extends ListedRun {
     release: { id: string; tag: string | null; version: string | null }
 }
 
+/** A run on the overview, with the project it belongs to and when it last moved. */
+export interface OverviewRun extends RunRow {
+    project: { id: string; slug: string; name: string }
+    updatedAt: string
+    expiresAt: string | null
+}
+
+/** Something that waits for the reader on the overview. */
+export type OverviewNeed =
+    | { kind: 'approval' | 'hand_work' | 'failed' | 'stalled'; since: string; run: OverviewRun }
+    | {
+          kind: 'config_approval'
+          since: string
+          project: { id: string; slug: string; name: string }
+          revisionId: string
+          submittedBy: { id: string; name: string | null } | null
+      }
+
+export interface OverviewNeeds {
+    /** Longest waiting first. */
+    items: OverviewNeed[]
+    /** More waits than are shown, or some could not be read. */
+    more: boolean
+}
+
+export interface OverviewRunning {
+    /** Newest first. */
+    items: OverviewRun[]
+    more: boolean
+}
+
+/** One place of a project on the overview, as the matrix gives it. */
+export interface OverviewPlace {
+    id: string
+    name: string
+    color: string | null
+    protected: boolean
+    /** The run that succeeded here last, and its release. */
+    lastSucceeded: {
+        run: { id: string; number: number; finishedAt: string }
+        release: { id: string; tag: string | null; version: string | null }
+    } | null
+    /** The run asked for here last, whatever came of it. */
+    newest: { id: string; number: number; status: RunStatus; createdAt: string } | null
+}
+
+export interface OverviewProject {
+    id: string
+    slug: string
+    name: string
+    /** Its published places, in order; none when it has published nothing. */
+    environments: OverviewPlace[]
+}
+
+export interface OverviewEnvironments {
+    items: OverviewProject[]
+    nextCursor: string | null
+}
+
 /** What the list of a project's runs can be narrowed by, as the API names it. */
 export interface RunFilter {
     status?: string
@@ -1014,6 +1073,17 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return all
         },
+        /** What waits for the reader: approvals, config changes and runs to finish, longest waiting first. */
+        overviewNeedsYou: () => call<OverviewNeeds>(`${API_BASE_PATH}/overview/needs-you`),
+        /** The runs queued or running now, newest first. */
+        overviewRunning: () => call<OverviewRunning>(`${API_BASE_PATH}/overview/running`),
+        /** A page of non-archived projects with their places and what is there now, by slug. */
+        overviewEnvironments: (cursor?: string | null) =>
+            call<OverviewEnvironments>(
+                `${API_BASE_PATH}/overview/environments${
+                    cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+                }`
+            ),
         createProject: (project: { slug: string; name: string }) =>
             post<Project>(`${API_BASE_PATH}/projects`, project),
         /**
