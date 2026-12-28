@@ -5,6 +5,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readActionSearch } from './action-sections.ts'
 import { Home, Organizations } from './home.tsx'
+import { startI18n } from './i18n.ts'
 import { ProjectAction } from './pages/action.tsx'
 import { ProjectActions } from './pages/actions.tsx'
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
@@ -197,12 +198,18 @@ followOtherTabs()
 const queryClient = createQueryClient()
 const root = document.getElementById('root')
 
-if (root) {
-    createRoot(root).render(
-        <StrictMode>
-            <QueryClientProvider client={queryClient}>
-                <RouterProvider router={router} />
-            </QueryClientProvider>
-        </StrictMode>
-    )
+async function start() {
+    await startI18n()
+
+    if (root) {
+        createRoot(root).render(
+            <StrictMode>
+                <QueryClientProvider client={queryClient}>
+                    <RouterProvider router={router} />
+                </QueryClientProvider>
+            </StrictMode>
+        )
+    }
 }
+
+void start()

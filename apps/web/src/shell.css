@@ -178,6 +178,24 @@
         gap: var(--s-3);
     }
 
+    .locale {
+        display: grid;
+        gap: var(--s-2);
+        margin: 0;
+        padding: 0;
+        border: 0;
+        min-inline-size: 0;
+    }
+
+    .locale .seg {
+        width: min(100%, 12rem);
+    }
+
+    .locale__error {
+        color: var(--fail);
+        font-size: var(--size-s);
+    }
+
     .seg {
         display: flex;
         border-radius: var(--r-control);

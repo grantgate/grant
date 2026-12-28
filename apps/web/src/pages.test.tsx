@@ -289,6 +289,7 @@ describe('the sign-in page', () => {
 
         expect([...container.querySelectorAll('button')].map((each) => each.textContent)).toEqual(buttons)
         expect(container.querySelector('.or') !== null).toBe(passkeys && providers)
+        expect(container.querySelector('.door .locale')).not.toBeNull()
         expect(container.textContent?.includes('No sign-in method is set up')).toBe(buttons.length === 0)
     })
 })

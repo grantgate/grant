@@ -288,6 +288,7 @@ describe('the person at the foot of the menu', () => {
         const router = await render('/connections')
 
         expect(one('.side .side__foot').textContent).toBe('AMAlice Moreau')
+        expect(one('.person fieldset.locale')).not.toBeNull()
         await click(button('Sign out'))
 
         expect(server.signedOut).toBe(1)
