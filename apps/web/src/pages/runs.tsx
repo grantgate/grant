@@ -7,6 +7,7 @@ import { GateIcon, PlaceFlag, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
     ApiError,
     isRefused,
@@ -116,8 +117,9 @@ interface Named {
 
 export function Runs() {
     const { project } = useParams({ from: '/projects/$project/runs' })
+    const { t } = useTranslation('operate')
     const [named, setNamed] = useState<Named>()
-    const title = named?.project === project ? `Runs of ${named.name}` : 'Runs'
+    const title = named?.project === project ? t('runs.titleOf', { project: named.name }) : t('runs.title')
 
     return (
         <OrgGate title={title} wide ownHeading>
@@ -145,6 +147,8 @@ type Pages = { pages: Array<{ items: RunRow[] }> } | undefined
 const listed = (data: Pages) => data?.pages.flatMap((page) => page.items) ?? []
 
 function RunList({ project, title, organization, onName }: ListProps) {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const search = useSearch({ from: '/projects/$project/runs' })
     const navigate = useNavigate({ from: '/projects/$project/runs' })
     const { id: org, client, stopped } = organization
@@ -194,11 +198,11 @@ function RunList({ project, title, organization, onName }: ListProps) {
         void navigate({ search: (before) => readRunSearch({ ...before, ...change }), replace: true })
     const reset = () => void navigate({ search: {}, replace: true })
     const choices: Array<[keyof RunSearch, string, Array<[string, string]>]> = [
-        ['status', 'Status', RUN_STATUSES.map((status) => [status, runStatusWord(status)])],
-        ['action', 'Action', actionsOf(config.data)],
-        ['place', 'Place', places.map(({ id, name }) => [id, name])],
-        ['who', 'Who', requesterOptions(requesters?.items ?? [])],
-        ['source', 'From', RUN_SOURCES.map((source) => [source, sourceWord(source)])]
+        ['status', t('runs.status'), RUN_STATUSES.map((status) => [status, runStatusWord(status)])],
+        ['action', t('runs.action'), actionsOf(config.data)],
+        ['place', t('runs.place'), places.map(({ id, name }) => [id, name])],
+        ['who', t('runs.who'), requesterOptions(requesters?.items ?? [])],
+        ['source', t('runs.from'), RUN_SOURCES.map((source) => [source, sourceWord(source)])]
     ]
     // Of a chosen one that is not listed: its runs name who asked. An id says nothing to who reads it, so
     // without a name it stands as a person's.
@@ -220,13 +224,13 @@ function RunList({ project, title, organization, onName }: ListProps) {
             {/* On a phone the bar is moved sideways, and what is chosen may all be off screen. */}
             {narrowed && (
                 <p className="text-sm md:hidden">
-                    {chosenCount} {chosenCount === 1 ? 'filter' : 'filters'} ·{' '}
+                    {t('runs.filtersCount', { count: chosenCount })} ·{' '}
                     <button type="button" className="underline" onClick={reset}>
-                        Reset filters
+                        {t('runs.resetFilters')}
                     </button>
                 </p>
             )}
-            <search className="bar bar--scroll" aria-label="Filter runs">
+            <search className="bar bar--scroll" aria-label={t('runs.filter')}>
                 {choices.map(([key, label, options]) => {
                     const chosen = search[key]
 
@@ -237,7 +241,7 @@ function RunList({ project, title, organization, onName }: ListProps) {
                                 value={chosen ?? ''}
                                 onChange={(event) => set({ [key]: event.target.value })}
                             >
-                                <option value="">Any</option>
+                                <option value="">{t('runs.any')}</option>
                                 {options.map(([value, text]) => (
                                     <option key={value} value={value}>
                                         {text}
@@ -248,7 +252,7 @@ function RunList({ project, title, organization, onName }: ListProps) {
                                     <option value={chosen}>{unlisted(key, chosen)}</option>
                                 )}
                                 {key === 'who' && requesters?.more && (
-                                    <option disabled>Not everyone who asked is listed</option>
+                                    <option disabled>{t('runs.notEveryone')}</option>
                                 )}
                             </select>
                         </label>
@@ -257,13 +261,13 @@ function RunList({ project, title, organization, onName }: ListProps) {
                 {/* The two wrap together. */}
                 <div className="flex gap-2">
                     <DayPick
-                        label="Since"
+                        label={t('runs.since')}
                         value={search.since ?? ''}
                         max={search.until ?? LAST_DAY}
                         onPick={(since) => set({ since })}
                     />
                     <DayPick
-                        label="Until"
+                        label={t('runs.until')}
                         value={search.until ?? ''}
                         min={search.since}
                         max={LAST_DAY}
@@ -275,7 +279,7 @@ function RunList({ project, title, organization, onName }: ListProps) {
             {/* Only without a list of them: what was read before still serves. */}
             {!runs.error && !filters.data && (
                 <ErrorNote error={filters.error}>
-                    <p>So who asked cannot be chosen.</p>
+                    <p>{t('runs.noWhoListed')}</p>
                     {!isRefused(filters.error) && (
                         <p>
                             <button
@@ -283,30 +287,21 @@ function RunList({ project, title, organization, onName }: ListProps) {
                                 className="btn btn--s"
                                 onClick={() => void filters.refetch()}
                             >
-                                Read again
+                                {t('runs.readAgain')}
                             </button>
                         </p>
                     )}
                 </ErrorNote>
             )}
-            {runs.isLoading && <Waiting label="Loading runs…" />}
+            {runs.isLoading && <Waiting label={t('runs.loading')} />}
             {runs.isPending && runs.isPaused && (
                 <p className="text-sm" role="status">
-                    This browser is offline. The list is read once it is back online.
+                    {t('runs.offline')}
                 </p>
             )}
-            <ErrorNote
-                error={
-                    swapped
-                        ? {
-                              message:
-                                  'Since is after Until, so no day is between them. Change one of the two.'
-                          }
-                        : runs.error
-                }
-            >
-                {runs.isFetchNextPageError && <p>So the older runs are not shown.</p>}
-                {runs.isRefetchError && <p>So this list may be out of date.</p>}
+            <ErrorNote error={swapped ? { message: t('runs.swappedDates') } : runs.error}>
+                {runs.isFetchNextPageError && <p>{t('runs.olderNotShown')}</p>}
+                {runs.isRefetchError && <p>{t('runs.stale')}</p>}
             </ErrorNote>
             {runs.error && (badFilter ? narrowed : !isRefused(runs.error)) && (
                 <p>
@@ -315,7 +310,7 @@ function RunList({ project, title, organization, onName }: ListProps) {
                         className="btn btn--s"
                         onClick={badFilter ? reset : () => void runs.refetch()}
                     >
-                        {badFilter ? 'Reset filters' : 'Read again'}
+                        {badFilter ? t('runs.resetFilters') : t('runs.readAgain')}
                     </button>
                 </p>
             )}
@@ -328,14 +323,14 @@ function RunList({ project, title, organization, onName }: ListProps) {
                 <table className="ledger ledger--go">
                     <thead>
                         <tr>
-                            <th scope="col">Run</th>
-                            <th scope="col">Release</th>
-                            <th scope="col">Place</th>
-                            <th scope="col">How it went</th>
-                            <th scope="col">Who</th>
-                            <th scope="col">Asked</th>
+                            <th scope="col">{t('runs.colRun')}</th>
+                            <th scope="col">{t('runs.colRelease')}</th>
+                            <th scope="col">{t('runs.colPlace')}</th>
+                            <th scope="col">{t('runs.colHow')}</th>
+                            <th scope="col">{t('runs.colWho')}</th>
+                            <th scope="col">{t('runs.colAsked')}</th>
                             <th scope="col" className="ledger__end">
-                                Took
+                                {t('runs.colTook')}
                             </th>
                         </tr>
                     </thead>
@@ -361,7 +356,7 @@ function RunList({ project, title, organization, onName }: ListProps) {
                         disabled={runs.isFetchingNextPage}
                         onClick={() => void runs.fetchNextPage()}
                     >
-                        {runs.isFetchingNextPage ? 'Loading…' : 'Load older runs'}
+                        {runs.isFetchingNextPage ? common('loading.generic') : t('runs.loadOlder')}
                     </button>
                 </p>
             )}
@@ -433,6 +428,7 @@ function DayPick({ label, value, onPick, ...limits }: DayPickProps) {
 
 /** How long it ran, or has been running; else what can be said of one with no start time. */
 function Took({ run, now }: { run: RunRow; now: number }) {
+    const { t } = useTranslation('operate')
     const soft = (text: string, why?: string) => (
         <span className="text-ink-soft" title={why}>
             {text}
@@ -442,24 +438,31 @@ function Took({ run, now }: { run: RunRow; now: number }) {
 
     if (run.startedAt) {
         // Sent and not heard of again, both times are the moment it was sent: no length of a run.
-        if (run.finishedAt === run.startedAt) return soft('Not timed', 'Grant did not see it run')
+        if (run.finishedAt === run.startedAt) return soft(t('runs.notTimed'), t('runs.didNotSee'))
         const end = run.finishedAt ? Date.parse(run.finishedAt) : null
         const from = Date.parse(run.startedAt)
 
         if (end !== null) return durationText(end - from, true)
         // One that is going has run for a second at least, whatever the two clocks say.
-        return isOver(run.status) ? soft('Not known') : <>{durationText(Math.max(1000, now - from), true)}</>
+        return isOver(run.status) ? (
+            soft(t('runs.notKnown'))
+        ) : (
+            <>{durationText(Math.max(1000, now - from), true)}</>
+        )
     }
 
-    if (run.unstarted === 'never') return soft('Never ran')
+    if (run.unstarted === 'never') return soft(t('runs.neverRan'))
 
-    return run.unstarted === 'not_yet' ? soft('Not yet') : soft('Not known', 'The provider may have run it')
+    return run.unstarted === 'not_yet'
+        ? soft(t('runs.notYet'))
+        : soft(t('runs.notKnown'), t('runs.providerMayHave'))
 }
 
 /** Where it ran. A flag says whether a place is protected, so it waits for the configuration that knows. */
 function RanAt({ run, places, reading }: { run: RunRow; places: Place[]; reading: boolean }) {
-    if (!run.environment) return <span className="text-ink-soft">No environment</span>
-    if (reading) return <span className="sr">Reading</span>
+    const { t } = useTranslation('operate')
+    if (!run.environment) return <span className="text-ink-soft">{t('runs.noEnvironment')}</span>
+    if (reading) return <span className="sr">{t('runs.reading')}</span>
 
     const place = places.find(({ id }) => id === run.environment?.id)
 
@@ -473,6 +476,7 @@ function RanAt({ run, places, reading }: { run: RunRow; places: Place[]; reading
 type RowProps = { project: string; run: RunRow; places: Place[]; reading: boolean; now: number }
 
 function Row({ project, run, places, reading, now }: RowProps) {
+    const { t } = useTranslation('operate')
     return (
         <tr>
             <th scope="row">
@@ -484,31 +488,31 @@ function Row({ project, run, places, reading, now }: RowProps) {
                     <span className="text-ink-soft">#{run.number}</span> {run.action.label}
                 </Link>
             </th>
-            <td data-label="Release">
+            <td data-label={t('runs.colRelease')}>
                 {run.release.tag === null ? (
-                    <span className="ledger__free text-ink-soft">Not kept</span>
+                    <span className="ledger__free text-ink-soft">{t('runs.notKept')}</span>
                 ) : (
                     <span className="ledger__free">{run.release.tag}</span>
                 )}
             </td>
-            <td data-label="Place">
+            <td data-label={t('runs.colPlace')}>
                 <RanAt run={run} places={places} reading={reading} />
             </td>
-            <td data-label="How it went">
+            <td data-label={t('runs.colHow')}>
                 <StatusStamp run={run.status} />
             </td>
-            <td data-label="Who">
+            <td data-label={t('runs.colWho')}>
                 <span className="who">
                     <Who who={run.requester} />
                     <Source source={run.source} />
                 </span>
             </td>
-            <td data-label="Asked" className="text-ink-soft">
+            <td data-label={t('runs.colAsked')} className="text-ink-soft">
                 <time dateTime={run.createdAt} title={timeText(run.createdAt)}>
                     {dayText(run.createdAt, now)}
                 </time>
             </td>
-            <td data-label="Took" className="ledger__end">
+            <td data-label={t('runs.colTook')} className="ledger__end">
                 <Took run={run} now={now} />
             </td>
         </tr>
@@ -516,12 +520,9 @@ function Row({ project, run, places, reading, now }: RowProps) {
 }
 
 function NothingRun({ project, narrowed, reset }: { project: string; narrowed: boolean; reset: () => void }) {
-    const [heading, words] = narrowed
-        ? ['No run matches these filters.', 'Try other filters, or reset them.']
-        : [
-              'Nothing has run in this project yet',
-              'Open a release and press one of its actions. Each press is kept here, with who asked and how it went.'
-          ]
+    const { t } = useTranslation('operate')
+    const heading = narrowed ? t('runs.noMatches') : t('runs.nothingYet')
+    const words = narrowed ? t('runs.tryOther') : t('runs.nothingBody')
 
     return (
         <div className="empty">
@@ -533,11 +534,11 @@ function NothingRun({ project, narrowed, reset }: { project: string; narrowed: b
             <p>
                 {narrowed ? (
                     <button type="button" className="btn" onClick={reset}>
-                        Reset filters
+                        {t('runs.resetFilters')}
                     </button>
                 ) : (
                     <Link to="/projects/$project/releases" params={{ project }} className="btn btn--main">
-                        Open releases
+                        {t('runs.openReleases')}
                     </Link>
                 )}
             </p>

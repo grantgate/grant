@@ -6,6 +6,7 @@
 import { Button, WarnIcon } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { apiFor, type Project } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
@@ -78,6 +79,7 @@ export function ArchivedNote({
     onFocused?: () => void
     onRestored: () => void
 }) {
+    const { t } = useTranslation('operate')
     const note = useRef<HTMLDivElement>(null)
     const access = useProjectPermissions(project, organization)
     const may = access.permissions?.includes('project.configure')
@@ -93,23 +95,16 @@ export function ArchivedNote({
         <div ref={note} tabIndex={-1} className="caution">
             <p>
                 <WarnIcon />
-                This project is archived: it takes no new releases and starts no runs.
+                {t('releases.archivedNote')}
             </p>
             {may && (
                 <Button disabled={busy || organization.stopped} onClick={() => void send(false)}>
-                    {busy ? 'Restoring…' : 'Restore project'}
+                    {busy ? t('releases.restoring') : t('releases.restoreProject')}
                 </Button>
             )}
-            {may === false && (
-                <p className="help">
-                    A builder or project admin of this project, or an owner or admin of the organization, can
-                    restore it.
-                </p>
-            )}
+            {may === false && <p className="help">{t('releases.whoRestore')}</p>}
             <ErrorNote error={error} />
-            {saysAccess && (
-                <AccessNote access={access} unknown="So this page cannot say whether you may restore it." />
-            )}
+            {saysAccess && <AccessNote access={access} unknown={t('releases.restoreUnknown')} />}
         </div>
     )
 }

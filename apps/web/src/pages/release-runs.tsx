@@ -7,6 +7,7 @@ import { PlaceFlag } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiError, isRefused, type ListedRun, type ReleaseActions, retryUnlessRefused } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { StatusStamp } from '../status.tsx'
@@ -109,6 +110,7 @@ export function ReleaseRuns({
     /** The release's build: a run of another is said to be of it. */
     build: number
 }) {
+    const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
     // As the address has it, so that the link to a run reads like this page's.
     const { project } = useParams({ strict: false }) as { project?: string }
@@ -158,11 +160,11 @@ export function ReleaseRuns({
     }, [standing, queryClient, org, organization.viewer, releaseId])
 
     return (
-        <section aria-label="Runs for this release" className="space-y-2">
-            <h2 className="text-lg font-medium">Its runs</h2>
-            {isPending && !stopped && <p>Loading runs…</p>}
+        <section aria-label={t('releases.runsSection')} className="space-y-2">
+            <h2 className="text-lg font-medium">{t('releases.itsRuns')}</h2>
+            {isPending && !stopped && <p>{t('releases.loadingRuns')}</p>}
             <ErrorNote error={error} />
-            {items?.length === 0 && <p className="text-sm">No runs yet.</p>}
+            {items?.length === 0 && <p className="text-sm">{t('releases.noRuns')}</p>}
             {items && items.length > 0 && (
                 <ul className="divide-y divide-line border-t border-ink text-s">
                     {items.map((run) => (
@@ -180,7 +182,7 @@ export function ReleaseRuns({
                                     </Link>{' '}
                                     {run.action.label}
                                     {otherBuild(run, build) !== undefined &&
-                                        ` · of build ${run.releaseRevision}`}
+                                        t('releases.ofBuildAfterDot', { build: run.releaseRevision })}
                                 </span>
                                 {run.environment && (
                                     <RunPlace run={run} place={places.get(run.environment.id)} />
@@ -200,7 +202,7 @@ export function ReleaseRuns({
                                                 rel="noopener noreferrer"
                                                 className="underline"
                                             >
-                                                Open #{run.number}
+                                                {t('releases.openRun', { number: run.number })}
                                             </a>
                                         </>
                                     )}
@@ -211,7 +213,7 @@ export function ReleaseRuns({
                 </ul>
             )}
             {data?.nextCursor && (
-                <p className="text-sm">Only the newest {data.items.length} runs are shown.</p>
+                <p className="text-sm">{t('releases.newestRuns', { count: data.items.length })}</p>
             )}
         </section>
     )

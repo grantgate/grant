@@ -5,8 +5,9 @@
 import { Stamp, type Step, Trail } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { memo, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
-import { useLocale } from '../i18n.ts'
+import { i18n, useLocale } from '../i18n.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -37,6 +38,7 @@ type RecordProps = {
 }
 
 export function RunRecord({ answer, readAt, organization, following, now }: RecordProps) {
+    const { t } = useTranslation('operate')
     const { run, events, olderEvents } = answer
     const { id: org, client, stopped } = organization
     const [wanted, setWanted] = useState(false)
@@ -105,8 +107,8 @@ export function RunRecord({ answer, readAt, organization, following, now }: Reco
     const ended = !!reportedAfter(run, events)
     // "Complete" only when nothing of it is left unread, and no report is still taken for it.
     const stands = isOver(run.status)
-        ? !more && !takesReports(run, readAt) && 'Complete'
-        : following && 'Following live'
+        ? !more && !takesReports(run, readAt) && t('runs.complete')
+        : following && t('runs.followingLive')
 
     const read = () => {
         // What was read before is still kept, so a press after coming back goes on from it.
@@ -119,13 +121,13 @@ export function RunRecord({ answer, readAt, organization, following, now }: Reco
         <section aria-labelledby="record">
             <div className="record__head">
                 <h2 className="h" id="record">
-                    The record
+                    {t('runs.record')}
                 </h2>
                 {stands && <span className="text-sm text-ink-soft">{stands}</span>}
             </div>
             {before.length > 0 && (
                 <Rows
-                    label="Earlier in the record"
+                    label={t('runs.earlierRecord')}
                     events={before}
                     run={run}
                     today={today}
@@ -134,22 +136,22 @@ export function RunRecord({ answer, readAt, organization, following, now }: Reco
                 />
             )}
             <ErrorNote error={older.error}>
-                <p>So not all of the record is shown.</p>
+                <p>{t('runs.notAllRecord')}</p>
             </ErrorNote>
             {older.isPaused && (
                 <p className="text-sm" role="status">
-                    This browser is offline. Older events are read once it is back online.
+                    {t('runs.offlineOlder')}
                 </p>
             )}
             {more && !stopped && !older.isPaused && (
                 <p>
                     <button type="button" className="btn btn--s" disabled={older.isFetching} onClick={read}>
-                        {older.isFetching ? 'Reading…' : 'Show older events'}
+                        {older.isFetching ? t('runs.readingOlder') : t('runs.showOlder')}
                     </button>
                 </p>
             )}
             <Rows
-                label="The latest in the record"
+                label={t('runs.latestRecord')}
                 events={events}
                 run={run}
                 today={today}
@@ -279,7 +281,7 @@ function stepOf(event: RunEvent, run: RunDetail, today: number, seen: Seen, said
         ),
         mark: isVote(event) ? (
             <Stamp tone="pass" glyph="pass" bare>
-                Approved
+                {i18n.getFixedT(null, 'operate')('runs.approved')}
             </Stamp>
         ) : (
             stamp

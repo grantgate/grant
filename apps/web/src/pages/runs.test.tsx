@@ -6,6 +6,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunRow } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -95,6 +96,10 @@ beforeEach(() => {
             return new Response(JSON.stringify(body), { status })
         })
     )
+})
+
+afterEach(async () => {
+    await chooseLocale('en', false)
 })
 
 const open = (search = '') => render(`/projects/web/runs${search}`)
@@ -478,5 +483,28 @@ describe('the runs of a project', () => {
             expect(cells(0)[6]).toMatch(/^([89]|1[0-2])s$/)
             expect(button('Load older runs')).toBeUndefined()
         })
+    })
+})
+
+describe('the runs of a project in Thai', () => {
+    it('says the list in Thai and keeps a refusal as it was', async () => {
+        await chooseLocale('th')
+        api.answer = () => failed(503, 'Down for a moment.')
+
+        await open()
+
+        expect(container.querySelector('h1')?.textContent).toBe('Run ของ Web shop')
+        expect(container.querySelector('search')?.getAttribute('aria-label')).toBe('กรอง Run')
+        expect(container.textContent).toContain('Down for a moment.')
+        expect(button('อ่านอีกครั้ง')).toBeDefined()
+    })
+
+    it('writes the swapped-date error in Thai', async () => {
+        await chooseLocale('th')
+        api.answer = () => failed(422, 'Change Since (Must not be later than until), then list again.')
+
+        await open('?since=2026-12-09&until=2026-12-01')
+
+        expect(container.textContent).toContain('ตั้งแต่ อยู่หลัง ถึง')
     })
 })

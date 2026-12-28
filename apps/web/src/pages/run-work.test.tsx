@@ -4,8 +4,9 @@
 // as the run routes do.
 
 import { act } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunAnswer, RunDetail } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     button,
     container,
@@ -18,6 +19,10 @@ import {
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
+
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
 
 type Checklist = NonNullable<RunDetail['checklist']>
 
@@ -212,6 +217,18 @@ describe('a run done by hand', () => {
             ['checklist', { itemId: 'backup', checked: true }],
             ['checklist', { itemId: 'tell', checked: false }]
         ])
+    })
+
+    it('re-translates a recorded tick after a language switch', async () => {
+        await chooseLocale('en', false)
+        await open()
+        await tick(0)
+        expect(said()?.textContent).toBe('“Back up the database” is ticked.')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(said()?.textContent).toBe('ติ๊ก “Back up the database” แล้ว')
     })
 
     it('says nothing of a tick while a newer one waits', async () => {

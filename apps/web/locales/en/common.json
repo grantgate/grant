@@ -118,5 +118,9 @@
         "organizationsPage": "the Organizations page"
     },
     "homePage": "the home page",
-    "access": {}
+    "access": {
+        "stale": "Your roles could not be checked again, so what this page offers may be out of date.",
+        "checking": "Checking…",
+        "retry": "Retry checking your roles"
+    }
 }
