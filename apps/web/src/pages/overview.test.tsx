@@ -3,9 +3,20 @@
 // The overview: what waits for the person, what runs now, and where every release stands.
 
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { OverviewNeed, OverviewProject, OverviewRun } from '../api.ts'
-import { container, queries, render, scriptedPages, server, settle } from './project-pages.fixtures.tsx'
+import {
+    alert,
+    button,
+    container,
+    press,
+    queries,
+    render,
+    scriptedPages,
+    server,
+    settle,
+    waitInAct
+} from './project-pages.fixtures.tsx'
 
 scriptedPages()
 
@@ -66,6 +77,8 @@ const environments = (items: OverviewProject[], nextCursor: string | null = null
     server.overviewEnvironments = { status: 200, body: { items, nextCursor } }
 }
 const open = () => render('/')
+const overviewReads = () =>
+    server.requests.map((request) => request.url).filter((url) => url.startsWith('/api/v1/overview'))
 
 describe('the overview', () => {
     it('puts needs first with its stamps and links, then what runs, then where releases stand', async () => {
@@ -240,6 +253,106 @@ describe('the overview', () => {
         ).toBe(true)
     })
 
+    it('says only that the list is cut when it has nothing to show and more to come', async () => {
+        needs([], true)
+        await open()
+
+        expect(container.textContent).toContain('The list is not whole')
+        expect(container.textContent).not.toContain('You’re all caught up.')
+    })
+
+    it('says a release it did not keep, with no link to its internal id', async () => {
+        environments([
+            project('web', 'Web shop', [
+                place('production', 'Production', 'orange', {
+                    lastSucceeded: {
+                        run: { id: 'run-1', number: 1, finishedAt: '2026-12-10T09:00:00.000Z' },
+                        release: { id: 'rel-internal', tag: null, version: null }
+                    },
+                    newest: {
+                        id: 'run-1',
+                        number: 1,
+                        status: 'succeeded',
+                        createdAt: '2026-12-10T09:00:00.000Z'
+                    }
+                })
+            ])
+        ])
+        await open()
+
+        const cell = container.querySelector('td.overview-cell') as HTMLElement
+        expect(cell.textContent).toContain('Release not kept')
+        expect(cell.textContent).toContain('run #1')
+        expect(cell.querySelector('a')).toBeNull()
+    })
+
+    it('says a run by the word of its status, and a configuration approval without a sender', async () => {
+        needs([
+            {
+                kind: 'failed',
+                since: '2026-12-10T07:00:00.000Z',
+                run: run(6, { status: 'timed_out', action: { id: 'build', label: 'Build' } })
+            },
+            {
+                kind: 'config_approval',
+                since: '2026-12-10T08:00:00.000Z',
+                project: { id: 'p-api', slug: 'api', name: 'API' },
+                revisionId: 'rev-null',
+                submittedBy: null
+            }
+        ])
+        await open()
+
+        expect(container.textContent).toContain('Run #6 Build timed out')
+        expect(container.textContent).not.toContain('Run #6 Build failed')
+        expect(container.textContent).toContain('API · ')
+        expect(container.textContent).not.toContain('sent by')
+        expect(container.querySelector('a[href="/projects/api"]')).not.toBeNull()
+    })
+
+    it('reads the next page again when its failed read is retried', async () => {
+        server.overviewEnvironments = (cursor) =>
+            cursor === 'next'
+                ? { status: 500, body: { code: 'internal', detail: 'More projects cannot be read now.' } }
+                : {
+                      status: 200,
+                      body: {
+                          items: [project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])],
+                          nextCursor: 'next'
+                      }
+                  }
+        await open()
+        await press('Load more projects')
+        expect(alert()).toContain('More projects cannot be read now.')
+
+        const before = overviewReads().length
+        server.overviewEnvironments = (cursor) =>
+            cursor === 'next'
+                ? {
+                      status: 200,
+                      body: {
+                          items: [project('api', 'API', [place('dev', 'Dev', 'cyan')])],
+                          nextCursor: null
+                      }
+                  }
+                : {
+                      status: 200,
+                      body: {
+                          items: [project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])],
+                          nextCursor: 'next'
+                      }
+                  }
+        await press('Read again')
+
+        expect(container.textContent).toContain('API')
+        expect(alert()).not.toContain('More projects cannot be read now.')
+        expect(
+            overviewReads()
+                .slice(before)
+                .some((url) => url.includes('cursor=next'))
+        ).toBe(true)
+    })
+
     it('says how to take the first step in an empty organization', async () => {
         await open()
 
@@ -248,5 +361,452 @@ describe('the overview', () => {
         expect(said).toContain('Nothing is running now.')
         expect(said).toContain('Create your first project')
         expect(container.querySelector('.empty a')?.getAttribute('href')).toBe('/projects')
+    })
+
+    it('says when a list was cut, and loads another page of projects', async () => {
+        needs([], true)
+        running([run(8, { status: 'running' })], true)
+        server.overviewEnvironments = (cursor) =>
+            cursor === 'next'
+                ? {
+                      status: 200,
+                      body: {
+                          items: [project('api', 'API', [place('dev', 'Dev', 'cyan')])],
+                          nextCursor: null
+                      }
+                  }
+                : {
+                      status: 200,
+                      body: {
+                          items: [project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])],
+                          nextCursor: 'next'
+                      }
+                  }
+        await open()
+
+        expect(container.textContent).toContain('The list is not whole')
+        expect(container.textContent).not.toContain('You’re all caught up.')
+        expect(container.textContent).toContain('more runs under way than are shown')
+        expect(container.textContent).toContain('More projects are not shown yet.')
+        expect(container.textContent).not.toContain('API')
+
+        await press('Load more projects')
+
+        expect(container.textContent).toContain('API')
+        expect(button('Load more projects')).toBeUndefined()
+        expect(overviewReads().some((url) => url.includes('cursor=next'))).toBe(true)
+    })
+
+    it('shows one block’s first read failing, and lets the others and its own retry work', async () => {
+        needs([approval(7)])
+        server.overviewRunning = {
+            status: 500,
+            body: { code: 'internal', detail: 'Running cannot be read now.' }
+        }
+        await open()
+
+        expect(container.textContent).toContain('Approve Deploy')
+        expect(alert()).toContain('Running cannot be read now.')
+        running([run(8, { status: 'running' })])
+        await press('Read again')
+
+        expect(container.textContent).toContain('#8 Deploy')
+        expect(alert()).not.toContain('Running cannot be read now.')
+    })
+
+    it('keeps what a failed refresh showed, and says it may be old', async () => {
+        needs([approval(7)])
+        await open()
+        expect(container.textContent).toContain('Approve Deploy')
+
+        server.overviewNeeds = {
+            status: 500,
+            body: { code: 'internal', detail: 'Needs cannot be read now.' }
+        }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['overview', 'needs-you'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Approve Deploy')
+        expect(alert()).toContain('Needs cannot be read now.')
+        expect(container.textContent).toContain('So this list may be out of date.')
+        needs([])
+        await press('Read again')
+        expect(container.textContent).toContain('You’re all caught up.')
+        expect(container.textContent).not.toContain('So this list may be out of date.')
+    })
+
+    it('shows a loading block while the others are already read', async () => {
+        const rest = globalThis.fetch
+        let release = () => {}
+        const held = new Promise<Response>((resolve) => {
+            release = () =>
+                resolve(
+                    new Response(JSON.stringify({ items: [run(8, { status: 'running' })], more: false }), {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' }
+                    })
+                )
+        })
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) =>
+                url === '/api/v1/overview/running' ? held : rest(url, init)
+            )
+        )
+        try {
+            needs([approval(7)])
+            await open()
+
+            expect(container.textContent).toContain('Approve Deploy')
+            expect(container.textContent).toContain('Loading runs under way…')
+            release()
+            await settle()
+            expect(container.textContent).toContain('#8 Deploy')
+            expect(container.textContent).not.toContain('Loading runs under way…')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('reads again while a run is under way and keeps the focus on its row', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            running([run(8, { status: 'running' })])
+            await open()
+            const link = container.querySelector('a[href="/projects/web/runs/8"]') as HTMLAnchorElement
+            link.focus()
+            const before = overviewReads().filter((url) => url === '/api/v1/overview/running').length
+            running([run(8, { status: 'running', action: { id: 'ship', label: 'Ship' } })])
+            await waitInAct(() => vi.advanceTimersByTimeAsync(5000))
+            await settle()
+
+            expect(
+                overviewReads().filter((url) => url === '/api/v1/overview/running').length
+            ).toBeGreaterThan(before)
+            expect(container.textContent).toContain('#8 Ship')
+            expect(document.activeElement).toBe(link)
+            expect(link.isConnected).toBe(true)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reads less often while waiting', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            const staging = place('staging', 'Staging', 'yellow')
+            needs([approval(7)])
+            running([])
+            environments([project('web', 'Web shop', [staging])])
+            await open()
+            const reads = (route: string) =>
+                overviewReads().filter((url) => url === `/api/v1/overview/${route}`).length
+            expect(reads('needs-you')).toBe(1)
+            expect(reads('running')).toBe(1)
+            expect(reads('environments')).toBe(1)
+
+            await waitInAct(() => vi.advanceTimersByTimeAsync(14_000))
+            await settle()
+            expect(reads('needs-you')).toBe(1)
+
+            needs([])
+            await waitInAct(() => vi.advanceTimersByTimeAsync(1000))
+            await settle()
+            expect(container.textContent).toContain('You’re all caught up.')
+            expect(reads('needs-you')).toBe(2)
+            expect(reads('running')).toBe(1)
+            expect(reads('environments')).toBe(1)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('keeps focus on a need whose kind changes', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            needs([approval(7)])
+            running([])
+            await open()
+            const link = container.querySelector('a[href="/projects/web/runs/7"]') as HTMLAnchorElement
+            link.focus()
+
+            needs([
+                {
+                    kind: 'hand_work',
+                    since: '2026-12-10T09:00:00.000Z',
+                    run: run(7, { status: 'running' })
+                }
+            ])
+            await waitInAct(() => vi.advanceTimersByTimeAsync(15_000))
+            await settle()
+
+            expect(container.textContent).toContain('Finish Deploy by hand')
+            expect(document.activeElement).toBe(link)
+            expect(link.isConnected).toBe(true)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not offer Read again after a refusal, and stops asking', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            needs([approval(7)])
+            running([])
+            await open()
+            const section = document.getElementById('overview-needs')?.closest('section') as HTMLElement
+            const reads = () => overviewReads().filter((url) => url === '/api/v1/overview/needs-you').length
+            expect(reads()).toBe(1)
+
+            server.overviewNeeds = {
+                status: 403,
+                body: { code: 'auth.forbidden', detail: 'Not allowed.' }
+            }
+            await waitInAct(() => vi.advanceTimersByTimeAsync(15_000))
+            await settle()
+
+            expect(section.textContent).toContain('Not allowed.')
+            const again = [...section.querySelectorAll('button')].some(
+                (each) => each.textContent === 'Read again'
+            )
+            expect(again).toBe(false)
+            const after = reads()
+            expect(after).toBe(2)
+            await waitInAct(() => vi.advanceTimersByTimeAsync(120_000))
+            await settle()
+            expect(reads()).toBe(after)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reads again after a minute with nothing under way, and shows what arrived', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            needs([])
+            running([])
+            environments([])
+            await open()
+            expect(container.textContent).toContain('You’re all caught up.')
+            const reads = (route: string) =>
+                overviewReads().filter((url) => url === `/api/v1/overview/${route}`).length
+            expect([reads('needs-you'), reads('running'), reads('environments')]).toEqual([1, 1, 1])
+
+            needs([approval(7)])
+            running([run(8, { status: 'running', action: { id: 'ship', label: 'Ship' } })])
+            await waitInAct(() => vi.advanceTimersByTimeAsync(59_000))
+            await settle()
+            expect([reads('needs-you'), reads('running'), reads('environments')]).toEqual([1, 1, 1])
+            expect(container.textContent).toContain('You’re all caught up.')
+
+            await waitInAct(() => vi.advanceTimersByTimeAsync(1000))
+            await settle()
+            expect([reads('needs-you'), reads('running'), reads('environments')]).toEqual([2, 2, 2])
+            expect(container.textContent).toContain('Approve Deploy')
+            expect(container.textContent).toContain('#8 Ship')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reads again when the person returns to the page', async () => {
+        running([])
+        await open()
+        expect(container.textContent).toContain('Nothing is running now.')
+
+        try {
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => 'hidden'
+            })
+            await act(async () => window.dispatchEvent(new Event('visibilitychange')))
+            running([run(8, { status: 'running' })])
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => 'visible'
+            })
+            await act(async () => window.dispatchEvent(new Event('visibilitychange')))
+            await settle()
+
+            expect(container.textContent).toContain('#8 Deploy')
+        } finally {
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => 'visible'
+            })
+        }
+    })
+
+    it('shows every project and very long names in full', async () => {
+        const names = Array.from(
+            { length: 20 },
+            (_, index) =>
+                `Project number ${index} ${'with a long name '.repeat(8)}and-a-run-together-${index}`
+        )
+        const placeName = `A very long environment name ${'that keeps going '.repeat(6)}end`
+        const projects = names.map((name, index) =>
+            project(`p-${index}`, name, [place('production', placeName, 'orange')])
+        )
+        needs([])
+        environments(projects)
+        await open()
+
+        expect(container.textContent).toContain('You’re all caught up.')
+        expect(container.querySelectorAll('.overview-map tbody tr')).toHaveLength(20)
+        for (const name of names) {
+            expect(container.textContent).toContain(name)
+        }
+        expect(container.querySelector('.overview-place')?.textContent).toBe(placeName)
+        expect(container.querySelector('tbody a')?.getAttribute('href')).toBe('/projects/p-0/releases')
+    })
+
+    it('keeps the projects it has when reading more fails, and says the rest are not shown', async () => {
+        server.overviewEnvironments = (cursor) =>
+            cursor === 'next'
+                ? { status: 500, body: { code: 'internal', detail: 'More projects cannot be read now.' } }
+                : {
+                      status: 200,
+                      body: {
+                          items: [project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])],
+                          nextCursor: 'next'
+                      }
+                  }
+        await open()
+        expect(container.textContent).toContain('Web shop')
+
+        await press('Load more projects')
+
+        expect(container.textContent).toContain('Web shop')
+        expect(alert()).toContain('More projects cannot be read now.')
+        expect(container.textContent).toContain('So the rest of the projects are not shown.')
+
+        const before = overviewReads().length
+        server.overviewEnvironments = (cursor) =>
+            cursor === 'next'
+                ? {
+                      status: 200,
+                      body: {
+                          items: [project('api', 'API', [place('dev', 'Dev', 'cyan')])],
+                          nextCursor: null
+                      }
+                  }
+                : {
+                      status: 200,
+                      body: {
+                          items: [project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])],
+                          nextCursor: 'next'
+                      }
+                  }
+        await press('Read again')
+
+        expect(container.textContent).toContain('API')
+        expect(alert()).not.toContain('More projects cannot be read now.')
+        expect(
+            overviewReads()
+                .slice(before)
+                .some((url) => url.includes('cursor=next'))
+        ).toBe(true)
+    })
+
+    it('keeps the projects it has when a refresh fails, and says it may be old', async () => {
+        environments([project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])])
+        await open()
+        expect(container.textContent).toContain('Web shop')
+
+        server.overviewEnvironments = {
+            status: 500,
+            body: { code: 'internal', detail: 'Projects cannot be read now.' }
+        }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['overview', 'environments'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Web shop')
+        expect(alert()).toContain('Projects cannot be read now.')
+        expect(container.textContent).toContain('So this list may be out of date.')
+    })
+
+    it('reads only the overview routes, for the organization and the viewer, and needs no permission', async () => {
+        server.permissions = []
+        needs([approval(7)])
+        await open()
+
+        expect(container.textContent).toContain('Approve Deploy')
+        const overview = server.requests.filter((request) => request.url.startsWith('/api/v1/overview'))
+        expect(overview.map((request) => request.url)).toEqual(
+            expect.arrayContaining([
+                '/api/v1/overview/needs-you',
+                '/api/v1/overview/running',
+                '/api/v1/overview/environments'
+            ])
+        )
+        expect(
+            overview.every((request) => request.organization === 'o-1' && request.viewer === 'u-owner')
+        ).toBe(true)
+        expect(
+            server.requests.filter(
+                (request) =>
+                    request.url.startsWith('/api/v1/projects') ||
+                    request.url.startsWith('/api/v1/runs') ||
+                    request.url.includes('/config')
+            )
+        ).toEqual([])
+        expect(
+            queries
+                .getQueryCache()
+                .findAll({ queryKey: ['overview'] })
+                .map((query) => query.queryKey)
+        ).toEqual(
+            expect.arrayContaining([
+                ['overview', 'needs-you', 'o-1', 'u-owner'],
+                ['overview', 'running', 'o-1', 'u-owner'],
+                ['overview', 'environments', 'o-1', 'u-owner']
+            ])
+        )
+    })
+
+    it('stops for an organization chosen in another tab and hides the page for someone else', async () => {
+        server.memberOf = ['o-1', 'o-2']
+        await open()
+        expect(overviewReads().length).toBeGreaterThan(0)
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(alert()).toContain('You now work in Beta')
+        expect(container.querySelector('.overview')?.hasAttribute('hidden')).toBe(false)
+        expect(
+            server.requests
+                .filter((request) => request.url.startsWith('/api/v1/overview'))
+                .every((request) => request.organization === 'o-1')
+        ).toBe(true)
+
+        server.userId = 'u-other'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(alert()).toContain('signed in since this page opened')
+        expect(container.querySelector('.overview')?.hasAttribute('hidden')).toBe(true)
+    })
+
+    it('keeps the organization choice and account reachable', async () => {
+        server.permissions = ['org.manage', 'token.manage']
+        const router = await render('/organizations')
+
+        expect(container.textContent).toContain('working here')
+        expect(container.textContent).toContain('Work in Beta')
+        expect(container.textContent).toContain('API tokens')
+        expect(container.querySelector('a[href="/"]')?.textContent).toBe('Overview')
+        await act(() => router.navigate({ to: '/' }))
+        await settle()
+        expect(container.querySelector('a[href="/organizations"]')?.textContent).toBe(
+            'Organizations and account'
+        )
     })
 })

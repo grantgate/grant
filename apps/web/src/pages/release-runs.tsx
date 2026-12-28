@@ -39,7 +39,7 @@ export const tryAgain = (failures: number, error: Error) =>
 const FINISHED: readonly RunStatus[] = TERMINAL_RUN_STATUSES
 
 /** How often the runs are read again: only while one of them is unfinished. */
-export function pollEvery(runs: ListedRun[]) {
+export function pollEvery(runs: readonly { status: RunStatus }[]) {
     const open = runs.filter((run) => !FINISHED.includes(run.status))
 
     if (open.length === 0) return false
