@@ -50,7 +50,13 @@ export function CheckedText({
     help,
     disabled,
     ...box
-}: CheckedTextProps & { rows: number; className: string; spellCheck?: boolean; autoCapitalize?: string }) {
+}: CheckedTextProps & {
+    rows: number
+    className: string
+    spellCheck?: boolean
+    autoCapitalize?: string
+    onFocus?: () => void
+}) {
     const id = useId()
     const ref = useRef<HTMLTextAreaElement>(null)
     const described = [...(help ? [`${id}-help`] : []), ...messageIds(`${id}-problems`, problems)]

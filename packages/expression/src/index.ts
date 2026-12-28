@@ -46,6 +46,7 @@ export {
     type ConfigNode,
     checkTemplate,
     type FieldPolicy,
+    interpolationAt,
     isSecret,
     parseTemplate,
     parseTimestamp,
