@@ -17,11 +17,23 @@ import {
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import {
+    isWaiting,
+    pagedEvery,
+    pollEvery,
+    READ_WAITING,
+    tryAgain,
+    useNow,
+    waitAsAsked
+} from './release-runs.tsx'
 import { Waiting } from './releases.tsx'
 import { nameOf } from './run-who.tsx'
 import { ageText, durationText, timeText } from './shown.ts'
 
+/** Even with nothing under way, the front page reads again each minute: something may have arrived. */
+const READ_IDLE = 60_000
 const colorOf = (color: string | null): ColorToken => COLOR_TOKENS.find((token) => token === color) ?? 'gray'
+const onReturn = ({ state }: { state: { error: Error | null; errorUpdatedAt: number } }) => !isWaiting(state)
 
 type Client = ReturnType<typeof apiFor>
 type BlockProps = { viewer: string; organization: PinnedOrganization; client: Client }
@@ -32,6 +44,8 @@ type BlockQuery = {
     error: Error | null
     data: unknown
     refetch: () => unknown
+    isRefetchError?: boolean
+    isFetchNextPageError?: boolean
 }
 
 export function Overview() {
@@ -62,11 +76,15 @@ function Dashboard({ viewer, organization }: { viewer: string; organization: Pin
 function Block({
     query,
     label,
+    stale,
+    note,
     retry,
     children
 }: {
     query: BlockQuery
     label: string
+    stale?: boolean
+    note?: ReactNode
     retry?: () => unknown
     children: ReactNode
 }) {
@@ -80,7 +98,10 @@ function Block({
             )}
             {query.error && (
                 <>
-                    <ErrorNote error={query.error} />
+                    <ErrorNote error={query.error}>
+                        {(stale ?? query.data !== undefined) && <p>So this list may be out of date.</p>}
+                        {note}
+                    </ErrorNote>
                     {!isRefused(query.error) && (
                         <p>
                             <button
@@ -110,10 +131,22 @@ function Needs({ viewer, organization, client }: BlockProps) {
     const query = useQuery({
         queryKey: ['overview', 'needs-you', org, viewer],
         queryFn: () => client.overviewNeedsYou(),
-        enabled: !stopped
+        enabled: !stopped,
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn,
+        refetchInterval: ({ state }) =>
+            !isRefused(state.error) &&
+            (waitAsAsked(state.error) ||
+                pollEvery(
+                    (state.data?.items ?? []).flatMap((item) =>
+                        item.kind === 'config_approval' ? [] : [item.run]
+                    )
+                ) ||
+                (state.error !== null ? READ_WAITING : READ_IDLE))
     })
     useAskAgainOnError(query.error)
-    const now = Date.now()
+    const now = useNow()
     const items = query.data?.items ?? []
 
     return (
@@ -233,11 +266,19 @@ function Running({ viewer, organization, client }: BlockProps) {
     const query = useQuery({
         queryKey: ['overview', 'running', org, viewer],
         queryFn: () => client.overviewRunning(),
-        enabled: !stopped
+        enabled: !stopped,
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn,
+        refetchInterval: ({ state }) =>
+            !isRefused(state.error) &&
+            (waitAsAsked(state.error) ||
+                pollEvery(state.data?.items ?? []) ||
+                (state.error !== null ? READ_WAITING : READ_IDLE))
     })
     useAskAgainOnError(query.error)
     const items = query.data?.items ?? []
-    const now = Date.now()
+    const now = useNow(items.some((run) => run.status === 'running') ? 1000 : undefined)
 
     return (
         <section aria-labelledby="overview-running">
@@ -331,10 +372,24 @@ function Projects({ viewer, organization, client }: BlockProps) {
         queryFn: ({ pageParam }) => client.overviewEnvironments(pageParam),
         initialPageParam: null as string | null,
         getNextPageParam: (page) => page.nextCursor,
-        enabled: !stopped
+        enabled: !stopped,
+        retry: tryAgain,
+        refetchOnWindowFocus: onReturn,
+        refetchOnReconnect: onReturn,
+        refetchInterval: ({ state }) =>
+            pagedEvery(
+                state,
+                pollEvery(
+                    state.data?.pages.flatMap((page) =>
+                        page.items.flatMap((project) =>
+                            project.environments.flatMap((place) => (place.newest ? [place.newest] : []))
+                        )
+                    ) ?? []
+                ) || (state.error === null ? READ_IDLE : false)
+            )
     })
     useAskAgainOnError(query.error)
-    const now = Date.now()
+    const now = useNow()
     const projects = query.data?.pages.flatMap((page) => page.items) ?? []
     const lanes = lanesOf(projects)
     const unpublished = projects.filter((project) => project.environments.length === 0)
@@ -350,6 +405,8 @@ function Projects({ viewer, organization, client }: BlockProps) {
             <Block
                 query={query}
                 label="Loading projects…"
+                stale={query.isRefetchError}
+                note={query.isFetchNextPageError && <p>So the rest of the projects are not shown.</p>}
                 retry={query.isFetchNextPageError ? () => query.fetchNextPage() : undefined}
             >
                 {query.data && projects.length === 0 && <FirstProject />}
