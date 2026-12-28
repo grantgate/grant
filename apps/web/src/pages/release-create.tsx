@@ -6,12 +6,14 @@ import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, apiFor, type NewRelease } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
 import {
     type Blocked,
+    type FieldMistake,
     type FormField,
     type FormType,
     fieldsToSend,
@@ -23,9 +25,10 @@ import { ProjectNotes } from './releases.tsx'
 
 export function CreateRelease() {
     const { project } = useParams({ from: '/projects/$project/releases/new' })
+    const { t } = useTranslation('operate')
 
     return (
-        <OrgGate title="Create a release" wide>
+        <OrgGate title={t('releases.createTitle')} wide>
             {(_me, organization) => (
                 <CreatePage key={project} project={project} organization={organization} />
             )}
@@ -42,6 +45,8 @@ interface Built {
 }
 
 function CreatePage({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const creating = useCreating(project, organization)
     const [built, setBuilt] = useState<Built>()
     // Once shown the form stays, so that what was typed outlasts a change that keeps it from being sent.
@@ -63,28 +68,21 @@ function CreatePage({ project, organization }: { project: string; organization: 
     return (
         <>
             <ProjectNotes project={project} organization={organization} saysAccess={false} />
-            {!creating.ready && creating.waiting && <p>Loading…</p>}
+            {!creating.ready && creating.waiting && <p>{common('loading.generic')}</p>}
             {!creating.ready && <ErrorNote error={creating.error} />}
-            {!built && latest?.blocked === null && !latest.fresh && <p>Loading…</p>}
-            {!built && usable && usable.id === undefined && (
-                <p role="alert">
-                    This project is not among your organization’s projects any more. Find it on the Projects
-                    page.
-                </p>
-            )}
+            {!built && latest?.blocked === null && !latest.fresh && <p>{common('loading.generic')}</p>}
+            {!built && usable && usable.id === undefined && <p role="alert">{t('releases.notInOrg')}</p>}
             {creating.ready && creating.error && (
                 <ErrorNote error={creating.error}>
-                    <p>
-                        The published configuration could not be read again, so this page may be out of date.
-                    </p>
+                    <p>{t('releases.staleConfig')}</p>
                     <Button size="s" busy={creating.asking} onClick={creating.again}>
-                        {creating.asking ? 'Reading…' : 'Retry reading the configuration'}
+                        {creating.asking ? t('releases.readingConfig') : t('releases.retryConfig')}
                     </Button>
                 </ErrorNote>
             )}
             <AccessNote
                 access={creating.access}
-                unknown="So this page cannot say whether you may create releases."
+                unknown={t('releases.accessUnknown')}
                 besides={creating.ready ? undefined : creating.error}
             />
             {creating.ready && creating.blocked && <WhyNot project={project} blocked={creating.blocked} />}
@@ -114,31 +112,26 @@ function CreatePage({ project, organization }: { project: string; organization: 
 }
 
 function WhyNot({ project, blocked }: { project: string; blocked: Blocked }) {
+    const { t } = useTranslation('operate')
     const configuration = (
         <Link to="/projects/$project" params={{ project }} className="underline">
-            configuration
+            {t('releases.configurationLink')}
         </Link>
     )
     const why: Record<Blocked, ReactNode> = {
-        forbidden:
-            'Your roles in this organization and in this project do not allow creating releases. A project admin, or an owner or admin of the organization, can give you the deployer role.',
-        archived: 'An archived project takes no new releases. Restore it to create one.',
+        forbidden: t('releases.whyForbidden'),
+        archived: t('releases.whyArchived'),
         unpublished: (
-            <>Nothing is published yet, so this project has no release type. Publish its {configuration}.</>
+            <Trans ns="operate" i18nKey="releases.whyUnpublished" values={{ link: configuration }} />
         ),
-        no_type: (
-            <>
-                No release type of this project takes a release made by hand. Add the manual source to a
-                release type’s detection sources in the {configuration}, then publish.
-            </>
-        )
+        no_type: <Trans ns="operate" i18nKey="releases.whyNoType" values={{ link: configuration }} />
     }
 
     return <p>{why[blocked]}</p>
 }
 
 /** What a refusal says of single fields, by key. */
-function refusedFields(error: unknown, type: FormType): Record<string, string> {
+function refusedFields(error: unknown, type: FormType): Record<string, FieldMistake> {
     if (!(error instanceof ApiError)) return {}
 
     const { issues = [], missing = [] } = (error.body.details ?? {}) as {
@@ -147,7 +140,7 @@ function refusedFields(error: unknown, type: FormType): Record<string, string> {
     }
 
     if (error.code === 'release.invalid_fields') {
-        return Object.fromEntries(issues.map(({ field, message }) => [field, message]))
+        return Object.fromEntries(issues.map(({ field, message }) => [field, { key: 'text', text: message }]))
     }
 
     if (error.code !== 'release.missing_fields') return {}
@@ -155,7 +148,10 @@ function refusedFields(error: unknown, type: FormType): Record<string, string> {
     return Object.fromEntries(
         missing.map((key) => [
             key,
-            `${type.fields.find((field) => field.key === key)?.label ?? key} is required.`
+            {
+                key: 'releases.fieldRequired',
+                label: type.fields.find((field) => field.key === key)?.label ?? key
+            }
         ])
     )
 }
@@ -185,6 +181,7 @@ function ReleaseForm({
     newer: FormType[] | undefined
     onReload: () => void
 }) {
+    const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const askAgainWhenRefused = useAskAgainWhenRefused()
@@ -199,7 +196,7 @@ function ReleaseForm({
     const [typed, setTyped] = useState(new Map<string, string>())
     const [more, setMore] = useState({ commit: '', ref: '', url: '' })
     const [moreOpen, setMoreOpen] = useState(false)
-    const [mistakes, setMistakes] = useState<Record<string, string>>({})
+    const [mistakes, setMistakes] = useState<Record<string, FieldMistake>>({})
     const [error, setError] = useState<unknown>(null)
     const type = types.length === 1 ? types[0] : types.find(({ id }) => id === chosen)
     const own = new Map(type?.fields.map(({ key }) => [key, typed.get(`${type.id} ${key}`) ?? '']))
@@ -296,13 +293,13 @@ function ReleaseForm({
     }
 
     return (
-        <form ref={form} onSubmit={send} className="form" aria-label="New release">
+        <form ref={form} onSubmit={send} className="form" aria-label={t('releases.formLabel')}>
             <Control
                 id="type"
-                label="Release type"
+                label={t('releases.releaseType')}
                 required
                 busy={busy}
-                help={types.length === 1 ? undefined : 'Only types that take a release made by hand.'}
+                help={types.length === 1 ? undefined : t('releases.onlyManual')}
             >
                 {(props) => (
                     <select
@@ -317,7 +314,7 @@ function ReleaseForm({
                             })(event.target.value)
                         }
                     >
-                        {types.length > 1 && <option value="">Choose a type…</option>}
+                        {types.length > 1 && <option value="">{t('releases.chooseType')}</option>}
                         {types.map(({ id, name }) => (
                             <option key={id} value={id}>
                                 {name}
@@ -328,15 +325,19 @@ function ReleaseForm({
             </Control>
             <Control
                 id="tag"
-                label="Tag"
+                label={t('releases.tag')}
                 required
                 busy={busy}
                 help={
                     type?.pattern && (
-                        <>
-                            Tags of this type match <code>{type.pattern}</code>, a{' '}
-                            {type.syntax === 'regex' ? 'regular expression' : 'glob pattern'}.
-                        </>
+                        <Trans
+                            ns="operate"
+                            i18nKey="releases.patternHelp"
+                            values={{
+                                pattern: <code>{type.pattern}</code>,
+                                syntax: type.syntax === 'regex' ? t('releases.regex') : t('releases.glob')
+                            }}
+                        />
                     )
                 }
             >
@@ -362,14 +363,14 @@ function ReleaseForm({
                 />
             ))}
             <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
-                <summary className="label cursor-pointer">More</summary>
+                <summary className="label cursor-pointer">{t('releases.more')}</summary>
                 <div className="mt-3 space-y-4">
                     {/* No length caps: a control cuts what is pasted. The server says what is too long. */}
                     {(
                         [
-                            ['commit', 'Commit', 'The commit it was built from: its full or short SHA.'],
-                            ['ref', 'Branch or ref', 'Such as main or refs/heads/main.'],
-                            ['url', 'Link', 'An https:// address of the build.']
+                            ['commit', t('releases.commit'), t('releases.commitHelp')],
+                            ['ref', t('releases.branch'), t('releases.branchHelp')],
+                            ['url', t('releases.link'), t('releases.linkHelp')]
                         ] as const
                     ).map(([key, label, help]) => (
                         <Control key={key} id={key} label={label} help={help} busy={busy}>
@@ -394,15 +395,14 @@ function ReleaseForm({
                     <div role="status" className="caution">
                         <p>
                             <WarnIcon />
-                            The configuration was published anew since this form was opened. Reload the form:
-                            the tag stays, and so does what still fits.
+                            {t('releases.republished')}
                         </p>
-                        <Button onClick={reload}>Reload the form</Button>
+                        <Button onClick={reload}>{t('releases.reloadForm')}</Button>
                     </div>
                 )}
             </div>
             <Button type="submit" variant="main" size="l" disabled={busy || blocked || organization.stopped}>
-                {busy ? 'Creating…' : 'Create release'}
+                {busy ? t('releases.creating') : t('releases.create')}
             </Button>
         </form>
     )
@@ -410,23 +410,14 @@ function ReleaseForm({
 
 /** Why the release was not made, or that it is not known whether it was. */
 function Refusal({ error, slug }: { error: unknown; slug: string }) {
+    const { t } = useTranslation('operate')
     if (!error) return null
 
     // No answer, or the server failed: the release may or may not be there.
     if (!(error instanceof ApiError) || error.status >= 500) {
         return (
-            <ErrorNote
-                error={
-                    error instanceof ApiError
-                        ? error
-                        : { message: 'Grant did not answer. Check your connection.' }
-                }
-            >
-                <p>
-                    It is not known whether the release was made. Sending the same again is safe: a release is
-                    not made twice, and a value it holds is never replaced. One that is still building takes
-                    what it lacked, and you are shown it or told that it is there.
-                </p>
+            <ErrorNote error={error instanceof ApiError ? error : { message: t('releases.noAnswer') }}>
+                <p>{t('releases.refusalUnsure')}</p>
             </ErrorNote>
         )
     }
@@ -438,8 +429,8 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
     }>
     // Where the server's hint is for a request written by hand, this page says what it offers instead.
     const inBrowser: Record<string, string> = {
-        'project.archived': 'Restore the project, then create the release again.',
-        'release.unknown_type': 'The release types have changed. Reload the form and choose one.'
+        'project.archived': t('releases.inBrowserArchived'),
+        'release.unknown_type': t('releases.inBrowserUnknownType')
     }
     const hint = inBrowser[error.code]
     const said = hint ? { message: error.message, hint } : error
@@ -450,7 +441,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
                 <ul className="list-disc pl-6">
                     {listed.map(({ pointer, message }) => (
                         <li key={`${pointer} ${message}`}>
-                            {pointer.slice(1) || 'The request'}: {message}
+                            {pointer.slice(1) || t('releases.theRequest')}: {message}
                         </li>
                     ))}
                 </ul>
@@ -462,7 +453,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
                         params={{ project: slug, releaseId }}
                         className="underline"
                     >
-                        Open the release that is there
+                        {t('releases.openExisting')}
                     </Link>
                 </p>
             )}
@@ -498,17 +489,18 @@ function Control({
     label: string
     required?: boolean
     help?: ReactNode
-    mistake?: string
+    mistake?: FieldMistake
     busy?: boolean
     children: (props: ControlProps) => ReactNode
 }) {
+    const { t } = useTranslation('operate')
     const described = [help && `${id}-help`, mistake && `${id}-mistake`].filter(Boolean).join(' ')
 
     return (
         <div className="control">
             <label htmlFor={id} className="label">
                 {label}
-                {required && <span aria-hidden="true"> (required)</span>}
+                {required && <span aria-hidden="true"> {t('releases.required')}</span>}
             </label>
             {children({
                 id,
@@ -527,7 +519,9 @@ function Control({
             {mistake && (
                 <p id={`${id}-mistake`} className="fault">
                     <ErrorIcon />
-                    <span>{mistake}</span>
+                    <span>
+                        {mistake.key === 'text' ? mistake.text : t(mistake.key, { label: mistake.label })}
+                    </span>
                 </p>
             )}
         </div>
@@ -535,12 +529,12 @@ function Control({
 }
 
 /** What each kind of field takes, where its control alone does not say. */
-const TAKES: Record<string, string> = {
-    url: 'An https:// address.',
-    number: 'A number.',
-    image_ref: 'An image reference, such as registry.example.com/acme/web:v1.4.2.',
-    json: 'JSON, such as {"replicas": 2}.'
-}
+const TAKES = {
+    url: 'releases.takesUrl',
+    number: 'releases.takesNumber',
+    image_ref: 'releases.takesImageRef',
+    json: 'releases.takesJson'
+} as const
 
 function FieldControl({
     field,
@@ -551,12 +545,16 @@ function FieldControl({
 }: {
     field: FormField
     value: string
-    mistake: string | undefined
+    mistake: FieldMistake | undefined
     busy: boolean
     onChange: (value: string) => void
 }) {
-    const takes = field.type === 'datetime' ? `Your time zone, UTC${offsetAt(value)}.` : TAKES[field.type]
-    const help = [takes, field.hasDefault && 'Left empty, Grant tries its default.'].filter(Boolean).join(' ')
+    const { t } = useTranslation('operate')
+    const takes =
+        field.type === 'datetime'
+            ? t('releases.timeZone', { offset: offsetAt(value) })
+            : TAKES[field.type as keyof typeof TAKES] && t(TAKES[field.type as keyof typeof TAKES])
+    const help = [takes, field.hasDefault && t('releases.defaultValue')].filter(Boolean).join(' ')
 
     return (
         <Control

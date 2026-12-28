@@ -3,12 +3,14 @@
 
 import { CopyIcon, PlaceFlag } from '@grantgate/ui'
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { ListedRelease, ReleaseView } from '../api.ts'
 import { StatusStamp } from '../status.tsx'
 import { type Place, ranIn } from './release-ran.ts'
 
 /** Where a release ran: a flag and a stamp for each place, in the order of the line. */
 export function RanCell({ release, places }: { release: ListedRelease; places: Place[] }) {
+    const { t } = useTranslation('operate')
     const shown = ranIn(release, places)
     const { onlyWithoutEnvironment, olderRunsNotRead } = release.ran
 
@@ -20,15 +22,17 @@ export function RanCell({ release, places }: { release: ListedRelease; places: P
                         <PlaceFlag name={place.name} color={place.color} protected={place.protected} />
                         <StatusStamp run={status} bare={status === 'succeeded' && build === undefined} />
                     </span>
-                    {build !== undefined && <span className="text-ink-soft">of build {build}</span>}
+                    {build !== undefined && (
+                        <span className="text-ink-soft">{t('releases.ofBuild', { build })}</span>
+                    )}
                 </span>
             ))}
             {olderRunsNotRead ? (
-                <span className="text-ink-soft">Older runs not read</span>
+                <span className="text-ink-soft">{t('releases.olderRunsNotRead')}</span>
             ) : (
                 shown.length === 0 && (
                     <span className="text-ink-soft">
-                        {onlyWithoutEnvironment ? 'In no environment' : 'Nowhere yet'}
+                        {onlyWithoutEnvironment ? t('releases.inNoEnvironment') : t('releases.nowhereYet')}
                     </span>
                 )
             )}
@@ -76,6 +80,7 @@ export function Authors({ authors }: { authors: ReleaseView['authors'] }) {
 }
 
 export function Commit({ sha }: { sha: string }) {
+    const { t } = useTranslation('operate')
     const [said, setSaid] = useState<'copied' | 'refused'>()
     const short = sha.slice(0, 9)
 
@@ -107,7 +112,7 @@ export function Commit({ sha }: { sha: string }) {
                     <button
                         type="button"
                         className="iconbtn over"
-                        aria-label={`Copy ${short}`}
+                        aria-label={t('releases.copySha', { sha: short })}
                         onClick={() => void copy()}
                     >
                         <CopyIcon />
@@ -115,9 +120,8 @@ export function Commit({ sha }: { sha: string }) {
                 )}
             </span>
             <span role="status" className={`ledger__under${said === 'refused' ? ' sha__refused' : ''}`}>
-                {said === 'copied' && 'Copied'}
-                {said === 'refused' &&
-                    'Your browser did not allow copying. Open the release to copy it from there.'}
+                {said === 'copied' && t('releases.copied')}
+                {said === 'refused' && t('releases.copyRefused')}
             </span>
         </>
     )

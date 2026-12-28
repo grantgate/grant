@@ -3,23 +3,17 @@
 // building, with the fields it waits for; and what the server warns of.
 
 import { useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { ReleaseView } from '../api.ts'
 import type { Created, FormType } from './release-form.ts'
 
-function outcomeText({ outcome, tag }: Created) {
-    switch (outcome) {
-        case 'created':
-            return `${tag} is created.`
-        case 'unchanged':
-            return `${tag} was already there. Nothing was changed.`
-        case 'updated':
-            return `${tag} was already there. What you added is saved.`
-        case 'status_changed':
-            return `${tag} was already there, and what you added changed its status.`
-        case 'reannounced':
-            return `${tag} was already there, and has a new build now.`
-    }
-}
+const OUTCOME_KEY = {
+    created: 'releases.outcomeCreated',
+    unchanged: 'releases.outcomeUnchanged',
+    updated: 'releases.outcomeUpdated',
+    status_changed: 'releases.outcomeStatusChanged',
+    reannounced: 'releases.outcomeReannounced'
+} as const
 
 export function CreatedNote({
     created,
@@ -32,6 +26,7 @@ export function CreatedNote({
     /** The release's type as the form reads it, for the labels of its fields. */
     type?: FormType | undefined
 }) {
+    const { t } = useTranslation('operate')
     const note = useRef<HTMLDivElement>(null)
     const fields = type?.fields ?? []
     const missing =
@@ -51,12 +46,12 @@ export function CreatedNote({
 
     return (
         <div ref={note} role="status" tabIndex={-1} className="space-y-1 rounded-md border p-3 text-sm">
-            <p>{outcomeText(created)}</p>
+            <p>{t(OUTCOME_KEY[created.outcome], { tag: created.tag })}</p>
             {missing.length > 0 && (
                 <p>
-                    It stays building until these are filled in:{' '}
-                    {missing.map(({ label }) => label).join(', ')}. Create it again with them, under the same
-                    tag.
+                    {t('releases.staysBuilding', {
+                        fields: missing.map(({ label }) => label).join(', ')
+                    })}
                 </p>
             )}
             {warnings.length > 0 && (

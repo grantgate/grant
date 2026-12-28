@@ -117,5 +117,6 @@
         "signInAgain": "เข้าสู่ระบบอีกครั้ง",
         "organizationsPage": "หน้าองค์กร"
     },
-    "homePage": "หน้าแรก"
+    "homePage": "หน้าแรก",
+    "access": {}
 }

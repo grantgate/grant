@@ -179,7 +179,7 @@ describe('what the form sends of its fields', () => {
 
         expect(fieldsToSend(type, new Map([['extra', ' null ']]))).toEqual({
             fields: {},
-            mistakes: { extra: 'Extra cannot be null. Leave it empty instead.' }
+            mistakes: { extra: { key: 'releases.fieldNullJson', label: 'Extra' } }
         })
     })
 
@@ -204,7 +204,7 @@ describe('what the form sends of its fields', () => {
 
         expect(fieldsToSend(type, new Map([['due', '2026-03-29T01:30']]))).toEqual({
             fields: {},
-            mistakes: { due: 'Due is a time the clocks skip in your time zone. Choose another one.' }
+            mistakes: { due: { key: 'releases.fieldSkippedTime', label: 'Due' } }
         })
         expect(fieldsToSend(type, new Map([['due', '2026-03-29T02:30']])).fields).toEqual({
             due: '2026-03-29T02:30:00+01:00'
@@ -214,7 +214,7 @@ describe('what the form sends of its fields', () => {
     it('says which field is not JSON', () => {
         expect(fieldsToSend(type, new Map([['extra', '{canary}']]))).toEqual({
             fields: {},
-            mistakes: { extra: 'EXTRA is not JSON. Check its quotes, commas and brackets.' }
+            mistakes: { extra: { key: 'releases.fieldBadJson', label: 'EXTRA' } }
         })
     })
 })

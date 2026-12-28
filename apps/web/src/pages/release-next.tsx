@@ -4,6 +4,7 @@
 
 import type { Step } from '@grantgate/ui'
 import type { ActionOffer, PublishedConfig } from '../api.ts'
+import { i18n } from '../i18n.ts'
 
 type Published = Pick<PublishedConfig, 'revisionId' | 'document'>
 
@@ -16,23 +17,30 @@ const literal = (value: unknown) =>
 
 /** What runs, from the action as the offer's own revision has it. */
 function theRun(actionId: string, published: Published | null | undefined, revision: string): Step {
+    const t = i18n.getFixedT(null, 'operate')
     const actions = published?.revisionId === revision ? published.document.actions : undefined
     const action = Array.isArray(actions) ? actions.map(record).find(({ id }) => id === actionId) : undefined
     const { kind, config } = record(action?.executor)
     const step = (name: string, detail?: string): Step => ({ key: 'run', name, detail })
 
-    if (kind === 'http.request') return step('Grant sends its HTTP request')
-    if (kind === 'manual.checklist') return step('Someone works through its checklist')
-    if (kind !== 'github.workflow_dispatch') return step('The action runs')
+    if (kind === 'http.request') return step(t('releases.sendsHttp'))
+    if (kind === 'manual.checklist') return step(t('releases.checklist'))
+    if (kind !== 'github.workflow_dispatch') return step(t('releases.theActionRuns'))
 
     const { repo, workflow, ref } = record(config)
-    const on = ref === undefined ? 'the default branch' : literal(ref)
-    const where = [on && `On ${on}`, literal(repo) && `in ${literal(repo)}`].filter(Boolean).join(', ')
+    const on = ref === undefined ? t('releases.defaultBranch') : literal(ref)
+    const inRepo = literal(repo)
 
-    // Whichever part is left to show begins the line.
-    const shown = where && `${where.charAt(0).toUpperCase()}${where.slice(1)}`
-
-    return step(`GitHub runs ${literal(workflow) ?? 'its workflow'}`, shown || undefined)
+    return step(
+        t('releases.githubRuns', { workflow: literal(workflow) ?? t('releases.itsWorkflow') }),
+        on && inRepo
+            ? t('releases.onIn', { on, repo: inRepo })
+            : on
+              ? t('releases.onOnly', { on })
+              : inRepo
+                ? t('releases.inOnly', { repo: inRepo })
+                : undefined
+    )
 }
 
 export function nextSteps(
@@ -40,26 +48,29 @@ export function nextSteps(
     published: Published | null | undefined,
     revision: string
 ): Step[] {
+    const t = i18n.getFixedT(null, 'operate')
     const steps: Step[] = []
     const { approvalsRequired } = offer
 
     if (offer.stepUp) {
         steps.push({
             key: 'passkey',
-            name: 'You confirm with your passkey',
-            detail: 'Asked if your last confirmation is more than 5 minutes old'
+            name: t('releases.passkeyStep'),
+            detail: t('releases.passkeyDetail')
         })
     }
     if (approvalsRequired > 0) {
         steps.push({
             key: 'approvals',
             name:
-                approvalsRequired === 1 ? 'One approval is given' : `${approvalsRequired} approvals are given`
+                approvalsRequired === 1
+                    ? t('releases.oneApproval')
+                    : t('releases.manyApprovals', { count: approvalsRequired })
         })
     }
     steps.push(theRun(offer.id, published, revision), {
         key: 'shown',
-        name: 'Its progress shows under Its runs'
+        name: t('releases.shownStep')
     })
 
     return steps

@@ -7,6 +7,7 @@ import { InfoIcon, Note, Places, Stations, Trail, WarnIcon } from '@grantgate/ui
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     type ActionOffer,
     type ActionPlace,
@@ -146,6 +147,7 @@ const sameEnvironment = (a: ActionPlace['environment'], b: ActionPlace['environm
     (a?.id ?? null) === (b?.id ?? null)
 
 export function ActionPanel({ release, pageId, project, user, organization, now, published }: Shown) {
+    const { t } = useTranslation('operate')
     const { id: org, stopped } = organization
     // What may be pressed depends on who is looking.
     const actionsKey = ['release-actions', org, organization.viewer, release.id]
@@ -357,7 +359,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     const asked = useSearch({ strict: false }) as ReleasePress
     const navigate = useNavigate()
     const takenUp = useRef(false)
-    const [missing, setMissing] = useState<ReleasePress & { words: string }>()
+    const [missing, setMissing] = useState<ReleasePress & { key: 'missingGone' | 'missingIncomplete' }>()
     const found = data?.places.some(
         ({ environment, actions }) =>
             environment?.id === missing?.environment && actions.some(({ id }) => id === missing?.action)
@@ -378,11 +380,8 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         } else if (place && offer) {
             press(place, offer)
         } else {
-            const words =
-                data.incomplete === null
-                    ? 'The action you asked for is not offered there for this release any more.'
-                    : 'Grant could not list every action this time. Press Read again, then the action’s button.'
-            setMissing({ ...asked, words })
+            const key = data.incomplete === null ? 'missingGone' : 'missingIncomplete'
+            setMissing({ ...asked, key })
         }
     })
     // The column a form is open in takes the room. A place beside an upright line has it already.
@@ -427,24 +426,21 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                             {changed && (
                                 <p role="alert" className="note note--care">
                                     <WarnIcon />
-                                    <span>
-                                        The release or the configuration has changed since you opened this.
-                                        Look again before you run it.
-                                    </span>
+                                    <span>{t('releases.changed')}</span>
                                 </p>
                             )}
                         </>
                     }
                     next={
                         <>
-                            <h4 className="font-medium">What happens next</h4>
+                            <h4 className="font-medium">{t('releases.whatNext')}</h4>
                             <Trail
-                                label="What happens next"
+                                label={t('releases.whatNext')}
                                 steps={nextSteps(now, published, current.configRevisionId)}
                             />
                         </>
                     }
-                    note={now.approvalsRequired > 0 ? 'Nothing runs until someone approves.' : undefined}
+                    note={now.approvalsRequired > 0 ? t('releases.approvalNote') : undefined}
                     asking={{
                         request: {
                             releaseId: release.id,
@@ -474,23 +470,20 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                             ? undefined
                             : place.blocked
                               ? `${place.blocked.title}. ${place.blocked.detail}`
-                              : 'That action is not available for this release any more.'
+                              : t('releases.unavailable')
                     }
                     blockedWhy={
                         organization.stopped ? (
-                            <p className="text-sm">This page stopped, so nothing can be sent from it.</p>
+                            <p className="text-sm">{t('releases.stopped')}</p>
                         ) : behind ? (
-                            <p className="text-sm">Waiting until the release is read again.</p>
+                            <p className="text-sm">{t('releases.behind')}</p>
                         ) : untold ? (
-                            <p className="text-sm">
-                                Grant could not say this time whether this action can still be run. Press Read
-                                again.
-                            </p>
+                            <p className="text-sm">{t('releases.untold')}</p>
                         ) : (
                             now.blocked && <Why blocked={now.blocked} />
                         )
                     }
-                    mismatch="This form already asked for a run with what it held then. Look at the runs below, or close it and press the button again to ask for another."
+                    mismatch={t('releases.mismatch')}
                     blockedCode={
                         organization.stopped || behind
                             ? undefined
@@ -548,19 +541,23 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     /** What succeeded last in an environment, whichever release it was of. */
     const stood = ({ environment, lastSucceeded }: ActionPlace) => {
         if (!environment) return null
-        if (!lastSucceeded) return <span>Nothing has succeeded here yet</span>
+        if (!lastSucceeded) return <span>{t('releases.nothingSucceeded')}</span>
         const { run, release: last } = lastSucceeded
         const label = last.tag ?? last.version
         const past = otherBuild(run, build)
 
         return (
             <>
-                <span>Last succeeded here</span>
+                <span>{t('releases.lastSucceeded')}</span>
                 {last.id === release.id ? (
-                    <span className="name">This release{past !== undefined && `, build ${past}`}</span>
+                    <span className="name">
+                        {past !== undefined
+                            ? t('releases.thisReleaseBuild', { build: past })
+                            : t('releases.thisRelease')}
+                    </span>
                 ) : label === null ? (
                     // Grant does not have it, so there is no page of it to go to.
-                    <span className="name">A release Grant does not have</span>
+                    <span className="name">{t('releases.releaseNotHave')}</span>
                 ) : (
                     <Link
                         to="/projects/$project/releases/$releaseId"
@@ -666,9 +663,9 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     }
 
     return (
-        <section ref={panel} tabIndex={-1} aria-label="Actions" className="space-y-3">
+        <section ref={panel} tabIndex={-1} aria-label={t('releases.actionsSection')} className="space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-                <h2 className="text-xl font-medium">Where it goes next</h2>
+                <h2 className="text-xl font-medium">{t('releases.whereNext')}</h2>
                 <button
                     type="button"
                     className="text-sm underline disabled:opacity-50"
@@ -678,20 +675,20 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                         readRelease()
                     }}
                 >
-                    Read again
+                    {t('releases.readAgain')}
                 </button>
             </div>
-            {!data && !error && !organization.stopped && <p>Reading what can be run…</p>}
+            {!data && !error && !organization.stopped && <p>{t('releases.readingActions')}</p>}
             {/* Always there, so that what appears in it is read out. */}
             <p role="status" className={missing ? 'note note--care' : 'sr'}>
-                {missing?.words}
+                {missing &&
+                    t(missing.key === 'missingGone' ? 'releases.missingGone' : 'releases.missingIncomplete')}
             </p>
             <ErrorNote error={error} />
             <ErrorNote error={releaseError} />
             {behind && (
                 <p role="status" className="text-sm">
-                    The release on this page is another build than these actions are for. Buttons wait until
-                    both are read again.
+                    {t('releases.buildBehind')}
                 </p>
             )}
             {data?.incomplete && (
@@ -710,12 +707,22 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
             )}
             {/* What is missing may be all there is: then only that is said. */}
             {data && nothing && !data.incomplete && (
-                <Note title="No action is offered for this release.">
-                    A project builder sets actions up under{' '}
-                    <Link to="/projects/$project" params={{ project: project.slug }} className="underline">
-                        Configuration
-                    </Link>
-                    .
+                <Note title={t('releases.noActionOffered')}>
+                    <Trans
+                        ns="operate"
+                        i18nKey="releases.noActionBody"
+                        values={{
+                            link: (
+                                <Link
+                                    to="/projects/$project"
+                                    params={{ project: project.slug }}
+                                    className="underline"
+                                >
+                                    {t('releases.configuration')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </Note>
             )}
             {placed.length > 0 && (
@@ -727,7 +734,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                     stations={
                         layout.shape === 'upright' && (
                             <Stations
-                                label="Places"
+                                label={t('releases.places')}
                                 onChoose={(id) => {
                                     hold()
                                     setChosen(id)
@@ -747,19 +754,27 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                                         selected: id === selected,
                                         status: (
                                             <>
-                                                {id === formAt && id !== selected && 'Form open · '}
+                                                {id === formAt && id !== selected && t('releases.formOpen')}
                                                 {run?.releaseRevision === build ? (
                                                     <StatusStamp run={run.status} />
                                                 ) : (
                                                     <>
-                                                        {id === upNext && (run ? 'Next · ' : 'Next')}
+                                                        {id === upNext &&
+                                                            (run
+                                                                ? t('releases.nextWithRun')
+                                                                : t('releases.next'))}
                                                         {run ? (
                                                             <>
                                                                 <StatusStamp run={run.status} />
-                                                                {past !== undefined && ` of build ${past}`}
+                                                                {past !== undefined &&
+                                                                    t('releases.ofBuildSpace', {
+                                                                        build: past
+                                                                    })}
                                                             </>
                                                         ) : (
-                                                            id !== upNext && complete && 'Not run yet'
+                                                            id !== upNext &&
+                                                            complete &&
+                                                            t('releases.notRunYet')
                                                         )}
                                                     </>
                                                 )}
