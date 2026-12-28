@@ -189,7 +189,7 @@ export function connectionLists(read: ReadLookup, { clock, log }: Pick<LookupRou
 }
 
 /** What of a list holds `query`, as much of it as is answered at once. */
-function matching({ items, incomplete, unusable }: LookupResult, query: string): LookupResult {
+function matching({ items, incomplete, unusable, itemsWhole }: LookupResult, query: string): LookupResult {
     const wanted = query.toLowerCase()
     const found = wanted
         ? items.filter(
@@ -200,6 +200,8 @@ function matching({ items, incomplete, unusable }: LookupResult, query: string):
     return {
         items: found.slice(0, MAX_ITEMS),
         incomplete: incomplete || found.length > MAX_ITEMS,
+        // Said only where what is answered still names every one.
+        ...(itemsWhole && found.length === items.length && found.length <= MAX_ITEMS && { itemsWhole }),
         ...(unusable !== undefined && { unusable })
     }
 }

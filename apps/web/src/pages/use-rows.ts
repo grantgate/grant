@@ -88,8 +88,12 @@ export function useRows(value: Named, onWrite: (value: Named, kind: 'typing' | '
                 'choice'
             )
         },
-        add() {
-            setRows([...rows, { id: ++last.current, name: '', value: '' }])
+        /** A row more, written at once where it comes with a name. */
+        add(name = '') {
+            const next = [...rows, { id: ++last.current, name, value: '' }]
+            // Without one there is nothing to write, and nothing else is to be written for it.
+            if (name === '') setRows(next)
+            else write(next, 'choice')
         }
     }
 }

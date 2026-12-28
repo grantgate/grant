@@ -329,9 +329,17 @@ export interface ExecutorSettingView {
 
 /** What a connection offers to choose from. */
 export interface LookupList {
-    items: Array<{ value: string; label: string }>
+    items: Array<{
+        value: string
+        label: string
+        description?: string
+        /** Of a list of what a target takes: whether it refuses a request without this one, or may. */
+        input?: { mustSend?: true; mustSendUnknown?: true }
+    }>
     /** Some may be missing. */
     incomplete: boolean
+    /** With `incomplete`: every item is named here; only what is said of some could not be told. */
+    itemsWhole?: true
     /** Why what the list is of cannot be used, and what to do. */
     unusable?: string
 }
@@ -347,6 +355,8 @@ export interface ExecutorKindView {
         valueType: 'string' | 'json'
         maxKeys?: number
         adds?: Array<{ key: string; setting: string }>
+        /** The list that says what the target takes; `params` as for a setting's `lookup`. */
+        lookup?: { resource: string; params?: Record<string, string> }
     }
     settings?: ExecutorSettingView[]
 }

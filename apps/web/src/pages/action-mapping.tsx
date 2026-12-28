@@ -3,13 +3,22 @@
 // value of another shape is written as JSON.
 
 import { Button } from '@grantgate/ui'
+import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import type { ExecutorKindView } from '../api.ts'
+import type {
+    ConnectionView,
+    ConnectorKindView,
+    ExecutorKindView,
+    ExecutorSettingView,
+    LookupList
+} from '../api.ts'
 import { isObject, member, type Step, same } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import type { SectionForm } from './action-basics.tsx'
 import { useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
+import { type Ask, askOf, reasonOf, useList, windowLeft } from './executor-lookup.ts'
+import { given } from './executor-settings.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -24,8 +33,47 @@ export function saidByMapping(path: readonly Step[], _code: string, action: Item
     return path[0] === 'mapping' && (action.mapping === undefined || isObject(action.mapping))
 }
 
-export function MappingSection({ action, published, canEdit, found, put }: SectionForm) {
-    const { executors } = useExecutors(useBuilder())
+/** The connection `run` names, where it is there and offers the kind: as for the settings' suggestions. */
+function offering(
+    run: unknown,
+    kinds: readonly ConnectorKindView[] | undefined,
+    connections: readonly ConnectionView[] | undefined
+) {
+    const row = connections?.find((each) => each.id === member(run, 'connection'))
+    const offered = kinds?.find((each) => each.kind === row?.kind)?.executors ?? []
+
+    return offered.some((each) => each.kind === member(run, 'kind')) ? row?.id : undefined
+}
+
+/** What to ask for the list of what is started takes, where that is known. */
+function askTaken(
+    executor: ExecutorKindView | undefined,
+    run: unknown,
+    document: unknown,
+    connection: string | undefined
+) {
+    const lookup = executor?.mapping?.lookup
+    const settings = executor?.settings ?? []
+    const config = member(run, 'config')
+    const stands = (other: ExecutorSettingView) =>
+        member(config, other.key) || given(other, settings, config, document)
+    // Known only at a run: the list of another one would flag keys that are right.
+    const templated = Object.values(lookup?.params ?? {}).some((key) => {
+        const setting = settings.find((each) => each.key === key)
+        return String((setting && stands(setting)) ?? '').includes('{{')
+    })
+
+    return templated ? undefined : askOf(lookup, settings, stands, connection)
+}
+
+export function MappingSection({ action, published, document, canEdit, found, put }: SectionForm) {
+    const builder = useBuilder()
+    const { client, organization } = builder
+    const { kinds, executors } = useExecutors(builder)
+    const connections = useQuery({
+        queryKey: ['connections', organization],
+        queryFn: () => client.connections()
+    })
     const executor = executors.get(String(member(action.executor, 'kind')))
     // `null` is something else too: only a mapping left out is one with no rows.
     const mapping = action.mapping === undefined ? {} : action.mapping
@@ -48,6 +96,12 @@ export function MappingSection({ action, published, canEdit, found, put }: Secti
             key={String(member(action.executor, 'kind'))}
             executor={executor}
             config={member(action.executor, 'config')}
+            ask={askTaken(
+                executor,
+                action.executor,
+                document,
+                offering(action.executor, kinds.data?.items, connections.data)
+            )}
             value={mapping}
             canEdit={canEdit}
             found={found(['mapping'])}
@@ -62,6 +116,8 @@ export function MappingSection({ action, published, canEdit, found, put }: Secti
 interface RowsForm {
     executor: ExecutorKindView | undefined
     config: unknown
+    /** The list of what the target takes; absent where that cannot be asked. */
+    ask: Ask | undefined
     value: Item
     canEdit: boolean
     /** What is wrong with the mapping. */
@@ -69,7 +125,10 @@ interface RowsForm {
     onWrite: (value: Item, kind: 'typing' | 'choice') => void
 }
 
-function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
+function Rows({ executor, config, ask, value, canEdit, found, onWrite }: RowsForm) {
+    // Read while the focus is here: not for a page that is only looked at, nor while the settings are typed.
+    const [within, setWithin] = useState(false)
+    const takes = useList(ask, within)
     const { rows, isWritten, problemOf, change, remove, add } = useRows(value, onWrite)
     // The rows of a text that is to be written as JSON; any other value is, whatever is said here.
     const [asJson, setAsJson] = useState<ReadonlySet<number>>(new Set())
@@ -81,19 +140,60 @@ function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
     // The name of a kind that is sent nothing.
     const silent = spec?.target === 'none' ? executor?.name : undefined
     const none = silent !== undefined
-    // What Grant adds by itself, where the setting that leaves it out is not off.
-    const added = (spec?.adds ?? []).flatMap(({ key, setting }) => {
+    // Grant's own names: what it adds by itself, unless the setting that leaves it out is off.
+    const grants = (spec?.adds ?? []).map(({ key, setting }) => {
         const declared = executor?.settings?.find((each) => each.key === setting)
         const on = (member(config, setting) ?? declared?.default ?? true) !== false
 
-        return on ? [{ key, label: declared?.label ?? setting }] : []
+        return { key, label: declared?.label ?? setting, on }
     })
+    const added = grants.filter(({ on }) => on)
+    /** A name that is Grant's is not offered, nor a row's to take, whether it adds it or not. */
+    const grantsOwn = (name: string) => grants.find(({ key }) => key === name)
+    const read = takes.data
+    const items = read?.unusable === undefined ? (read?.items ?? []) : []
+    const names = new Set(items.map((item) => item.value))
+    // Against a list that may lack names, a key it lacks may be one that was left out.
+    const namesShort = Boolean(read?.incomplete && !read.itemsWhole)
+    const known = read !== undefined && !namesShort && read.unusable === undefined
+    const unsent = items.filter(
+        (item) => !grantsOwn(item.value) && !rows.some((row) => row.name === item.value)
+    )
+    // What has to be sent and is Grant's to send, where the setting keeps it from doing so.
+    const off = grants.flatMap((each) => {
+        const input = each.on ? undefined : items.find((item) => item.value === each.key)?.input
+        const must = input?.mustSend ? 'has' : input?.mustSendUnknown ? 'may have' : undefined
+
+        return must ? [{ ...each, must }] : []
+    })
+    /** The row whose key has the focus: a name on its way to one that is taken is not flagged yet. */
+    const [typing, setTyping] = useState<number>()
+    const keyFault = (row: Row) => {
+        const why = problemOf(row)
+        if (why) return why
+        const own = grantsOwn(row.name)
+        if (own) {
+            const send = own.on ? '' : ` To send it, turn “${own.label}” on under Executor.`
+            return `Grant keeps this name for what it adds itself: remove the row.${send}`
+        }
+        const begun = typing === row.id && [...names].some((name) => name.startsWith(row.name))
+
+        return known && row.name !== '' && !names.has(row.name) && !begun
+            ? 'It takes nothing of this name: rename the key, or remove the row.'
+            : undefined
+    }
     // A key Grant adds counts once, also where a row has its name.
     const count = new Set([...Object.keys(value), ...added.map(({ key }) => key)]).size
     // Said at the row that is written, and not at another of its name; where there is none, below them all.
     const atRow = (issue: Located) => rows.some((row) => isWritten(row) && row.name === issue.at[3])
     const rest = found.filter((issue) => !atRow(issue))
 
+    const addTaken = (name: string) => {
+        focusNext(() =>
+            [...(list.current?.querySelectorAll('[data-row]') ?? [])].at(-1)?.querySelector('textarea')
+        )
+        add(name)
+    }
     const append = () => {
         focusNext(() =>
             [...(list.current?.querySelectorAll<HTMLElement>('[data-row] input') ?? [])]
@@ -142,7 +242,14 @@ function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
     }
 
     return (
-        <fieldset className="actform edits" disabled={!canEdit}>
+        <fieldset
+            className="actform edits"
+            disabled={!canEdit}
+            onFocus={() => setWithin(true)}
+            onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget) && !windowLeft()) setWithin(false)
+            }}
+        >
             {none && <p className="help">{silent} is sent nothing: remove what is mapped here.</p>}
             <ul className="maprows" ref={list}>
                 {rows.map((row, place) => {
@@ -150,15 +257,37 @@ function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
 
                     return (
                         <li key={row.id} data-row className="maprow">
-                            <Labelled label="Key" error={problemOf(row)}>
+                            <Labelled label="Key" error={keyFault(row)}>
                                 {(tied) => (
-                                    <input
-                                        {...tied}
-                                        className="input input--code"
-                                        value={row.name}
-                                        spellCheck={false}
-                                        onChange={(event) => change(row, { name: event.target.value })}
-                                    />
+                                    <>
+                                        <input
+                                            {...tied}
+                                            className="input input--code"
+                                            value={row.name}
+                                            spellCheck={false}
+                                            list={items.length ? `${tied.id}-keys` : undefined}
+                                            onChange={(event) => change(row, { name: event.target.value })}
+                                            onFocus={() => setTyping(row.id)}
+                                            onBlur={() => {
+                                                if (!windowLeft()) setTyping(undefined)
+                                            }}
+                                        />
+                                        <datalist id={`${tied.id}-keys`}>
+                                            {items
+                                                .filter(
+                                                    (each) =>
+                                                        unsent.includes(each) ||
+                                                        (each.value === row.name && !grantsOwn(each.value))
+                                                )
+                                                .map((item) => (
+                                                    <option key={item.value} value={item.value}>
+                                                        {item.description
+                                                            ? `${item.value} (${item.description})`
+                                                            : item.value}
+                                                    </option>
+                                                ))}
+                                        </datalist>
+                                    </>
                                 )}
                             </Labelled>
                             {json(row) ? (
@@ -216,9 +345,16 @@ function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
                             <p>
                                 <code>{key}</code>
                             </p>
-                            <p className="help">
-                                Grant adds it: turn off “{label}” under Executor to leave it out.
-                            </p>
+                            {known && !names.has(key) ? (
+                                <p className="fault">
+                                    It does not take {key}: declare it there, or turn off “{label}” under
+                                    Executor.
+                                </p>
+                            ) : (
+                                <p className="help">
+                                    Grant adds it: turn off “{label}” under Executor to leave it out.
+                                </p>
+                            )}
                         </li>
                     ))}
             </ul>
@@ -234,6 +370,16 @@ function Rows({ executor, config, value, canEdit, found, onWrite }: RowsForm) {
                     count={count}
                     max={spec.maxKeys}
                     checked={found.some((issue) => issue.code === 'CFG-402')}
+                />
+            )}
+            {!none && (
+                <Taken
+                    list={read}
+                    error={takes.error}
+                    namesShort={namesShort}
+                    unsent={unsent}
+                    off={off}
+                    onAdd={addTaken}
                 />
             )}
             {rest.length > 0 && <Problems found={rest} />}
@@ -255,5 +401,65 @@ function Count({ count, max, checked }: { count: number; max: number; checked: b
         <p className="fault">
             {count} keys, and {max} at most are sent: remove {count - max}.
         </p>
+    )
+}
+
+/** What the target takes that no row sends, what has to be sent first; and why that is not known. */
+function Taken({
+    list,
+    error,
+    namesShort,
+    unsent,
+    off,
+    onAdd
+}: {
+    list: LookupList | undefined
+    error: Error | null
+    namesShort: boolean
+    unsent: LookupList['items']
+    /** Grant's own names that have to be sent while their setting is off. */
+    off: ReadonlyArray<{ key: string; label: string; must: string }>
+    onAdd: (name: string) => void
+}) {
+    const why = reasonOf(error)
+    const need = ({ input }: LookupList['items'][number]) =>
+        input?.mustSend ? 2 : input?.mustSendUnknown ? 1 : 0
+
+    return (
+        <>
+            {why && (
+                <p className="help">
+                    What it takes could not be read{list ? ' again' : ''}. {why}
+                </p>
+            )}
+            {list?.unusable !== undefined && <p className="fault">{list.unusable}</p>}
+            {namesShort && <p className="help">Not all it takes could be read, so keys are not checked.</p>}
+            {off.map(({ key, label, must }) => (
+                <p key={key} className="fault">
+                    {key} {must} to be sent: turn “{label}” on under Executor.
+                </p>
+            ))}
+            {unsent.length > 0 && (
+                <div>
+                    <p className="help">It also takes:</p>
+                    <ul className="maptakes">
+                        {[...unsent]
+                            .sort((a, b) => need(b) - need(a))
+                            .map((item) => (
+                                <li key={item.value}>
+                                    <Button size="s" className="edits" onClick={() => onAdd(item.value)}>
+                                        Add {item.value}
+                                    </Button>
+                                    {need(item) > 0 && (
+                                        <span className="fault">
+                                            {item.value} {need(item) === 2 ? 'has' : 'may have'} to be sent
+                                        </span>
+                                    )}
+                                </li>
+                            ))}
+                    </ul>
+                </div>
+            )}
+        </>
     )
 }

@@ -455,6 +455,19 @@
         justify-self: end;
     }
 
+    .maptakes {
+        display: grid;
+        gap: var(--s-2);
+        margin-top: var(--s-2);
+    }
+
+    .maptakes li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-3);
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;

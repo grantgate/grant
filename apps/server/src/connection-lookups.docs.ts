@@ -31,6 +31,12 @@ export const lookupList = z.strictObject({
     ),
     // Some may be missing: more matched than are answered, or not all could be read.
     incomplete: z.boolean(),
+    itemsWhole: z
+        .literal(true)
+        .optional()
+        .describe(
+            'With `incomplete`: every item is named here; only what is said of some could not be told.'
+        ),
     unusable: z
         .string()
         .optional()
