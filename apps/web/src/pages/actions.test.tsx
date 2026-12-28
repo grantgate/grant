@@ -189,6 +189,46 @@ describe('the list of actions', () => {
         expect(sent('PUT', '/draft')).toEqual([])
     })
 
+    it('does not delete one while the rules cannot be read for whether one names it', async () => {
+        await open({ ...document_, rules: [{ id: 'patch', when: 'true', then: { warn: 'deploy' } }] })
+
+        await click('Delete Deploy')
+        expect(dialog()?.textContent).toContain('Something may name this action')
+        expect(dialog()?.textContent).toContain(
+            'The rules cannot all be read, so something there may name it. Change what cannot be read first.'
+        )
+        expect([...(dialog()?.querySelectorAll('button') ?? [])].map((each) => each.textContent)).toEqual([
+            'Close'
+        ])
+        expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe('/projects/web')
+    })
+
+    it('names what is known to name it, and says that there may be more', async () => {
+        const rules = [{ id: 'patch', name: 'Patch releases', when: 'true', then: { recommend: 'deploy' } }]
+        await open({ ...document_, rules, cards: 'all' })
+
+        await click('Delete Deploy')
+        expect(dialog()?.textContent).toContain('Something still names this action')
+        expect(dialog()?.textContent).toContain('The rule Patch releases')
+        expect(dialog()?.textContent).toContain('The cards cannot all be read')
+    })
+
+    it('deletes one without an id, whatever cannot be read', async () => {
+        const { id, ...unnamed } = deploy
+        await open({ ...document_, rules: 'none', actions: placed(unnamed) })
+
+        await click('Delete Deploy')
+        expect(dialog()?.textContent).not.toContain('may name this action')
+    })
+
+    it('deletes one of two with one id, whatever cannot be read', async () => {
+        const twin = { ...deploy, label: 'Deploy too' }
+        await open({ ...document_, rules: 'none', actions: placed(deploy, twin) })
+
+        await click('Delete Deploy too')
+        expect(dialog()?.textContent).toContain('Another action has this id')
+    })
+
     it('deletes one once that is confirmed, and says what goes with it', async () => {
         const telling = { ...deploy, notify: [{ events: ['run.finished'], channels: ['ship'] }] }
         await open({ ...document_, actions: [telling, rollback] })

@@ -154,6 +154,27 @@ export function rulesOfAction(document: unknown, id: string) {
     return { naming, unread: unread.filter((rule) => !naming.includes(rule)).length }
 }
 
+/** What may name an action and cannot all be read for whether it does, in words (D-04.7). */
+export function namersUnread(document: unknown) {
+    const unread = (name: string, read: (item: Item) => boolean = () => true) => {
+        const list = member(document, name)
+
+        return list !== undefined && !(isItemList(list) && list.every(read))
+    }
+
+    return [
+        ...(unread('rules', (rule) => outcomesRead(rule.then)) ? ['the rules'] : []),
+        ...(unread('cards') ? ['the cards'] : []),
+        ...(unread('routing', (route) => route.when === undefined || typeof route.when === 'string')
+            ? ['the notification routes']
+            : [])
+    ]
+}
+
+/** Said of those, which `namersUnread` gave. */
+export const mayName = (lists: readonly string[]) =>
+    `${capital(listed(lists))} cannot all be read, so something there may name it`
+
 /** Whether anything in a card's blocks, however deep, is a button for this action. */
 const hasButton = (value: unknown, id: string): boolean => {
     if (Array.isArray(value)) return value.some((each) => hasButton(each, id))

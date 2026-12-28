@@ -137,6 +137,7 @@ describe('the sections of an action', () => {
             'Said by a person, up to {"h":2}'
         )
         expect(lines({ lock: { scope: ['none'] } }).lock).toBe('["none"]')
+        expect(lines({ executor, result: { timeout: '' } }).result).toBe('Said by a person, up to ""')
     })
 
     it('says a result that cannot be shown as what it is, and no default for a null', () => {

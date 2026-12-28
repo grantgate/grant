@@ -436,6 +436,15 @@ describe('how long an approval counts', () => {
         expect(saved()).toBeNull()
     })
 
+    it('shows an empty text as it is written, to be taken out', async () => {
+        await open(document_({ approvals: { expiresAfter: '' } }))
+        expect(control(COUNTS).value).toBe('""')
+
+        await type(control(COUNTS), '')
+        await later()
+        expect(saved()).toBeNull()
+    })
+
     it('shows what is written and is no text, and leaves it', async () => {
         await open(document_({ approvals: { expiresAfter: 5 } }))
 

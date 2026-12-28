@@ -38,11 +38,12 @@ function placed(value: string, from: number, to: number, name: string) {
 export function TemplateField({
     names = [],
     into,
-    rows = 2,
+    oneLine = false,
     ...props
 }: CheckedTextProps & {
     names?: Names
-    rows?: number
+    /** A text that is one line wherever it is shown: a line break put into it becomes a space. */
+    oneLine?: boolean
     /** What the box is of, among others of its label. */
     into?: string
 }) {
@@ -73,7 +74,9 @@ export function TemplateField({
         <div ref={field}>
             <CheckedText
                 {...props}
-                rows={rows}
+                // One row, and as many as a written text has lines, so that none of it is out of sight.
+                rows={oneLine ? props.value.split(/\r\n|\r|\n/).length : 2}
+                oneLine={oneLine}
                 className="input"
                 onFocus={() => {
                     beenIn.current = true

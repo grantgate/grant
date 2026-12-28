@@ -21,6 +21,7 @@ import { Button } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { actionsOf, environmentsOf, listed, strings } from '../action-facts.ts'
+import { inBox } from '../action-sections.ts'
 import { ROLES } from '../action-sentence.ts'
 import { isItemList, isObject, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
@@ -569,7 +570,7 @@ function Approvals(part: Part & { document: unknown }) {
                         className="input"
                         spellCheck={false}
                         // What is no text is shown as it is written; typing over it writes a text.
-                        value={typeof counts === 'string' ? counts : (JSON.stringify(counts) ?? '')}
+                        value={inBox(counts)}
                         onChange={(event) => set('expiresAfter', event.target.value || undefined, 'typing')}
                     />
                 )}

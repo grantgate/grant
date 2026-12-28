@@ -8,6 +8,7 @@ import {
     inShownOrder,
     listed,
     moved,
+    namersUnread,
     referrers,
     summaryOf
 } from './action-facts.ts'
@@ -226,6 +227,25 @@ describe('what refers to an action', () => {
         expect(referrers(document, 'unused')).toEqual([])
         expect(referrers(undefined, 'deploy')).toEqual([])
         expect(referrers({ rules: {}, cards: [null], routing: [{ when: 3 }] }, 'deploy')).toEqual([])
+    })
+
+    it('has all of it read where each list is one, or is not there', () => {
+        expect(namersUnread(document)).toEqual([])
+        expect(namersUnread(undefined)).toEqual([])
+        expect(namersUnread({ rules: [{ id: 'r' }], cards: [], routing: [] })).toEqual([])
+    })
+
+    it.each([
+        ['rules that are no list', { rules: {} }, ['the rules']],
+        ['a rule that is none', { rules: [null] }, ['the rules']],
+        ['what a rule does, written as something else', { rules: [{ then: 'deploy' }] }, ['the rules']],
+        ['one outcome written as something else', { rules: [{ then: { warn: 'deploy' } }] }, ['the rules']],
+        ['cards that are no list', { cards: 'all' }, ['the cards']],
+        ['a route that is none', { routing: [1] }, ['the notification routes']],
+        ['a route whose condition is no text', { routing: [{ when: 3 }] }, ['the notification routes']],
+        ['several of them', { rules: 1, routing: 2 }, ['the rules', 'the notification routes']]
+    ])('says what may name it where there are %s', (_, odd, lists) => {
+        expect(namersUnread(odd)).toEqual(lists)
     })
 })
 

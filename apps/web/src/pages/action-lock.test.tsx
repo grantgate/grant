@@ -69,6 +69,16 @@ const saved = () => {
 }
 
 describe('what runs may go on at once', () => {
+    // An empty box would read as no group, and emptying it again changes nothing.
+    it('shows a group written as an empty text, to be taken out', async () => {
+        await open(document_({ lock: { group: '' } }))
+        expect(group().value).toBe('""')
+
+        await type(group(), '')
+        await later()
+        expect(saved().lock).toBeUndefined()
+    })
+
     it('shows the lock that holds where nothing is written, each choice saying what it lets by', async () => {
         await open()
 

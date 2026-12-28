@@ -195,6 +195,23 @@ describe('how the end of a run becomes known', () => {
         )
         expect(said()).not.toContain('Say what it runs')
     })
+
+    it('shows a way that is written before it is said what runs', async () => {
+        await open(document_({ executor: undefined, result: { mode: 'callback' } }))
+
+        expect(said()).toContain(
+            'Say what it runs, under Executor, to choose how its end is known. Written: Reported back by a callback.'
+        )
+    })
+
+    it.each([[{ executor: undefined }], [running('a.kind.to.come')]])(
+        'says what the time holds by the way written, where none can be offered: %j',
+        async (own) => {
+            await open(document_({ ...own, result: { mode: 'fire_and_forget' } }))
+
+            expect(about('Give up waiting after')).toContain('A run that is not followed is done once')
+        }
+    )
 })
 
 describe('a result that is no result', () => {
@@ -246,6 +263,16 @@ describe('how long it is waited for', () => {
         await open(document_({ result: { timeout: 30 } }))
 
         expect(box('Give up waiting after').value).toBe('30')
+    })
+
+    // An empty box would read as none written, and emptying it again changes nothing.
+    it('shows an empty text as it is written, to be taken out', async () => {
+        await open(document_({ result: { timeout: '' } }))
+        expect(box('Give up waiting after').value).toBe('""')
+        expect(section().querySelector('.fold__line')?.textContent).toContain('up to ""')
+
+        await write('Give up waiting after', '')
+        expect(saved()).toBeUndefined()
     })
 })
 
@@ -308,6 +335,30 @@ describe('what its card says of the end', () => {
 
         expect(faults()).toHaveLength(1)
         expect(faults()[0]?.textContent).toContain(key)
+    })
+
+    it('turns a line break put into a title into a space, the cursor staying where it is', async () => {
+        await open()
+        const title = box('Title when it succeeds') as unknown as HTMLTextAreaElement
+        await act(async () => {
+            const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
+            own?.set?.call(title, 'Shipped\nto users today')
+            title.setSelectionRange(8, 8)
+            title.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await later()
+
+        expect(title.value).toBe('Shipped to users today')
+        expect(title.selectionStart).toBe(8)
+        expect(saved()).toEqual({ titles: { succeeded: 'Shipped to users today' } })
+    })
+
+    it('keeps a line break in the note, and shows every line of a title written with one', async () => {
+        await open(document_({ result: { titles: { succeeded: 'Shipped\nto users' } } }))
+        expect(box('Title when it succeeds').getAttribute('rows')).toBe('2')
+
+        await write('Note on its card', 'Check it.\nThen tell us.')
+        expect(box('Note on its card').value).toBe('Check it.\nThen tell us.')
     })
 
     it('takes out one title and leaves the rest of the result', async () => {
