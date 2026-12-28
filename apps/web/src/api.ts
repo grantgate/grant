@@ -341,6 +341,13 @@ export interface ExecutorKindView {
     kind: string
     name: string
     description?: string
+    /** What its mapping is sent as, and what Grant adds to it by itself (`adds`, unless `setting` is off). */
+    mapping?: {
+        target: string
+        valueType: 'string' | 'json'
+        maxKeys?: number
+        adds?: Array<{ key: string; setting: string }>
+    }
     settings?: ExecutorSettingView[]
 }
 

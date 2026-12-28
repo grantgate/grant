@@ -15,6 +15,7 @@ import { Availability, saidByAvailability } from './action-availability.tsx'
 import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
 import { ExecutorSection, saidByExecutor } from './action-executor.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
+import { MappingSection, saidByMapping } from './action-mapping.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
 import { useFollowed } from './follow.ts'
@@ -34,7 +35,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     basics: { Form: Basics, says: saidByBasics },
     availability: { Form: Availability, says: saidByAvailability },
     inputs: { Form: Inputs, says: saidByInputs, narrow: true },
-    executor: { Form: ExecutorSection, says: saidByExecutor }
+    executor: { Form: ExecutorSection, says: saidByExecutor },
+    mapping: { Form: MappingSection, says: saidByMapping }
 }
 
 export function ProjectAction() {
