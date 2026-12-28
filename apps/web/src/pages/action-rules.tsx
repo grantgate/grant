@@ -5,7 +5,8 @@
 import { Button, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
-import { capital, rulesOfAction } from '../action-facts.ts'
+import { Trans, useTranslation } from 'react-i18next'
+import { rulesOfAction } from '../action-facts.ts'
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { failingNote, OUTCOMES, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
 import type { SectionForm } from './action-basics.tsx'
@@ -15,6 +16,7 @@ import { NewRule } from './rule-new.tsx'
 import { Said, UnreadableRules } from './said.tsx'
 
 export function RulesSection({ action, document, canEdit }: SectionForm) {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { project } = builder
     const navigate = useNavigate()
@@ -33,12 +35,12 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
     return (
         <div className="space-y-4">
             {naming.length === 0 ? (
-                !unread && <p>No rule names this action.</p>
+                !unread && <p>{t('tester.noRuleNames')}</p>
             ) : (
                 <ul className="rulerows">
                     {naming.map((rule) => {
                         const key = keyOf(rule) as string
-                        const also = failingNote(rule, document)
+                        const also = failingNote(rule, document, t)
                         // Two of one id, as a merge may leave: the key says which was pressed.
                         const twin = all.some((each) => keyOf(each) !== key && each.id === rule.id)
 
@@ -53,15 +55,15 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
                                                     params={{ project, rule: rule.id }}
                                                     search={twin ? { at: key } : {}}
                                                 >
-                                                    {ruleName(rule)}
+                                                    {ruleName(rule, t)}
                                                 </Link>
                                             ) : (
-                                                ruleName(rule)
+                                                ruleName(rule, t)
                                             )}
                                         </h3>
                                     </div>
                                     <p className="rulerow__says">
-                                        <Said parts={ruleSentence(document, rule)} />
+                                        <Said parts={ruleSentence(document, rule, t)} />
                                     </p>
                                     {also && <p className="rulerow__also">{also}</p>}
                                 </div>
@@ -74,21 +76,26 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
                 <p className="fault fault--care">
                     <WarnIcon />
                     <span>
-                        {unreadWords(unread, naming.length > 0)} The{' '}
-                        <Link
-                            to="/projects/$project/configure/rules"
-                            params={{ project }}
-                            className="underline"
-                        >
-                            Rules page
-                        </Link>{' '}
-                        shows which.
+                        <Trans
+                            ns="build"
+                            i18nKey={naming.length > 0 ? 'tester.unreadMany' : 'tester.unreadOne'}
+                            values={{ count: unread }}
+                            components={{
+                                link: (
+                                    <Link
+                                        to="/projects/$project/configure/rules"
+                                        params={{ project }}
+                                        className="underline"
+                                    />
+                                )
+                            }}
+                        />
                     </span>
                 </p>
             )}
             {canEdit && id && (
                 <div className="actform edits">
-                    <Labelled label="What a new rule does">
+                    <Labelled label={t('tester.newRuleDoes')}>
                         {(tied) => (
                             <select
                                 {...tied}
@@ -96,9 +103,9 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
                                 value={outcome}
                                 onChange={(event) => setOutcome(event.target.value)}
                             >
-                                {OUTCOMES.map(([value, words]) => (
+                                {OUTCOMES.map(([value]) => (
                                     <option key={value} value={value}>
-                                        {capital(words)} this action
+                                        {t(OUTCOME_KEYS[value])}
                                     </option>
                                 ))}
                             </select>
@@ -107,7 +114,7 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
                     <div>
                         <Button onClick={() => setAdding(true)}>
                             <PlusIcon />
-                            Add a rule for this action
+                            {t('tester.addRule')}
                         </Button>
                     </div>
                 </div>
@@ -133,10 +140,10 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
     )
 }
 
-/** That rules whose outcomes cannot be read may name the action; `more`: beside some that do. */
-function unreadWords(count: number, more: boolean) {
-    const rules = `${count}${more ? ' more' : ''} ${count === 1 ? 'rule does' : 'rules do'}`
-    const they = count === 1 ? 'it' : 'they'
-
-    return `What ${rules} cannot be read, so ${they} may name this action${more ? ' too' : ''}.`
-}
+const OUTCOME_KEYS = {
+    recommend: 'tester.outcomeRecommend',
+    warn: 'tester.outcomeWarn',
+    disable: 'tester.outcomeDisable',
+    hide: 'tester.outcomeHide',
+    requireApproval: 'tester.outcomeApproval'
+} as const

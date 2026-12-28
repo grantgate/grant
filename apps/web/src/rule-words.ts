@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// A rule of a configuration said in words. The words for what a row asks and what a rule does are the same
-// wherever a rule is shown.
+// A rule of a configuration said in words. The code picks a shape and a key; both languages come from the
+// message files, so a wording change is made once.
 
 import type { ReleaseSourceKind } from '@grantgate/config-model'
 import type { BuiltInField } from '@grantgate/expression/rows'
@@ -11,56 +11,106 @@ import {
     type RowOp,
     readRows
 } from '@grantgate/expression/rows'
+import type { TFunction } from 'i18next'
 import { isItemList, member } from './draft-document.ts'
+import { i18n } from './i18n.ts'
 import { declaredFieldsOf, releaseFieldLabel, releaseFieldsOf } from './release-fields.ts'
 
-export const FIELD_WORDS: Record<BuiltInField, string> = {
-    'release.version.major': 'major',
-    'release.version.minor': 'minor',
-    'release.version.patch': 'patch',
-    'release.version.prerelease': 'the prerelease',
-    'release.commit.branch': 'the branch',
-    'release.type': 'the release type',
-    'release.source': 'the source',
-    'environment.id': 'the environment',
-    'environment.protected': 'the environment'
-}
+/** The key of each built-in field's word. */
+export const FIELD_WORDS = {
+    'release.version.major': 'rules.field.major',
+    'release.version.minor': 'rules.field.minor',
+    'release.version.patch': 'rules.field.patch',
+    'release.version.prerelease': 'rules.field.prerelease',
+    'release.commit.branch': 'rules.field.branch',
+    'release.type': 'rules.field.releaseType',
+    'release.source': 'rules.field.source',
+    'environment.id': 'rules.field.environment',
+    'environment.protected': 'rules.field.environment'
+} as const satisfies Record<BuiltInField, string>
 
-export const OP_WORDS: Record<RowOp, string> = {
-    is: 'is',
-    is_not: 'is not',
-    above: 'is above',
-    at_least: 'is at least',
-    below: 'is below',
-    at_most: 'is at most',
-    one_of: 'is one of',
-    not_one_of: 'is not one of',
-    starts_with: 'starts with',
-    ends_with: 'ends with',
-    contains: 'contains',
-    empty: 'is empty',
-    not_empty: 'is not empty',
-    yes: 'is protected',
-    no: 'is not protected'
-}
+/** The key of each comparison's word. */
+export const OP_WORDS = {
+    is: 'rules.op.is',
+    is_not: 'rules.op.isNot',
+    above: 'rules.op.above',
+    at_least: 'rules.op.atLeast',
+    below: 'rules.op.below',
+    at_most: 'rules.op.atMost',
+    one_of: 'rules.op.oneOf',
+    not_one_of: 'rules.op.notOneOf',
+    starts_with: 'rules.op.startsWith',
+    ends_with: 'rules.op.endsWith',
+    contains: 'rules.op.contains',
+    empty: 'rules.op.empty',
+    not_empty: 'rules.op.notEmpty',
+    yes: 'rules.op.yes',
+    no: 'rules.op.no'
+} as const satisfies Record<RowOp, string>
 
-/** Where a release can have come from, as a condition names it. */
-export const SOURCE_WORDS: Record<ReleaseSourceKind, string> = {
-    api: 'the API',
-    scm_tag: 'a tag',
-    scm_release: 'a published release',
-    ci_run: 'a CI run',
-    manual: 'a person'
-}
+/** The key of where a release can have come from. */
+export const SOURCE_WORDS = {
+    api: 'rules.source.api',
+    scm_tag: 'rules.source.tag',
+    scm_release: 'rules.source.release',
+    ci_run: 'rules.source.ciRun',
+    manual: 'rules.source.manual'
+} as const satisfies Record<ReleaseSourceKind, string>
 
-/** What a rule can do to an action, in the order a configuration lists them. */
+/** What a rule can do to an action, in the order a configuration lists them, and the key of its word. */
 export const OUTCOMES = [
-    ['recommend', 'recommend'],
-    ['warn', 'warn on'],
-    ['disable', 'hold back'],
-    ['hide', 'hide'],
-    ['requireApproval', 'require approval for']
+    ['recommend', 'rules.outcome.recommend'],
+    ['warn', 'rules.outcome.warn'],
+    ['disable', 'rules.outcome.disable'],
+    ['hide', 'rules.outcome.hide'],
+    ['requireApproval', 'rules.outcome.approval']
 ] as const
+
+const words = (t?: TFunction<'build'>) => t ?? i18n.getFixedT(null, 'build')
+
+/** A built-in field's word. */
+export const fieldWord = (field: string, t?: TFunction<'build'>) =>
+    words(t)(Object.hasOwn(FIELD_WORDS, field) ? FIELD_WORDS[field as BuiltInField] : 'rules.field.unknown', {
+        field
+    })
+
+/** A comparison's word. */
+export const opWord = (op: RowOp, t?: TFunction<'build'>) => words(t)(OP_WORDS[op])
+
+/** Where a release came from: a condition can name any text, `constructor` too. */
+export const sourceWord = (source: string, t?: TFunction<'build'>) =>
+    words(t)(
+        Object.hasOwn(SOURCE_WORDS, source)
+            ? SOURCE_WORDS[source as ReleaseSourceKind]
+            : 'rules.source.unknown',
+        { source }
+    )
+
+/** What a rule does to an action. */
+export const outcomeWord = (outcome: string, t?: TFunction<'build'>) => {
+    const found = OUTCOMES.find(([id]) => id === outcome)
+
+    return found ? words(t)(found[1]) : outcome
+}
+
+/** Why the last check gave no answer, in the words of the page. */
+export function unsaidWords(
+    unsaid: { kind: string; detail?: string | undefined },
+    t?: TFunction<'build'>
+): string {
+    const key =
+        unsaid.kind === 'paused'
+            ? 'rules.unsaid.paused'
+            : unsaid.kind === 'rulesFailed'
+              ? 'rules.unsaid.rulesFailed'
+              : unsaid.kind === 'checkFailed'
+                ? 'rules.unsaid.checkFailed'
+                : unsaid.kind === 'configUnreadable'
+                  ? 'rules.unsaid.configUnreadable'
+                  : 'rules.unsaid.configOther'
+
+    return words(t)(key, { detail: unsaid.detail ? ` ${unsaid.detail}` : '' })
+}
 
 export const rulesOf = (document: unknown): Record<string, unknown>[] => {
     const rules = member(document, 'rules')
@@ -68,12 +118,17 @@ export const rulesOf = (document: unknown): Record<string, unknown>[] => {
     return isItemList(rules) ? rules : []
 }
 
-export const ruleName = (rule: unknown) =>
-    String(member(rule, 'name') || member(rule, 'id') || 'Without a name')
+export const ruleName = (rule: unknown, t?: TFunction<'build'>) =>
+    String(member(rule, 'name') || member(rule, 'id') || words(t)('rules.withoutName'))
 
-/** `a`, `a and b`, `a, b and c`. */
-const listed = (words: readonly string[], last = 'and') =>
-    words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} ${last} ${words.at(-1)}`
+/** `a`, `a and b`, `a, b and c`, with the list's separators from the message files. */
+const listed = (items: readonly string[], last: 'and' | 'or', t?: TFunction<'build'>) => {
+    const say = words(t)
+
+    return items.length < 2
+        ? items.join('')
+        : `${items.slice(0, -1).join(say('list.comma'))}${say(last === 'and' ? 'list.and' : 'list.or')}${items.at(-1)}`
+}
 
 /** What the document calls each of its items, by id; the id itself where it has no such item. */
 function namesOf(document: unknown, list: string, label: 'name' | 'label') {
@@ -85,43 +140,66 @@ function namesOf(document: unknown, list: string, label: 'name' | 'label') {
     return (id: string) => String(names.get(id) || id)
 }
 
-function rowWords(document: unknown, { field, op, value }: ConditionRow): string {
+/** The key of each comparison's sentence shape. */
+const ROW_KEYS = {
+    is: 'rules.row.is',
+    is_not: 'rules.row.isNot',
+    above: 'rules.row.above',
+    at_least: 'rules.row.atLeast',
+    below: 'rules.row.below',
+    at_most: 'rules.row.atMost',
+    one_of: 'rules.row.oneOf',
+    not_one_of: 'rules.row.notOneOf',
+    starts_with: 'rules.row.startsWith',
+    ends_with: 'rules.row.endsWith',
+    contains: 'rules.row.contains',
+    empty: 'rules.row.empty',
+    not_empty: 'rules.row.notEmpty',
+    yes: 'rules.row.yes',
+    no: 'rules.row.no'
+} as const satisfies Record<RowOp, string>
+
+/** A condition row: its field, comparison and value, as one sentence. */
+function rowWords(document: unknown, { field, op, value }: ConditionRow, t?: TFunction<'build'>): string {
+    const say = words(t)
     const named =
         field === 'release.type'
             ? namesOf(document, 'releaseTypes', 'name')
             : field === 'environment.id'
               ? namesOf(document, 'environments', 'name')
               : field === 'release.source'
-                ? (kind: string) => String(member(SOURCE_WORDS, kind) ?? `“${kind}”`)
+                ? (kind: string) => sourceWord(kind, t)
                 : undefined
     const said = (each: number | string) =>
         typeof each === 'number' ? String(each) : (named?.(each) ?? `“${each}”`)
     const values = value === undefined ? [] : [value].flat().map(said)
     // Several values are set apart: their `or` would else run into the one that joins the rows.
-    const all = values.length > 1 ? `(${listed(values, 'or')})` : values.join('')
+    const all = values.length > 1 ? `(${listed(values, 'or', t)})` : values.join('')
 
     const projectLabel = field.startsWith('release.fields.')
         ? releaseFieldLabel(releaseFieldsOf(document), field)
         : undefined
+    const builtIn = Object.values(FIELD_WORDS).some((key) => say(key) === projectLabel)
     const fieldLabel =
         projectLabel === undefined
-            ? (FIELD_WORDS[field as BuiltInField] ?? field)
-            : Object.values(FIELD_WORDS).includes(projectLabel) || projectLabel === 'tag'
-              ? `${projectLabel} (release field)`
+            ? fieldWord(field, t)
+            : builtIn || projectLabel === 'tag'
+              ? say('rules.scope.releaseField', { label: projectLabel })
               : projectLabel
 
-    return [fieldLabel, OP_WORDS[op], all].filter(Boolean).join(' ')
+    return say(ROW_KEYS[op], { field: fieldLabel, value: all })
 }
 
-function rowsWords(document: unknown, { join, items }: ConditionRows): string {
-    const between = join === 'all' ? ' and ' : ' or '
-    const other = join === 'all' ? ' or ' : ' and '
+function rowsWords(document: unknown, { join, items }: ConditionRows, t?: TFunction<'build'>): string {
+    const say = words(t)
+    const between = say(join === 'all' ? 'rules.clauses.and' : 'rules.clauses.or')
+    const other = say(join === 'all' ? 'rules.clauses.or' : 'rules.clauses.and')
 
     return items
         .map((item) =>
             'group' in item
-                ? `(${item.group.map((row) => rowWords(document, row)).join(other)})`
-                : rowWords(document, item)
+                ? `(${item.group.map((row) => rowWords(document, row, t)).join(other)})`
+                : rowWords(document, item, t)
         )
         .join(between)
 }
@@ -132,35 +210,45 @@ const isObjectOrAbsent = (value: unknown) =>
 export const isTextsOrAbsent = (value: unknown) =>
     value === undefined || (Array.isArray(value) && value.every((each) => typeof each === 'string'))
 
-/** `on Mobile releases in Production`; nothing for a rule that applies everywhere. */
-function scopeWords(document: unknown, appliesTo: unknown): string {
+/** Where a rule applies: its words, whether it names kinds as well, and its places. */
+function scopeOf(document: unknown, appliesTo: unknown, t?: TFunction<'build'>) {
+    const say = words(t)
     const chosen = (list: string) => {
         const names = namesOf(document, list, 'name')
 
         return [member(appliesTo, list) ?? []].flat().map((id) => names(String(id)))
     }
     const [types, places] = [chosen('releaseTypes'), chosen('environments')]
+    const typed = listed(types, 'and', t)
+    const placed = listed(places, 'and', t)
 
-    return [
-        types.length && `on ${listed(types, 'and')} releases`,
-        places.length && `in ${listed(places, 'and')}`
-    ]
-        .filter(Boolean)
-        .join(' ')
+    return {
+        types: types.length > 0,
+        places: placed,
+        words:
+            types.length && places.length
+                ? say('rules.scope.typesPlaces', { types: typed, places: placed })
+                : types.length
+                  ? say('rules.scope.types', { types: typed })
+                  : places.length
+                    ? say('rules.scope.inPlaces', { places: placed })
+                    : ''
+    }
 }
 
 /** What of a rule is written as something no sentence can be made of, as the JSON page may leave it. */
-function unreadable(rule: unknown): string | undefined {
+function unreadable(rule: unknown, t?: TFunction<'build'>): string | undefined {
+    const say = words(t)
     const [when, appliesTo, then] = ['when', 'appliesTo', 'then'].map((name) => member(rule, name))
 
-    if (when !== undefined && typeof when !== 'string') return 'Its condition'
+    if (when !== undefined && typeof when !== 'string') return say('rules.what.condition')
 
     const scoped =
         isObjectOrAbsent(appliesTo) &&
         isTextsOrAbsent(member(appliesTo, 'releaseTypes')) &&
         isTextsOrAbsent(member(appliesTo, 'environments'))
 
-    if (!scoped) return 'Where it applies'
+    if (!scoped) return say('rules.what.scope')
 
     const done =
         isObjectOrAbsent(then) &&
@@ -172,7 +260,7 @@ function unreadable(rule: unknown): string | undefined {
                 : isTextsOrAbsent(ids)
         })
 
-    return done ? undefined : 'What it does'
+    return done ? undefined : say('rules.what.then')
 }
 
 /**
@@ -181,76 +269,153 @@ function unreadable(rule: unknown): string | undefined {
  */
 export type Part = string | { name: string } | { code: string }
 
-/** `a`, `a and b`, `a, b and c`, of pieces that are each some parts. */
-const chained = (pieces: readonly Part[][]): Part[] =>
-    pieces.flatMap((piece, at) => [
-        ...(at === 0 ? [] : [at === pieces.length - 1 ? ' and ' : ', ']),
+/** The pieces of some clauses, joined by the sentence's comma and last conjunction. */
+const chained = (pieces: readonly Part[][], t?: TFunction<'build'>): Part[] => {
+    const say = words(t)
+
+    return pieces.flatMap((piece, at) => [
+        ...(at === 0 ? [] : [say(at === pieces.length - 1 ? 'rules.clauses.and' : 'rules.clauses.comma')]),
         ...piece
     ])
+}
 
-function outcomeParts(document: unknown, then: unknown): Part[] {
+function outcomeParts(document: unknown, then: unknown, t?: TFunction<'build'>): Part[] {
+    const say = words(t)
     const actions = namesOf(document, 'actions', 'label')
-    const clauses = OUTCOMES.flatMap(([outcome, words]) => {
+    const clauses = OUTCOMES.flatMap(([outcome, key]) => {
         const ids = [member(then, outcome) ?? []].flat().filter((id) => typeof id === 'string' && id)
         const names = ids.map((id): Part[] => [{ name: actions(id as string) }])
 
-        return ids.length ? [[`${words} `, ...chained(names)]] : []
+        return ids.length ? [[`${say(key)} `, ...chained(names, t)]] : []
     })
 
-    return clauses.length ? chained(clauses) : ['do nothing yet']
+    return clauses.length ? chained(clauses, t) : [say('rules.outcome.nothing')]
 }
-
-const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
 const conditionOf = (rule: unknown) => String(member(rule, 'when') ?? '')
 
-/** The rule as one sentence: where it applies, when, and what it does. */
-export function ruleSentence(document: unknown, rule: unknown): Part[] {
-    const broken = unreadable(rule)
+type SentenceKey =
+    | 'rules.sentence.whenDoes'
+    | 'rules.sentence.everyPlacesDoes'
+    | 'rules.sentence.scopeWhenDoes'
+    | 'rules.sentence.scopeDoes'
+    | 'rules.sentence.everyDoes'
+    | 'rules.sentence.noConditionDoes'
+    | 'rules.sentence.scopeNoConditionDoes'
 
-    if (broken) return [`${broken} cannot be read. Correct it in the JSON of the configuration.`]
+const CONDITION_MARK = ''
+const OUTCOMES_MARK = ''
+
+/** A sentence shape from the message files, with a written condition and its outcomes as parts. */
+function sentenceParts(
+    key: SentenceKey,
+    {
+        scope,
+        condition,
+        places,
+        code = false,
+        outcomes
+    }: {
+        scope?: string
+        condition?: string
+        places?: string
+        code?: boolean
+        outcomes: Part[]
+    },
+    t?: TFunction<'build'>
+): Part[] {
+    const text = words(t)(key, {
+        ...(scope === undefined ? {} : { scope }),
+        ...(places === undefined ? {} : { places }),
+        ...(condition === undefined ? {} : { condition: code ? CONDITION_MARK : condition }),
+        outcomes: OUTCOMES_MARK
+    })
+    const parts: Part[] = []
+
+    for (const piece of text.split(new RegExp(`(${CONDITION_MARK}|${OUTCOMES_MARK})`))) {
+        if (piece === CONDITION_MARK) parts.push({ code: condition ?? '' })
+        else if (piece === OUTCOMES_MARK) parts.push(...outcomes)
+        else if (piece) parts.push(piece)
+    }
+
+    return parts
+}
+
+/** The rule as one sentence: where it applies, when, and what it does. */
+export function ruleSentence(document: unknown, rule: unknown, t?: TFunction<'build'>): Part[] {
+    const say = words(t)
+    const broken = unreadable(rule, t)
+
+    if (broken) return [say('rules.broken', { what: broken })]
 
     const when = conditionOf(rule)
-    const scope = scopeWords(document, member(rule, 'appliesTo'))
-    const does = [...outcomeParts(document, member(rule, 'then')), '.']
-    // Where it applies comes first, for no part of the condition to seem to be all that it holds for.
-    const first = scope && `${capital(scope)}, `
-    const lead = (words: string) => (first ? `${first}${words}` : capital(words))
+    const scope = scopeOf(document, member(rule, 'appliesTo'), t)
+    const outcomes = outcomeParts(document, member(rule, 'then'), t)
 
-    if (!when.trim()) return [`${lead('with no condition yet')}, `, ...does]
+    if (!when.trim()) {
+        return sentenceParts(
+            scope.words ? 'rules.sentence.scopeNoConditionDoes' : 'rules.sentence.noConditionDoes',
+            { ...(scope.words && { scope: scope.words }), outcomes },
+            t
+        )
+    }
 
     const read = readRows(when, declaredFieldsOf(document))
+    const condition = 'rows' in read ? rowsWords(document, read.rows, t) : ''
 
-    if (!('rows' in read)) return [lead('when '), { code: when }, ', ', ...does]
+    if (!condition) {
+        const code = !('rows' in read)
+        const key: SentenceKey = code
+            ? scope.words
+                ? 'rules.sentence.scopeWhenDoes'
+                : 'rules.sentence.whenDoes'
+            : scope.types
+              ? 'rules.sentence.scopeDoes'
+              : scope.places
+                ? 'rules.sentence.everyPlacesDoes'
+                : 'rules.sentence.everyDoes'
 
-    const condition = rowsWords(document, read.rows)
+        return sentenceParts(
+            key,
+            {
+                ...(key === 'rules.sentence.everyPlacesDoes'
+                    ? { places: scope.places }
+                    : scope.words
+                      ? { scope: scope.words }
+                      : {}),
+                ...(code ? { condition: when, code: true } : {}),
+                outcomes
+            },
+            t
+        )
+    }
 
-    if (condition) return [`${lead(`when ${condition}`)}, `, ...does]
-
-    const every = scope.startsWith('on ') ? capital(scope) : `On every release${scope && ` ${scope}`}`
-
-    return [`${every}, `, ...does]
+    return sentenceParts(
+        scope.words ? 'rules.sentence.scopeWhenDoes' : 'rules.sentence.whenDoes',
+        { ...(scope.words && { scope: scope.words }), condition, outcomes },
+        t
+    )
 }
 
 /** What is missing where a row has nothing to read, by the start of its name. */
-export const subjectOf = (field: RowField) =>
-    field.startsWith('release.version')
-        ? 'version'
-        : field === 'release.commit.branch'
-          ? 'branch'
-          : 'environment'
+export const subjectOf = (field: RowField, t?: TFunction<'build'>) =>
+    words(t)(
+        field.startsWith('release.version')
+            ? 'rules.subject.version'
+            : field === 'release.commit.branch'
+              ? 'rules.subject.branch'
+              : 'rules.subject.environment'
+    )
 
-/**
- * A second line for a rule that holds something back and has a row written without its test: where there is
- * nothing to read, the condition fails, and everything but a recommendation applies then all the same.
- */
-export function failingNote(rule: unknown, document: unknown): string | undefined {
+/** A second line for a rule that holds something back and has a row written without its test. */
+export function failingNote(rule: unknown, document: unknown, t?: TFunction<'build'>): string | undefined {
+    const say = words(t)
     const then = member(rule, 'then')
     const holds = OUTCOMES.some(
         ([outcome]) => outcome !== 'recommend' && [member(then, outcome) ?? []].flat().length > 0
     )
 
-    if (!holds || unreadable(rule)) return
+    if (!holds || unreadable(rule, t)) return
 
     const read = readRows(conditionOf(rule), declaredFieldsOf(document))
 
@@ -264,15 +429,16 @@ export function failingNote(rule: unknown, document: unknown): string | undefine
                 .map((row) =>
                     row.field.startsWith('release.fields.')
                         ? releaseFieldLabel(releaseFieldsOf(document), row.field)
-                        : subjectOf(row.field)
+                        : subjectOf(row.field, t)
                 )
         )
     ]
 
     if (missing.length === 0) return
 
-    // What cannot be judged is not hidden: the button is shown, and held back (07 D-07.4).
     const hidden = [member(then, 'hide') ?? []].flat().length > 0
 
-    return `Also where there is no ${listed(missing, 'or')}: the condition cannot be judged there.${hidden ? ' What it hides is shown there, and held back.' : ''}`
+    return say(hidden ? 'rules.failingHidden' : 'rules.failing', {
+        missing: listed(missing, 'or', t)
+    })
 }

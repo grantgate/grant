@@ -4,18 +4,19 @@
 
 import { Button, ErrorIcon, Field } from '@grantgate/ui'
 import { type FormEvent, useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { idFor } from '../action-new.ts'
 import { Dialog } from '../dialog.tsx'
 import { rulesOf } from '../rule-words.ts'
 import type { Builder } from './configure.tsx'
 
 const STARTS = [
-    { name: 'An empty rule', when: '' },
+    { key: 'rules.startEmpty', when: '' },
     {
-        name: 'A patch of 0: a release that opens a new minor or major',
+        key: 'rules.startPatch',
         when: 'release.version.patch == 0'
     }
-]
+] as const
 
 export function NewRule({
     builder,
@@ -29,6 +30,7 @@ export function NewRule({
     onClose: () => void
     onMade: (id: string) => void
 }) {
+    const { t } = useTranslation('build')
     const { document: draft, published, canEdit, edit } = builder
     const form = useId()
     const starts = useId()
@@ -53,37 +55,37 @@ export function NewRule({
 
     return (
         <Dialog
-            title="New rule"
+            title={t('rules.newRule')}
             onClose={onClose}
             actions={
                 <>
-                    <Button onClick={onClose}>Cancel</Button>
+                    <Button onClick={onClose}>{t('rules.cancel')}</Button>
                     <Button type="submit" form={form} variant="main" disabled={!canEdit}>
-                        Create
+                        {t('rules.create')}
                     </Button>
                 </>
             }
         >
             <form id={form} className="newrule" onSubmit={create} noValidate>
                 <Field
-                    label="Name"
+                    label={t('rules.name')}
                     value={name}
                     maxLength={60}
                     autoFocus
                     onChange={(event) => setName(event.target.value)}
-                    error={tried && !name.trim() ? 'Give the rule a name.' : undefined}
+                    error={tried && !name.trim() ? t('rules.giveName') : undefined}
                 />
                 <fieldset className="control">
-                    <legend className="label">Start from</legend>
+                    <legend className="label">{t('rules.startFrom')}</legend>
                     {STARTS.map((start) => (
-                        <label key={start.name} className="check">
+                        <label key={start.key} className="check">
                             <input
                                 type="radio"
                                 name={starts}
                                 checked={when === start.when}
                                 onChange={() => setWhen(start.when)}
                             />
-                            {start.name}
+                            {t(start.key)}
                         </label>
                     ))}
                 </fieldset>

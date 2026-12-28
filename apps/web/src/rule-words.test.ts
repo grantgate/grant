@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 import { describe, expect, it } from 'vitest'
-import { failingNote, ruleSentence } from './rule-words.ts'
+import { failingNote, ruleSentence, sourceWord, unsaidWords } from './rule-words.ts'
 
 const document = {
     releaseTypes: [
@@ -147,6 +147,22 @@ describe('a rule said in words', () => {
         for (const does of ['native', { recommend: ['native'] }, { warn: 'ota' }]) {
             expect(said({ when: 'true', then: does })).toBe(cannot('What it does'))
         }
+    })
+})
+
+describe('a word for what the configuration or an answer holds', () => {
+    it('names a source it does not know, whatever its text is', () => {
+        expect(sourceWord('manual')).toBe('a person')
+        for (const source of ['constructor', 'toString', '__proto__', 'other']) {
+            expect(sourceWord(source)).toBe(`“${source}”`)
+        }
+    })
+
+    it('says why there is no answer, with the detail where there is one', () => {
+        expect(unsaidWords({ kind: 'configUnreadable' })).toContain('cannot be read. Correct the errors')
+        expect(unsaidWords({ kind: 'configUnreadable', detail: 'A name is missing.' })).toContain(
+            'cannot be read. A name is missing. Correct the errors'
+        )
     })
 })
 
