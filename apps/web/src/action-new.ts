@@ -102,13 +102,13 @@ export function readSetting(setting: Setting, typed: string | boolean): { value?
 
 const ID_LENGTH = 40
 
-/** An id made from what the button says: its own, and one the configuration takes. */
-export function idFor(label: string, actions: ReadonlyArray<{ id?: unknown }>) {
+/** An id made from what the button, or another item of a list, says: its own, and one the configuration takes. */
+export function idFor(label: string, others: ReadonlyArray<{ id?: unknown }>, kind = 'action') {
     const name = slugify(label)
-    const base = (name && !/^[a-z]/.test(name) ? `action-${name}` : name || 'action')
+    const base = (name && !/^[a-z]/.test(name) ? `${kind}-${name}` : name || kind)
         .slice(0, ID_LENGTH)
         .replace(/-+$/, '')
-    const taken = new Set<unknown>([...RESERVED_SLUGS, ...actions.map((action) => action.id)])
+    const taken = new Set<unknown>([...RESERVED_SLUGS, ...others.map((each) => each.id)])
 
     return freeId(base, '', taken)
 }
