@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Domain services: run engine, locks, rules, guards and release ingest (.plan/09, .plan/10).
 
+export { ruleApplies } from '@grantgate/config-model'
 export {
     type ActionAvailability,
     type ActionRuleContext,
@@ -14,7 +15,6 @@ export {
     evaluateActionRules,
     matchesActionTarget,
     offeredEffects,
-    ruleApplies,
     ruleEffectsFor,
     TOO_MUCH_TOGETHER,
     type TooLarge,

@@ -70,6 +70,7 @@ export {
     DEFAULT_GUARDRAILS,
     needsStepUp,
     preventsSelfApproval,
+    ruleApplies,
     runApprovalRequirement,
     runApproverPrincipals
 } from './guard-rules.ts'

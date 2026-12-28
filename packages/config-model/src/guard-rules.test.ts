@@ -9,6 +9,7 @@ import {
     DEFAULT_GUARDRAILS,
     needsStepUp,
     preventsSelfApproval,
+    ruleApplies,
     runApprovalRequirement,
     runApproverPrincipals
 } from './guard-rules.ts'
@@ -144,5 +145,22 @@ describe('how a start is confirmed', () => {
         expect(asked({}, environment(), { visibility: 'warned' })).toEqual(typed('Production'))
         expect(asked({}, protectedPlace, { style: 'danger' })).toEqual(typed('Production'))
         expect(asked({}, environment(), { style: 'danger' }).confirm).toBeNull()
+    })
+})
+
+describe('which releases and places a rule is asked of', () => {
+    const rule = (releaseTypes: string[] = [], environments: string[] = []) => ({
+        appliesTo: { releaseTypes, environments }
+    })
+    const asked = (of: ReturnType<typeof rule>, place: string | null) =>
+        ruleApplies(of, { release: { type: 'ota' }, environment: place === null ? null : { id: place } })
+
+    it('is every one where it names none, else those it names', () => {
+        expect(asked(rule(), null)).toBe(true)
+        expect(asked(rule(['ota'], ['production']), 'production')).toBe(true)
+        expect(asked(rule(['web']), 'production')).toBe(false)
+        expect(asked(rule([], ['production']), 'staging')).toBe(false)
+        // A rule of some environments says nothing of a run without one.
+        expect(asked(rule([], ['production']), null)).toBe(false)
     })
 })

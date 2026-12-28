@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-// Guards (04 §10.7): who can run an action and who can approve a run of it (12 §13.3). Where a list is not set
-// here, what holds is said for each of the action's environments, by the rules the server judges a run by.
+// Guards (04 §10.7): who can run an action, who can approve a run of it (12 §13.3) and how many have to. Where
+// something is not set here, what holds is said for each of the action's environments, by the rules the server
+// judges a run by.
 
 import {
     type Environment,
+    MAX_RUN_APPROVALS,
     PROJECT_ROLES,
+    preventsSelfApproval,
+    ruleApplies,
     runApprovalRequirement,
     runApproverPrincipals
 } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
-import { useId, useRef, useState } from 'react'
+import { type ReactNode, useId, useRef, useState } from 'react'
 import { actionsOf, listed, strings } from '../action-facts.ts'
 import { ROLES } from '../action-sentence.ts'
-import { isObject, member, type Step } from '../draft-document.ts'
+import { isItemList, isObject, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import {
     GUARD_DEFAULTS,
@@ -25,14 +29,15 @@ import {
 import type { SectionForm } from './action-basics.tsx'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
+import { Labelled, type Tied } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { messageIds, Problems } from './problems.tsx'
 
 type Item = Record<string, unknown>
-type Write = (part: string, value: unknown) => void
+type Write = (part: string, value: unknown, kind?: 'typing' | 'choice') => void
 
 /** The fields here that say what is wrong with them, each with all that is in it. */
-const SAYS = ['run', 'approve']
+const SAYS = ['run', 'approve', 'approvals']
 
 export function saidByGuards(path: readonly Step[]) {
     return path[0] === 'guards' && SAYS.includes(String(path[1]))
@@ -50,11 +55,11 @@ export function GuardsSection({ action, document, published, canEdit, found, put
         'guards'
     )
     // A part with nothing in it is taken out, and the guards with it, unless they are published so.
-    const write: Write = (part, value) => {
+    const write: Write = (part, value, kind = 'choice') => {
         const next: Item = { ...written, [part]: value }
         if (value === undefined) delete next[part]
         const empty = !Object.keys(next).length && !(isObject(was) && !Object.keys(was).length)
-        put(empty ? ['guards'] : ['guards', part], empty ? undefined : value, 'choice')
+        put(empty ? ['guards'] : ['guards', part], empty ? undefined : value, kind)
     }
     const places = guardedPlaces(action, document)
     const at = { action, written: written ?? {}, was, write, found, places }
@@ -64,11 +69,11 @@ export function GuardsSection({ action, document, published, canEdit, found, put
             <fieldset className="actform edits" disabled={!canEdit}>
                 <Runners {...at} />
                 <Approvers {...at} />
+                <Approvals {...at} document={document} />
             </fieldset>
             {canEdit && (
                 <p className="soft">
-                    Adding a person, how many approve, confirmation, a passkey, a reason and what a freeze
-                    does are changed in{' '}
+                    Adding a person, confirmation, a passkey, a reason and what a freeze does are changed in{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         the JSON of the configuration
                     </Link>
@@ -208,7 +213,7 @@ function Approvers({ action, written, was, write, found, places }: Part) {
                 {MODES.map(([value, words]) => (
                     <label key={value} className="check">
                         <input type="radio" name={id} checked={mode === value} onChange={() => pick(value)} />
-                        {words}
+                        {value === 'environment' && !environments.length ? 'Not set here' : words}
                     </label>
                 ))}
             </div>
@@ -221,7 +226,10 @@ function Approvers({ action, written, was, write, found, places }: Part) {
                     <Holds lines={environments.map((each) => `${each.name}: ${whoIn(each)}.`)} />
                 ) : (
                     <p className="help">
-                        No environment has a list of its own, so anyone who can approve in the project can.
+                        {environments.length
+                            ? 'No environment has a list of its own, so anyone'
+                            : 'So anyone'}{' '}
+                        who can approve in the project can.
                     </p>
                 ))}
             {mode !== 'environment' && theirs && (mode === 'anyone' || !nobody(list)) && (
@@ -299,14 +307,257 @@ function Named({ list, onChange }: { list: Principals; onChange: (next: Principa
 }
 
 /** What holds in each place, under a field that may say less. */
-function Holds({ lines }: { lines: readonly string[] }) {
+function Holds({ id, lines }: { id?: string; lines: readonly string[] }) {
+    if (!lines.length) return null
+
     return (
-        <ul className="holds">
+        <ul className="holds" id={id}>
             {lines.map((line, at) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: two environments may have one name
                 <li key={at}>{line}</li>
             ))}
         </ul>
+    )
+}
+
+/** A field with what it comes to under it, both of which describe it. */
+function Held({
+    label,
+    help,
+    found,
+    lines,
+    children
+}: {
+    label: string
+    help?: string
+    found: readonly Located[]
+    lines: readonly string[]
+    children: (tied: Tied) => ReactNode
+}) {
+    const id = useId()
+
+    return (
+        <Labelled label={label} help={help} found={found}>
+            {(tied) => (
+                <>
+                    {children({
+                        ...tied,
+                        'aria-describedby':
+                            [tied['aria-describedby'], lines.length && id].filter(Boolean).join(' ') ||
+                            undefined
+                    })}
+                    <Holds id={id} lines={lines} />
+                </>
+            )}
+        </Labelled>
+    )
+}
+
+const UNITS = [
+    [86_400_000, 'day'],
+    [3_600_000, 'hour'],
+    [60_000, 'minute'],
+    [1000, 'second']
+] as const
+
+/** "1 day", "1 hour 30 minutes". */
+function span(ms: number) {
+    let left = ms
+    const parts = UNITS.flatMap(([size, name]) => {
+        const count = Math.floor(left / size)
+        left -= count * size
+        return count ? [`${count} ${name}${count === 1 ? '' : 's'}`] : []
+    })
+
+    return parts.join(' ')
+}
+
+/** What is chosen in a list, with what is written there and is none of its choices. */
+function Chosen({
+    tied,
+    value,
+    options,
+    onChoose
+}: {
+    tied: Tied
+    value: unknown
+    /** Each a value as it is written, and its words; the first says nothing is written. */
+    options: ReadonlyArray<readonly [value: unknown, words: string]>
+    onChoose: (value: unknown) => void
+}) {
+    const at = options.findIndex(([each]) => each === value)
+
+    return (
+        <select
+            {...tied}
+            className="input"
+            value={at < 0 ? 'written' : String(value ?? '')}
+            onChange={(event) =>
+                onChoose(options.find(([each]) => String(each ?? '') === event.target.value)?.[0])
+            }
+        >
+            {options.map(([each, words]) => (
+                <option key={words} value={String(each ?? '')}>
+                    {words}
+                </option>
+            ))}
+            {at < 0 && <option value="written">As written: {JSON.stringify(value)}</option>}
+        </select>
+    )
+}
+
+/** The places of `among` where a rule of the draft may ask for an approval of the action. */
+function ruledIn(document: unknown, action: Item, among: ReadonlyArray<Environment | null>) {
+    const rules = member(document, 'rules')
+    const asking = (isItemList(rules) ? rules : []).filter((rule) =>
+        strings(member(rule.then, 'requireApproval')).includes(String(action.id))
+    )
+    // With no kind of release chosen yet, only a rule for every kind is known to reach it.
+    const types = strings(member(action.availability, 'releaseTypes'))
+
+    return among.filter((place) =>
+        asking.some((rule) => {
+            const appliesTo = {
+                releaseTypes: strings(member(rule.appliesTo, 'releaseTypes')),
+                environments: strings(member(rule.appliesTo, 'environments'))
+            }
+
+            return (types.length ? types : ['']).some((type) =>
+                ruleApplies({ appliesTo }, { release: { type }, environment: place })
+            )
+        })
+    )
+}
+
+function Approvals({ action, written, was, write, found, places, document }: Part & { document: unknown }) {
+    const approvals = written.approvals
+    if (approvals !== undefined && !isObject(approvals)) {
+        return <Unreadable what="The approvals are" found={found(['guards', 'approvals'])} />
+    }
+    const set = (key: string, value: unknown, kind: 'typing' | 'choice' = 'choice') => {
+        const next: Item = { ...approvals, [key]: value }
+        if (value === undefined) delete next[key]
+        const empty = !Object.keys(next).length && member(was, 'approvals') === undefined
+        write('approvals', empty ? undefined : next, kind)
+    }
+    const guarded = guardedAction(action)
+    const environments = places.filter((place): place is Environment => place !== null)
+    const needed = (place: Environment | null) => runApprovalRequirement(guarded, place, false)
+    const own = member(approvals, 'required')
+    const self = member(approvals, 'preventSelfApproval')
+    const counts = member(approvals, 'expiresAfter')
+    const unset = environments.length ? 'As the environment says' : 'Not set here'
+    const whereIs = (place: Environment | null) => place?.name ?? 'Without an environment'
+
+    const numbers = places.flatMap((each) => {
+        const { required } = needed(each)
+        const hours = required === 0 && member(each?.policies.businessHours, 'outside') === 'require_approval'
+        // What is chosen here is said by the list itself.
+        if (typeof own === 'number' && required <= own && !hours) return []
+        const why =
+            required === 0
+                ? ''
+                : (each?.policies.approvals.required ?? 0) === required
+                  ? ', as the environment asks'
+                  : ', the least a protected environment takes'
+
+        return [
+            `${whereIs(each)}: ${required || 'none'}${why}${hours ? ', and 1 outside business hours' : ''}.`
+        ]
+    })
+    const ruled = ruledIn(
+        document,
+        action,
+        places.filter((place) => needed(place).required === 0)
+    )
+    if (ruled.length) {
+        const names = ruled.flatMap((place) => (place ? [place.name] : []))
+        const where = names.length ? ` on ${listed(names)}, where` : ' where'
+        numbers.push(`A rule may ask for an approval${where} none is needed.`)
+    }
+
+    const selves = environments.flatMap((each) => {
+        const kept = preventsSelfApproval(guarded, each)
+        if (self === true || (self === false && !kept)) return []
+        const why = each.protected
+            ? 'as it is protected'
+            : each.policies.approvals.preventSelfApproval
+              ? 'as the environment says'
+              : ''
+        const still = self === false ? 'still ' : ''
+
+        return [`${each.name}: they ${kept ? `${still}cannot, ${why}` : 'can'}.`]
+    })
+    if (!environments.length && places.length && self !== true) {
+        const can = preventsSelfApproval(guarded, null) ? 'cannot' : 'can'
+        selves.push(`Whoever asked for a run ${can} approve it.`)
+    }
+
+    const lasting =
+        counts === undefined
+            ? places.flatMap((each) => {
+                  const { durationMs } = needed(each)
+                  return durationMs === null ? [] : [`${whereIs(each)}: ${span(durationMs)}.`]
+              })
+            : []
+    const under = (key: string) => found(['guards', 'approvals', key])
+    const apart = ['preventSelfApproval', 'expiresAfter']
+
+    return (
+        <>
+            <Held
+                label="Approvals needed"
+                help={`From 0 to ${MAX_RUN_APPROVALS}. An environment or a rule can ask for more.`}
+                found={found(['guards', 'approvals']).filter((issue) => !apart.includes(String(issue.at[4])))}
+                lines={numbers}
+            >
+                {(tied) => (
+                    <Chosen
+                        tied={tied}
+                        value={own}
+                        options={[
+                            [undefined, unset],
+                            ...Array.from(
+                                { length: MAX_RUN_APPROVALS + 1 },
+                                (_, count) => [count, String(count)] as const
+                            )
+                        ]}
+                        onChoose={(value) => set('required', value)}
+                    />
+                )}
+            </Held>
+            <Held label="Not by whoever asked for it" found={under('preventSelfApproval')} lines={selves}>
+                {(tied) => (
+                    <Chosen
+                        tied={tied}
+                        value={self}
+                        options={[
+                            [undefined, unset],
+                            [true, 'Yes: they cannot approve it'],
+                            [false, 'No: they can approve it']
+                        ]}
+                        onChoose={(value) => set('preventSelfApproval', value)}
+                    />
+                )}
+            </Held>
+            <Held
+                label="An approval counts for"
+                help="Such as 30m, 12h or 7d, up to 30 days. Empty: as the environment says, else a day."
+                found={under('expiresAfter')}
+                lines={lasting}
+            >
+                {(tied) => (
+                    <input
+                        {...tied}
+                        className="input"
+                        spellCheck={false}
+                        // What is no text is shown as it is written; typing over it writes a text.
+                        value={typeof counts === 'string' ? counts : (JSON.stringify(counts) ?? '')}
+                        onChange={(event) => set('expiresAfter', event.target.value || undefined, 'typing')}
+                    />
+                )}
+            </Held>
+        </>
     )
 }
 

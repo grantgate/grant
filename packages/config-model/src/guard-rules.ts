@@ -4,7 +4,7 @@
 
 import { parseDuration } from './primitives.ts'
 import type { Guardrails } from './references.ts'
-import type { Action, Environment, ProjectConfig } from './schema.ts'
+import type { Action, Environment, ProjectConfig, Rule } from './schema.ts'
 
 /** 12 §16: what an organization enforces until its own guardrails are stored. */
 export const DEFAULT_GUARDRAILS: Guardrails & { requireApprovalForProtectedScope: boolean } = {
@@ -123,4 +123,15 @@ export function confirmationAsked(
         confirm: dialog ? { kind: 'dialog' as const } : null,
         reasonRequired
     }
+}
+
+/** Whether the rule is one to ask for this release in this environment, by its `appliesTo`. */
+export function ruleApplies(
+    { appliesTo: { releaseTypes, environments } }: Pick<Rule, 'appliesTo'>,
+    { release, environment }: { release: { type: string }; environment: { id: string } | null }
+) {
+    return (
+        (releaseTypes.length === 0 || releaseTypes.includes(release.type)) &&
+        (environments.length === 0 || (!!environment && environments.includes(environment.id)))
+    )
 }
