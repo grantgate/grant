@@ -47,7 +47,12 @@ export {
 } from './connection-store.ts'
 export type { LegacyShimStore, OrgSecretRow } from './legacy-shim-store.ts'
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
-export type { ProjectRoleStore, ProjectRolesWrite, RoleBindingRow } from './project-role-store.ts'
+export type {
+    ProjectRoleStore,
+    ProjectRolesWrite,
+    ProjectRolesWriteResult,
+    RoleBindingRow
+} from './project-role-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export {
     CallbackResultBusyError,

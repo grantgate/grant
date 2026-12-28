@@ -43,7 +43,7 @@ function setup() {
                 return { lastUsedAt: null, lastUsedIp: null, revokedAt: null, ...record } as ApiTokenRecord
             },
             listApiTokens: async () => [],
-            revokeApiToken: async () => true,
+            revokeApiToken: async () => undefined,
             async touchApiToken(tokenId: string, use: { at: Date; ip: string | null; since: Date }) {
                 touches.push({ id: tokenId, ...use })
                 Object.assign(rows.find((row) => row.id === tokenId) as object, { lastUsedAt: use.at })

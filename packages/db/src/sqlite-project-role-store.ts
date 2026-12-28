@@ -9,7 +9,8 @@ import { isUuid, sameId } from './config-store.ts'
 import {
     groupApprovalCandidates,
     type ProjectRoleStore,
-    type ProjectRolesWrite
+    type ProjectRolesWrite,
+    type ProjectRolesWriteResult
 } from './project-role-store.ts'
 import { project, roleBinding } from './schema/sqlite.ts'
 import { authMember, authUser } from './schema/sqlite-auth.ts'
@@ -113,7 +114,7 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
             }))
         },
 
-        async setProjectRoles(scope: OrgScope, write: ProjectRolesWrite) {
+        async setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<ProjectRolesWriteResult> {
             const orgId = sameId(scope.orgId)
             const projectId = sameId(write.projectId)
 
@@ -147,16 +148,41 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                             expires_at = ${write.expiresAt ? iso(write.expiresAt) : null},
                             created_by = ${write.by}, created_at = ${iso(write.now)}
                         WHERE ${theirs} AND ${judged} AND ${member}`)
-            const changed = await driver.atomic([
-                (tx) => tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${others}`),
-                ...write.roles.flatMap((role, index) =>
-                    until !== undefined && index === admin ? [] : [insert(role, index)]
-                ),
-                ...(until === undefined ? [] : [last])
-            ])
+            const { rows, changes } = await driver.atomicTaking(
+                (tx) =>
+                    tx
+                        .select({ role: roleBinding.role, expiresAt: roleBinding.expiresAt })
+                        .from(roleBinding)
+                        .where(
+                            and(
+                                inForce(scope, write.projectId, write.now),
+                                eq(roleBinding.subjectType, 'user'),
+                                eq(roleBinding.subjectId, write.userId)
+                            )
+                        )
+                        .orderBy(asc(roleBinding.role)),
+                [
+                    (tx) => tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${others}`),
+                    ...write.roles.flatMap((role, index) =>
+                        until !== undefined && index === admin ? [] : [insert(role, index)]
+                    ),
+                    ...(until === undefined ? [] : [last])
+                ]
+            )
 
             // Where there is a condition, the last statement writes a row only if it held.
-            return (until === undefined && !onlyMember) || changed.at(-1) === 1
+            const written = (until === undefined && !onlyMember) || changes.at(-1) === 1
+            const heldRows = rows as { role: string; expiresAt: string | null }[]
+            const before = heldRows.map((row) => row.role as ProjectRole)
+            const after = [...write.roles].sort()
+            const end = write.expiresAt ? iso(write.expiresAt) : null
+            const changed =
+                written &&
+                (before.length !== after.length ||
+                    before.some((role, index) => role !== after[index]) ||
+                    heldRows.some((row) => row.expiresAt !== end))
+
+            return { written, before, changed }
         }
     }
 }

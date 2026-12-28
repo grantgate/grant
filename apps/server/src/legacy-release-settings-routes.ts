@@ -13,6 +13,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import * as api from './legacy-release-settings-routes.docs.ts'
@@ -31,10 +32,11 @@ export interface RepositoryChange {
     after: Mapping | null
 }
 
-export type LegacyReleaseEvent = { orgId: string; actor: string } & (
-    | { type: 'legacy_shim.settings_saved'; repositories: RepositoryChange[] }
-    | { type: 'legacy_shim.secret_written'; version: number; fingerprint: string }
-)
+export type LegacyReleaseEvent = { orgId: string; actor: string } & Caller &
+    (
+        | { type: 'legacy_shim.settings_saved'; repositories: RepositoryChange[] }
+        | { type: 'legacy_shim.secret_written'; version: number; fingerprint: string }
+    )
 
 export interface LegacyReleaseSettingsOptions {
     auth: OrgAuth
@@ -52,6 +54,8 @@ export interface LegacyReleaseSettingsOptions {
     vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
     ids: IdGenerator
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
     onEvent?: (event: LegacyReleaseEvent) => void
 }
 
@@ -142,7 +146,7 @@ function changes(stored: unknown, repositories: Repositories): RepositoryChange[
 }
 
 export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOptions): Hono {
-    const { auth, store, vault, clock, ids, onEvent } = options
+    const { auth, store, vault, clock, ids, clientIp, onEvent } = options
     const releaseTypesOf = releaseTypeReader()
     const app = new Hono()
 
@@ -360,7 +364,8 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             type: 'legacy_shim.settings_saved',
             orgId,
             actor: `user:${session.user.id}`,
-            repositories: changes(stored, repositories)
+            repositories: changes(stored, repositories),
+            ...callerOf(c, clientIp)
         })
 
         return c.json({ repositories }, 200, { etag: etagOf(setting) })
@@ -425,7 +430,8 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             orgId,
             actor: `user:${session.user.id}`,
             version,
-            fingerprint: item.fingerprint
+            fingerprint: item.fingerprint,
+            ...callerOf(c, clientIp)
         })
 
         return c.json({ secret: secretView({ ...item, updatedAt: now }) })

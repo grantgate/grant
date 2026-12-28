@@ -18,7 +18,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import type { ClientIp } from './client-ip.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { passHeaders } from './headers.ts'
 import type { InvitationTokens } from './invitation-token.ts'
 import * as api from './invitations.docs.ts'
@@ -26,14 +26,14 @@ import { forbidden, notSignedIn, type OrgAuth, orgAccess, stepUpRefusal } from '
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 
-/** `org.member.*`, until the audit log exists. No address and no token. */
-export interface InvitationEvent {
+/** `org.member.*`. No address and no token. */
+export type InvitationEvent = {
     type: 'org.member.invited' | 'org.member.invitation_withdrawn' | 'org.member.joined'
     orgId: string
     invitationId: string
     role?: string
     actor: string
-}
+} & Caller
 
 export interface InvitationRouteOptions {
     auth: OrgAuth & Pick<Auth, 'invitations'>
@@ -93,7 +93,7 @@ const REFUSED: Record<string, Pick<Problem, 'code' | 'title' | 'detail'>> = {
 }
 
 export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
-    const { auth, baseUrl, tokens, clock, onEvent } = options
+    const { auth, baseUrl, tokens, clock, clientIp, onEvent } = options
     const app = new Hono()
 
     /** The caller, when they may invite: owners and admins. */
@@ -169,7 +169,14 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
         }
 
         const actor = `user:${session.user.id}`
-        onEvent?.({ type: 'org.member.invited', orgId, invitationId: made.id, role: made.role, actor })
+        onEvent?.({
+            type: 'org.member.invited',
+            orgId,
+            invitationId: made.id,
+            role: made.role,
+            actor,
+            ...callerOf(c, clientIp)
+        })
         const link = new URL(`/invitations/${made.id}#token=${tokens.sign(made)}`, baseUrl).href
         const invitation = view({ ...made, inviterName: session.user.name, usable: true })
 
@@ -196,7 +203,13 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
             })
         }
         const actor = `user:${session.user.id}`
-        onEvent?.({ type: 'org.member.invitation_withdrawn', orgId, invitationId, actor })
+        onEvent?.({
+            type: 'org.member.invitation_withdrawn',
+            orgId,
+            invitationId,
+            actor,
+            ...callerOf(c, clientIp)
+        })
 
         return c.body(null, 204)
     })
@@ -349,7 +362,8 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
             orgId: found.organizationId,
             invitationId: found.id,
             role: found.role,
-            actor: `user:${session.user.id}`
+            actor: `user:${session.user.id}`,
+            ...callerOf(c, clientIp)
         })
 
         return c.json({

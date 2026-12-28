@@ -276,13 +276,13 @@ async function webApp() {
                 ids,
                 onProjectEvent: also,
                 onConfigEvent: also,
-                onAccessEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+                onAccessEvent: also,
                 releases: store
             },
             invitations: {
                 tokens: createInvitationTokens(config.GRANT_MASTER_KEY),
                 clock,
-                onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+                onEvent: also
             },
             connections: {
                 store,
@@ -292,7 +292,7 @@ async function webApp() {
                 tester,
                 lookup: lookupWith(runtime, MODULES),
                 log: connectorLog,
-                onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+                onEvent: also
             },
             runStart: { store, clock, ids, log },
             dryRun: {
@@ -315,7 +315,7 @@ async function webApp() {
                 vault,
                 releases: { releases: store, clock, ids },
                 log: log.child({ component: 'legacy-release' }),
-                onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+                onEvent: also
             },
             hooks: {
                 store,
@@ -338,7 +338,7 @@ async function webApp() {
                         log.warn(logFields(error), 'could not record when an API token was used')
                 },
                 projects: store,
-                onEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+                onEvent: also,
                 releases: { releases: store, clock, ids }
             },
             onActivationFailed: (failure) =>

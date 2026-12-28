@@ -112,8 +112,15 @@ export function createSqliteApiTokenStore(driver: SqliteDriver): ApiTokenReposit
                             )
                         )
             ])
+            if (changed !== 1) return undefined
 
-            return changed === 1
+            const [row] = await db
+                .select()
+                .from(apiToken)
+                .where(and(eq(apiToken.orgId, sameId(scope.orgId)), eq(apiToken.id, sameId(id))))
+                .limit(1)
+
+            return row && toRecord(row)
         },
 
         async touchApiToken(id, { at, ip, since }) {

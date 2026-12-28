@@ -6,14 +6,27 @@
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { AUDIT_ACTOR_TYPES, type AuditActorType, type AuditStore } from '@grantgate/db'
 import { MAX_USER_AGENT } from './client-ip.ts'
+import type { ConnectionEvent } from './connections.ts'
+import type { InvitationEvent } from './invitations.ts'
+import type { LegacyReleaseEvent } from './legacy-release-settings-routes.ts'
+import type { ProjectAccessEvent } from './project-access.ts'
 import type { ConfigEvent } from './project-config.ts'
 import type { ProjectEvent } from './projects.ts'
 import type { SetupCompletedEvent } from './setup.ts'
+import type { TokenEvent } from './tokens.ts'
 
 type SetupEvent = SetupCompletedEvent & { type: 'setup.completed' }
 
 /** Everything the governance routes tell of, as one shape to record. */
-export type AuditEvent = ProjectEvent | ConfigEvent | SetupEvent
+export type AuditEvent =
+    | ProjectEvent
+    | ConfigEvent
+    | ProjectAccessEvent
+    | InvitationEvent
+    | ConnectionEvent
+    | TokenEvent
+    | LegacyReleaseEvent
+    | SetupEvent
 
 export { MAX_USER_AGENT }
 
@@ -116,6 +129,85 @@ function described(event: AuditEvent): {
                 subjectId: event.revisionId,
                 projectId: event.projectId,
                 payload: event.source === undefined ? {} : { source: event.source }
+            }
+        case 'project.role.changed':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'user',
+                subjectId: event.userId,
+                projectId: event.projectId,
+                payload: {
+                    before: event.before,
+                    after: event.roles,
+                    ...(event.expiresAt !== null && { expiresAt: event.expiresAt })
+                }
+            }
+        case 'org.member.invited':
+        case 'org.member.invitation_withdrawn':
+        case 'org.member.joined':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'invitation',
+                subjectId: event.invitationId,
+                projectId: null,
+                payload: event.role === undefined ? {} : { role: event.role }
+            }
+        case 'connection.created':
+        case 'connection.updated':
+        case 'connection.deleted':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'connection',
+                subjectId: event.connectionId,
+                projectId: null,
+                payload: {
+                    ...(event.kind !== undefined && { kind: event.kind }),
+                    ...(event.name !== undefined && { name: event.name }),
+                    ...(event.secretsWritten && { secretsWritten: event.secretsWritten }),
+                    ...(event.secretsRemoved && { secretsRemoved: event.secretsRemoved })
+                }
+            }
+        case 'token.created':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'token',
+                subjectId: event.tokenId,
+                projectId: event.projectId ?? null,
+                payload: {
+                    ...(event.scopes !== undefined && { scopes: event.scopes }),
+                    ...(event.projectId !== undefined && { projectId: event.projectId })
+                }
+            }
+        case 'token.revoked':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'token',
+                subjectId: event.tokenId,
+                projectId: event.projectId ?? null,
+                payload: {}
+            }
+        case 'legacy_shim.settings_saved':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'organization',
+                subjectId: event.orgId,
+                projectId: null,
+                payload: { repositories: event.repositories }
+            }
+        case 'legacy_shim.secret_written':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'organization',
+                subjectId: event.orgId,
+                projectId: null,
+                payload: { version: event.version, fingerprint: event.fingerprint }
             }
         default: {
             const unknown: never = event

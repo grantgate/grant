@@ -78,16 +78,16 @@ export function createPgApiTokenStore(db: PgDb): ApiTokenRepository {
 
         async revokeApiToken(scope, id, now) {
             if (!isUuid(scope.orgId) || !isUuid(id)) {
-                return false
+                return undefined
             }
 
             const revoked = await db
                 .update(apiToken)
                 .set({ revokedAt: now })
                 .where(and(eq(apiToken.orgId, scope.orgId), eq(apiToken.id, id), isNull(apiToken.revokedAt)))
-                .returning({ id: apiToken.id })
+                .returning()
 
-            return revoked.length === 1
+            return revoked[0] && toRecord(revoked[0])
         },
 
         async touchApiToken(id, { at, ip, since }) {

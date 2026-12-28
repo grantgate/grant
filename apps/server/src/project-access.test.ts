@@ -86,6 +86,11 @@ describe('project roles over HTTP', () => {
                     // What a test sets `meanwhile` to happens once, between a request's checks and its write.
                     store: {
                         ...store,
+                        async projectRolesOf(scope, projectId, userId, at) {
+                            // As PostgreSQL, which takes no NUL in a text.
+                            if (userId.includes('\0')) throw new Error('invalid byte sequence')
+                            return store.projectRolesOf(scope, projectId, userId, at)
+                        },
                         async setProjectRoles(scope, write) {
                             const first = meanwhile
                             meanwhile = undefined
@@ -389,6 +394,42 @@ describe('project roles over HTTP', () => {
         expect(await mine(member)).toMatchObject({ roles: [] })
     })
 
+    it('records the roles a write replaced, and nothing for a write that changes nothing', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+
+        expect((await grant(owner, member.id, { roles: ['deployer'] })).status).toBe(200)
+        expect(events.at(-1)).toMatchObject({ userId: member.id, before: [], roles: ['deployer'] })
+
+        // Written again with what it already holds: nothing changed, so nothing is recorded.
+        expect((await grant(owner, member.id, { roles: ['deployer'] })).status).toBe(200)
+        expect(events).toHaveLength(1)
+
+        // Replacing the roles names what was replaced.
+        expect((await grant(owner, member.id, { roles: ['approver'] })).status).toBe(200)
+        expect(events.at(-1)).toMatchObject({ before: ['deployer'], roles: ['approver'] })
+
+        // A different end alone is a change too.
+        const later = new Date(now.getTime() + DAY).toISOString()
+        expect((await grant(owner, member.id, { roles: ['approver'], expiresAt: later })).status).toBe(200)
+        expect(events.at(-1)).toMatchObject({ before: ['approver'], roles: ['approver'], expiresAt: later })
+    })
+
+    it('refuses a user id no database can hold without reading roles for it', async () => {
+        const owner = person('owner')
+        await create(owner)
+
+        const granted = await grant(owner, 'a%00b', { roles: ['viewer'] })
+        expect(granted.status).toBe(422)
+        expect(await granted.json()).toMatchObject({ code: 'access.not_a_member' })
+
+        const taken = await call(owner, 'DELETE', '/web/access/a%00b')
+        expect(taken.status).toBe(404)
+        expect(await taken.json()).toMatchObject({ code: 'not_found', title: 'No roles to take back' })
+        expect(events).toEqual([])
+    })
+
     it('refuses roles it cannot give, and says what to send instead', async () => {
         const admin = person('admin')
         const member = person('member')
@@ -493,9 +534,12 @@ describe('project roles over HTTP', () => {
             orgId: org,
             projectId: expect.any(String),
             userId: member.id,
+            before: ['approver', 'builder'],
             roles: [],
             expiresAt: null,
-            actor: `user:${admin.id}`
+            actor: `user:${admin.id}`,
+            ip: null,
+            userAgent: null
         })
 
         const again = await call(admin, 'DELETE', `/web/access/${member.id}`)

@@ -12,7 +12,8 @@ import type { PgDb } from './pg-store.ts'
 import {
     groupApprovalCandidates,
     type ProjectRoleStore,
-    type ProjectRolesWrite
+    type ProjectRolesWrite,
+    type ProjectRolesWriteResult
 } from './project-role-store.ts'
 import { project, roleBinding } from './schema/pg.ts'
 import { authMember, authUser } from './schema/pg-auth.ts'
@@ -127,7 +128,7 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
             }))
         },
 
-        async setProjectRoles(scope: OrgScope, write: ProjectRolesWrite) {
+        async setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<ProjectRolesWriteResult> {
             if (!isUuid(scope.orgId) || !isUuid(write.projectId)) {
                 throw new Error('setProjectRoles needs the organization and project ids')
             }
@@ -145,8 +146,9 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                     eq(roleBinding.subjectId, write.userId)
                 )
                 // The project row is locked before the member's: see `holdPgMember`.
+                const none: ProjectRolesWriteResult = { written: false, before: [], changed: false }
                 if (write.onlyMember && write.roles.length > 0) {
-                    if (!(await holdPgMember(tx, scope.orgId, write.userId))) return false
+                    if (!(await holdPgMember(tx, scope.orgId, write.userId))) return none
                 }
                 const until = write.stillAdminUntil
                 if (until !== undefined) {
@@ -160,8 +162,18 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                                 sql`${pgRoleExpiryMillis(roleBinding.expiresAt)} IS NOT DISTINCT FROM ${until?.getTime() ?? null}`
                             )
                         )
-                    if (!held) return false
+                    if (!held) return none
                 }
+                const held = await tx
+                    .select({ role: roleBinding.role, expiresAt: roleBinding.expiresAt })
+                    .from(roleBinding)
+                    .where(
+                        and(
+                            theirs,
+                            pgRoleInForce(roleBinding.expiresAt, sql`${write.now.toISOString()}::timestamptz`)
+                        )
+                    )
+                    .orderBy(asc(roleBinding.role))
                 await tx.delete(roleBinding).where(theirs)
 
                 if (write.roles.length > 0) {
@@ -180,7 +192,15 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                     )
                 }
 
-                return true
+                const before = held.map((row) => row.role as ProjectRole)
+                const after = [...write.roles].sort()
+                const end = write.expiresAt ? write.expiresAt.getTime() : null
+                const changed =
+                    before.length !== after.length ||
+                    before.some((role, index) => role !== after[index]) ||
+                    held.some((row) => (row.expiresAt ? row.expiresAt.getTime() : null) !== end)
+
+                return { written: true, before, changed }
             }, readCommitted)
         }
     }

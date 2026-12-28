@@ -151,16 +151,16 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
         const member = await join('member')
         const stranger = ids.next()
 
-        expect(await grant(stranger, ['builder'])).toBe(false)
+        expect((await grant(stranger, ['builder'])).written).toBe(false)
         expect(await rolesOf(stranger)).toEqual([])
-        expect(await grant(member.userId, ['builder'])).toBe(true)
-        expect(await grant(member.userId, ['viewer'], ids.next())).toBe(false)
+        expect((await grant(member.userId, ['builder'])).written).toBe(true)
+        expect((await grant(member.userId, ['viewer'], ids.next())).written).toBe(false)
 
         await writes().remove(member.id, clock.now())
-        expect(await grant(member.userId, ['builder'])).toBe(false)
+        expect((await grant(member.userId, ['builder'])).written).toBe(false)
         expect(await rolesOf(member.userId)).toEqual([])
         // Taking roles away asks nothing of who they are.
-        expect(await grant(member.userId, [])).toBe(true)
+        expect((await grant(member.userId, [])).written).toBe(true)
     })
 
     /** A person with an account and no membership: what `add` makes one of. */
@@ -188,7 +188,7 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
 
         expect(await rolesOf(member.userId)).toEqual([])
         expect(await rolesOf(member.userId, elsewhere)).toEqual(['viewer'])
-        expect(await grant(member.userId, ['builder'])).toBe(true)
+        expect((await grant(member.userId, ['builder'])).written).toBe(true)
     })
 
     scenario('takes nothing from a person who is a member already', async () => {
@@ -353,7 +353,7 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             await locks.waitsFor(remover.pid, granter.pid)
             await holder.client.query('COMMIT')
 
-            expect(await granting).toBe(true)
+            expect(await granting).toMatchObject({ written: true })
             expect(await removing).toMatchObject({ projectIds: [project] })
             expect(await rolesOf(member.userId)).toEqual([])
         })
@@ -374,7 +374,7 @@ describe.each(harnesses)('member writes on %s', (dialect, make) => {
             await holder.client.query('COMMIT')
 
             expect(await removing).toMatchObject({ projectIds: [project] })
-            expect(await granting).toBe(false)
+            expect(await granting).toMatchObject({ written: false })
             expect(await rolesOf(member.userId)).toEqual([])
         })
 

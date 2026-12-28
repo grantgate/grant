@@ -190,7 +190,10 @@ describe('connections over HTTP', () => {
                 connectionId: view.id,
                 orgId: org,
                 actor: expect.stringMatching(/^user:/),
-                secretsWritten: ['PRIVATE_KEY', 'WEBHOOK_SECRET']
+                kind: 'github',
+                secretsWritten: ['PRIVATE_KEY', 'WEBHOOK_SECRET'],
+                ip: null,
+                userAgent: null
             }
         ])
 
@@ -772,8 +775,11 @@ describe('connections over HTTP', () => {
             connectionId: view.id,
             orgId: org,
             actor: expect.stringMatching(/^user:/),
+            kind: 'github',
             secretsWritten: ['PRIVATE_KEY'],
-            secretsRemoved: ['WEBHOOK_SECRET']
+            secretsRemoved: ['WEBHOOK_SECRET'],
+            ip: null,
+            userAgent: null
         })
 
         // The value it already holds, sent again (a form saved with it typed in), changes nothing.
@@ -917,7 +923,11 @@ describe('connections over HTTP', () => {
         const deleted = await call(owner, 'DELETE', `/${view.id}`)
 
         expect(deleted.status).toBe(204)
-        expect(events.at(-1)).toMatchObject({ type: 'connection.deleted', connectionId: view.id })
+        expect(events.at(-1)).toMatchObject({
+            type: 'connection.deleted',
+            connectionId: view.id,
+            name: view.name
+        })
         expect(await store.readConnectionSecret({ orgId: org }, view.id, 'PRIVATE_KEY')).toBeUndefined()
         expect((await call(owner, 'DELETE', `/${view.id}`)).status).toBe(404)
     })
@@ -927,7 +937,11 @@ describe('connections over HTTP', () => {
         const view = await created(owner)
 
         expect((await call(owner, 'DELETE', `/${view.id.toUpperCase()}`)).status).toBe(204)
-        expect(events.at(-1)).toMatchObject({ type: 'connection.deleted', connectionId: view.id })
+        expect(events.at(-1)).toMatchObject({
+            type: 'connection.deleted',
+            connectionId: view.id,
+            name: view.name
+        })
     })
 
     it('tries a delete again when its last use was published away between the two reads', async () => {
