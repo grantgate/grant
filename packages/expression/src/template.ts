@@ -340,11 +340,11 @@ class InterpolationParser {
     }
 }
 
-/** The `}}` that ends an interpolation, skipping any inside quoted filter arguments. */
-function findClose(source: string, from: number): number {
+/** Where `braces` first stand from `from` on, skipping any inside quoted filter arguments. */
+function unquoted(source: string, braces: '{{' | '}}', from: number, to = source.length): number {
     let quote: string | undefined
 
-    for (let index = from; index < source.length; index++) {
+    for (let index = from; index < to; index++) {
         const char = source[index]
 
         if (quote) {
@@ -355,12 +355,39 @@ function findClose(source: string, from: number): number {
             }
         } else if (char === '"' || char === "'") {
             quote = char
-        } else if (char === '}' && source[index + 1] === '}') {
+        } else if (char === braces[0] && source[index + 1] === braces[1]) {
             return index
         }
     }
 
     return -1
+}
+
+/** The `}}` that ends an interpolation. */
+const findClose = (source: string, from: number) => unquoted(source, '}}', from)
+
+/**
+ * The `{{ … }}` that a cursor at `at` is inside of, read as the parser reads them, in a text that may be half
+ * typed: `end` is past its `}}`, and absent where it has none before the next `{{` or the end of the text.
+ */
+export function interpolationAt(source: string, at: number): { start: number; end?: number } | undefined {
+    let pos = 0
+
+    while (pos < at && pos < source.length) {
+        if (source.startsWith('\\{{', pos)) pos += 3
+        else if (!source.startsWith('{{', pos)) pos++
+        else {
+            const close = findClose(source, pos + 2)
+            const next = unquoted(source, '{{', pos + 2, close === -1 ? source.length : close)
+
+            if (next !== -1 && at > next) pos = next
+            else if (next !== -1 || close === -1) return { start: pos }
+            else if (at < close + 2) return { start: pos, end: close + 2 }
+            else pos = close + 2
+        }
+    }
+
+    return undefined
 }
 
 const parseCache = new Map<string, { ast?: TemplateAst; issues: Issue[] }>()

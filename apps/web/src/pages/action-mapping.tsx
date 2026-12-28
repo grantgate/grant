@@ -2,6 +2,7 @@
 // Mapping (04 §10.6): what a press of the button sends, a key and its value a row. A text is a template; a
 // value of another shape is written as JSON.
 
+import { offeredNames } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
@@ -22,7 +23,7 @@ import { given } from './executor-settings.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
-import { TemplateField } from './template-field.tsx'
+import { type Names, TemplateField } from './template-field.tsx'
 import { printsBack, readJson, TypedBox } from './typed-box.tsx'
 import { type Row, useRows } from './use-rows.ts'
 
@@ -96,6 +97,7 @@ export function MappingSection({ action, published, document, canEdit, found, pu
             key={String(member(action.executor, 'kind'))}
             executor={executor}
             config={member(action.executor, 'config')}
+            names={canEdit ? offeredNames(document, action) : undefined}
             ask={askTaken(
                 executor,
                 action.executor,
@@ -119,13 +121,15 @@ interface RowsForm {
     /** The list of what the target takes; absent where that cannot be asked. */
     ask: Ask | undefined
     value: Item
+    /** What a value can be made of; absent where nothing is to be changed. */
+    names: Names | undefined
     canEdit: boolean
     /** What is wrong with the mapping. */
     found: readonly Located[]
     onWrite: (value: Item, kind: 'typing' | 'choice') => void
 }
 
-function Rows({ executor, config, ask, value, canEdit, found, onWrite }: RowsForm) {
+function Rows({ executor, config, names: offered, ask, value, canEdit, found, onWrite }: RowsForm) {
     // Read while the focus is here: not for a page that is only looked at, nor while the settings are typed.
     const [within, setWithin] = useState(false)
     const takes = useList(ask, within)
@@ -307,6 +311,8 @@ function Rows({ executor, config, ask, value, canEdit, found, onWrite }: RowsFor
                                 <TemplateField
                                     label="Value"
                                     context="mapping"
+                                    names={offered}
+                                    into={row.name || 'the row without a name'}
                                     value={String(row.value)}
                                     problems={own}
                                     onChange={(next) => change(row, { value: next })}

@@ -705,3 +705,132 @@ describe('the keys a target takes', () => {
         expect(said()).toContain('It takes nothing of this name')
     })
 })
+
+describe('the names a value can be made of', () => {
+    const menu = (at = 0) => rows()[at]?.querySelector('details') as HTMLDetailsElement
+    const offered = () => [...menu().querySelectorAll('button')].map((each) => each.textContent)
+    const box = (at = 0) => field('Value', at) as unknown as HTMLTextAreaElement
+    /** The box clicked into, with this much of its text chosen. */
+    const chosen = async (from: number, to: number) => {
+        await act(async () => box().focus())
+        box().setSelectionRange(from, to)
+    }
+    const pick = async (name: string, at = 0) => {
+        await act(async () => {
+            menu(at).open = true
+        })
+        const found = [...menu(at).querySelectorAll('button')].find((each) => each.textContent === name)
+        await click(found as HTMLElement)
+    }
+
+    it('offers what a run of the action has, by namespace', async () => {
+        const document = written({ tag: 'x' }, request.kind)
+        const inputs = [{ key: 'ticket', label: 'Ticket', type: 'text' }]
+        server.localExecutors = [request]
+        server.draft = draftAt(1, {
+            ...document,
+            variables: [{ key: 'REGION', value: 'eu' }],
+            actions: [{ ...document.actions[0], inputs }]
+        })
+        await render('/projects/web/configure/actions/deploy?section=mapping')
+        await settle()
+
+        expect(menu().querySelector('summary')?.getAttribute('aria-label')).toBe('Insert a value into tag')
+        expect(offered()).toEqual(
+            expect.arrayContaining(['release.tag', 'actor.email', 'inputs.ticket', 'project.vars.REGION'])
+        )
+        expect([...menu().querySelectorAll('legend')].map((each) => each.textContent)).toEqual([
+            'release',
+            'project',
+            'action',
+            'inputs',
+            'actor',
+            'run',
+            'now'
+        ])
+    })
+
+    it('puts a name in place of what is chosen in the box, and goes on from after it', async () => {
+        await open({ tag: 'a XX b' }, request.kind)
+        await chosen(2, 4)
+
+        await pick('release.tag')
+        await later()
+
+        expect(saved()?.mapping).toEqual({ tag: 'a {{ release.tag }} b' })
+        expect(document.activeElement).toBe(box())
+        expect([box().selectionStart, box().selectionEnd]).toEqual([19, 19])
+        expect(menu().open).toBe(false)
+    })
+
+    it('adds a name at the end of a box that was never clicked', async () => {
+        await open({ tag: 'v' }, request.kind)
+        // As a browser leaves a box nobody has been in: its cursor at the start.
+        box().setSelectionRange(0, 0)
+
+        await pick('release.tag')
+        await later()
+
+        expect(saved()?.mapping).toEqual({ tag: 'v{{ release.tag }}' })
+    })
+
+    it.each([
+        ['a {{ release.tag }} b', 8, 'a {{ actor.email }} b'],
+        ['a {{ release.tag }} b', 3, 'a {{ actor.email }} b'],
+        ['a {{ rel', 8, 'a {{ actor.email }}'],
+        ['a {{ rel b', 8, 'a {{ actor.email }} b'],
+        ['{{ a | default("x") ', 20, '{{ a | default("x") }}{{ actor.email }}']
+    ])('leaves no braces inside braces: %s', async (value, at, result) => {
+        await open({ tag: value }, request.kind)
+        await chosen(at, at)
+
+        await pick('actor.email')
+        await later()
+
+        expect(saved()?.mapping).toEqual({ tag: result })
+    })
+
+    it('writes a row that waited for a value once a name is put in it', async () => {
+        await open({ tag: 'x' }, request.kind)
+        await press('Add a key')
+        await type(field('Key', 1), 'who')
+
+        await pick('actor.email', 1)
+        await later()
+
+        expect(saved()?.mapping).toEqual({ tag: 'x', who: '{{ actor.email }}' })
+    })
+
+    it('closes on Escape, and goes back to what opened it', async () => {
+        await open({ tag: 'x' }, request.kind)
+        await act(async () => {
+            menu().open = true
+        })
+        const first = menu().querySelector('button') as HTMLElement
+        first.focus()
+
+        await act(async () => {
+            first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        })
+
+        expect(menu().open).toBe(false)
+        expect(document.activeElement).toBe(menu().querySelector('summary'))
+    })
+
+    it('offers none for a box of JSON', async () => {
+        await open({ count: 2 }, request.kind)
+
+        expect(rows()).toHaveLength(1)
+        expect(rows()[0]?.querySelector('details')).toBeNull()
+    })
+
+    it('offers none to who may only look', async () => {
+        server.permissions = []
+        const document = written({ tag: 'x' }, request.kind)
+        server.published = { revisionId: 'r-0', number: 1, publishedAt: '2026-12-01T10:00:00.000Z', document }
+        await open({ tag: 'x' }, request.kind)
+
+        expect(rows()).toHaveLength(1)
+        expect(rows()[0]?.querySelector('details')).toBeNull()
+    })
+})

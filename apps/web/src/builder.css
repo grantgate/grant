@@ -468,6 +468,33 @@
         gap: var(--s-2) var(--s-3);
     }
 
+    /* The names a value can be made of, put where the cursor is. */
+    .names summary {
+        cursor: pointer;
+        font-size: var(--size-s);
+    }
+
+    .names__list {
+        display: grid;
+        gap: var(--s-3);
+        max-height: 16rem;
+        overflow-y: auto;
+        margin-top: var(--s-2);
+        padding: var(--s-3);
+        border: 1px solid var(--line);
+    }
+
+    .names__list fieldset {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-1) var(--s-2);
+    }
+
+    /* A name is read, not pressed for what it does: no heavier than the text around it. */
+    .names__list .btn {
+        font-weight: 400;
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;
