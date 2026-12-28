@@ -2,27 +2,16 @@
 // The frame around every page of someone who is signed in and in an organization: the menu beside it, and
 // the breadcrumbs above. Signing in, setup and the page of a chat button stand on their own.
 
-import {
-    ActionsIcon,
-    ConfigureIcon,
-    ConnectionsIcon,
-    ExportIcon,
-    MarkIcon,
-    MembersIcon,
-    PasskeyIcon,
-    ProjectsIcon,
-    ReleasesIcon,
-    RulesIcon,
-    RunsIcon,
-    SwitchIcon,
-    TokensIcon
-} from '@grantgate/ui'
+import { MarkIcon, SwitchIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-router'
-import { type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { api, type Me, type Project } from './api.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
+import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
+import { organizationStopped } from './org-gate.tsx'
+import { PaletteLauncher } from './palette-launcher.tsx'
 import { Person } from './person.tsx'
 import { PhoneMenu } from './phone-menu.tsx'
 import { Page } from './ui.tsx'
@@ -52,6 +41,10 @@ export function Frame() {
     // Framed while it is read who is signed in, so that the page does not move once that is known.
     const framed = !alone && (shown ? shown.organizations.length > 0 : me.isPending)
     const menu = <Menu me={shown} project={project} />
+    const organization = frameOrganization(shown, page)
+    // The palette follows the page only while that page is not stopped; otherwise it follows the menu.
+    const stopped = page !== undefined && organizationStopped(shown, page)
+    const paletteOrganization = stopped ? frameOrganization(shown) : organization
 
     // The same elements around the page whether it is framed or not, so that it is never mounted anew.
     return (
@@ -76,6 +69,13 @@ export function Frame() {
                         <header className="top">
                             <PhoneMenu>{menu}</PhoneMenu>
                             <Crumbs route={route} project={project} me={shown} page={page} />
+                            {shown && (
+                                <PaletteLauncher
+                                    me={shown}
+                                    project={stopped ? undefined : project}
+                                    organization={paletteOrganization}
+                                />
+                            )}
                         </header>
                     )}
                     <Outlet />
@@ -109,14 +109,13 @@ export function NotFound() {
 
 const workingIn = (me: Me | null) => me?.organizations.find((each) => each.id === me.workingOrganizationId)
 
-const OverviewIcon = () => (
-    <svg className="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <rect x="3" y="3" width="7" height="7" rx="1" />
-        <rect x="14" y="3" width="7" height="7" rx="1" />
-        <rect x="3" y="14" width="7" height="7" rx="1" />
-        <rect x="14" y="14" width="7" height="7" rx="1" />
-    </svg>
-)
+/** The organization the frame shows: the page's, or the one worked in where the page has not said. */
+const frameOrganization = (me: Me | null, page?: FrameOrganization): FrameOrganization | undefined => {
+    if (page) return page
+    const working = workingIn(me)
+
+    return working && me ? { id: working.id, name: working.name, viewer: me.user.id } : undefined
+}
 
 function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
     const { t } = useTranslation()
@@ -125,18 +124,24 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
     const name = useProjectName(working?.id, project)
     const home = working?.name ?? (me ? t('nav.chooseOrganization') : t('nav.home'))
 
-    const entry = (to: LinkProps['to'], icon: ReactNode, label: string, exact = true) => (
-        <Link
-            to={to}
-            params={{ project } as never}
-            className="nav__link"
-            activeOptions={{ exact, includeSearch: false }}
-            title={label}
-        >
-            {icon}
-            <span className="side__label">{label}</span>
-        </Link>
-    )
+    const entry = (page: FramePage) => {
+        const Icon = page.Icon
+        const label = t(page.labelKey)
+
+        return (
+            <Link
+                key={page.id}
+                to={page.to}
+                params={{ project } as never}
+                className="nav__link"
+                activeOptions={{ exact: page.exact, includeSearch: false }}
+                title={label}
+            >
+                <Icon />
+                <span className="side__label">{label}</span>
+            </Link>
+        )
+    }
 
     return (
         <>
@@ -148,18 +153,12 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                 {working && <span className="sr">{t('nav.organizationSuffix')}</span>}
             </Link>
             <nav className="nav" aria-label={t('nav.main')}>
-                {working && entry('/', <OverviewIcon />, t('nav.overview'))}
-                {working && entry('/projects', <ProjectsIcon />, t('nav.projects'))}
-                {working && entry('/connections', <ConnectionsIcon />, t('nav.connections'), false)}
-                {working &&
-                    me?.permissions.includes('org.manage') &&
-                    entry('/members', <MembersIcon />, t('nav.members'))}
-                {working &&
-                    me?.permissions.includes('token.manage') &&
-                    entry('/tokens', <TokensIcon />, t('nav.apiTokens'))}
-                {me &&
-                    meta.data?.auth?.passkey &&
-                    entry('/account/passkeys', <PasskeyIcon />, t('nav.passkeys'))}
+                {pagesFor(framePages, {
+                    signedIn: me !== null,
+                    working: working !== undefined,
+                    permissions: me?.permissions ?? [],
+                    passkey: meta.data?.auth?.passkey === true
+                }).map(entry)}
             </nav>
             {project && working && (
                 <nav className="nav" aria-label={t('nav.project')}>
@@ -173,12 +172,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                         <span className="sr">{t('nav.allProjects')}</span>
                         <SwitchIcon />
                     </Link>
-                    {entry('/projects/$project/releases', <ReleasesIcon />, t('nav.releases'), false)}
-                    {entry('/projects/$project/runs', <RunsIcon />, t('nav.runs'), false)}
-                    {entry('/projects/$project', <ConfigureIcon />, t('nav.configuration'))}
-                    {entry('/projects/$project/configure/actions', <ActionsIcon />, t('nav.actions'), false)}
-                    {entry('/projects/$project/configure/rules', <RulesIcon />, t('nav.rules'), false)}
-                    {entry('/projects/$project/export', <ExportIcon />, t('nav.export'))}
+                    {projectPages.map(entry)}
                 </nav>
             )}
             {me && <Person user={me.user} />}
@@ -254,7 +248,7 @@ function Crumbs({
     page: FrameOrganization | undefined
 }) {
     const { t } = useTranslation()
-    const organization = page ?? workingIn(me)
+    const organization = frameOrganization(me, page)
     const name = useProjectName(organization?.id, project)
     const trail: Crumb[] = [
         ...(organization ? [[organization.name, '/'] as Crumb] : []),

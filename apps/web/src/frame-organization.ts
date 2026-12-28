@@ -7,6 +7,8 @@ import { createContext } from 'react'
 export interface FrameOrganization {
     id: string
     name: string
+    /** Who the page opened for; the palette asks nothing of it for someone else. */
+    viewer?: string
 }
 
 export const TellFrame = createContext<(organization: FrameOrganization | undefined) => void>(() => {})
