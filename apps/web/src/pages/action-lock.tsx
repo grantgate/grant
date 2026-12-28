@@ -3,7 +3,7 @@
 // again on a release.
 
 import { LOCK_SCOPES, type LockScope, RERUN_POLICIES, type RerunPolicy } from '@grantgate/config-model'
-import { type ReactNode, useId } from 'react'
+import { useId } from 'react'
 import { actionsOf, capital, listed } from '../action-facts.ts'
 import { LOCKS } from '../action-sections.ts'
 import { isObject, keyOf, member, type Step } from '../draft-document.ts'
@@ -11,7 +11,7 @@ import type { Located } from '../draft-issues.ts'
 import type { SectionForm } from './action-basics.tsx'
 import { Unreadable } from './action-guards.tsx'
 import { Labelled } from './labelled.tsx'
-import { messageIds, Problems } from './problems.tsx'
+import { holding, kept, Ways } from './ways.tsx'
 
 type Item = Record<string, unknown>
 
@@ -34,8 +34,6 @@ const AGAIN: Record<RerunPolicy, readonly [name: string, what: string]> = {
     always: ['Any number of times', 'Whatever came of the runs before.']
 }
 
-/** What holds: a null that is written is no default, and is shown as what it is. */
-const holding = (value: unknown, byDefault: string) => (value === undefined ? byDefault : value)
 /** The lock scope of an action as it holds. */
 const scopeOf = (lock: unknown) => holding(member(lock, 'scope'), 'release_environment')
 
@@ -54,9 +52,6 @@ export function LockSection({ action, document, published, canEdit, found, put }
     const live = actionsOf(published).find((each) => each.id === action.id)
     const was = member(live, 'lock')
     const lock = action.lock
-    // Left out where that says the same, unless the published action has it written.
-    const kept = (value: string, byDefault: string, before: unknown) =>
-        value === byDefault && before === undefined ? undefined : value
     const setLock = (key: string, value: unknown, kind: 'typing' | 'choice') => {
         const left = Object.keys(isObject(lock) ? lock : {}).filter((each) => each !== key)
         // A lock with nothing left in it is taken out, unless it is published so.
@@ -103,55 +98,6 @@ export function LockSection({ action, document, published, canEdit, found, put }
                 }
                 found={found(['rerun'])}
             />
-        </fieldset>
-    )
-}
-
-/** One of a few, each with what it means under it. */
-function Ways({
-    legend,
-    name,
-    help,
-    options,
-    chosen,
-    onChoose,
-    found
-}: {
-    legend: string
-    name: string
-    help?: ReactNode
-    options: ReadonlyArray<readonly [value: string, name: string, what: string]>
-    chosen: unknown
-    onChoose: (value: string) => void
-    found: readonly Located[]
-}) {
-    const id = useId()
-
-    return (
-        <fieldset className="control" aria-describedby={messageIds(id, found).join(' ') || undefined}>
-            <legend className="label">{legend}</legend>
-            {help && <p className="help">{help}</p>}
-            {options.map(([value, words, what]) => (
-                <div key={value}>
-                    <label className="check">
-                        <input
-                            type="radio"
-                            name={`${id}-${name}`}
-                            checked={chosen === value}
-                            aria-describedby={`${id}-${value}`}
-                            onChange={() => onChoose(value)}
-                        />
-                        {words}
-                    </label>
-                    <p className="help" id={`${id}-${value}`}>
-                        {what}
-                    </p>
-                </div>
-            ))}
-            {!options.some(([value]) => value === chosen) && (
-                <p className="help">Written as {JSON.stringify(chosen)}, which is none of these.</p>
-            )}
-            {found.length > 0 && <Problems id={id} found={found} />}
         </fieldset>
     )
 }

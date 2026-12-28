@@ -714,11 +714,15 @@ function Confirming(part: Part & { document: unknown }) {
 
 /** A part the draft holds as something this cannot show: it is left, and named. */
 export function Unreadable({ what, found = [] }: { what: string; found?: readonly Located[] }) {
+    const many = what.endsWith(' are')
+
     return (
         <div>
             <p className="soft">
-                {what} not written as the builder can show. It is left as it is: change it in the JSON of the
-                configuration.
+                {what} not written as the builder can show.{' '}
+                {many
+                    ? 'They are left as they are: change them in the JSON of the configuration.'
+                    : 'It is left as it is: change it in the JSON of the configuration.'}
             </p>
             {found.length > 0 && <Problems found={found} />}
         </div>

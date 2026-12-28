@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The names to offer someone writing a template of an action: those of RUN_NAMES that publishing takes, with
-// the project's own put in. Read of a draft, so nothing is taken to be written as it should be.
+// The names to offer someone writing a template of an action: those of a catalogue of run-names.ts that hold
+// something, with the project's own put in. Read of a draft, so nothing is taken to be written as it should be.
 
 import { FORBIDDEN_KEYS, inputKey, varName } from './primitives.ts'
 import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
@@ -27,8 +27,15 @@ const heldBy = (type: unknown) =>
         ? RUN_INPUT_NAMES[type as keyof typeof RUN_INPUT_NAMES]
         : null
 
-/** By namespace, in the order of the catalogue; a namespace with nothing to offer is left out. */
-export function offeredNames(document: unknown, action: unknown) {
+/**
+ * By namespace, in the order of the catalogue; a namespace with nothing to offer is left out. The catalogue is
+ * that of a run being sent, unless the text is read at another time (`RESULT_NAMES`).
+ */
+export function offeredNames(
+    document: unknown,
+    action: unknown,
+    catalogue: Readonly<Record<string, RunName>> = RUN_NAMES
+) {
     const config = record(document)
     const availability = record(record(action).availability)
     const named = Array.isArray(availability.releaseTypes) ? availability.releaseTypes : []
@@ -60,7 +67,7 @@ export function offeredNames(document: unknown, action: unknown) {
         return Object.entries(name.keys).flatMap(([key, each]) => under(each, `${path}.${key}`))
     }
 
-    return Object.entries(RUN_NAMES)
+    return Object.entries(catalogue)
         .filter(([namespace]) => namespace !== 'environment' || !environmentless)
         .map(([namespace, name]) => ({ namespace, names: under(name, namespace) }))
         .filter(({ names }) => names.length > 0)

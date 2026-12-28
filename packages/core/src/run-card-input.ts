@@ -3,7 +3,7 @@
 // (03 §8.8). Pure, as `run-card.ts` is.
 
 import { type CardInput, type CardIssue, defaultRunTitle, strings } from '@grantgate/card-model'
-import type { Channel } from '@grantgate/config-model'
+import { type Channel, LIMITS } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
 import { cardText } from './card-values.ts'
 import type { RunResult } from './ports.ts'
@@ -33,9 +33,6 @@ const TITLE_KEYS = {
     timed_out: 'timedOut'
 } as const
 
-/** 03 §8.8: a title is at most this long once rendered, a note this long. */
-const MAX_TITLE = 150
-const MAX_NOTE = 500
 const MAX_ERROR = 1000
 
 /** The values a template reads, each by its path. */
@@ -66,7 +63,7 @@ function resultOf(
         now
     }
     const rebuilt = facts.release.revision !== run.releaseRevision
-    const text = (source: string | null | undefined, path: string, max: number) => {
+    const text = (source: string | null | undefined, path: string, max: number, oneLine = false) => {
         if (!source) return ''
 
         // It renders without what is not shown, and a `default` filter would then state what may not be so.
@@ -108,8 +105,11 @@ function resultOf(
 
         const rendered = value === null || value === undefined ? '' : stringify(value as never)
 
+        // A title is one line, whatever its text or a value it reads holds.
+        const words = oneLine ? rendered.replace(/\s+/g, ' ') : rendered
+
         // A text can put values together into a link with a user in it, which none of them was alone.
-        return storedText(cardText(rendered.trim()), max)
+        return storedText(cardText(words.trim()), max)
     }
     const key = TITLE_KEYS[run.status as keyof typeof TITLE_KEYS]
     // Text from outside, so never a template. A title is one line.
@@ -120,10 +120,13 @@ function resultOf(
     return {
         status: run.status,
         title:
-            reported(title, MAX_TITLE) ||
-            text(key && result?.titles[key], `result.titles.${key}`, MAX_TITLE) ||
+            reported(title, LIMITS.resultTitle) ||
+            text(key && result?.titles[key], `result.titles.${key}`, LIMITS.resultTitle, true) ||
             defaultRunTitle(scope.action.label, run.status, channel.locale),
-        note: reported(facts.reported?.note, MAX_NOTE) || text(result?.note, 'result.note', MAX_NOTE) || null,
+        note:
+            reported(facts.reported?.note, LIMITS.resultNote) ||
+            text(result?.note, 'result.note', LIMITS.resultNote) ||
+            null,
         duration: finishedRunCardTiming(scope.run, channel.locale).result.duration,
         // A template that reads it on a success gets nothing, whatever an earlier attempt left behind.
         error: run.status === 'succeeded' ? null : errorText(run.result?.error, timezone)

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { offeredNames } from './offered-names.ts'
+import { RESULT_NAMES } from './run-names.ts'
 
 const input = (key: string, type = 'text') => ({ key, type })
 const field = (key: string) => ({ key, type: 'text' })
@@ -46,6 +47,32 @@ describe('the names offered for a template', () => {
                 'now'
             ])
         )
+    })
+
+    it('hold for a result text what the card of an ended run has, and no input', () => {
+        const names = offeredNames(document, action([input('ticket')]), RESULT_NAMES).flatMap(
+            (space) => space.names
+        )
+
+        expect(names).toEqual(
+            expect.arrayContaining([
+                'run.startedAt',
+                'run.finishedAt',
+                'run.durationSeconds',
+                'run.externalUrl',
+                'environment.name',
+                'actor.name'
+            ])
+        )
+        for (const never of [
+            'run.attempt',
+            'actor.orgRole',
+            'actor.roles',
+            'environment.lockReason',
+            'inputs.ticket'
+        ]) {
+            expect(names).not.toContain(never)
+        }
     })
 
     it('hold the fields of every release type where the action names none', () => {

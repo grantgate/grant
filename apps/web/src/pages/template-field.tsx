@@ -38,9 +38,11 @@ function placed(value: string, from: number, to: number, name: string) {
 export function TemplateField({
     names = [],
     into,
+    rows = 2,
     ...props
 }: CheckedTextProps & {
     names?: Names
+    rows?: number
     /** What the box is of, among others of its label. */
     into?: string
 }) {
@@ -71,7 +73,7 @@ export function TemplateField({
         <div ref={field}>
             <CheckedText
                 {...props}
-                rows={2}
+                rows={rows}
                 className="input"
                 onFocus={() => {
                     beenIn.current = true
