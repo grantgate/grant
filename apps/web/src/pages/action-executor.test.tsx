@@ -51,7 +51,8 @@ const request: ExecutorKindView = {
         setting('path', 'Path'),
         setting('timeoutMs', 'Timeout', { type: 'number', default: 10_000 }),
         setting('headers', 'Headers', { type: 'map' }),
-        setting('query', 'Query', { when: { key: 'method', is: ['GET'] } })
+        setting('query', 'Query', { when: { key: 'method', is: ['GET'] } }),
+        setting('accept', 'Accept', { default: '2xx' })
     ]
 }
 
@@ -115,6 +116,7 @@ const onWide = (words: string) =>
     [...section().querySelectorAll('p')].filter(
         (each) => each.textContent?.includes(words) && !each.closest('.phone-only')
     ).length
+const helpOf = (words: string) => field(words).closest('.control')?.querySelector('p.help')?.textContent
 const answer = async (words: string) => {
     const button = [...document.querySelectorAll('dialog button')].find((each) => each.textContent === words)
     await click(button as HTMLElement)
@@ -363,6 +365,32 @@ describe('what an action runs', () => {
         await open({ executor: undefined })
 
         expect(onWide('Error: ')).toBe(1)
+    })
+
+    it('takes no fraction where a whole number goes', async () => {
+        await open({ executor: { connection: HOOKS, kind: request.kind, config: {} } })
+
+        await write('Timeout', '0.5')
+
+        expect(section().textContent).toContain('Write a whole number')
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+
+    it('says what an empty box stands for', async () => {
+        await open({ executor: { connection: HOOKS, kind: request.kind, config: {} } })
+
+        expect(helpOf('Timeout')).toBe('The timeoutMs. Left empty, it is 10000.')
+        expect(helpOf('Accept')).toBe('The accept. Left empty, it is 2xx.')
+    })
+
+    it('marks a required setting that is empty and that no source gives', async () => {
+        await open({ executor: { ...ran, config: {} } })
+        expect(helpOf('Workflow')).toBe('Still to be filled in. The workflow.')
+        expect(helpOf('Repository')).not.toContain('Still to be filled in.')
+
+        await write('Workflow', 'deploy.yml')
+
+        expect(helpOf('Workflow')).toBe('The workflow.')
     })
 
     it('shows a connection and a kind that are not there as what is written', async () => {

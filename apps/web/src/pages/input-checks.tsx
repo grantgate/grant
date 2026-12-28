@@ -17,8 +17,8 @@ interface Check {
 }
 
 const LENGTHS: Check[] = [
-    { key: 'minLength', label: 'Shortest, in characters', kind: 'number' },
-    { key: 'maxLength', label: 'Longest, in characters', kind: 'number' },
+    { key: 'minLength', label: 'Shortest, in characters', kind: 'whole' },
+    { key: 'maxLength', label: 'Longest, in characters', kind: 'whole' },
     {
         key: 'pattern',
         label: 'Pattern',
@@ -36,8 +36,8 @@ const CHECKS: Partial<Record<InputType, Check[]>> = {
         { key: 'step', label: 'In steps of', kind: 'number' }
     ],
     multiselect: [
-        { key: 'minItems', label: 'Fewest choices', kind: 'number' },
-        { key: 'maxItems', label: 'Most choices', kind: 'number' }
+        { key: 'minItems', label: 'Fewest choices', kind: 'whole' },
+        { key: 'maxItems', label: 'Most choices', kind: 'whole' }
     ],
     datetime: [
         {
