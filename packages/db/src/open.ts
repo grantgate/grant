@@ -13,6 +13,7 @@ import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgLegacyShimStore } from './pg-legacy-shim-store.ts'
+import { createPgMemberWrites } from './pg-member-writes.ts'
 import { migrateInTurn } from './pg-migrate.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
@@ -31,6 +32,7 @@ import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteLegacyShimStore } from './sqlite-legacy-shim-store.ts'
+import { createSqliteMemberWrites } from './sqlite-member-writes.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteRunCardStore } from './sqlite-run-card-store.ts'
@@ -121,7 +123,13 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
             ...createSqliteRunCardStore(driver),
             ...createSqliteProjectRoleStore(driver),
             ...createSqliteLegacyShimStore(driver),
-            authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
+            authDatabase: {
+                db,
+                provider: 'sqlite',
+                schema: sqliteAuthSchema,
+                // SQLite transactions are not held open across an await: there is none to be part of.
+                memberWrites: () => createSqliteMemberWrites(driver)
+            }
         }
     } catch (error) {
         client.close()
@@ -170,7 +178,12 @@ export async function openPg(
             ...createPgRunCardStore(db),
             ...createPgProjectRoleStore(db),
             ...createPgLegacyShimStore(db),
-            authDatabase: { db, provider: 'pg', schema: pgAuthSchema }
+            authDatabase: {
+                db,
+                provider: 'pg',
+                schema: pgAuthSchema,
+                memberWrites: (on) => createPgMemberWrites(on as typeof db)
+            }
         }
     } catch (error) {
         await pool.end()

@@ -143,6 +143,23 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                     eq(roleBinding.subjectType, 'user'),
                     eq(roleBinding.subjectId, write.userId)
                 )
+                if (write.onlyMember && write.roles.length > 0) {
+                    // Removing a member takes this row first: either it is gone here, or what this writes
+                    // goes with it. The project row is locked before it, and a removal takes no project row.
+                    const [there] = isUuid(write.userId)
+                        ? await tx
+                              .select({ id: authMember.id })
+                              .from(authMember)
+                              .where(
+                                  and(
+                                      eq(authMember.organizationId, scope.orgId),
+                                      eq(authMember.userId, write.userId)
+                                  )
+                              )
+                              .for('share')
+                        : []
+                    if (!there) return false
+                }
                 const until = write.stillAdminUntil
                 if (until !== undefined) {
                     const [held] = await tx

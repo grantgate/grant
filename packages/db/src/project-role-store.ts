@@ -29,6 +29,11 @@ export interface ProjectRolesWrite {
      * write that was allowed because it gives no more than they held.
      */
     stillAdminUntil?: Date | null
+    /**
+     * Give the roles only if the person is a member of the organization as they are written, for a grant
+     * that was checked before. Removing a member takes their roles with them, and none may come after.
+     */
+    onlyMember?: boolean
 }
 
 export interface ApprovalCandidateRow {
@@ -85,7 +90,7 @@ export interface ProjectRoleStore {
     listProjectRoles(scope: OrgScope, projectId: string, now: Date): Promise<RoleBindingRow[]>
     /**
      * Replaces the user's roles in the project, all at once. False, with nothing written, where
-     * `stillAdminUntil` no longer holds.
+     * `stillAdminUntil` or `onlyMember` does not hold.
      */
     setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<boolean>
 }

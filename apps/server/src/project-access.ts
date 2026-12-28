@@ -248,14 +248,17 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 })
             }
 
-            if ((await auth.memberRole(userId, access.orgId)) === null) {
-                return problem(c, {
+            const notAMember = () =>
+                problem(c, {
                     status: 422,
                     code: 'access.not_a_member',
                     title: 'Not a member',
                     detail: `User ${userId} is not a member of this organization, so they cannot hold roles in its projects.`,
                     hint: 'Invite them to the organization first.'
                 })
+
+            if ((await auth.memberRole(userId, access.orgId)) === null) {
+                return notAMember()
             }
 
             // Sorted as the store returns them, so the answer reads the same as a later GET.
@@ -285,10 +288,14 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     ids: roles.map(() => ids.next()),
                     by: access.session.user.id,
                     now,
+                    onlyMember: true,
                     ...(stillAdminUntil !== undefined && { stillAdminUntil })
                 }
             )
             if (!written) {
+                // What was judged has changed since: they may be no member by now.
+                if ((await auth.memberRole(userId, access.orgId)) === null) return notAMember()
+
                 return problem(c, {
                     status: 409,
                     code: 'access.changed',

@@ -9,9 +9,9 @@ import { passkey } from '@better-auth/passkey'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { uuidv7Generator } from '@grantgate/core'
 import { betterAuth } from 'better-auth'
-import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { keepingAnOwner } from './owner-guard.ts'
 import { passkeyRules } from './passkey-rules.ts'
 import { passkeyProofOf, passkeySessions } from './passkey-session.ts'
 import { roleStepUp } from './role-step-up.ts'
@@ -22,6 +22,14 @@ export interface AuthDatabase {
     db: unknown
     provider: 'sqlite' | 'pg'
     schema: Record<string, unknown>
+    /**
+     * Removing a member, with their project roles, and changing a role, so that an organization keeps an
+     * owner (12 §11.1). `on` is `db` or a transaction opened on it, which the writes are then part of.
+     */
+    memberWrites(on: unknown): {
+        remove(memberId: string): Promise<'removed' | 'last_owner' | null>
+        setRole(memberId: string, role: string): Promise<object | 'last_owner' | null>
+    }
 }
 
 export interface OidcProvider {
@@ -299,6 +307,33 @@ export function createAuth(config: AuthConfig): Auth {
             : config.passkeyProblem
     const roles = roleStepUp({ clock, log, proofSeconds: SESSION.freshSeconds, unavailable: noPasskeys })
 
+    const organizations = organization({
+        // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
+        // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
+        teams: { enabled: true, defaultTeam: { enabled: false } },
+        // Deleting an organization would leave its projects, releases and API tokens behind, tokens
+        // still working and nobody left to revoke them. It comes with a flow that removes them (12 D-12.28).
+        disableOrganizationDeletion: true,
+        allowUserToCreateOrganization: async (user) =>
+            config.canCreateOrganization
+                ? config.canCreateOrganization({
+                      id: user.id,
+                      email: user.email,
+                      isInstanceAdmin: (user as { isInstanceAdmin?: boolean }).isInstanceAdmin === true
+                  })
+                : false,
+        membershipLimit: config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
+        invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
+        schema: {
+            organization: { modelName: 'auth_organization' },
+            member: { modelName: 'auth_member' },
+            invitation: { modelName: 'auth_invitation' },
+            team: { modelName: 'auth_team' },
+            teamMember: { modelName: 'auth_team_member' }
+        }
+    })
+    const { $ERROR_CODES: words } = organizations
+
     const auth = betterAuth({
         appName: 'Grant',
         baseURL: config.baseURL,
@@ -317,12 +352,10 @@ export function createAuth(config: AuthConfig): Auth {
         // An error that is no deliberate answer (APIError, redirect) rejects `handler`, for the app to
         // answer and log safely. Otherwise the router prints it to the console and answers an empty 500.
         onAPIError: { throw: true },
-        database: drizzleAdapter(config.database.db as never, {
-            provider: config.database.provider,
-            schema: config.database.schema,
-            // Multi-step writes (an organization and its owner, an accepted invitation and its teams) are atomic
-            // on Postgres. better-sqlite3 transactions are synchronous and D1 has none, so there they are not.
-            transaction: config.database.provider === 'pg'
+        // A member is removed and a role changed by the database, which keeps an owner as it writes.
+        database: keepingAnOwner(config.database, {
+            remove: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER,
+            setRole: words.YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER
         }),
         emailAndPassword: { enabled: false },
         // On in every environment (Better Auth enables it only in production). The memory store is per
@@ -372,7 +405,16 @@ export function createAuth(config: AuthConfig): Auth {
             disableOriginCheck: false,
             // Read only the header `handler` sets, never X-Forwarded-For straight from a client (D-12.18).
             ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
-            database: { generateId: () => ids.next() },
+            database: {
+                generateId: () => ids.next(),
+                // The library reads 100 rows unless told: its counts of owners and of pending invitations
+                // must see all of them.
+                defaultFindManyLimit: Math.max(
+                    ORGANIZATION_LIMITS.membersPerOrganization,
+                    config.limits?.membersPerOrganization ?? 0,
+                    config.limits?.pendingInvitations ?? 0
+                )
+            },
             cookiePrefix: 'grant',
             // The name carries the prefix itself: Better Auth would otherwise add `__Secure-`, and
             // `__Host-` is stricter (Secure, Path=/, no Domain).
@@ -426,33 +468,7 @@ export function createAuth(config: AuthConfig): Auth {
             }
         },
         plugins: [
-            organization({
-                // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
-                // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
-                teams: { enabled: true, defaultTeam: { enabled: false } },
-                // Deleting an organization would leave its projects, releases and API tokens behind, tokens
-                // still working and nobody left to revoke them. It comes with a flow that removes them (12 D-12.28).
-                disableOrganizationDeletion: true,
-                allowUserToCreateOrganization: async (user) =>
-                    config.canCreateOrganization
-                        ? config.canCreateOrganization({
-                              id: user.id,
-                              email: user.email,
-                              isInstanceAdmin:
-                                  (user as { isInstanceAdmin?: boolean }).isInstanceAdmin === true
-                          })
-                        : false,
-                membershipLimit:
-                    config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
-                invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
-                schema: {
-                    organization: { modelName: 'auth_organization' },
-                    member: { modelName: 'auth_member' },
-                    invitation: { modelName: 'auth_invitation' },
-                    team: { modelName: 'auth_team' },
-                    teamMember: { modelName: 'auth_team_member' }
-                }
-            }),
+            organizations,
             genericOAuth({
                 config: (config.oidc ?? []).map((provider) => ({
                     providerId: provider.id,
