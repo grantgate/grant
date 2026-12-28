@@ -88,9 +88,52 @@ export interface RuleProblem extends ConfigIssue {
     range?: { start: number; end: number }
 }
 
+/** What one rule said of one release, with the environments it said it in (null: actions with none). */
+export interface Judged {
+    result: 'matched' | 'not_matched' | 'not_judged'
+    environments: (string | null)[]
+    code: string | null
+    /** `reason`: it matched, and its reason could not be written. */
+    failed: 'when' | 'reason' | null
+    /** Why there was no room to judge it, where the condition by itself is not why. */
+    limit?: 'together' | 'release' | undefined
+}
+
+/** What the server says of one release in one place. */
+export interface TestedPlace {
+    environment: string | null
+    /** The actions the release has a button for here. */
+    offered: string[]
+    /** The rule whose recommendation the release shows here. */
+    recommendedBy: string | null
+    /** Matched rules whose recommendation came to nothing here. */
+    passed: {
+        ruleId: string
+        reason: 'outranked' | 'held' | 'not_offered' | 'not_judged' | 'too_much'
+        by: string | null
+    }[]
+}
+
+export interface TestedRelease {
+    id: string | null
+    tag: string
+    type: string
+    /** Every rule, in the order of the document. Null: the releases before this one took all a test may. */
+    rules: { ruleId: string; judged: Judged[] }[] | null
+    /** What the release would recommend, in each environment that would recommend something. */
+    recommended: { environment: string | null; actionId: string }[]
+    /** Left out where the release was not judged. */
+    places?: TestedPlace[] | undefined
+    /** Environments whose calendar cannot be read: nothing is judged there. */
+    unreadable: string[]
+}
+
 export interface RuleTest {
     /** Every rule of the document that was tried, in its order. */
     rules: { ruleId: string; problems: RuleProblem[] }[]
+    /** The latest releases, newest first; none where only the problems were asked for. */
+    releases: TestedRelease[]
+    warnings: string[]
 }
 
 /** A `${NAME}` of an export (03 §21, 14 §2.3), with where its document uses it. */

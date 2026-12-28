@@ -107,7 +107,7 @@ async function draft(rules: object[]) {
     return id
 }
 
-async function announced(tag: string, after: number, releaseTypeId = 'web') {
+async function announced(tag: string, after: number, releaseTypeId = 'web', fields = {}) {
     const id = ids.next()
     const version = parseVersion(tag, { scheme: 'semver' })
     if (!version) throw new Error(`${tag} is not valid semver`)
@@ -126,7 +126,7 @@ async function announced(tag: string, after: number, releaseTypeId = 'web') {
             url: null,
             status: 'ready',
             source: 'api',
-            fields: {},
+            fields,
             revision: 1,
             configRevisionId: rev,
             announcedBy: 'token:ci',
@@ -555,6 +555,50 @@ describe('testing the rules of a draft', () => {
             recommendedBy: null,
             passed: [{ ruleId: 'patch', reason: 'too_much', by: 'heavy' }]
         })
+    })
+
+    /** Of one rule, in the first release: why each group of places could not be judged. */
+    const limits = ({ releases }: Tested, ruleId: string) =>
+        releases[0]?.rules
+            ?.find((each) => each.ruleId === ruleId)
+            ?.judged.map(({ result, code, limit, environments }) => [result, code, limit, environments])
+
+    it('says whether a condition found no room for itself, or after the others', async () => {
+        budget.units = 1500
+        const all = ['staging', 'production']
+        const document = await withRules([
+            rule('heavy', { warn: ['ship'] }, COSTLY),
+            rule('after', { warn: ['ship'] }, `environment.id != "" && ${COSTLY}`)
+        ])
+
+        const { body } = await tried({ document })
+
+        expect(limits(body, 'heavy')).toEqual([['matched', null, undefined, all]])
+        expect(limits(body, 'after')).toEqual([['not_judged', 'EXP-203', 'together', all]])
+    })
+
+    it('says that it is the release that sent too much to be read', async () => {
+        await announced('v2.0.0', 1, 'web', { note: 'x'.repeat(100_001) })
+        const document = await withRules([rule('reads', { warn: ['ship'] }, 'release.fields.note != ""')])
+
+        const { body } = await tried({ document })
+
+        expect(limits(body, 'reads')).toEqual([
+            ['not_judged', 'EXP-203', 'release', ['staging', 'production']]
+        ])
+    })
+
+    it('says of a condition that reads the environment what comes of it where there is none', async () => {
+        const loose = { ...action('loose'), availability: { releaseTypes: ['web'], environments: [] } }
+        const document = await withRules([rule('there', { warn: ['ship'] }, 'environment.id == "staging"')])
+
+        const { body } = await tried({ document: { ...document, actions: [...document.actions, loose] } })
+
+        expect(limits(body, 'there')).toEqual([
+            ['matched', null, undefined, ['staging']],
+            ['not_matched', null, undefined, ['production']],
+            ['not_judged', 'EXP-200', undefined, [null]]
+        ])
     })
 
     it('judges no more releases than one request may take, and says which were left', async () => {
