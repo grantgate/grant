@@ -336,7 +336,7 @@ function RunRow({ run, now }: { run: OverviewRun; now: number }) {
     const tag = run.release.tag ?? run.release.version ?? t('overview.releaseNotKept')
     const elapsed =
         run.startedAt !== null
-            ? durationText(Math.max(1000, now - Date.parse(run.startedAt)))
+            ? durationText(Math.max(1000, now - Date.parse(run.startedAt)), true)
             : t('overview.notStarted')
 
     return (

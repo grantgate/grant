@@ -4,8 +4,9 @@
 
 import { onlineManager } from '@tanstack/react-query'
 import { act } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunDetail, RunEvent } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -400,6 +401,10 @@ beforeEach(() => {
     )
 })
 
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
+
 const rows = () => [...container.querySelectorAll('.trail--timed > li .name')].map((name) => name.textContent)
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => event(from + i))
 
@@ -415,6 +420,18 @@ describe('the record of a run', () => {
         expect(container.querySelector('.trail__mark .sr')?.textContent).toBe('Running')
         expect(container.querySelector('.record__head')?.textContent).toBe('The recordComplete')
         expect(button('Show older events')).toBeUndefined()
+    })
+
+    it('writes its times in the language shown now after a switch', async () => {
+        await render('/projects/web/runs/7')
+        const before = container.querySelector('.trail__time')?.textContent
+
+        await chooseLocale('th')
+        await settle()
+
+        const after = container.querySelector('.trail__time')?.textContent
+        expect(after).not.toBe(before)
+        expect(after).toContain('ธ.ค.')
     })
 
     it('gives the request the plain dot, and an approval its own mark', async () => {

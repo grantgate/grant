@@ -314,6 +314,36 @@ describe('the sign-in page', () => {
         expect(container.querySelector('[role="alert"]')).toBeNull()
     })
 
+    it('clears a refused provider when a new sign-in starts', async () => {
+        const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+        window.history.replaceState(null, '', '/login?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/login?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+
+        await act(async () => button('Continue with Acme SSO').click())
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')).toBeNull()
+        assign.mockRestore()
+    })
+
+    it('writes a provider’s error in the language shown now', async () => {
+        window.history.replaceState(null, '', '/login?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/login?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'ผู้ให้บริการที่คุณใช้เข้าสู่ระบบยังไม่ได้ยืนยันอีเมลของคุณ'
+        )
+    })
+
     it.each([
         ['passkeys only', true, false, [passkey]],
         ['providers only', false, true, [sso]],
@@ -447,6 +477,21 @@ describe('setting up', () => {
         expect(button('Continue with Acme SSO')).toBeDefined()
     })
 
+    it('clears a refused provider on setup when a new sign-in starts', async () => {
+        const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+        window.history.replaceState(null, '', '/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+
+        await act(async () => button('Continue with Acme SSO').click())
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')).toBeNull()
+        assign.mockRestore()
+    })
+
     it('shows why the provider refused, back on the setup page', async () => {
         window.history.replaceState(null, '', '/setup?error=AUTH_EMAIL_UNVERIFIED')
         await render('/setup?error=AUTH_EMAIL_UNVERIFIED')
@@ -454,6 +499,13 @@ describe('setting up', () => {
 
         expect(container.textContent).toContain('Continue with Acme SSO')
         expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'ผู้ให้บริการที่คุณใช้เข้าสู่ระบบยังไม่ได้ยืนยันอีเมลของคุณ'
+        )
     })
 
     it('says when the browser kept nothing of the setup link before sign-in', async () => {

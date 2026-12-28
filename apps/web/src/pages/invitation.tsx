@@ -10,7 +10,7 @@ import { useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, api, type InvitationOffer } from '../api.ts'
 import { Door } from '../door.tsx'
-import { takeSignInError } from '../sign-in-errors.ts'
+import { useSignInError } from '../sign-in-errors.ts'
 import { forgetTabToken, useTabToken } from '../tab-token.ts'
 import { Button, ErrorNote, useShown } from '../ui.tsx'
 import { SignInChoices } from './login.tsx'
@@ -326,7 +326,7 @@ function OneInvitation({ id }: { id: string }) {
 }
 
 function NoTokenDoor({ kept }: { kept: boolean }) {
-    const [signInError] = useState(takeSignInError)
+    const signInError = useSignInError()
 
     return (
         <Door title="Open the whole invitation link">

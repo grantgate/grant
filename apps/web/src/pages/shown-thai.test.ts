@@ -33,6 +33,10 @@ describe('times in Thai', () => {
 
         expect(momentText('2026-12-10T10:00:05Z', '2026-12-10T08:00:00Z', NOW, 'UTC')).toBe('10:00:05')
         expect(momentText('2026-12-10T10:00:05Z', '2026-12-09T23:00:00Z', NOW, 'UTC')).toBe('วันนี้, 10:00:05')
-        expect(durationText(168_000)).toBe('2m 48s')
+        expect(durationText(168_000)).toBe('2 นาที 48 วินาที')
+        expect(durationText(168_000, true)).toBe('2 นาที 48 วิ')
+        expect(durationText(4_400)).toBe('4 วินาที')
+        expect(durationText(7_200_000)).toBe('2 ชั่วโมง 00 นาที')
+        expect(durationText(7_200_000, true)).toBe('2 ชม. 00 นาที')
     })
 })
