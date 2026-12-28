@@ -15,7 +15,7 @@ import {
     useRouterState
 } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     ApiError,
     type apiFor,
@@ -27,18 +27,21 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
+import { currentLocale } from '../i18n.ts'
+import { type Notice, noticeText, said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
-import { ErrorNote, Issues } from '../ui.tsx'
+import { type Confirmation, ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
 import { SetupChecklist, type SetupControls } from './setup-checklist.tsx'
+import { timeText } from './shown.ts'
 
 declare module '@tanstack/react-router' {
     interface HistoryState {
         /** What the page just did, carried to the project's new URL after a rename. */
-        notice?: string | { key: string; values?: Record<string, unknown> }
+        notice?: Notice | string
         /** What an import found in the draft it made, shown with its notice. */
         findings?: { draftId: string; draftVersion: number; errors: ConfigIssue[]; warnings: ConfigIssue[] }
         /** Edits set aside and not yet dismissed, carried with it. */
@@ -56,7 +59,7 @@ const sameLoad = (a: Loaded | null | undefined, b: Loaded | null | undefined) =>
     (a ?? null) === (b ?? null) || (a?.etag === b?.etag && a?.draft.status === b?.draft.status)
 
 const pretty = (document: unknown) => JSON.stringify(document, null, 2)
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '')
+const when = (iso: string | null) => (iso ? timeText(iso) : '')
 /** The slug a document gives its project when published (03 §5). */
 const slugOf = (document: unknown) =>
     (document as { project?: { slug?: unknown } } | null)?.project?.slug as string | undefined
@@ -94,43 +97,49 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
         return caught
     }
 
-    const say = (message: string, hint?: string) =>
-        new ApiError(caught.status, caught.code, message, hint, caught.body)
+    const say = (
+        key: string,
+        hintKey?: string,
+        values?: Record<string, unknown>,
+        hintValues?: Record<string, unknown>
+    ) => {
+        const error = new ApiError(caught.status, caught.code, '', undefined, caught.body)
 
-    const reload = dirty
-        ? 'Load the latest configuration; your edits are kept beside it to copy.'
-        : 'Load the latest configuration.'
+        return Object.assign(error, { saidKey: key, saidValues: values, hintKey, hintValues })
+    }
 
     // The draft read was closed. With a version, another has been opened since, which may lack the change.
     const closed = (how: 'discarded' | 'published') => {
         if (caught.body.draftVersion === undefined) {
-            return say(`The draft was ${how} meanwhile, so nothing was done.`, reload)
-        }
-
-        const said = `The draft was ${how} meanwhile and another has been opened since, so nothing was done.`
-
-        if (standing === 'approving') {
-            return say(said, reload)
-        }
-
-        if (how === 'discarded') {
             return say(
-                said,
-                dirty
-                    ? `${reload} Check all of your change in the new draft, not only your last edit.`
-                    : 'Copy what you still want from this draft first. Then load the latest configuration, and check all of your change in the new draft.'
+                how === 'discarded' ? 'config.error.closedDiscarded' : 'config.error.closedPublished',
+                dirty ? 'config.error.reloadDirty' : 'config.error.reload'
             )
         }
 
-        return say(said, `${reload} Add only what the published configuration still lacks.`)
+        const saidKey =
+            how === 'discarded' ? 'config.error.closedDiscardedMore' : 'config.error.closedPublishedMore'
+
+        if (standing === 'approving') {
+            return say(saidKey, dirty ? 'config.error.reloadDirty' : 'config.error.reload')
+        }
+
+        if (how === 'discarded') {
+            return dirty
+                ? say(saidKey, 'config.error.reloadCheck', undefined, {
+                      reloadKey: 'config.error.reloadDirty'
+                  })
+                : say(saidKey, 'config.error.copyFirst')
+        }
+
+        return say(saidKey, 'config.error.reloadAdd', undefined, {
+            reloadKey: dirty ? 'config.error.reloadDirty' : 'config.error.reload'
+        })
     }
 
     switch (caught.code) {
         case 'config.no_draft':
-            return say(
-                'The draft was published or discarded by someone else meanwhile.',
-                'Load the latest configuration to see what is published now.'
-            )
+            return say('config.error.draftGone', 'config.error.draftGoneHint')
         case 'config.draft_discarded':
             return closed('discarded')
         case 'config.draft_published':
@@ -138,75 +147,104 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
         case 'config.draft_conflict':
             // With no version, the draft read is gone; with one, it moved on (or was opened meanwhile).
             if (caught.body.draftVersion === undefined) {
-                return say('The draft is no longer open, so nothing was done.', reload)
+                return say('config.error.noDraft', dirty ? 'config.error.reloadDirty' : 'config.error.reload')
             }
 
             return standing === 'starting'
-                ? say(
-                      'Someone else opened a draft meanwhile, so another cannot start.',
-                      'Load the latest configuration to edit theirs.'
+                ? say('config.error.startedElsewhere', 'config.error.startedElsewhereHint')
+                : say(
+                      'config.error.changedElsewhere',
+                      dirty ? 'config.error.reloadDirty' : 'config.error.reload'
                   )
-                : say('Someone else changed the draft since you loaded it.', reload)
         case 'config.pending_approval':
-            return say(
-                'The draft was sent for approval meanwhile, so it cannot change now.',
-                'Load the latest configuration.'
-            )
+            return say('config.error.pending', 'config.error.pendingHint')
         case 'config.unacknowledged_warnings':
-            return say(
-                'The configuration has warnings.',
-                'Read them below, tick the box that says you have read them, and try again.'
-            )
+            return say('config.error.warnings', 'config.error.warningsHint')
         case 'config.rebase_required':
             if (standing === 'starting') {
-                return say(
-                    'Someone published a configuration meanwhile, so a draft cannot start from the one shown.',
-                    'The page now shows what is published: start the draft again from it.'
-                )
+                return say('config.error.rebaseStarting', 'config.error.rebaseStartingHint')
             }
 
             return standing === 'approving'
-                ? say(
-                      'Another revision was published after this one was written, so approving it would undo that one.',
-                      'Send it back with that reason, so its author writes it again from what is published.'
-                  )
-                : say(
-                      'Another revision was published after this draft was opened, so publishing it would undo that one.',
-                      'Copy your changes, discard this draft, and start a new one from what is published.'
-                  )
+                ? say('config.error.rebaseApproving', 'config.error.rebaseApprovingHint')
+                : say('config.error.rebaseDrafting', 'config.error.rebaseDraftingHint')
         case 'auth.organization_changed':
-            return say(
-                'This session now works in another organization than the one this page is for, so nothing was done.',
-                'Choose that organization again on the Organizations page, then try again here.'
-            )
+            return say('config.error.organizationChanged', 'config.error.organizationChangedHint')
         case 'auth.step_up_required':
-            return say(
-                `This change can affect a protected environment, so ${standing === 'approving' ? 'approving' : 'publishing'} it needs a passkey confirmation. Nothing was done.`,
-                'Confirm with your passkey, and it is sent again. With edits not saved here, save them first.'
-            )
+            return say('config.error.stepUp', 'config.error.stepUpHint', {
+                actionKey: standing === 'approving' ? 'config.error.approving' : 'config.error.publishing'
+            })
         case 'auth.unauthenticated':
-            return say(
-                'Your session ended, so this was not done.',
-                'Sign in again in another tab, then try again here: what is on this page stays as it is.'
-            )
+            return say('config.error.sessionEnded', 'config.error.sessionEndedHint')
         case 'config.invalid':
             // Whoever approves cannot change the revision; its author can.
             return standing === 'approving'
-                ? say(
-                      `${caught.message} It cannot be approved as it is.`,
-                      'Send it back with what to change: the errors are listed below.'
-                  )
+                ? say('config.error.invalidApproving', 'config.error.invalidHint', {
+                      message: caught.message
+                  })
                 : caught
         default:
             return caught
     }
 }
 
+/** The page's own refusal, translated where it is shown from the keys it keeps. */
+function ConfigErrorNote({ error, confirm }: { error: unknown; confirm?: Confirmation }) {
+    const { t } = useTranslation('settings')
+
+    if (error instanceof ApiError && 'saidKey' in error) {
+        const said = error as ApiError & {
+            saidKey: string
+            saidValues?: Record<string, unknown>
+            hintKey?: string
+            hintValues?: Record<string, unknown>
+            hintText?: string
+        }
+
+        const saidValues = { ...said.saidValues }
+        if (
+            saidValues.notice !== null &&
+            typeof saidValues.notice === 'object' &&
+            !Array.isArray(saidValues.notice)
+        ) {
+            saidValues.notice = noticeText(saidValues.notice as Notice)
+        }
+        if (typeof saidValues.actionKey === 'string') {
+            saidValues.action = String(t(saidValues.actionKey as never))
+            delete saidValues.actionKey
+        }
+        const hintValues = { ...said.hintValues }
+        if (typeof hintValues.reloadKey === 'string') {
+            hintValues.reload = String(t(hintValues.reloadKey as never))
+            delete hintValues.reloadKey
+        }
+
+        return (
+            <ErrorNote
+                error={{
+                    code: said.code,
+                    status: said.status,
+                    body: said.body,
+                    message: String(t(said.saidKey as never, saidValues as never)),
+                    hint:
+                        said.hintKey && !said.hintText
+                            ? String(t(said.hintKey as never, hintValues as never))
+                            : said.hintText
+                }}
+                confirm={confirm}
+            />
+        )
+    }
+
+    return <ErrorNote error={error} confirm={confirm} />
+}
+
 export function ProjectConfig() {
+    const { t } = useTranslation('settings')
     const { project } = useParams({ from: '/projects/$project' })
 
     return (
-        <OrgGate title={`Project ${project}`} wide>
+        <OrgGate title={t('config.title', { project })} wide>
             {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept).
                 The gate keeps the organization across it. */}
             {(me, organization) => (
@@ -274,6 +312,7 @@ function ConfigEditor({
     me: Me
     organization: PinnedOrganization
 }) {
+    const { t } = useTranslation('settings')
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const askAgainWhenRefused = useAskAgainWhenRefused()
@@ -302,14 +341,7 @@ function ConfigEditor({
     const [reasonFor, setReasonFor] = useState<{ key: string; text: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-    const [notice, setNotice] = useState<HistoryState['notice'] | null>(null)
-    const { t: word } = useTranslation('build')
-    const noticeText = (said: HistoryState['notice']) =>
-        said === undefined
-            ? null
-            : typeof said === 'string'
-              ? said
-              : (word(said.key as never, said.values as never) as unknown as string)
+    const [notice, setNotice] = useState<Notice | string | null>(null)
     const [findings, setFindings] = useState<HistoryState['findings']>()
     // What the server says of the draft on this visit: a copy from before may be of one since made.
     const fetched = canConfigure && open.isFetchedAfterMount ? open.data : undefined
@@ -346,8 +378,7 @@ function ConfigEditor({
     const unsaved = dirty || mine.length > 0 || discarded.length > 0
 
     useBlocker({
-        shouldBlockFn: () =>
-            unsaved && !moving.current && !window.confirm('Leave this page? Edits not saved here are lost.'),
+        shouldBlockFn: () => unsaved && !moving.current && !window.confirm(t('config.leaveConfirm')),
         enableBeforeUnload: () => unsaved
     })
 
@@ -455,34 +486,37 @@ function ConfigEditor({
      * Shows the revision as the server has it after `done` went through. A read that fails says the write
      * did go through, so nobody repeats it.
      */
-    const reload = async (done: string) => {
+    const reload = async (done: { notice: Notice }) => {
         try {
             await adopt(await client.draft(project))
         } catch (caught) {
             // Asked again, a refusal reaches the gate through the query cache.
             void queryClient.invalidateQueries({ queryKey: draftKey })
-            throw new ApiError(
-                caught instanceof ApiError ? caught.status : 0,
-                'reload',
-                `${done} The page could not show the result: ${(caught as Error).message}`,
-                'Reload the page to see it.'
-            )
+            throw Object.assign(new ApiError(caught instanceof ApiError ? caught.status : 0, 'reload', ''), {
+                saidKey: 'config.error.pageCouldNotShow',
+                saidValues: { notice: done.notice, detail: (caught as Error).message },
+                hintKey: 'config.error.reloadPage'
+            })
         }
 
-        setNotice(done)
+        setNotice(done.notice)
     }
 
     /**
      * A draft the server stored, as `done` says, though its answer may carry no ETag to go on from (a proxy
      * removed it): the page says it was stored rather than that it failed, so nobody writes it twice.
      */
-    const stored = async (write: Promise<Loaded>, done: string) => {
+    const stored = async (write: Promise<Loaded>, done: { notice: Notice }) => {
         try {
             return await write
         } catch (caught) {
             if (caught instanceof ApiError && caught.code === 'etag.missing') {
                 void queryClient.invalidateQueries({ queryKey: draftKey })
-                throw new ApiError(0, caught.code, `${done} ${caught.message}`, caught.hint)
+                throw Object.assign(new ApiError(0, caught.code, '', caught.hint, caught.body), {
+                    saidKey: 'config.error.etagMissing',
+                    saidValues: { notice: done.notice, detail: caught.message },
+                    hintText: caught.hint
+                })
             }
 
             throw caught
@@ -510,10 +544,10 @@ function ConfigEditor({
     const published_ = async (document: unknown, number: number) => {
         const slug = slugOf(document)
 
-        const done = `Published as revision ${number}.`
+        const done = { notice: said('settings:config.publishedNotice', { number }) }
 
         await adopt(null)
-        setNotice(done)
+        setNotice(done.notice)
         await queryClient.invalidateQueries({ queryKey: ['projects'] })
 
         // A URL with the project's id keeps working; one with its old slug does not.
@@ -525,7 +559,7 @@ function ConfigEditor({
                 params: { project: slug },
                 replace: true,
                 state: {
-                    notice: done,
+                    notice: done.notice,
                     ...(mine.length > 0 && { kept: mine }),
                     ...(discarded.length > 0 && { discarded })
                 }
@@ -543,15 +577,17 @@ function ConfigEditor({
         try {
             document = JSON.parse(text)
         } catch (caught) {
-            throw new ApiError(0, 'json', `The document is not JSON: ${(caught as Error).message}`)
+            throw Object.assign(new ApiError(0, 'json', ''), {
+                saidKey: 'config.error.notJson',
+                saidValues: { detail: (caught as Error).message }
+            })
         }
 
         if (document === null || typeof document !== 'object' || Array.isArray(document)) {
-            throw new ApiError(
-                0,
-                'json',
-                'The document must be a JSON object: { "schemaVersion": …, "project": … }.'
-            )
+            throw Object.assign(new ApiError(0, 'json', ''), {
+                saidKey: 'config.error.notObject',
+                saidValues: { example: '{ "schemaVersion": …, "project": … }' }
+            })
         }
 
         requireFiniteConfigNumbers(document)
@@ -567,7 +603,7 @@ function ConfigEditor({
                     // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were written
                     key={index}
                     readOnly
-                    aria-label="Your edits, not saved"
+                    aria-label={t('config.editsNotSaved')}
                     className="input input--code h-48"
                     value={edits}
                 />
@@ -577,7 +613,7 @@ function ConfigEditor({
                     // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were discarded
                     key={index}
                     readOnly
-                    aria-label="The discarded draft"
+                    aria-label={t('config.discardedDraft')}
                     className="input input--code h-48"
                     value={each}
                 />
@@ -594,7 +630,7 @@ function ConfigEditor({
                 {notice && <p role="status">{noticeText(notice)}</p>}
                 {/* Nothing can be confirmed for a stopped page: the gate says what to do. */}
                 {!(error instanceof ApiError && error.code === 'auth.step_up_required') && (
-                    <ErrorNote error={error} />
+                    <ConfigErrorNote error={error} />
                 )}
                 {keptInView}
             </section>
@@ -622,7 +658,7 @@ function ConfigEditor({
         return (
             <>
                 {historyPanel}
-                <p>Loading…</p>
+                <p>{t('config.loading')}</p>
             </>
         )
     }
@@ -632,7 +668,6 @@ function ConfigEditor({
     // A revision published meanwhile is not fixed by loading: the message says what does.
     const stale = !gone && code !== undefined && STALE.includes(code)
     const newer = loaded && fetched !== undefined && !sameLoad(fetched, base)
-    const keptBeside = dirty ? ' Your edits are kept beside it to copy.' : ''
     // Behind the server: loading is what there is to press, and what acts on the old state loses the ink.
     const behind = stale || newer
     // Not over edits not saved: the step sends what was saved.
@@ -646,13 +681,13 @@ function ConfigEditor({
             {historyPanel}
             <p>
                 <Link to="/projects" className="underline">
-                    Projects
+                    {t('import.projectsLink')}
                 </Link>
             </p>
             <ErrorNote error={published.error ?? open.error} />
             <AccessNote
                 access={access}
-                unknown="So this page cannot say what you may change."
+                unknown={t('config.unknownAccess')}
                 besides={published.error ?? open.error}
             />
             <ErrorNote error={meta.error} />
@@ -676,31 +711,24 @@ function ConfigEditor({
             )}
             {published.data && (
                 <p className="lede">
-                    Published revision {published.data.number}, {when(published.data.publishedAt)}.
+                    {t('config.publishedRevision', {
+                        number: published.data.number,
+                        when: when(published.data.publishedAt)
+                    })}
                 </p>
             )}
-            {published.data === null && (
-                <p className="lede">
-                    Nothing is published yet: announced releases are refused until a configuration is.
-                </p>
-            )}
+            {published.data === null && <p className="lede">{t('config.nothingPublished')}</p>}
 
             {!canConfigure && (
                 <>
                     {/* A role that could not be read says nothing of what it allows. */}
-                    {access.state === 'known' && (
-                        <p className="text-sm">
-                            Your roles in this organization and in this project can read the configuration,
-                            not change it. A project admin, or an owner or admin of the organization, can give
-                            you the builder role.
-                        </p>
-                    )}
+                    {access.state === 'known' && <p className="text-sm">{t('config.cannotChange')}</p>}
                     {published.data && <pre className="code">{pretty(published.data.document)}</pre>}
                     {/* The role changed while editing: what was written stays to copy. */}
                     {dirty && (
                         <textarea
                             readOnly
-                            aria-label="Your edits, not saved"
+                            aria-label={t('config.editsNotSaved')}
                             className="input input--code h-48"
                             value={text}
                         />
@@ -709,7 +737,7 @@ function ConfigEditor({
             )}
 
             {/* A role given after the page opened. */}
-            {canConfigure && !open.isFetchedAfterMount && <p>Loading the draft…</p>}
+            {canConfigure && !open.isFetchedAfterMount && <p>{t('config.loadingDraft')}</p>}
 
             {/* Only when the editor shows no draft and the server said there is none: one it could not read
                 may well exist, and one that went away is first replaced with "Load the latest". */}
@@ -733,48 +761,49 @@ function ConfigEditor({
                                     client.saveDraft(project, document, {
                                         baseRevisionId: published.data?.revisionId ?? null
                                     }),
-                                    'The draft was started.'
+                                    { notice: said('settings:config.startedNotice') }
                                 )
                             )
                         })
                     }
                 >
-                    {published.data ? 'Edit in a draft' : 'Start a draft'}
+                    {published.data ? t('config.editInDraft') : t('config.startDraft')}
                 </UiButton>
             )}
             {canConfigure && !base && fetched === null && published.data === null && (
-                <p className="text-sm">
-                    A first draft takes releases announced from CI into one environment, production. Its
-                    checks warn that no action uses that environment and that no channel is set; both are
-                    expected until you add them, so tick that you have read the warnings when you publish it.
-                </p>
+                <p className="text-sm">{t('config.firstDraft')}</p>
             )}
             {canConfigure && fetched === null && published.data === null && projects.data && !found && (
                 <p className="text-sm">
-                    This project is not in the organization's list, so a first draft cannot be named after it.
-                    Open it from{' '}
-                    <Link to="/projects" className="underline">
-                        Projects
-                    </Link>
-                    .
+                    <Trans
+                        i18nKey="config.notListed"
+                        ns="settings"
+                        components={{
+                            link: (
+                                <Link to="/projects" className="underline">
+                                    {t('import.projectsLink')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             )}
 
             {newer && (
                 <p role="status" className="text-sm">
                     {fetched === null
-                        ? 'The draft was published or discarded meanwhile. Load the latest to start from what is published.'
+                        ? t('config.newerPublished')
                         : !base
-                          ? 'Someone opened a draft meanwhile. Load the latest to see it.'
+                          ? t('config.newerOpened')
                           : fetched?.draft.status === 'pending_approval' &&
                               draft?.status === 'pending_approval'
-                            ? 'The revision waiting for approval was changed meanwhile, so acting on this one will be refused. Load the latest to read it.'
+                            ? t('config.newerChanged')
                             : draft?.status === 'pending_approval'
-                              ? 'The revision waiting for approval was sent back or withdrawn meanwhile, so it cannot be approved. Load the latest to see it.'
+                              ? t('config.newerSentBack')
                               : fetched?.draft.status === 'pending_approval'
-                                ? 'The draft was sent for approval meanwhile, so it cannot change now. Load the latest to see it.'
-                                : 'Someone saved a newer version of the draft, so acting on this one will be refused. Load the latest to see it.'}
-                    {keptBeside}
+                                ? t('config.newerSentForApproval')
+                                : t('config.newerSaved')}
+                    {dirty && t('config.keptBeside')}
                 </p>
             )}
 
@@ -797,12 +826,11 @@ function ConfigEditor({
                     onSave={() =>
                         run(async () => {
                             await adopt(
-                                await stored(
-                                    client.saveDraft(project, parsed(), { etag: base.etag }),
-                                    'Saved.'
-                                )
+                                await stored(client.saveDraft(project, parsed(), { etag: base.etag }), {
+                                    notice: said('settings:config.saved')
+                                })
                             )
-                            setNotice('Saved.')
+                            setNotice(said('settings:config.saved'))
                         })
                     }
                     onCheck={() =>
@@ -819,13 +847,20 @@ function ConfigEditor({
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
                             } else {
-                                await reload(`Sent for approval. ${outcome.detail}`)
+                                await reload({
+                                    notice: {
+                                        parts: [
+                                            { key: 'settings:config.sentForApproval' },
+                                            { text: outcome.detail }
+                                        ]
+                                    }
+                                })
                             }
                         })
                     }
                     onDiscard={() => {
                         // Asked before the step starts: cancelling leaves the page, and what it said, as it was.
-                        if (!window.confirm('Discard the draft, with everyone’s edits in it?')) {
+                        if (!window.confirm(t('config.discardConfirm'))) {
                             return
                         }
 
@@ -840,7 +875,7 @@ function ConfigEditor({
                             }
 
                             await adopt(null)
-                            setNotice('Discarded. Its text is kept below to copy.')
+                            setNotice(said('settings:config.discardedNotice'))
                         })
                     }}
                 />
@@ -876,7 +911,7 @@ function ConfigEditor({
                                 await published_(draft.document, outcome.number)
                             } else {
                                 // It still waits, on someone else: show it as the server has it now.
-                                await reload(outcome.detail)
+                                await reload({ notice: { text: outcome.detail } })
                             }
                         })
                     }
@@ -889,7 +924,9 @@ function ConfigEditor({
                                 withdraw ? undefined : reason
                             )
                             await reload(
-                                withdraw ? 'Withdrawn: it is a draft again.' : 'Sent back to its author.'
+                                withdraw
+                                    ? { notice: said('settings:config.withdrawnNotice') }
+                                    : { notice: said('settings:config.sentBackNotice') }
                             )
                         })
                     }
@@ -903,11 +940,11 @@ function ConfigEditor({
             )}
             {ofImport && (
                 <div id={CHECKLIST_CONTROLS.problems} className="space-y-2">
-                    <Issues title="To fix before publishing" issues={ofImport.errors} />
-                    <Issues title="Warnings" tone="care" issues={ofImport.warnings} />
+                    <Issues title={t('config.toFixBeforePublishing')} issues={ofImport.errors} />
+                    <Issues title={t('config.warnings')} tone="care" issues={ofImport.warnings} />
                 </div>
             )}
-            <ErrorNote
+            <ConfigErrorNote
                 error={error}
                 confirm={
                     !offersConfirmation
@@ -928,25 +965,31 @@ function ConfigEditor({
             />
             {gone && (
                 <p className="text-sm">
-                    It may have been renamed by a publish. Open it from{' '}
-                    <Link to="/projects" className="underline">
-                        Projects
-                    </Link>
-                    .
+                    <Trans
+                        i18nKey="config.renamed"
+                        ns="settings"
+                        components={{
+                            link: (
+                                <Link to="/projects" className="underline">
+                                    {t('import.projectsLink')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             )}
             {behind && (
                 <UiButton variant="main" onClick={() => run(loadLatest)} disabled={held}>
-                    Load the latest configuration
+                    {t('config.loadLatest')}
                 </UiButton>
             )}
             {discarded.map((each, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were discarded
                 <section key={index} className="sections">
-                    <h3 className="h">The discarded draft</h3>
+                    <h3 className="h">{t('config.discardedDraft')}</h3>
                     <textarea
                         readOnly
-                        aria-label="The discarded draft"
+                        aria-label={t('config.discardedDraft')}
                         className="input input--code h-48"
                         value={each}
                     />
@@ -955,20 +998,18 @@ function ConfigEditor({
                         disabled={held}
                         onClick={() => setDiscarded((kept) => kept.filter((_, at) => at !== index))}
                     >
-                        Dismiss
+                        {t('config.dismiss')}
                     </UiButton>
                 </section>
             ))}
             {mine.map((edits, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were set aside
                 <section key={index} className="sections">
-                    <h3 className="h">Your edits, not saved</h3>
-                    <p className="text-sm">
-                        Copy what you need back into the draft and save it, then dismiss this.
-                    </p>
+                    <h3 className="h">{t('config.editsNotSaved')}</h3>
+                    <p className="text-sm">{t('config.copyBack')}</p>
                     <textarea
                         readOnly
-                        aria-label="Your edits, not saved"
+                        aria-label={t('config.editsNotSaved')}
                         className="input input--code h-48"
                         value={edits}
                     />
@@ -977,7 +1018,7 @@ function ConfigEditor({
                         disabled={held}
                         onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}
                     >
-                        Dismiss
+                        {t('config.dismiss')}
                     </UiButton>
                 </section>
             ))}
@@ -1004,21 +1045,25 @@ function DraftForm(props: {
     onPublish: () => void
     onDiscard: () => void
 }) {
+    const { t } = useTranslation('settings')
     const { draft, check, busy, dirty, behind } = props
     const failing = check !== null && (!check.valid || check.errors.length > 0)
 
     return (
         <section className="sections draft">
-            <h2 className="h">Draft</h2>
+            <h2 className="h">{t('config.draftHeading')}</h2>
             {draft.rejection && (
                 <Note
                     tone="care"
-                    title={`Sent back ${when(draft.rejection.at)}: ${draft.rejection.reason}`}
+                    title={t('config.sentBackTitle', {
+                        when: when(draft.rejection.at),
+                        reason: draft.rejection.reason
+                    })}
                 />
             )}
             <textarea
                 id={props.controls.editor}
-                aria-label="Configuration document"
+                aria-label={t('config.document')}
                 className="input input--code h-96"
                 value={props.text}
                 onChange={(event) => props.onText(event.target.value)}
@@ -1033,10 +1078,10 @@ function DraftForm(props: {
                     onClick={props.onSave}
                     disabled={busy || !dirty}
                 >
-                    Save
+                    {t('config.save')}
                 </UiButton>
                 <UiButton id={props.controls.check} onClick={props.onCheck} disabled={busy}>
-                    Check
+                    {t('config.check')}
                 </UiButton>
                 <UiButton
                     id={props.controls.publish}
@@ -1044,26 +1089,25 @@ function DraftForm(props: {
                     onClick={props.onPublish}
                     disabled={busy || dirty}
                 >
-                    Publish
+                    {t('config.publish')}
                 </UiButton>
                 <UiButton variant="danger" onClick={props.onDiscard} disabled={busy}>
-                    Discard
+                    {t('config.discard')}
                 </UiButton>
             </div>
-            {dirty && <p className="help">Save the draft before publishing it.</p>}
+            {dirty && <p className="help">{t('config.saveFirst')}</p>}
             {check && (
                 <>
                     {check.valid && check.errors.length === 0 && (
                         <p role="status">
-                            No errors.
-                            {check.requiresApproval &&
-                                ' It can affect a protected environment, so publishing it waits for someone else to approve.'}
+                            {t('config.noErrors')}
+                            {check.requiresApproval && t('config.protectedApproval')}
                         </p>
                     )}
                     {(check.errors.length > 0 || check.warnings.length > 0) && (
                         <div id={props.controls.problems} className="space-y-2">
-                            <Issues title="Errors" issues={check.errors} />
-                            <Issues title="Warnings" tone="care" issues={check.warnings} />
+                            <Issues title={t('config.errors')} issues={check.errors} />
+                            <Issues title={t('config.warnings')} tone="care" issues={check.warnings} />
                         </div>
                     )}
                     {check.warnings.length > 0 && (
@@ -1073,7 +1117,7 @@ function DraftForm(props: {
                                 checked={props.acknowledged}
                                 onChange={(event) => props.onAcknowledged(event.target.checked)}
                             />
-                            I have read the warnings; publish anyway.
+                            {t('config.readWarningsPublish')}
                         </label>
                     )}
                 </>
@@ -1103,6 +1147,7 @@ function Pending(props: {
     onApprove: () => void
     onReject: (withdraw: boolean) => void
 }) {
+    const { t } = useTranslation('settings')
     const { loaded, me, busy, behind } = props
     const { draft } = loaded
     const wrote = draft.editors.includes(me.user.id)
@@ -1123,19 +1168,21 @@ function Pending(props: {
 
     return (
         <section className="sections draft">
-            <h2 className="h">Waiting for approval</h2>
+            <h2 className="h">{t('config.waitingHeading')}</h2>
             <p>
-                {summary?.touchesProtected
-                    ? 'It can affect a protected environment, so someone who can publish and did not write it approves it'
-                    : 'Someone else who can publish approves it'}
+                {summary?.touchesProtected ? t('config.protectedApproves') : t('config.someoneApproves')}
                 {summary &&
-                    ` (${summary.added} added, ${summary.removed} removed, ${summary.changed} changed)`}
-                .
+                    t('config.changeSummary', {
+                        added: summary.added,
+                        removed: summary.removed,
+                        changed: summary.changed
+                    })}
+                {t('config.fullStop')}
             </p>
             <div className="split split--side">
                 <section
                     className="code max-h-96"
-                    aria-label="The document waiting for approval"
+                    aria-label={t('config.documentWaiting')}
                     // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it
                     tabIndex={0}
                 >
@@ -1144,11 +1191,11 @@ function Pending(props: {
                 <div>
                     {wrote ? (
                         <UiButton onClick={() => props.onReject(true)} disabled={busy}>
-                            Withdraw to edit it
+                            {t('config.withdraw')}
                         </UiButton>
                     ) : props.canPublish ? (
                         <>
-                            {check.isPending && <p className="help">Checking it…</p>}
+                            {check.isPending && <p className="help">{t('config.checking')}</p>}
                             <ErrorNote error={check.error} />
                             {check.isError &&
                                 (check.error instanceof ApiError && STALE.includes(check.error.code) ? (
@@ -1157,20 +1204,20 @@ function Pending(props: {
                                         onClick={props.onReload}
                                         disabled={busy}
                                     >
-                                        Load latest draft for review
+                                        {t('config.loadForReview')}
                                     </UiButton>
                                 ) : (
                                     <UiButton
                                         onClick={() => void check.refetch()}
                                         disabled={busy || check.isFetching}
                                     >
-                                        Retry check
+                                        {t('config.retryCheck')}
                                     </UiButton>
                                 ))}
                             {(errors.length > 0 || warnings.length > 0) && (
                                 <div id={props.controls.problems} className="space-y-2">
-                                    <Issues title="Errors" issues={errors} />
-                                    <Issues title="Warnings" tone="care" issues={warnings} />
+                                    <Issues title={t('config.errors')} issues={errors} />
+                                    <Issues title={t('config.warnings')} tone="care" issues={warnings} />
                                 </div>
                             )}
                             {warnings.length > 0 && (
@@ -1180,7 +1227,7 @@ function Pending(props: {
                                         checked={props.acknowledged}
                                         onChange={(event) => props.onAcknowledged(event.target.checked)}
                                     />
-                                    I have read its warnings.
+                                    {t('config.readWarnings')}
                                 </label>
                             )}
                             <UiButton
@@ -1200,10 +1247,10 @@ function Pending(props: {
                                     (warnings.length > 0 && !props.acknowledged)
                                 }
                             >
-                                Approve and publish
+                                {t('config.approvePublish')}
                             </UiButton>
                             <label className="control">
-                                <span className="label">What to change</span>
+                                <span className="label">{t('config.whatToChange')}</span>
                                 <textarea
                                     className="input"
                                     rows={3}
@@ -1213,18 +1260,23 @@ function Pending(props: {
                                     onChange={(event) => props.onReason(event.target.value)}
                                 />
                                 <span className="help">
-                                    {props.reason.length} of {REASON_LIMIT.toLocaleString('en')} characters
+                                    {t('config.characters', {
+                                        length: props.reason.length,
+                                        limit: REASON_LIMIT.toLocaleString(
+                                            currentLocale() === 'th' ? 'th' : 'en'
+                                        )
+                                    })}
                                 </span>
                             </label>
                             <UiButton
                                 onClick={() => props.onReject(false)}
                                 disabled={busy || props.reason.trim() === ''}
                             >
-                                Send back
+                                {t('config.sendBack')}
                             </UiButton>
                         </>
                     ) : (
-                        <p className="help">Someone who can publish approves or sends it back.</p>
+                        <p className="help">{t('config.approverOnly')}</p>
                     )}
                 </div>
             </div>

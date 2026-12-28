@@ -10,6 +10,7 @@ import { ApiError, type ConfigCheck, type Me } from '../api.ts'
 import { startingDocument, useProjectDraft } from '../draft-data.ts'
 import { browserCheck, type Located, located } from '../draft-issues.ts'
 import { type DraftPorts, DraftSaver, type DraftState, documentOf, type Stored } from '../draft-saver.ts'
+import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -361,7 +362,7 @@ function Live({
         const found = await check().then(
             (checkedNow) =>
                 checkedNow && {
-                    notice: { key: 'builder.checkedBeforeReview' },
+                    notice: said('build:builder.checkedBeforeReview'),
                     findings: {
                         draftId: checkedNow.draft.id,
                         draftVersion: checkedNow.draft.draftVersion,
@@ -372,7 +373,7 @@ function Live({
             (caught: unknown) => {
                 // Gone meanwhile: there is nothing to go and publish.
                 if (!saver.state.stored.draft) throw caught
-                return { notice: { key: 'builder.checkFailed', values: { why: why(caught) } } }
+                return { notice: said('build:builder.checkFailed', { why: why(caught) }) }
             }
         )
 
