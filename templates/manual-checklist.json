@@ -1,0 +1,79 @@
+{
+    "kind": "grant.template",
+    "exportVersion": 1,
+    "grantVersion": "0.1.0",
+    "metadata": {
+        "id": "manual-checklist",
+        "name": "Manual release checklist",
+        "version": "1.0.0",
+        "description": "For a release done by hand, its steps ticked off and kept on record. One person can run it; add an approval or protect Production once there are two.",
+        "tags": ["manual", "checklist"],
+        "icon": "list-checks",
+        "author": "Grant maintainers",
+        "license": "Apache-2.0",
+        "requires": { "connectors": [], "executorKinds": ["manual.checklist"] }
+    },
+    "docs": {
+        "summary": "A checklist ticked off on the run's page, then marked done or failed.",
+        "readme": "## What you get\n\n- One environment, Production, and one release type that takes any tag, made by hand or announced by your CI.\n- One button, **Start release checklist**: five steps to tick off, then done or failed.\n\n## After creating the project\n\n1. Change the steps to yours and publish the draft.\n2. Create a release, start its checklist, tick the steps on the run's page and finish it.\n\nOne person can do all of it. It needs no connection, repository or workflow.\n\n## Adding an approval, or protecting Production\n\nBoth need a second person.\n\n- To ask for an approval, require one on the button (`guards.approvals.required: 1`). Someone else then approves each run: nobody approves their own.\n- To protect Production, mark it protected (`protected: true`). Each run then needs someone else's approval, and so does publishing a change to it."
+    },
+    "placeholders": {},
+    "secrets": [],
+    "document": {
+        "schemaVersion": 1,
+        "project": {
+            "slug": "manual-release",
+            "name": "Manual release",
+            "icon": "list-checks",
+            "color": "gray"
+        },
+        "environments": [{ "id": "production", "name": "Production", "color": "orange" }],
+        "releaseTypes": [
+            {
+                "id": "release",
+                "name": "Release",
+                "detection": { "sources": [{ "kind": "manual" }, { "kind": "api" }] },
+                "matching": { "tagPattern": { "value": "**" } },
+                "version": { "scheme": "none" },
+                "fields": [{ "key": "notes", "label": "Notes", "type": "text" }],
+                "enrich": { "commits": false, "authors": false, "pullRequests": false },
+                "lifecycle": { "supersede": false }
+            }
+        ],
+        "actions": [
+            {
+                "id": "run-checklist",
+                "label": "Start release checklist",
+                "icon": "list-checks",
+                "style": "primary",
+                "availability": { "releaseTypes": ["release"], "environments": ["production"] },
+                "executor": {
+                    "kind": "manual.checklist",
+                    "config": {
+                        "requireAllRequired": true,
+                        "items": [
+                            { "id": "announce-window", "text": "Announce the maintenance window" },
+                            { "id": "backup", "text": "Back up the database" },
+                            { "id": "migrate", "text": "Run the migration" },
+                            { "id": "smoke-test", "text": "Smoke test the main flows" },
+                            { "id": "announce-done", "text": "Announce completion" }
+                        ]
+                    }
+                },
+                "guards": {
+                    "run": { "roles": ["deployer", "project_admin"] },
+                    "confirm": "dialog"
+                },
+                "lock": { "scope": "environment" },
+                "result": {
+                    "mode": "manual",
+                    "timeout": "8h",
+                    "titles": {
+                        "succeeded": "Release checklist completed",
+                        "failed": "Release checklist failed"
+                    }
+                }
+            }
+        ]
+    }
+}

@@ -2,6 +2,7 @@ packages:
     - apps/*
     - packages/*
     - actions/*
+    - templates
 
 # D-09.17: exact versions only, and nothing younger than 7 days (10080 minutes) unless a
 # maintainer approves a security patch by adding it to minimumReleaseAgeExclude.

@@ -178,7 +178,7 @@ apps/        server (Hono, Node), web (React + Vite), docs (Starlight), worker (
 packages/    config-model, expression, card-model, core, db, auth, ui, connector-*, sdk, cli
 actions/     grant-action for GitHub Actions, not built yet
 deploy/      docker (image + compose); no Helm chart yet
-templates/   reserved for built-in project templates
+templates/   built-in project templates
 examples/    anonymized example projects
 ```
 

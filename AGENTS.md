@@ -43,7 +43,7 @@ packages/       @grantgate/* libraries: config-model, expression, card-model, co
                 ui, connector-sdk, connector-<name>, sdk, cli
 actions/        grant-action for GitHub Actions, not built yet
 deploy/         Dockerfile, compose.yaml; no Helm chart yet
-templates/      reserved for built-in project templates · examples/ anonymized example projects
+templates/      built-in project templates · examples/ anonymized example projects
 ```
 
 ## Architecture rules

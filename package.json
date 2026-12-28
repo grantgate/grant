@@ -15,7 +15,7 @@
         "test": "turbo run test",
         "lint": "biome check .",
         "format": "biome check --write .",
-        "depcruise": "depcruise packages/*/dist apps/server/dist --config .dependency-cruiser.cjs",
+        "depcruise": "depcruise packages/*/dist apps/server/dist templates/index.js --config .dependency-cruiser.cjs",
         "spdx": "node scripts/check-spdx.mjs",
         "check": "pnpm lint && pnpm spdx && pnpm terms && pnpm typecheck && pnpm build && pnpm depcruise && pnpm test",
         "changeset": "changeset",
