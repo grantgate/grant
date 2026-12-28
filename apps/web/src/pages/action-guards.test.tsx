@@ -459,8 +459,8 @@ describe('the guards on the page', () => {
     it('says what is not set here yet, and where it is', async () => {
         await open()
 
-        expect(section().textContent).toContain('Adding a person, confirmation, a passkey')
-        expect(section().textContent).not.toContain('how many approve')
+        expect(section().textContent).toContain('A person is added in the JSON of the configuration.')
+        expect(section().textContent).not.toContain('passkey, a reason')
         const link = [...section().querySelectorAll('a')].find(
             (each) => each.textContent === 'the JSON of the configuration'
         )
@@ -520,5 +520,239 @@ describe('the guards on the page', () => {
         const out = group(RUN).querySelector('[aria-label="Remove ann@acme.test"]')
         expect(out?.closest('fieldset:disabled')).not.toBeNull()
         expect(section().textContent).not.toContain('the JSON of the configuration')
+    })
+})
+
+const CONFIRM = 'Confirmation'
+const PASSKEY = 'Confirming with a passkey'
+const REASON = 'A reason is needed'
+const FREEZE = 'During a freeze'
+const danger = (guards?: unknown) => document_(guards, { style: 'danger' })
+/** The box whose label reads `words`. */
+const box = (words: string) => group(words).querySelector('input') as HTMLInputElement
+
+describe('how a press is confirmed', () => {
+    it('says what an unset choice comes to in each environment', async () => {
+        await open()
+
+        expect(control(CONFIRM).selectedOptions[0]?.textContent).toBe('As the environment says')
+        expect(lines(CONFIRM)).toEqual([
+            'Development: no confirm.',
+            'Production: a dialog, as it is protected.',
+            'QA: no confirm.'
+        ])
+    })
+
+    it('says that a danger button on a protected environment is typed for', async () => {
+        await open(danger())
+
+        expect(lines(CONFIRM)).toContain(
+            'Production: typing “Production”, as it is protected and the button is a danger one.'
+        )
+    })
+
+    it('writes the choice, and then says only where more is asked', async () => {
+        published(document_())
+        await open(danger())
+
+        await choose(CONFIRM, 'dialog')
+        expect(saved()).toEqual({ confirm: 'dialog' })
+        expect(lines(CONFIRM)).toEqual([
+            'Production: typing “Production”, as it is protected and the button is a danger one.'
+        ])
+
+        await choose(CONFIRM, '')
+        expect(saved()).toBeNull()
+    })
+
+    it('says at the field that “none” does not hold where an environment is protected', async () => {
+        await open(document_({ confirm: 'none' }))
+
+        expect(lines(CONFIRM)).toEqual(['Production: a dialog, as it is protected.'])
+        expect(group(CONFIRM).textContent).toContain('requires confirmation')
+    })
+
+    it.each([
+        ['everywhere', undefined, ' on Development, Production and QA'],
+        ['in some places', { environments: ['dev'] }, ' on Development'],
+        ['of another kind of release', { releaseTypes: ['ota'] }, null]
+    ])('says where a rule that warns %s may ask for typing', async (_, appliesTo, where) => {
+        const rules = [{ id: 'r', name: 'R', when: 'true', appliesTo, then: { warn: ['deploy'] } }]
+        await open({ ...document_(), rules })
+
+        const said = lines(CONFIRM).filter((line) => line?.startsWith('A rule'))
+        expect(said).toEqual(
+            where === null ? [] : [`A rule that warns may ask for typing and a reason${where}.`]
+        )
+    })
+
+    it('says nothing of such a rule where typing is asked already', async () => {
+        const rules = [{ id: 'r', name: 'R', when: 'true', then: { warn: ['deploy'] } }]
+        await open({ ...document_({ confirm: 'typed' }), rules })
+
+        expect(lines(CONFIRM)).toEqual([])
+    })
+
+    it('shows what is written and is none of the choices', async () => {
+        await open(document_({ confirm: 'twice' }))
+
+        expect(control(CONFIRM).selectedOptions[0]?.textContent).toBe('As written: "twice"')
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+})
+
+describe('confirming with a passkey', () => {
+    it('says where it is asked and why, and where a “no” here does not hold', async () => {
+        await open(asking(0, {}))
+        expect(control(PASSKEY).selectedOptions[0]?.textContent).toBe('As the environment says')
+        expect(lines(PASSKEY)).toEqual([
+            'Development: not asked.',
+            'Production: asked, as it is protected.',
+            'QA: not asked.'
+        ])
+
+        await choose(PASSKEY, 'false')
+
+        expect(saved()).toEqual({ stepUp: false })
+        expect(lines(PASSKEY)).toEqual(['Production: still asked, as it is protected.'])
+    })
+
+    it('says that an environment asks for it', async () => {
+        await open({
+            ...document_(),
+            environments: [{ ...environments[0], policies: { stepUp: true } }, ...environments.slice(1)]
+        })
+
+        expect(lines(PASSKEY)).toContain('Development: asked, as the environment says.')
+    })
+
+    it('writes a yes, and takes it out again', async () => {
+        published(document_())
+        await open()
+
+        await choose(PASSKEY, 'true')
+        expect(saved()).toEqual({ stepUp: true })
+        expect(lines(PASSKEY)).toEqual([])
+
+        await choose(PASSKEY, '')
+        expect(saved()).toBeNull()
+    })
+
+    it('says what holds without an environment', async () => {
+        await open(nowhere())
+
+        expect(control(PASSKEY).selectedOptions[0]?.textContent).toBe('Not set here')
+        expect(lines(PASSKEY)).toEqual(['Without an environment: not asked.'])
+        expect(lines(CONFIRM)).toEqual(['Without an environment: no confirm.'])
+
+        await choose(CONFIRM, 'typed')
+
+        expect(control(CONFIRM).selectedOptions[0]?.textContent).toBe('Typing the release’s tag')
+        expect(lines(CONFIRM)).toEqual([])
+        expect(lines(REASON)).toEqual([
+            'Without an environment: asked for anyway, as a typed confirm takes one.'
+        ])
+    })
+})
+
+describe('whether a reason is needed', () => {
+    it('writes the tick, and takes it out again', async () => {
+        published(document_())
+        await open()
+
+        await click(box(REASON))
+        expect(saved()).toEqual({ reasonRequired: true })
+
+        await click(box(REASON))
+        expect(saved()).toBeNull()
+    })
+
+    it('leaves a “no” that is published written', async () => {
+        published(document_({ reasonRequired: false }))
+        await open(document_({ reasonRequired: false }))
+
+        await click(box(REASON))
+        await click(box(REASON))
+
+        expect(saved()).toEqual({ reasonRequired: false })
+    })
+
+    it('shows what is written and is neither on nor off', async () => {
+        await open(document_({ reasonRequired: 'yes' }))
+
+        expect(box(REASON).checked).toBe(false)
+        expect(lines(REASON)).toEqual(['Written as "yes", which is neither on nor off.'])
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+
+    it('says where a typed confirm asks for one anyway', async () => {
+        await open(danger())
+
+        expect(lines(REASON)).toEqual(['Production: asked for anyway, as a typed confirm takes one.'])
+
+        await click(box(REASON))
+        expect(lines(REASON)).toEqual([])
+    })
+})
+
+describe('what a freeze does', () => {
+    it('writes the choice, says that break glass holds like the other, and takes the default out', async () => {
+        published(document_())
+        await open()
+        expect(control(FREEZE).value).toBe('block')
+        expect(group(FREEZE).textContent).toContain(
+            'Break glass is not in this version yet: for now both hold a run back.'
+        )
+
+        await choose(FREEZE, 'break_glass')
+        expect(saved()).toEqual({ freeze: 'break_glass' })
+
+        await choose(FREEZE, 'block')
+        expect(saved()).toBeNull()
+    })
+})
+
+describe('an action whose environments are gone from the draft', () => {
+    it('is not told that it runs without one', async () => {
+        const gone = { releaseTypes: ['release'], environments: ['gone'] }
+        await open(document_(undefined, { availability: gone }))
+
+        expect(radio('As each environment says').checked).toBe(true)
+        for (const words of [NEEDED, SELF, CONFIRM, PASSKEY]) {
+            expect(control(words).selectedOptions[0]?.textContent).toBe('As the environment says')
+        }
+        expect(control(CONFIRM).textContent).not.toContain('Typing the release’s tag')
+        expect(section().textContent).not.toContain('Without an environment')
+        expect(section().textContent).not.toContain('Whoever asked for a run')
+    })
+})
+
+describe('what is wrong with a guard', () => {
+    it('is shown as written where a freeze is null, and choosing mends it', async () => {
+        await open(document_({ freeze: null }))
+        expect(control(FREEZE).selectedOptions[0]?.textContent).toBe('As written: null')
+
+        await choose(FREEZE, 'block')
+
+        expect(saved()).toBeNull()
+    })
+
+    it('is tied to the box of the reason', async () => {
+        await open(document_({ reasonRequired: 'yes' }))
+        const tied = (box(REASON).getAttribute('aria-describedby') ?? '')
+            .split(' ')
+            .map((id) => document.getElementById(id)?.textContent)
+
+        expect(box(REASON).getAttribute('aria-invalid')).toBe('true')
+        expect(tied.join(' ')).toContain('Written as "yes"')
+        expect(tied.join(' ')).toContain('Expected boolean')
+    })
+
+    it('draws nothing under that box where nothing is', async () => {
+        await open()
+        const under = [...(box(REASON).closest('.control')?.children ?? [])]
+
+        expect(box(REASON).getAttribute('aria-invalid')).toBeNull()
+        expect(under.filter((each) => !each.textContent)).toEqual([])
     })
 })

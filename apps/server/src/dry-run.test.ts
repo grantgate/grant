@@ -2,6 +2,7 @@
 // Trying an action against a release (US-024, B-06): the checks a start would make, told of the person
 // asking, and the request it would send. Nothing is written or sent, and no secret is opened.
 
+import { type Action, type Environment, parseConfig } from '@grantgate/config-model'
 import { MASK } from '@grantgate/connector-sdk'
 import { parseVersion, versionSortKey } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -37,6 +38,7 @@ import {
     SECRET,
     startProviders
 } from './run-dispatch-job.fixtures.ts'
+import { confirmationOf } from './run-shared.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
 
 vi.mock('./rate-limit.ts', async (original) =>
@@ -244,6 +246,43 @@ describe('the checks of a preview', () => {
         expect(messageOf(shown, 'approvals')).toBe('One approval is needed; 2 people could give it now.')
         expect(JSON.stringify(shown)).not.toContain('@acme.test')
         expect(shown.request).not.toBeNull()
+    })
+
+    // What is to be typed, or only confirmed, and whether a reason comes with it.
+    it.each<[string, Record<string, unknown>, { protected?: boolean; style?: string; warned?: boolean }]>([
+        ['nothing asks', {}, {}],
+        ['the action asks for a dialog', { confirm: 'dialog' }, {}],
+        ['the action asks for typing', { confirm: 'typed' }, {}],
+        ['the action asks for a reason', { reasonRequired: true }, {}],
+        ['the environment is protected', {}, { protected: true }],
+        ['“none” meets a protected environment', { confirm: 'none' }, { protected: true }],
+        ['a danger button meets a protected environment', {}, { protected: true, style: 'danger' }],
+        ['a danger button meets an open one', {}, { style: 'danger' }],
+        ['a rule warns', {}, { warned: true }]
+    ])('says what a start would ask to confirm it where %s', async (_, guards, { style, ...place }) => {
+        await publishFor('http')
+        await draftDocument((document) => {
+            Object.assign(document.actions?.[0] as object, { guards, ...(style && { style }) })
+            Object.assign(document.environments?.[0] as object, { protected: place.protected === true })
+            if (place.warned) document.rules = [rule('care', 'Care', { warn: ['ship'] }, 'true')]
+        })
+        const written = await store.getOpenRevision(projectId)
+        const { config } = parseConfig(written?.document)
+        const [action] = config?.actions ?? []
+        const [staging] = config?.environments ?? []
+        const visibility = place.warned ? 'warned' : 'available'
+        const start = confirmationOf(action as Action, staging as Environment, { visibility }, 'v1.2.0')
+
+        const shown = await tried(onStaging())
+
+        expect(messageOf(shown, 'confirmation')).toBe(
+            start.confirm?.kind === 'typed'
+                ? `Type ${start.confirm.expected} to confirm.`
+                : start.confirm
+                  ? 'Confirm the action.'
+                  : 'No confirmation is asked.'
+        )
+        expect(outcomes(shown).reason).toBe(start.reasonRequired ? 'asks' : 'passes')
     })
 
     it('says that a lock is held and that the rerun rule refuses', async () => {

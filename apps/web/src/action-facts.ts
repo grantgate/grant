@@ -2,8 +2,16 @@
 // What the builder says of the actions of a document (04 §9), and the changes it makes to their list. The
 // document is a draft: any part of it may be missing, or of the wrong shape.
 
-import { type ColorToken, canonicalJson, ENVIRONMENT_COLORS } from '@grantgate/config-model'
-import { isItemList, isObject, keyOf, member } from './draft-document.ts'
+import {
+    type ColorToken,
+    canonicalJson,
+    confirmationAsked,
+    ENVIRONMENT_COLORS,
+    needsStepUp,
+    runApprovalRequirement
+} from '@grantgate/config-model'
+import { isItemList, isObject, keyOf, member, strings } from './draft-document.ts'
+import { environmentOf, guardedAction } from './guard-facts.ts'
 
 type Item = Record<string, unknown>
 
@@ -12,10 +20,10 @@ const itemsAt = (value: unknown, name: string): Item[] => {
 
     return isItemList(list) ? list : []
 }
-export const strings = (value: unknown) =>
-    Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []
+
+export { strings }
+
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
-const count = (value: unknown) => (typeof value === 'number' ? value : 0)
 const nameOf = (item: Item) => text(item.name) ?? text(item.id) ?? 'without a name'
 
 export const actionsOf = (document: unknown) => itemsAt(document, 'actions')
@@ -207,25 +215,19 @@ export function environmentsOf(document: unknown): Place[] {
 }
 
 /**
- * What a person goes through before a run of the action there, as the configuration alone says it (12 §14,
- * §15): a rule may ask for more.
+ * What a person goes through before a run of the action there, by the rules the server judges it by: a rule
+ * may ask for more.
  */
 export function guardsAt(action: Item, place: Place) {
-    const guards = member(action, 'guards')
-    const asked = member(guards, 'confirm')
-    const typed = asked === 'typed' || (place.protected && action.style === 'danger')
-    const approvals = Math.max(
-        place.protected ? 1 : 0,
-        count(member(member(guards, 'approvals'), 'required')),
-        count(member(member(place.policies, 'approvals'), 'required'))
-    )
+    const guarded = guardedAction(action)
+    const environment = environmentOf(place)
+    const { confirm } = confirmationAsked(guarded, environment, { visibility: 'available' }, '')
 
     return {
-        confirm: typed ? 'typed' : place.protected || asked === 'dialog' ? 'dialog' : null,
-        passkey:
-            place.protected || member(guards, 'stepUp') === true || member(place.policies, 'stepUp') === true,
-        approvals
-    } as const
+        confirm: confirm?.kind ?? null,
+        passkey: needsStepUp(guarded, environment),
+        approvals: runApprovalRequirement(guarded, environment, false).required
+    }
 }
 
 function said({ confirm, passkey, approvals }: ReturnType<typeof guardsAt>) {
