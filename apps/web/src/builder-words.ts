@@ -49,6 +49,40 @@ export function rowKeyOf({
 const join = (words: readonly string[], other: string, last: string) =>
     words.length > 1 ? `${words.slice(0, -1).join(other)}${last}${words.at(-1)}` : (words[0] ?? '')
 
+/** A list as a sentence joins it with "or": "A, B or C", or "A B หรือ C". */
+export const joinList = (words: readonly string[], t: TFunction<'build'>) =>
+    join(words, t('actions.asksJoinOther'), t('actions.listOr'))
+
+/** A list as a sentence joins it with "and": "A, B and C", or "A B และ C". */
+export const joinAnd = (words: readonly string[], t: TFunction<'build'>) =>
+    join(words, t('actions.asksJoinOther'), t('action.line.listAnd'))
+
+/** What one place asks for, as a phrase of the action's page. */
+export function askWords({ confirm, passkey, approvals }: GuardAsk, t: TFunction<'build'>) {
+    const parts = [
+        confirm && t(confirm === 'typed' ? 'action.sentence.askTyped' : 'action.sentence.askDialog'),
+        passkey && t('action.sentence.askPasskey'),
+        approvals > 0 && t('action.sentence.askApproval', { count: approvals })
+    ].filter((part): part is string => !!part)
+
+    return join(parts, t('actions.asksJoinOther'), t('actions.asksJoinLast'))
+}
+
+/** Those asked in each place, as one line of the action's page. */
+export const asksWords = (asks: readonly GuardAsk[], t: TFunction<'build'>) =>
+    join(
+        asks.map((ask) =>
+            ask.on
+                ? t('actions.asksOn', {
+                      what: askWords(ask, t),
+                      places: join(ask.on, t('actions.asksJoinOther'), t('actions.asksJoinLast'))
+                  })
+                : askWords(ask, t)
+        ),
+        t('actions.asksJoinOther'),
+        t('actions.asksAndAfter')
+    )
+
 export function askText(asks: readonly GuardAsk[], t: TFunction<'build'>) {
     const said = (ask: GuardAsk) => {
         const parts = [

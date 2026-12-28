@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The sections of an action's page (04 §10.1): their order, what each holds in one line, and which of them a
-// problem belongs to.
+// problem belongs to. A line is a key and the data the words put to it: the drawing side says them.
 
 import {
     EXECUTOR_CAPABILITIES,
@@ -8,16 +8,7 @@ import {
     projectConfigSchema,
     type ResultMode
 } from '@grantgate/config-model'
-import {
-    afterSaid,
-    capital,
-    type Executor,
-    listed,
-    releaseTypesOf,
-    rulesOfAction,
-    strings,
-    summaryOf
-} from './action-facts.ts'
+import { type Executor, releaseTypesOf, rulesOfAction, strings, summaryOf } from './action-facts.ts'
 import type { SectionName } from './action-sentence.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
 import type { Located } from './draft-issues.ts'
@@ -25,18 +16,23 @@ import { isEntry } from './notify-entries.ts'
 
 type Action = Record<string, unknown>
 
-export const SECTIONS: ReadonlyArray<{ name: SectionName; title: string }> = [
-    { name: 'basics', title: 'Basics' },
-    { name: 'availability', title: 'Availability' },
-    { name: 'inputs', title: 'Inputs' },
-    { name: 'executor', title: 'Executor' },
-    { name: 'mapping', title: 'Mapping' },
-    { name: 'guards', title: 'Guards' },
-    { name: 'lock', title: 'Lock' },
-    { name: 'rules', title: 'Rules' },
-    { name: 'result', title: 'Result' },
-    { name: 'notify', title: 'Notify' }
-]
+/** The key of the heading of each section, and where it stands in the page. */
+export const SECTION_TITLES = {
+    basics: 'basics',
+    availability: 'availability',
+    inputs: 'inputs',
+    executor: 'executor',
+    mapping: 'mapping',
+    guards: 'guards',
+    lock: 'lock',
+    rules: 'rules',
+    result: 'result',
+    notify: 'notify'
+} as const
+
+export const SECTIONS: ReadonlyArray<{ name: SectionName; titleKey: string }> = (
+    Object.keys(SECTION_TITLES) as SectionName[]
+).map((name) => ({ name, titleKey: `action.section.${SECTION_TITLES[name]}` }))
 
 const isSection = (value: unknown): value is SectionName => SECTIONS.some((each) => each.name === value)
 
@@ -59,7 +55,6 @@ export function sectionOf({ at }: Pick<Located, 'at'>): SectionName {
 
 type Capability = (typeof EXECUTOR_CAPABILITIES)[keyof typeof EXECUTOR_CAPABILITIES] | undefined
 
-const STYLES: Record<string, string> = { primary: 'a main button', danger: 'a danger button' }
 export const LOCKS: Record<LockScope, string> = {
     release: 'one at a time per release',
     release_environment: 'one at a time per release and environment',
@@ -87,54 +82,128 @@ export const asWritten = (value: unknown) => (typeof value === 'string' ? value 
 export const inBox = (value: unknown) =>
     typeof value === 'string' && value !== '' ? value : (JSON.stringify(value) ?? '')
 
-const many = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
-/** The words for `key`, a text of the draft: of what the table itself holds, not what every object has. */
-const worded = (table: Record<string, string>, key: unknown) =>
-    // A list of one word would else be read as the word.
-    typeof key === 'string' ? (member(table, key) as string | undefined) : undefined
 const items = (value: unknown) => (Array.isArray(value) ? value : [])
+const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
+
+/** The key of one line, and the data the words put to it. */
+export interface SectionLine {
+    key: SectionLineKey
+    values?: Record<string, unknown>
+}
+
+export type SectionLineKey =
+    | 'basicsHasId'
+    | 'basicsNoId'
+    | 'availabilityAll'
+    | 'availabilityKinds'
+    | 'availabilityPlaces'
+    | 'availabilityNone'
+    | 'inputsSome'
+    | 'inputsNone'
+    | 'executor'
+    | 'executorNone'
+    | 'mappingSome'
+    | 'mappingNone'
+    | 'guardsUnknown'
+    | 'guardsNothing'
+    | 'guardsNothingMore'
+    | 'guardsAsks'
+    | 'guardsAsksMore'
+    | 'lockUnreadable'
+    | 'lockGroup'
+    | 'lock'
+    | 'rulesUnreadable'
+    | 'rulesNone'
+    | 'rulesNames'
+    | 'rulesUnread'
+    | 'rulesBoth'
+    | 'resultUnreadable'
+    | 'resultUnfollowed'
+    | 'result'
+    | 'notifyUnreadable'
+    | 'notifyPartly'
+    | 'notifyRoutes'
+    | 'notifyAlso'
+    | 'notifyMissing'
+    | 'notifyBoth'
+
+/** Which shape a line takes, by what it has to say. */
+export const lineKeyOf = {
+    basics: (hasId: boolean): SectionLineKey => (hasId ? 'basicsHasId' : 'basicsNoId'),
+    availability: (kinds: boolean, places: boolean): SectionLineKey =>
+        kinds
+            ? places
+                ? 'availabilityAll'
+                : 'availabilityKinds'
+            : places
+              ? 'availabilityPlaces'
+              : 'availabilityNone',
+    inputs: (count: number): SectionLineKey => (count ? 'inputsSome' : 'inputsNone'),
+    executor: (kind: boolean): SectionLineKey => (kind ? 'executor' : 'executorNone'),
+    mapping: (count: number): SectionLineKey => (count ? 'mappingSome' : 'mappingNone'),
+    guards: (unknown: boolean, asks: boolean, others: boolean): SectionLineKey =>
+        unknown
+            ? 'guardsUnknown'
+            : asks
+              ? others
+                  ? 'guardsAsksMore'
+                  : 'guardsAsks'
+              : others
+                ? 'guardsNothingMore'
+                : 'guardsNothing',
+    lock: (readable: boolean, group: boolean): SectionLineKey =>
+        !readable ? 'lockUnreadable' : group ? 'lockGroup' : 'lock',
+    rules: (readable: boolean, naming: number, unread: number): SectionLineKey =>
+        !readable
+            ? 'rulesUnreadable'
+            : unread
+              ? naming
+                  ? 'rulesBoth'
+                  : 'rulesUnread'
+              : naming
+                ? 'rulesNames'
+                : 'rulesNone',
+    result: (readable: boolean, unfollowed: boolean): SectionLineKey =>
+        !readable ? 'resultUnreadable' : unfollowed ? 'resultUnfollowed' : 'result',
+    notify: (readable: 'yes' | 'partly' | 'no', there: number, missing: number): SectionLineKey =>
+        readable === 'no'
+            ? 'notifyUnreadable'
+            : readable === 'partly'
+              ? 'notifyPartly'
+              : !there && !missing
+                ? 'notifyRoutes'
+                : there
+                  ? missing
+                      ? 'notifyBoth'
+                      : 'notifyAlso'
+                  : 'notifyMissing'
+} as const
 
 /** The channels the action adds to the project's routing, and those it names that the project has not. */
 function notifyLine(document: unknown, notify: unknown) {
-    if (notify !== undefined && !Array.isArray(notify)) return 'Not written as it can be shown'
+    if (notify !== undefined && !Array.isArray(notify)) {
+        return { readable: 'no' as const, there: 0, missing: [] as string[] }
+    }
     const entries: readonly unknown[] = notify ?? []
-    if (!entries.every(isEntry)) return 'Partly not written as it can be shown'
+    if (!entries.every(isEntry)) {
+        return { readable: 'partly' as const, there: 0, missing: [] as string[] }
+    }
     const named = [...new Set(entries.flatMap((entry) => entry.channels))]
     const list = member(document, 'channels')
     // No channels written is none; channels written as something else are not known to be missing.
     const known = list === undefined ? [] : isItemList(list) ? list : undefined
     const missing = known ? named.filter((id) => !known.some((channel) => channel.id === id)) : []
     const there = named.length - missing.length
-    const parts = [
-        ...(there ? [`Also to ${many(there, 'channel')}`] : []),
-        ...missing.map((id) => `missing: ${id}`)
-    ]
 
-    return parts.join(', ') || 'As the project routes it'
-}
-
-/** How many rules name the action, and how many cannot be read for whether they do. */
-function rulesLine(document: unknown, id: string) {
-    const list = member(document, 'rules')
-    // Written as something else, on the JSON page: none of them is known to leave the action alone.
-    if (list !== undefined && !isItemList(list)) return 'The rules cannot be read'
-
-    const { naming, unread } = rulesOfAction(document, id)
-    const names = naming.length
-        ? `${many(naming.length, 'rule')} ${naming.length === 1 ? 'names' : 'name'} it`
-        : ''
-
-    if (!unread) return names || 'No rule names it'
-
-    return names ? `${names}, ${unread} cannot be read` : `${many(unread, 'rule')} cannot be read`
+    return { readable: 'yes' as const, there, missing }
 }
 
 export function sectionLines(
     action: Action,
     document: unknown,
     executors: ReadonlyMap<string, Executor>
-): Record<SectionName, string> {
-    const { places, missing, runs, before, also } = summaryOf(action, document, executors)
+): Record<SectionName, SectionLine> {
+    const { places, missing, runs, beforeAsks, alsoKeys } = summaryOf(action, document, executors)
     const { availability, lock, result, mapping } = action
 
     const releaseTypes = releaseTypesOf(document)
@@ -148,60 +217,67 @@ export function sectionLines(
     // A null that is written is no default: it is said as it is written.
     const written = member(lock, 'scope')
     const scope = written === undefined ? 'release_environment' : written
-    const locked = worded(LOCKS, scope) ?? asWritten(scope)
     // A lock of a whole environment, or none, takes no group's.
     const group = scope === 'environment' || scope === 'none' ? undefined : member(lock, 'group')
     const mode = member(result, 'mode')
     const timeout = member(result, 'timeout')
     const inputs = items(action.inputs).length
 
-    const others = also.join(' or ')
-    const asked = before.length
-        ? capital(afterSaid(before))
-        : others
-          ? 'Nothing by itself'
-          : 'Nothing is asked'
-    // Where no place chosen is there, what it would ask is not known.
-    const guards =
-        !places.length && missing.length
-            ? 'Not known until its environments exist'
-            : `${asked}${others && `; ${others} may ask for more`}`
     // Said nothing of, it is the first way its kind can be followed, where the kind is known here.
     const how =
         mode !== undefined
             ? mode
             : (member(EXECUTOR_CAPABILITIES, String(member(action.executor, 'kind'))) as Capability)?.modes[0]
-    const followed =
-        how === undefined ? 'As the executor reports it' : (worded(RESULTS, how) ?? asWritten(how))
+
+    const unknownGuards = !places.length && missing.length > 0
+    const lockReadable = !(lock !== undefined && !isObject(lock))
+    const groupWritten = typeof group === 'string' && group !== ''
+    const rulesList = member(document, 'rules')
+    const rulesReadable = !(rulesList !== undefined && !isItemList(rulesList))
+    const { naming, unread } = rulesReadable
+        ? rulesOfAction(document, String(action.id))
+        : { naming: [], unread: 0 }
+    const resultReadable = !(result !== undefined && !isObject(result))
+    const notify = notifyLine(document, action.notify)
 
     return {
-        basics: `${action.id ?? 'No id'}, ${worded(STYLES, action.style) ?? 'a button'}`,
-        availability: [
-            types.length ? listed(types) : 'No kind of release',
-            where.length ? `on ${listed(where)}` : 'without an environment',
-            ...(member(availability, 'visibleWhen') ? ['with a condition'] : [])
-        ].join(', '),
-        inputs: inputs ? many(inputs, 'input') : 'None: one press',
-        executor:
-            member(action.executor, 'kind') === undefined
-                ? 'Nothing yet'
-                : [runs.name, ...(runs.value === undefined ? [] : [runs.value])].join(', '),
-        mapping: mapped ? `${many(mapped, 'value')} mapped` : 'No values mapped',
-        guards,
-        lock:
-            lock !== undefined && !isObject(lock)
-                ? 'Not written as it can be shown'
-                : typeof group === 'string' && group
-                  ? `${group}, ${locked}`
-                  : capital(locked),
-        rules: rulesLine(document, String(action.id)),
-        // What is not followed has no time it is followed for.
-        result:
-            result !== undefined && !isObject(result)
-                ? 'Not written as it can be shown'
-                : how === 'fire_and_forget'
-                  ? String(followed)
-                  : `${followed}, up to ${timeout === undefined ? RESULT_DEFAULTS.timeout : inBox(timeout)}`,
-        notify: notifyLine(document, action.notify)
+        basics: {
+            key: lineKeyOf.basics(text(action.id) !== undefined),
+            values: { id: action.id, style: String(action.style ?? 'default') }
+        },
+        availability: {
+            key: lineKeyOf.availability(types.length > 0, where.length > 0),
+            values: {
+                types,
+                where,
+                condition: member(availability, 'visibleWhen') !== undefined
+            }
+        },
+        inputs: { key: lineKeyOf.inputs(inputs), values: { count: inputs } },
+        executor: {
+            key: lineKeyOf.executor(member(action.executor, 'kind') !== undefined),
+            values: { name: runs.name, value: runs.value }
+        },
+        mapping: { key: lineKeyOf.mapping(mapped), values: { count: mapped } },
+        guards: {
+            key: lineKeyOf.guards(unknownGuards, beforeAsks.length > 0, alsoKeys.length > 0),
+            values: { asks: beforeAsks, others: alsoKeys, unknown: unknownGuards }
+        },
+        lock: {
+            key: lineKeyOf.lock(lockReadable, groupWritten),
+            values: { group, scope }
+        },
+        rules: {
+            key: lineKeyOf.rules(rulesReadable, naming.length, unread),
+            values: { naming: naming.length, unread }
+        },
+        result: {
+            key: lineKeyOf.result(resultReadable, how === 'fire_and_forget'),
+            values: { mode: how, timeout: inBox(timeout === undefined ? RESULT_DEFAULTS.timeout : timeout) }
+        },
+        notify: {
+            key: lineKeyOf.notify(notify.readable, notify.there, notify.missing.length),
+            values: { there: notify.there, missing: notify.missing }
+        }
     }
 }
