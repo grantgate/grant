@@ -9,6 +9,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
+import type { ClientIp } from './client-ip.ts'
 import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
@@ -17,6 +18,8 @@ import {
     ANNOUNCE_RATE,
     answered,
     type ReleaseByHand,
+    type ReleaseEvent,
+    releaseAuditEvent,
     releaseTypeReader,
     takingReleases,
     windowText
@@ -31,6 +34,9 @@ export interface ReleaseByHandOptions {
     releases: AnnouncePorts
     /** Per person; 120 a minute when left out, as each CI token has. */
     limit?: RateLimit
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp?: ClientIp
+    onEvent?: (event: ReleaseEvent) => void
 }
 
 /** The announce's keys a person has a say in. A build's status, attempt, authors and changes are CI's. */
@@ -104,7 +110,12 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
             actor: `user:${userId}`
         })
 
-        return answered(c, result, 'Release not created')
+        const answer = answered(c, result, 'Release not created')
+        if (result.ok) {
+            const event = releaseAuditEvent(c, options.clientIp, result, `user:${userId}`, 'manual')
+            if (event) options.onEvent?.(event)
+        }
+        return answer
     }
 
     const handler: MiddlewareHandler = async (c, next) => {

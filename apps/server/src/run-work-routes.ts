@@ -5,16 +5,18 @@
 
 import { RUN_TOKEN_PREFIX } from '@grantgate/auth'
 import { type Clock, storedText } from '@grantgate/core'
-import { RunIdUnusableError, type RunWorkStore } from '@grantgate/db'
+import { RunIdUnusableError, type RunReadStore, type RunWorkStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type ClientIp, callerOf } from './client-ip.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
+import { type RunAuditEvent, runAuditEvent } from './run-audit.ts'
 import { runNotFound } from './run-decision.ts'
 import { commitCode } from './run-decision-routes.ts'
 import { clockSkewAnswer, recheckAccess, runView, unusableId } from './run-shared.ts'
@@ -32,13 +34,16 @@ import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunWorkRouteOptions {
     auth: OrgAuth
-    store: RunWorkReads & RunWorkStore
+    store: RunWorkReads & RunWorkStore & Pick<RunReadStore, 'readStatusChange'>
     clock: Clock
     /** Whether a request's cookies carry Grant's session. */
     signedIn(cookie: string | undefined): boolean
     /** Whether the run callbacks are mounted behind these routes. */
     callbacks: boolean
     log?: { error(fields: object, message: string): void }
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: RunAuditEvent) => void
 }
 
 /** Writes tried for one request, whether each lost to contention or found stale evidence. */
@@ -71,7 +76,16 @@ type Ready = Extract<RunWorkEvaluation, { kind: 'ready' }>
 /** One write of what was judged: false when the evidence no longer matched, so judge again. */
 type Commit = (orgId: string, ready: Ready) => Promise<boolean>
 
-export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: RunWorkRouteOptions) {
+export function runWorkRoutes({
+    auth,
+    store,
+    clock,
+    signedIn,
+    callbacks,
+    log,
+    clientIp,
+    onEvent
+}: RunWorkRouteOptions) {
     const app = new Hono()
     // A checklist has up to 30 items, ticked one by one.
     const rate = rateLimit({ max: 120, windowMs: 60_000, clock })
@@ -83,6 +97,37 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
             run: runView(run),
             ...(checklist && { checklist: progressOf(checklist, run) })
         } satisfies z.infer<typeof api.work>)
+
+    /** Confirms this person's own finish of the run, and records it with the time it was stored. */
+    const finishedAudit = async (
+        c: Context,
+        access: OrgAccess,
+        runId: string,
+        status: 'succeeded' | 'failed'
+    ) => {
+        if (!onEvent) return
+        try {
+            const change = await store.readStatusChange({ orgId: access.orgId }, runId, status)
+            if (change?.actor !== `user:${access.session.user.id}`) return
+            // Only the note that was stored: a retry may carry another.
+            const storedNote = typeof change.payload.note === 'string' ? change.payload.note : null
+            const event = await runAuditEvent(store, {
+                type: 'run.finished',
+                orgId: access.orgId,
+                actor: `user:${access.session.user.id}`,
+                runId,
+                ...(storedNote !== null && { reason: storedNote }),
+                at: change.createdAt,
+                ...callerOf(c, clientIp)
+            })
+            if (event) onEvent(event)
+        } catch (error) {
+            log?.error(
+                { runId, errorName: error instanceof Error ? error.name : typeof error },
+                'could not read a finished run for its audit event'
+            )
+        }
+    }
 
     /** The run as it is now, for a write known to be stored. */
     const recorded = async (c: Context, ready: Ready) => {
@@ -109,7 +154,8 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
         first: OrgAccess,
         runId: string,
         request: RunWorkRequest,
-        commit: Commit
+        commit: Commit,
+        onDone?: (access: OrgAccess, done: Extract<RunWorkEvaluation, { kind: 'done' }>) => Promise<void>
     ) => {
         let access = first
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -135,7 +181,10 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
                 )
             }
             if (judged.kind === 'refused') return problem(c, judged.problem)
-            if (judged.kind === 'done') return answer(c, judged)
+            if (judged.kind === 'done') {
+                await onDone?.(access, judged)
+                return answer(c, judged)
+            }
             if (judged.kind === 'moved') continue
             try {
                 if (await commit(access.orgId, judged)) return recorded(c, judged)
@@ -247,18 +296,40 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
 
         const send = `Send {"status": "succeeded" or "failed"}, with an optional "note" of 1 to ${MAX_NOTE_LENGTH} characters.`
         return asked(c, finishBody, send, (access, runId, { status, note }) =>
-            settle(c, access, runId, { kind: 'finish', to: status }, (orgId, { run, evidence }) =>
-                store.commitRunFinish(
-                    { orgId },
-                    {
-                        ...evidence,
-                        runVersion: run.version,
-                        to: status,
-                        // Hiding a credential can lengthen a note past what the store takes, which it
-                        // would refuse for ever. So it is cut again once they are hidden.
-                        note: note === undefined ? null : storedText(note, MAX_NOTE_LENGTH)
+            settle(
+                c,
+                access,
+                runId,
+                { kind: 'finish', to: status },
+                async (orgId, { run, evidence }) => {
+                    // Hiding a credential can lengthen a note past what the store takes, which it
+                    // would refuse for ever. So it is cut again once they are hidden.
+                    const storedNote = note === undefined ? null : storedText(note, MAX_NOTE_LENGTH)
+                    const written = await store.commitRunFinish(
+                        { orgId },
+                        { ...evidence, runVersion: run.version, to: status, note: storedNote }
+                    )
+                    if (written && onEvent) {
+                        try {
+                            const event = await runAuditEvent(store, {
+                                type: 'run.finished',
+                                orgId,
+                                actor: `user:${access.session.user.id}`,
+                                runId,
+                                ...(storedNote !== null && { reason: storedNote }),
+                                ...callerOf(c, clientIp)
+                            })
+                            if (event) onEvent(event)
+                        } catch (error) {
+                            log?.error(
+                                { runId, errorName: error instanceof Error ? error.name : typeof error },
+                                'could not read a run for its audit event'
+                            )
+                        }
                     }
-                )
+                    return written
+                },
+                (who, { run }) => finishedAudit(c, who, run.id, status)
             )
         )
     })

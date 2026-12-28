@@ -50,7 +50,10 @@ describe('the audit recorder', () => {
         errorLog = vi.fn()
         log = { error: errorLog as (fields: object, message: string) => void }
         recorder = createAuditRecorder({
-            audit: { recordAuditEvent: async (event) => void rows.push(event) },
+            audit: {
+                recordAuditEvent: async (event) => void rows.push(event),
+                getAuditEvent: async (id) => rows.find((row) => row.id === id)
+            },
             clock,
             ids,
             log
@@ -347,6 +350,83 @@ describe('the audit recorder', () => {
         expect(actorOf('system')).toEqual({ type: 'system', id: 'system' })
     })
 
+    it('uses the stored time of the action when the event carries one', async () => {
+        const at = new Date('2026-12-01T09:00:00.000Z')
+        await event({ ...(events[1] as AuditEvent), at } as AuditEvent)
+        expect(rows[0]?.occurredAt).toEqual(at)
+    })
+
+    it('derives one id per run action, and takes a repeated record as already recorded', async () => {
+        const seen = new Map<string, NewAuditEvent>()
+        const errors: object[] = []
+        const runRecording = createAuditRecorder({
+            audit: {
+                recordAuditEvent: async (event) => {
+                    if (seen.has(event.id)) throw new Error('audit_event is append-only: already there')
+                    seen.set(event.id, event)
+                },
+                getAuditEvent: async (id) => seen.get(id)
+            },
+            clock,
+            ids,
+            log: { error: (fields) => errors.push(fields) }
+        })
+        const runId = ids.next()
+        const runEvent = {
+            type: 'run.approved' as const,
+            orgId: org,
+            actor,
+            runId,
+            projectId,
+            actionId: 'ship',
+            environmentId: 'staging',
+            number: 1,
+            releaseTag: 'v1.2.0',
+            ...caller
+        }
+        await runRecording.record(runEvent)
+        await runRecording.record(runEvent)
+
+        expect(seen.size).toBe(1)
+        expect([...seen.keys()][0]).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/
+        )
+        expect(errors).toEqual([])
+        // Another actor or action is another event.
+        await runRecording.record({ ...runEvent, actor: `user:${ids.next()}` })
+        await runRecording.record({ ...runEvent, type: 'run.finished' })
+        expect(seen.size).toBe(3)
+    })
+
+    it('still logs a run event that failed for another reason', async () => {
+        const failing = createAuditRecorder({
+            audit: {
+                recordAuditEvent: async () => Promise.reject(new Error('down')),
+                getAuditEvent: async () => undefined
+            },
+            clock,
+            ids,
+            log
+        })
+        const runEvent = {
+            type: 'run.approved' as const,
+            orgId: org,
+            actor,
+            runId: ids.next(),
+            projectId,
+            actionId: 'ship',
+            environmentId: 'staging',
+            number: 1,
+            releaseTag: 'v1.2.0',
+            ...caller
+        }
+        await failing.record(runEvent)
+        expect(errorLog).toHaveBeenCalledWith(
+            { event: runEvent, errorName: 'Error' },
+            'could not record an audit event'
+        )
+    })
+
     it('waits for writes that have begun in settled()', async () => {
         let release: () => void = () => {}
         const gate = new Promise<void>((resolve) => {
@@ -358,7 +438,8 @@ describe('the audit recorder', () => {
                 recordAuditEvent: async () => {
                     await gate
                     finished = true
-                }
+                },
+                getAuditEvent: async () => undefined
             },
             clock,
             ids,
@@ -390,7 +471,10 @@ describe('the audit recorder', () => {
 
     it('logs a failed write with the whole event, and does not reject', async () => {
         const refused = createAuditRecorder({
-            audit: { recordAuditEvent: async () => Promise.reject(new Error('down')) },
+            audit: {
+                recordAuditEvent: async () => Promise.reject(new Error('down')),
+                getAuditEvent: async () => undefined
+            },
             clock,
             ids,
             log
@@ -429,7 +513,7 @@ describe('recording over HTTP', () => {
         rmSync(dir, { recursive: true, force: true })
     })
 
-    const build = (audit: Pick<AuditStore, 'recordAuditEvent'>) => {
+    const build = (audit: Pick<AuditStore, 'recordAuditEvent' | 'getAuditEvent'>) => {
         const recorder = createAuditRecorder({
             audit,
             clock,
@@ -499,7 +583,10 @@ describe('recording over HTTP', () => {
     })
 
     it('answers the change as stored when the record fails, and logs the whole event', async () => {
-        build({ recordAuditEvent: (_event: NewAuditEvent) => Promise.reject(new Error('audit is down')) })
+        build({
+            recordAuditEvent: (_event: NewAuditEvent) => Promise.reject(new Error('audit is down')),
+            getAuditEvent: async () => undefined
+        })
         const answer = await createProject()
 
         expect(answer.status).toBe(201)

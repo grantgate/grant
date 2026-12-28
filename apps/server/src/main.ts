@@ -294,7 +294,7 @@ async function webApp() {
                 log: connectorLog,
                 onEvent: also
             },
-            runStart: { store, clock, ids, log },
+            runStart: { store, clock, ids, log, onEvent: also },
             dryRun: {
                 store,
                 roles: store,
@@ -326,8 +326,8 @@ async function webApp() {
                 clock,
                 log: log.child({ component: 'hooks' })
             },
-            runDecisions: { store, clock, ids, log },
-            runWork: { store, clock, log },
+            runDecisions: { store, clock, ids, log, onEvent: also },
+            runWork: { store, clock, log, onEvent: also },
             tokens: {
                 ports: {
                     apiTokens: store,
@@ -339,6 +339,7 @@ async function webApp() {
                 },
                 projects: store,
                 onEvent: also,
+                onReleaseEvent: also,
                 releases: { releases: store, clock, ids }
             },
             onActivationFailed: (failure) =>

@@ -18,9 +18,11 @@ import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
-import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
+import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
+import { fakeAuth, heldBack, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { asIfSent } from './rate-limit.fixtures.ts'
+import type { ReleaseEvent } from './releases.ts'
 
 vi.mock('./rate-limit.ts', async (original) =>
     (await import('./rate-limit.fixtures.ts')).watchedRateLimit(original)
@@ -131,7 +133,7 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
     type Who = { id: string; headers: Record<string, string> }
     let deployer: Who
 
-    function build(releases: Store = store, log?: ErrorLog) {
+    function build(releases: Store = store, log?: ErrorLog, onReleaseEvent?: (event: ReleaseEvent) => void) {
         return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -165,7 +167,8 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
                 tokens: {
                     ports: { apiTokens: store, tokens, clock, ids },
                     projects: store,
-                    releases: { releases, clock, ids }
+                    releases: { releases, clock, ids },
+                    ...(onReleaseEvent && { onReleaseEvent })
                 }
             }
         })
@@ -177,6 +180,7 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         roles = new Map()
+        seatMember(store, { id: ids.next(), userId: ids.next(), organizationId: org, role: 'owner' })
         await store.createProject({ id: project, orgId: org, slug: 'web', name: 'web', now })
         await publish(store, org, project)
         app = build()
@@ -292,6 +296,31 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
 
     it.each(['owner', 'admin'])('lets an organization %s create one', async (role) => {
         expect((await create({ tag: 'v1.0.0' }, person(role))).status).toBe(201)
+    })
+
+    it('records a release created by hand', async () => {
+        const recorded: Promise<void>[] = []
+        const recorder = createAuditRecorder({
+            audit: store,
+            clock,
+            ids,
+            log: { error: () => {} }
+        })
+        const told = (event: ReleaseEvent) => void recorded.push(recorder.record(event as AuditEvent))
+        app = build(store, undefined, told)
+
+        expect((await create({ tag: 'v1.0.0' })).status).toBe(201)
+        await Promise.all(recorded)
+        expect(await store.listAuditEvents({ orgId: org, limit: 10 })).toMatchObject([
+            {
+                action: 'release.announced',
+                actorType: 'user',
+                actorId: deployer.id,
+                subjectType: 'release',
+                projectId: project,
+                payload: { tag: 'v1.0.0', source: 'manual' }
+            }
+        ])
     })
 
     it('answers the same send again with the release as it is, and writes nothing', async () => {

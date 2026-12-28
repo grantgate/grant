@@ -5,16 +5,23 @@
 // claim, and what its workflow reports later is noted on it without reviving it.
 
 import { type Clock, type IdGenerator, type RunApprovalDecision, storedText } from '@grantgate/core'
-import { type RunCompletion, type RunDecisionStore, RunIdUnusableError } from '@grantgate/db'
+import {
+    type RunCompletion,
+    type RunDecisionStore,
+    RunIdUnusableError,
+    type RunReadStore
+} from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody, readOptional } from './body.ts'
+import { type ClientIp, callerOf } from './client-ip.ts'
 import { type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
+import { type RunAuditAction, type RunAuditEvent, runAuditEvent } from './run-audit.ts'
 import {
     cancellationSessionChanged,
     evaluateRunCancellation,
@@ -46,10 +53,14 @@ export interface RunDecisionRouteOptions {
         Pick<
             RunDecisionStore,
             'commitRunRejection' | 'commitRunApproval' | 'completeRunApproval' | 'commitRunCancellation'
-        >
+        > &
+        Pick<RunReadStore, 'listRunDecisions' | 'readStatusChange'>
     clock: Clock
     ids: IdGenerator
     log?: { error(fields: object, message: string): void }
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: RunAuditEvent) => void
 }
 
 /** The most a stored comment holds: the store's limit too. */
@@ -140,12 +151,90 @@ interface Sending {
     moving: string
 }
 
-export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionRouteOptions) {
+export function runDecisionRoutes({
+    auth,
+    store,
+    clock,
+    ids,
+    log,
+    clientIp,
+    onEvent
+}: RunDecisionRouteOptions) {
     const app = new Hono<Env>()
     // One counter for decisions and cancellations.
     const rate = rateLimit({ max: 30, windowMs: 60_000, clock })
     const retry = (c: Context, code: string, title: string, detail: string) =>
         problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
+
+    /** Records what a person did to a run once the write that changed it has won. Never fails the request. */
+    const told = async (
+        c: Context,
+        who: { orgId: string; userId: string },
+        type: RunAuditAction,
+        runId: string,
+        reason: string | null,
+        at?: Date
+    ) => {
+        if (!onEvent) return
+        try {
+            const event = await runAuditEvent(store, {
+                type,
+                orgId: who.orgId,
+                actor: `user:${who.userId}`,
+                runId,
+                ...(reason !== null && { reason }),
+                ...(at !== undefined && { at }),
+                ...callerOf(c, clientIp)
+            })
+            if (event) onEvent(event)
+        } catch (error) {
+            log?.error({ runId, errorName: className(error) }, 'could not read a run for its audit event')
+        }
+    }
+
+    /** The stored decision of this person, with the time and comment it was recorded with. */
+    const storedDecision = async (
+        c: Context,
+        orgId: string,
+        userId: string,
+        runId: string,
+        decision: RunApprovalDecision
+    ) => {
+        try {
+            const row = (await store.listRunDecisions({ orgId }, runId)).find(
+                (each) => each.approverId === userId && each.decision === decision
+            )
+            if (!row) return
+            await told(
+                c,
+                { orgId, userId },
+                decision === 'approved' ? 'run.approved' : 'run.rejected',
+                runId,
+                row.comment,
+                row.createdAt
+            )
+        } catch (error) {
+            log?.error(
+                { runId, errorName: className(error) },
+                'could not read a stored decision for its audit event'
+            )
+        }
+    }
+
+    /** The cancellation this person stored, with the time and comment it was recorded with. */
+    const storedCancellation = async (c: Context, orgId: string, userId: string, runId: string) => {
+        try {
+            const change = await store.readStatusChange({ orgId }, runId, 'cancelled')
+            if (change?.actor !== `user:${userId}`) return
+            const comment = typeof change.payload.comment === 'string' ? change.payload.comment : null
+            await told(c, { orgId, userId }, 'run.cancelled', runId, comment, change.createdAt)
+        } catch (error) {
+            log?.error(
+                { runId, errorName: className(error) },
+                'could not read a stored cancellation for its audit event'
+            )
+        }
+    }
 
     /** The run as it is now, for a request known to be stored. */
     const recorded = async (c: Context, noun: Noun, orgId: string, runId: string) => {
@@ -345,13 +434,24 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                 return problem(c, await stepUpRefusal(auth, id, ...STEP_UP_DECISION))
             }
             if (judged.kind === 'moved') return 'moved'
-            if (judged.kind === 'decided')
-                return judged.decision === decision
-                    ? recorded(c, noun, access.orgId, runId)
-                    : duplicate(c, kind, access.orgId, runId)
+            if (judged.kind === 'decided') {
+                if (judged.decision !== decision) return duplicate(c, kind, access.orgId, runId)
+                await storedDecision(c, access.orgId, access.session.user.id, runId, decision)
+                return recorded(c, noun, access.orgId, runId)
+            }
+            const who = { orgId: access.orgId, userId: access.session.user.id }
             return async () => {
                 const written = await write(access.orgId, judged)
-                if (written === 'recorded') return recorded(c, noun, access.orgId, runId)
+                if (written === 'recorded') {
+                    await told(
+                        c,
+                        who,
+                        decision === 'approved' ? 'run.approved' : 'run.rejected',
+                        runId,
+                        body.value.comment ?? null
+                    )
+                    return recorded(c, noun, access.orgId, runId)
+                }
                 if (written === 'rerun') return problem(c, rerunRefused)
                 return undefined
             }
@@ -363,7 +463,10 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             // Only someone who may still decide on the run is told what became of it.
             if (!found || !(await readApprovers(store, orgId, found.project.id, userId)).permitted) return
             const stored = await store.getRunApprovalDecision({ orgId }, found.run.id, userId)
-            if (stored === decision) return recorded(c, noun, orgId, runId)
+            if (stored === decision) {
+                await storedDecision(c, orgId, userId, runId, decision)
+                return recorded(c, noun, orgId, runId)
+            }
             if (stored) return duplicate(c, kind, orgId, runId)
             if (found.run.status !== 'awaiting_approval')
                 return problem(c, await notWaiting(store, orgId, found.run))
@@ -385,17 +488,24 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
         const judge = async (access: OrgAccess): Promise<Judged> => {
             const judged = await evaluate(access)
             if (judged.kind === 'refused') return problem(c, judged.problem)
-            if (judged.kind === 'cancelled') return c.json({ run: runView(judged.run) })
+            if (judged.kind === 'cancelled') {
+                await storedCancellation(c, access.orgId, access.session.user.id, runId)
+                return c.json({ run: runView(judged.run) })
+            }
             const { orgId } = access
-            return async () =>
-                (await store.commitRunCancellation({ orgId }, judged.evidence))
-                    ? recorded(c, noun, orgId, runId)
-                    : undefined
+            return async () => {
+                if (!(await store.commitRunCancellation({ orgId }, judged.evidence))) return undefined
+                await told(c, { orgId, userId: access.session.user.id }, 'run.cancelled', runId, comment)
+                return recorded(c, noun, orgId, runId)
+            }
         }
         // Only what says where the run stands answers: that it is cancelled, or can no longer be.
         const readBack = async (access: OrgAccess) => {
             const judged = await evaluate(access)
-            if (judged.kind === 'cancelled') return c.json({ run: runView(judged.run) })
+            if (judged.kind === 'cancelled') {
+                await storedCancellation(c, access.orgId, access.session.user.id, runId)
+                return c.json({ run: runView(judged.run) })
+            }
             if (judged.kind === 'refused' && judged.problem.run) return problem(c, judged.problem)
         }
         const sending = { noun, changed: cancellationSessionChanged, moving: 'the run' }
