@@ -51,6 +51,7 @@ export {
     REPO_EXECUTORS,
     type ReadExport,
     readExport,
+    TEMPLATE_ID,
     targetIsSecretName,
     valuePlaceholderProblem
 } from './export.ts'

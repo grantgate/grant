@@ -3,34 +3,77 @@
 // file, check it, name the project, give its placeholders values, read what it would run, then create it
 // with the file as its draft. Nothing is published: the draft goes through review and publish (04 D-04.8).
 
+import { TEMPLATE_ID } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useId, useState } from 'react'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import {
     ApiError,
+    apiFor,
     type ConfigIssue,
     type ConnectionSummary,
     type ImportCheck,
     type ImportPlaceholder
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
-import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { Markdown } from '../markdown.tsx'
+import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote, Issues } from '../ui.tsx'
 
+export interface ImportSearch {
+    template?: string
+    /** A template id the export schema does not allow, kept to say why it was not opened. */
+    templateInvalid?: string
+}
+
+/** `?template=` opens the import page with that built-in template's envelope loaded. */
+export function readImportSearch(search: Record<string, unknown>): ImportSearch {
+    if (typeof search.template !== 'string' || search.template === '') return {}
+
+    return TEMPLATE_ID.test(search.template)
+        ? { template: search.template }
+        : { templateInvalid: search.template }
+}
+
 export function ImportProject() {
+    const search = useSearch({ strict: false }) as ImportSearch
+    const templateId = search.template
+    const invalid = search.templateInvalid
+
     return (
-        <OrgGate title="Import a project" permission="project.create" wide>
-            {(me, organization) =>
-                me.permissions.includes('project.configure') ? (
-                    <Importer organization={organization} />
-                ) : (
-                    <p>
-                        Your role in this organization can create projects but not write their configuration,
-                        which importing does. Ask an owner or admin of the organization to import it.
-                    </p>
-                )
-            }
+        <OrgGate
+            title="Import a project"
+            permission="project.create"
+            wide
+            ownHeading={templateId !== undefined}
+        >
+            {(me, organization) => (
+                <>
+                    {invalid !== undefined && (
+                        <p role="alert" className="fault">
+                            The template id <code>{invalid}</code> is not one Grant ships. Open{' '}
+                            <Link to="/projects" className="underline">
+                                Projects
+                            </Link>{' '}
+                            to choose a template
+                            {me.permissions.includes('project.configure') ? ', or import a file below.' : '.'}
+                        </p>
+                    )}
+                    {me.permissions.includes('project.configure') ? (
+                        <Importer key={templateId ?? 'plain'} organization={organization} />
+                    ) : (
+                        <>
+                            {templateId !== undefined && <h1 className="title">Import a project</h1>}
+                            <p>
+                                Your role in this organization can create projects but not write their
+                                configuration, which importing does. Ask an owner or admin of the organization
+                                to import it.
+                            </p>
+                        </>
+                    )}
+                </>
+            )}
         </OrgGate>
     )
 }
@@ -58,6 +101,8 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
 function Importer({ organization }: { organization: PinnedOrganization }) {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
+    const search = useSearch({ strict: false }) as ImportSearch
+    const templateId = search.template
     const { id: org, client, stopped } = organization
     const [text, setText] = useState('')
     // A check belongs to the text it was made for: edited since, it says nothing about it.
@@ -74,10 +119,33 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         queryFn: () => client.connections(),
         enabled: !stopped
     })
+    const connectorKinds = useQuery({
+        queryKey: ['connector-kinds', org],
+        queryFn: () => client.connectorKinds(),
+        enabled: !stopped
+    })
+    const connectorName = (kind: string | undefined) =>
+        kind === undefined ? '' : (connectorKinds.data?.find((each) => each.kind === kind)?.name ?? kind)
+    const template = useQuery({
+        queryKey: ['template', org, templateId, organization.viewer],
+        queryFn: () => apiFor(org, organization.viewer).template(templateId as string),
+        enabled: templateId !== undefined && !stopped
+    })
+    useAskAgainOnError(template.error)
+    const loadedTemplate = useRef<string | null>(null)
+    const autoChecked = useRef<string | null>(null)
+    const checkSeq = useRef(0)
+
+    useEffect(() => {
+        if (!templateId || template.data === undefined || loadedTemplate.current === templateId) return
+        loadedTemplate.current = templateId
+        setText(JSON.stringify(template.data, null, 2))
+    }, [templateId, template.data])
     // The review is of what the values typed make it: changing one, it is read again.
     const [reviewedFor, setReviewedFor] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [checkFailed, setCheckFailed] = useState(false)
     const shown = checked?.text === text ? checked : null
     const reviewKey = JSON.stringify({ values, chosen })
     const reviewed = reviewedFor === reviewKey
@@ -87,6 +155,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             : []
 
     const check = async () => {
+        const seq = ++checkSeq.current
         setBusy(true)
         setError(null)
 
@@ -114,17 +183,31 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 }
             }
 
+            // An earlier check that lands now belongs to text the page has moved on from.
+            if (seq !== checkSeq.current) return
             setChecked({ text, envelope, result })
+            setCheckFailed(false)
             setSlug(result.project?.slug ?? '')
             setName(result.project?.name ?? '')
             setValues(defaults)
             setReviewedFor(null)
         } catch (caught) {
+            if (seq !== checkSeq.current) return
+            setCheckFailed(true)
             setError(caught)
         } finally {
-            setBusy(false)
+            if (seq === checkSeq.current) setBusy(false)
         }
     }
+
+    // A template is checked once after it is loaded; the ref stops a second run when its text changes.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `check` changes with every render, and is run once
+    useEffect(() => {
+        if (!templateId || loadedTemplate.current !== templateId || autoChecked.current === templateId) return
+        if (text.trim() === '') return
+        autoChecked.current = templateId
+        void check()
+    }, [templateId, text])
 
     const create = async (event: FormEvent) => {
         event.preventDefault()
@@ -258,161 +341,246 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         return Array.isArray(bound) ? bound.join(', ') : (bound ?? placeholder.default ?? text)
     }
 
-    return (
-        <div className="sections">
-            <label className="control">
-                <span className="label">The export, as JSON</span>
-                <textarea
-                    aria-label="The export"
-                    className="input input--code h-64"
-                    value={text}
-                    onChange={(event) => setText(event.target.value)}
-                />
-            </label>
-            <label>
-                Or open a file:{' '}
-                <input
-                    type="file"
-                    accept=".json,application/json"
-                    onChange={(event) => {
-                        const chosen = event.target.files?.[0]
-                        // So that the same file, mended on disk, is a change when it is chosen again.
-                        event.target.value = ''
-                        void readFile(chosen)
-                    }}
-                />
-            </label>
-            {/* One button in ink: checking, until there is something checked to create. */}
-            <Button
-                variant={result?.errors.length === 0 && result.risks ? 'default' : 'main'}
-                onClick={check}
-                disabled={busy || stopped || text.trim() === ''}
-            >
-                Check
-            </Button>
-
-            {result && result.errors.length > 0 && (
-                <section className="sections">
-                    <p>This export cannot be imported as it is. Fix it in the file, then check it again.</p>
-                    <Issues title="Errors" issues={result.errors} whole="(the export)" />
-                    <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
+    if (templateId !== undefined && template.isError && template.data === undefined) {
+        return (
+            <>
+                <h1 className="title">Import a project</h1>
+                <section className="sections" aria-label="Template">
+                    <ErrorNote error={template.error}>
+                        <button type="button" className="underline" onClick={() => void template.refetch()}>
+                            Try again
+                        </button>
+                    </ErrorNote>
+                    <p>
+                        Grant could not read that template. Choose one on{' '}
+                        <Link to="/projects" className="underline">
+                            Projects
+                        </Link>
+                        , or use the{' '}
+                        <Link to="/import" className="underline">
+                            plain import form
+                        </Link>
+                        .
+                    </p>
                 </section>
+            </>
+        )
+    }
+
+    const templateReadme = template.data?.docs?.readme
+    const notes = result?.docs?.readme ?? templateReadme
+
+    return (
+        <>
+            {templateId && (
+                <h1 className="title">New project from {template.data?.metadata?.name ?? 'a template'}</h1>
             )}
-
-            {result && result.errors.length === 0 && result.risks && (
-                <form onSubmit={create} className="sections draft">
-                    {result.metadata && (
-                        <p>
-                            Template <strong>{result.metadata.name}</strong> {result.metadata.version}:{' '}
-                            {result.metadata.description}
-                        </p>
-                    )}
-                    {result.docs?.summary && <p className="help">{result.docs.summary}</p>}
-                    <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
-
-                    <section className="sections narrow">
-                        <h2 className="h">The project</h2>
-                        <label className="control">
-                            <span className="label">Name</span>
-                            <input
-                                className="input"
-                                value={name}
-                                onChange={(event) => setName(event.target.value)}
-                            />
-                        </label>
-                        <label className="control">
-                            <span className="label">Slug</span>
-                            <input
-                                className="input"
-                                value={slug}
-                                onChange={(event) => setSlug(event.target.value)}
-                            />
-                        </label>
-                    </section>
-
-                    {valuesNeeded.length > 0 && (
-                        <section className="sections narrow">
-                            <h2 className="h">Values</h2>
-                            {valuesNeeded.map((placeholder) => (
-                                <PlaceholderField
-                                    key={placeholder.name}
-                                    placeholder={placeholder}
-                                    value={values[placeholder.name] ?? ''}
-                                    onValue={(value) =>
-                                        setValues((all) => ({ ...all, [placeholder.name]: value }))
-                                    }
-                                />
-                            ))}
-                        </section>
-                    )}
-
-                    {connections.length > 0 && (
-                        <section className="sections narrow">
-                            <h2 className="h">Connections</h2>
+            <div className="sections">
+                {templateId && (
+                    <section className="sections" aria-label="Template">
+                        {template.isPending && <p>Loading template…</p>}
+                        <ErrorNote error={template.error}>
+                            <button
+                                type="button"
+                                className="underline"
+                                onClick={() => void template.refetch()}
+                            >
+                                Try again
+                            </button>
+                        </ErrorNote>
+                        {orgConnections.isError && (
                             <p className="help">
-                                Choose which of this organization's connections each one is. One left for
-                                later stays as it is in the draft, and publishing reports it until it is
-                                chosen.
+                                Grant could not read this organization&apos;s connections, so it cannot say
+                                whether the ones this template needs are there.
                             </p>
-                            {orgConnections.isError && (
-                                <>
-                                    <p>
-                                        The organization's connections could not be read, so each is left for
-                                        later.
-                                    </p>
-                                    <ErrorNote error={orgConnections.error} />
-                                </>
-                            )}
-                            {connections.map((placeholder) => (
-                                <ConnectionField
-                                    key={placeholder.name}
-                                    placeholder={placeholder}
-                                    connections={orgConnections.data ?? []}
-                                    value={chosen[placeholder.name] ?? ''}
-                                    onValue={(value) =>
-                                        setChosen((all) => ({ ...all, [placeholder.name]: value }))
-                                    }
-                                />
-                            ))}
-                        </section>
-                    )}
-
-                    {result.secrets.length > 0 && (
-                        <section className="sections">
-                            <h2 className="h">Set later</h2>
-                            <p>
-                                Grant cannot store a project's secret values yet. Publishing does not check
-                                secrets: actions that use one fail when run until Grant can store it.
-                            </p>
-                            <ul className="list-disc pl-6">
-                                {result.secrets.map((secret) => (
-                                    <li key={secret.name}>
-                                        Secret <code>{secret.name}</code>
-                                        {secret.description && `: ${secret.description}`}
-                                    </li>
-                                ))}
-                            </ul>
-                        </section>
-                    )}
-
-                    <Risks risks={result.risks} resolve={resolve} fill={fill} />
-                    <label className="check">
-                        <input
-                            type="checkbox"
-                            checked={reviewed}
-                            onChange={(event) => setReviewedFor(event.target.checked ? reviewKey : null)}
-                        />
-                        I read what this configuration runs and who may run it.
-                    </label>
-                    <Button type="submit" variant="main" disabled={busy || stopped || !reviewed}>
-                        Create the project with this draft
+                        )}
+                        <details className="sections">
+                            <summary>The template, as JSON</summary>
+                            <textarea
+                                aria-label="The export"
+                                className="input input--code h-64"
+                                value={text}
+                                onChange={(event) => setText(event.target.value)}
+                            />
+                        </details>
+                    </section>
+                )}
+                {!templateId && (
+                    <>
+                        <label className="control">
+                            <span className="label">The export, as JSON</span>
+                            <textarea
+                                aria-label="The export"
+                                className="input input--code h-64"
+                                value={text}
+                                onChange={(event) => setText(event.target.value)}
+                            />
+                        </label>
+                        <label>
+                            Or open a file:{' '}
+                            <input
+                                type="file"
+                                accept=".json,application/json"
+                                onChange={(event) => {
+                                    const chosen = event.target.files?.[0]
+                                    // So that the same file, mended on disk, is a change when it is chosen again.
+                                    event.target.value = ''
+                                    void readFile(chosen)
+                                }}
+                            />
+                        </label>
+                    </>
+                )}
+                {/* A template just checked as loaded needs no Check until it is edited or the check failed. */}
+                {(templateId === undefined ||
+                    checkFailed ||
+                    (result !== undefined && result.errors.length > 0) ||
+                    (checked !== null && checked.text !== text)) && (
+                    // One button in ink: checking, until there is something checked to create.
+                    <Button
+                        variant={result?.errors.length === 0 && result.risks ? 'default' : 'main'}
+                        onClick={check}
+                        disabled={busy || stopped || text.trim() === ''}
+                    >
+                        Check
                     </Button>
-                </form>
-            )}
+                )}
 
-            <ErrorNote error={error} />
-            {refused.length > 0 && <Issues title="What to fix" issues={refused} whole="(the export)" />}
-        </div>
+                {result && result.errors.length > 0 && (
+                    <section className="sections">
+                        <p>
+                            This export cannot be imported as it is. Fix it in the file, then check it again.
+                        </p>
+                        <Issues title="Errors" issues={result.errors} whole="(the export)" />
+                        <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
+                    </section>
+                )}
+
+                {result && result.errors.length === 0 && result.risks && (
+                    <form onSubmit={create} className="sections draft">
+                        {result.metadata && (
+                            <p>
+                                Template <strong>{result.metadata.name}</strong> {result.metadata.version}:{' '}
+                                {result.metadata.description}
+                            </p>
+                        )}
+                        {result.docs?.summary && <p className="help">{result.docs.summary}</p>}
+                        <Issues title="Warnings" tone="care" issues={result.warnings} whole="(the export)" />
+
+                        <section className="sections narrow">
+                            <h2 className="h">The project</h2>
+                            <label className="control">
+                                <span className="label">Name</span>
+                                <input
+                                    className="input"
+                                    value={name}
+                                    onChange={(event) => setName(event.target.value)}
+                                />
+                            </label>
+                            <label className="control">
+                                <span className="label">Slug</span>
+                                <input
+                                    className="input"
+                                    value={slug}
+                                    onChange={(event) => setSlug(event.target.value)}
+                                />
+                            </label>
+                        </section>
+
+                        {valuesNeeded.length > 0 && (
+                            <section className="sections narrow">
+                                <h2 className="h">Values</h2>
+                                {valuesNeeded.map((placeholder) => (
+                                    <PlaceholderField
+                                        key={placeholder.name}
+                                        placeholder={placeholder}
+                                        value={values[placeholder.name] ?? ''}
+                                        onValue={(value) =>
+                                            setValues((all) => ({ ...all, [placeholder.name]: value }))
+                                        }
+                                    />
+                                ))}
+                            </section>
+                        )}
+
+                        {connections.length > 0 && (
+                            <section className="sections narrow">
+                                <h2 className="h">Connections</h2>
+                                <p className="help">
+                                    Choose which of this organization's connections each one is. One left for
+                                    later stays as it is in the draft, and publishing reports it until it is
+                                    chosen.
+                                </p>
+                                {orgConnections.isError && (
+                                    <>
+                                        <p>
+                                            {templateId
+                                                ? "Grant could not read this organization's connections, so it cannot say whether the ones this template needs are there."
+                                                : "The organization's connections could not be read, so each is left for later."}
+                                        </p>
+                                        <ErrorNote error={orgConnections.error} />
+                                    </>
+                                )}
+                                {connections.map((placeholder) => (
+                                    <ConnectionField
+                                        key={placeholder.name}
+                                        placeholder={placeholder}
+                                        kindName={connectorName(placeholder.connectorKind)}
+                                        connections={orgConnections.data ?? []}
+                                        readFailed={orgConnections.isError}
+                                        value={chosen[placeholder.name] ?? ''}
+                                        onValue={(value) =>
+                                            setChosen((all) => ({ ...all, [placeholder.name]: value }))
+                                        }
+                                    />
+                                ))}
+                            </section>
+                        )}
+
+                        {result.secrets.length > 0 && (
+                            <section className="sections">
+                                <h2 className="h">Set later</h2>
+                                <p>
+                                    Grant cannot store a project's secret values yet. Publishing does not
+                                    check secrets: actions that use one fail when run until Grant can store
+                                    it.
+                                </p>
+                                <ul className="list-disc pl-6">
+                                    {result.secrets.map((secret) => (
+                                        <li key={secret.name}>
+                                            Secret <code>{secret.name}</code>
+                                            {secret.description && `: ${secret.description}`}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
+
+                        <Risks risks={result.risks} resolve={resolve} fill={fill} />
+                        <label className="check">
+                            <input
+                                type="checkbox"
+                                checked={reviewed}
+                                onChange={(event) => setReviewedFor(event.target.checked ? reviewKey : null)}
+                            />
+                            I read what this configuration runs and who may run it.
+                        </label>
+                        <Button type="submit" variant="main" disabled={busy || stopped || !reviewed}>
+                            Create the project with this draft
+                        </Button>
+                    </form>
+                )}
+
+                <ErrorNote error={error} />
+                {refused.length > 0 && <Issues title="What to fix" issues={refused} whole="(the export)" />}
+                {notes && (
+                    <section className="sections" aria-label={templateId ? 'Template notes' : 'Notes'}>
+                        <h2 className="h">{templateId ? 'Template notes' : 'Notes'}</h2>
+                        <Markdown text={notes} />
+                    </section>
+                )}
+            </div>
+        </>
     )
 }
 
@@ -616,12 +784,18 @@ function Risks({
 /** A connection placeholder: one of the organization's connections of the kind it asks for, or later. */
 function ConnectionField({
     placeholder,
+    kindName,
     connections,
+    readFailed,
     value,
     onValue
 }: {
     placeholder: ConnectionPlaceholder
+    /** The connector's own name when this server knows it. */
+    kindName: string
     connections: ConnectionSummary[]
+    /** The organization's connections could not be read, so none is not the same as none exists. */
+    readFailed: boolean
     value: string
     onValue: (value: string) => void
 }) {
@@ -644,11 +818,19 @@ function ConnectionField({
                     </option>
                 ))}
             </select>
-            {fitting.length === 0 && (
+            {fitting.length === 0 && !readFailed && (
                 <p className="help">
-                    This organization has no{' '}
-                    {placeholder.connectorKind ? `${placeholder.connectorKind} ` : ''}
-                    connection yet: leave it for later.
+                    This organization has no {kindName ? `${kindName} ` : ''}
+                    connection yet: leave it for later. Add one on the{' '}
+                    <a
+                        href="/connections"
+                        target="_blank"
+                        rel="noopener"
+                        className="underline whitespace-nowrap"
+                    >
+                        Connections
+                    </a>{' '}
+                    page; what you type here is kept.
                 </p>
             )}
         </div>

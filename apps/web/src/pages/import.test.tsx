@@ -121,6 +121,39 @@ const checked = (change: Record<string, unknown> = {}) => ({
     ...change
 })
 
+const templateExport = {
+    kind: 'grant.template',
+    exportVersion: 1,
+    grantVersion: '0.1.0',
+    metadata: {
+        id: 'container-web-app',
+        name: 'Container web app',
+        version: '1.0.0',
+        description: 'An image your CI builds.',
+        tags: ['container'],
+        icon: 'container',
+        requires: { connectors: ['github'], executorKinds: ['github.workflow_dispatch'] }
+    },
+    docs: {
+        summary: 'Deploy to staging, then production.',
+        readme: '## What you get\n\n- **Deploy** to `staging`.\n\n\n1. First\n2. Second'
+    },
+    placeholders: {},
+    secrets: [],
+    document: {}
+}
+
+import { readImportSearch } from './import.tsx'
+
+const GITHUB = {
+    kind: 'github',
+    name: 'GitHub',
+    version: '0.0.0',
+    capabilities: ['scm', 'executor'],
+    executorKinds: ['github.workflow_dispatch'],
+    connection: null
+}
+
 const field = (label: string) =>
     container.querySelector(
         `[id="${[...container.querySelectorAll('label')].find((each) => each.textContent === label)?.htmlFor}"]`
@@ -133,6 +166,18 @@ async function choose(select: HTMLSelectElement, value: string) {
         select.dispatchEvent(new Event('change', { bubbles: true }))
     })
 }
+
+describe('the import search', () => {
+    it('uses the export schema pattern for template ids', () => {
+        expect(readImportSearch({ template: 'a' })).toEqual({ templateInvalid: 'a' })
+        expect(readImportSearch({ template: 'Container-Web-App' })).toEqual({
+            templateInvalid: 'Container-Web-App'
+        })
+        expect(readImportSearch({ template: 'container-web-app' })).toEqual({
+            template: 'container-web-app'
+        })
+    })
+})
 
 describe('importing a project', () => {
     it('reads the repository a button dispatches to with the value typed so far, or the file’s default', async () => {
@@ -635,5 +680,220 @@ describe('importing a project', () => {
 
         await press('Check')
         expect(container.textContent).not.toContain(unfit.message)
+    })
+
+    it('renders the notes of an import as Markdown below the form', async () => {
+        server.importCheck = checked({
+            docs: { summary: 'One button to production.', readme: '## Notes\n\n- **Careful** now.' }
+        })
+        await render('/import')
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+        const notes = container.querySelector('[aria-label="Notes"]') as HTMLElement
+        expect(notes.textContent).toContain('Notes')
+        expect(notes.textContent).not.toContain('## Notes')
+        expect(notes.querySelector('strong')?.textContent).toBe('Careful')
+        expect(
+            (container.querySelector('form') as HTMLFormElement).compareDocumentPosition(notes) &
+                Node.DOCUMENT_POSITION_FOLLOWING
+        ).toBeTruthy()
+    })
+
+    it('starts a chosen template with its title, closed JSON, an automatic check and notes below the form', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked()
+        server.connectorKinds = [GITHUB]
+        server.connections = []
+        await render('/import?template=container-web-app')
+        await settle()
+        expect(sent('GET', '/templates/container-web-app')).toHaveLength(1)
+        expect(container.querySelector('h1')?.textContent).toBe('New project from Container web app')
+        const details = container.querySelector('details')
+        expect(details?.querySelector('summary')?.textContent).toBe('The template, as JSON')
+        expect(details?.open).toBe(false)
+        expect(JSON.parse(source().value)).toEqual(templateExport)
+        expect(sent('POST', '/import/check')).toEqual([
+            expect.objectContaining({ body: { envelope: templateExport } })
+        ])
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(button('Check')).toBeUndefined()
+        expect(container.querySelector('input[type="file"]')).toBeNull()
+        const notes = container.querySelector('[aria-label="Template notes"]') as HTMLElement
+        const form = container.querySelector('form') as HTMLFormElement
+        expect(notes.textContent).toContain('What you get')
+        expect(notes.textContent).not.toContain('## What you get')
+        expect(notes.querySelector('h4')?.textContent).toBe('What you get')
+        expect(notes.querySelector('strong')?.textContent).toBe('Deploy')
+        expect(notes.querySelector('code')?.textContent).toBe('staging')
+        expect([...notes.querySelectorAll('ol li')].map((each) => each.textContent)).toEqual([
+            'First',
+            'Second'
+        ])
+        expect(form.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+        expect(container.textContent).toContain(
+            'This organization has no GitHub connection yet: leave it for later.'
+        )
+        const connectionsLink = container.querySelector('a[href="/connections"]')
+        expect(connectionsLink?.getAttribute('target')).toBe('_blank')
+        expect(connectionsLink?.getAttribute('rel')).toContain('noopener')
+    })
+
+    it('keeps Check when the check itself fails', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = null
+        await render('/import?template=container-web-app')
+        await settle()
+        expect(button('Check')).toBeDefined()
+    })
+    it('keeps Check when a template checks itself into errors', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked({
+            errors: [
+                { code: 'CFG-605', severity: 'error', path: 'document.x', pointer: [], message: 'Not here' }
+            ],
+            risks: null
+        })
+        await render('/import?template=container-web-app')
+        await settle()
+        expect(container.textContent).toContain('This export cannot be imported as it is.')
+        expect(button('Check')).toBeDefined()
+    })
+
+    it('keeps Check for a changed JSON and for a failed template check', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked()
+        await render('/import?template=container-web-app')
+        await settle()
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(button('Check')).toBeUndefined()
+        await type(source(), JSON.stringify({ ...templateExport, document: { changed: true } }))
+        expect(container.querySelector('form')).toBeNull()
+        expect(button('Check')).toBeDefined()
+        server.importCheck = checked({
+            errors: [
+                { code: 'CFG-605', severity: 'error', path: 'document.x', pointer: [], message: 'Not here' }
+            ],
+            risks: null
+        })
+        await press('Check')
+        expect(container.textContent).toContain('This export cannot be imported as it is.')
+        expect(button('Check')).toBeDefined()
+    })
+
+    it('says when a chosen template does not exist, and sends to the lists without pasting', async () => {
+        await render('/import?template=missing')
+
+        expect(container.querySelector('h1')?.textContent).toBe('Import a project')
+        expect(container.textContent).toContain('Grant ships no template of this id')
+        expect(container.querySelector('a[href="/projects"]')).not.toBeNull()
+        expect(container.querySelector('a[href="/import"]')).not.toBeNull()
+        expect(source()).toBeNull()
+        expect(sent('POST', '/import/check')).toEqual([])
+    })
+
+    it('says why a template id is not one Grant ships, and points to Projects', async () => {
+        await render('/import?template=Container-Web-App')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'Container-Web-App is not one Grant ships'
+        )
+        expect(container.querySelector('a[href="/projects"]')).not.toBeNull()
+        expect(server.requests.some((request) => request.url.startsWith('/templates/'))).toBe(false)
+    })
+
+    it('keeps a heading for a template when the role cannot write configuration', async () => {
+        server.permissions = ['project.create']
+        await render('/import?template=container-web-app')
+
+        expect(container.querySelector('h1')?.textContent).toBe('Import a project')
+        expect(container.textContent).toContain('can create projects but not write their configuration')
+    })
+
+    it('asks again who is signed in when the template read is refused', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked()
+        await render('/import?template=container-web-app')
+        await settle()
+        const meBefore = sent('GET', '/me').length
+        server.templateProblem = {
+            status: 409,
+            body: { code: 'auth.session_changed', detail: 'Someone else signed in.' }
+        }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['template'] })
+        })
+        await settle()
+
+        expect(sent('GET', '/me').length).toBeGreaterThan(meBefore)
+    })
+
+    it('prefers the readme of the checked export over the template readme', async () => {
+        server.templateExports['container-web-app'] = {
+            ...templateExport,
+            docs: { summary: 'Summary.', readme: '## Template readme' }
+        }
+        server.importCheck = checked({ docs: { summary: 'Summary.', readme: '## Checked readme' } })
+        await render('/import?template=container-web-app')
+        await settle()
+
+        const notes = container.querySelector('[aria-label="Template notes"]') as HTMLElement
+        expect(notes.textContent).toContain('Checked readme')
+        expect(notes.textContent).not.toContain('Template readme')
+    })
+
+    it('keeps what was typed while a connection is missing, and links to Connections in a new tab', async () => {
+        server.importCheck = checked()
+        server.templateExports['container-web-app'] = templateExport
+        server.connectorKinds = [GITHUB]
+        server.connections = []
+        await render('/import?template=container-web-app')
+        await settle()
+
+        expect(container.textContent).toContain(
+            'This organization has no GitHub connection yet: leave it for later.'
+        )
+        const links = [...container.querySelectorAll('a[href="/connections"]')]
+        expect(links.length).toBeGreaterThan(0)
+        expect(links.every((link) => link.getAttribute('target') === '_blank')).toBe(true)
+
+        const [name, slug] = [...container.querySelectorAll('form input:not([type])')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+        await type(field('REPO') as HTMLInputElement, 'acme/shop')
+        await act(async () =>
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).click()
+        )
+
+        server.connections = [connectionAt({ id: 'c-github', status: 'ok' })]
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['connections', 'o-1'] })
+        })
+        await settle()
+
+        expect((field('REPO') as HTMLInputElement).value).toBe('acme/shop')
+        expect(
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).checked
+        ).toBe(true)
+        expect(
+            [...(field('CONNECTION_GITHUB') as HTMLSelectElement).options].map((option) => option.textContent)
+        ).toEqual(['Leave for later', 'GitHub (acme) (GitHub)'])
+    })
+
+    it('says when the connections could not be read for a template', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked()
+        server.connectionsDown = true
+        await render('/import?template=container-web-app')
+        await settle()
+
+        expect(container.textContent).toContain(
+            "Grant could not read this organization's connections, so it cannot say whether the ones this template needs are there."
+        )
+        expect(container.textContent).not.toContain('add one before choosing it')
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(container.textContent).toContain('CONNECTION_GITHUB')
+        expect(container.textContent).not.toContain('connection yet: leave it for later')
+        expect(container.textContent).not.toContain('Add one on the')
     })
 })

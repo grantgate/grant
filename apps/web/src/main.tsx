@@ -12,7 +12,7 @@ import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { readAt } from './pages/follow.ts'
-import { ImportProject } from './pages/import.tsx'
+import { ImportProject, readImportSearch } from './pages/import.tsx'
 import { AcceptInvitation } from './pages/invitation.tsx'
 import { RulePage, RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
@@ -88,6 +88,7 @@ const importRoute = createRoute({
     getParentRoute: () => rootRoute,
     // Not under /projects: a project may be called `import`.
     path: '/import',
+    validateSearch: readImportSearch,
     component: ImportProject
 })
 const projectRoute = createRoute({

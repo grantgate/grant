@@ -207,6 +207,35 @@ export interface ImportCheck {
     warnings: ConfigIssue[]
 }
 
+/** What a built-in template says of itself in the list (`GET /api/v1/templates`). */
+export interface TemplateSummary {
+    id: string
+    name: string
+    version: string
+    description: string
+    tags: string[]
+    icon: string | null
+    summary: string | null
+    requires: { connectors: string[]; executorKinds: string[] }
+}
+
+/** One built-in template as the export envelope it is (`GET /api/v1/templates/{id}`). */
+export interface TemplateExport {
+    kind?: string
+    exportVersion?: number
+    grantVersion?: string
+    metadata?: {
+        id?: string
+        name?: string
+        version?: string
+        description?: string
+        requires?: { connectors?: string[]; executorKinds?: string[] }
+        [key: string]: unknown
+    }
+    docs?: { summary?: string; readme?: string; [key: string]: unknown }
+    [key: string]: unknown
+}
+
 /** A release as the server shows it (09 §13.4). */
 export interface ReleaseView {
     id: string
@@ -1207,6 +1236,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             post<ConnectionTest>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}/test`, {}),
         deleteConnection: (id: string) =>
             call<void>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+        /** The built-in templates Grant ships with. */
+        templates: () => call<{ items: TemplateSummary[] }>(`${API_BASE_PATH}/templates`),
+        /** One built-in template as the export to check and import. */
+        template: (id: string) =>
+            call<TemplateExport>(`${API_BASE_PATH}/templates/${encodeURIComponent(id)}`),
         /** What an export holds and would run; nothing is imported. */
         checkImport: (envelope: unknown) =>
             post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),

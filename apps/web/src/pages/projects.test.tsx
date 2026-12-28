@@ -8,6 +8,7 @@ import {
     alert,
     button,
     container,
+    press,
     queries,
     render,
     scriptedPages,
@@ -124,5 +125,176 @@ describe('Projects', () => {
         server.permissions = ['project.create']
         await render('/projects')
         expect(container.querySelector('a[href="/import"]')).toBeNull()
+        expect(container.textContent).toContain('needs the project.configure permission')
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(sent('GET', '/api/v1/templates')).toEqual([])
+    })
+
+    it('offers templates with a name, a description and the connector they need', async () => {
+        server.connectorKinds = [
+            {
+                kind: 'github',
+                name: 'GitHub',
+                version: '0.0.0',
+                capabilities: ['scm', 'executor'],
+                executorKinds: ['github.workflow_dispatch'],
+                connection: null
+            }
+        ]
+        server.templates = [
+            {
+                id: 'container-web-app',
+                name: 'Container web app',
+                version: '1.0.0',
+                description: 'An image your CI builds.',
+                tags: ['container'],
+                icon: 'container',
+                summary: 'Deploy to staging, then production.',
+                requires: { connectors: ['github'], executorKinds: ['github.workflow_dispatch'] }
+            },
+            {
+                id: 'manual-checklist',
+                name: 'Manual release checklist',
+                version: '1.0.0',
+                description: 'A release done by hand.',
+                tags: ['manual'],
+                icon: 'list-checks',
+                summary: 'Tick steps by hand.',
+                requires: { connectors: [], executorKinds: ['manual.checklist'] }
+            }
+        ]
+        await render('/projects')
+
+        expect(sent('GET', '/api/v1/templates')).toHaveLength(1)
+        expect(container.textContent).toContain('Container web app')
+        expect(container.textContent).toContain('An image your CI builds.')
+        expect(container.textContent).toContain('Needs a GitHub connection')
+        expect(container.textContent).toContain('Needs no connection')
+        expect(container.textContent).not.toContain('Version 1.0.0')
+        expect(container.textContent).not.toContain('Deploy to staging, then production.')
+        expect(container.textContent).not.toContain('github.workflow_dispatch')
+        expect(container.querySelectorAll('a[href="/import?template=container-web-app"]')).toHaveLength(1)
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(container.querySelector('a[href="/import"]')).not.toBeNull()
+    })
+
+    it('opens a template on the import page with its title, closed JSON and automatic check', async () => {
+        server.connectorKinds = [
+            {
+                kind: 'github',
+                name: 'GitHub',
+                version: '0.0.0',
+                capabilities: ['scm', 'executor'],
+                executorKinds: ['github.workflow_dispatch'],
+                connection: null
+            }
+        ]
+        server.templates = [
+            {
+                id: 'container-web-app',
+                name: 'Container web app',
+                version: '1.0.0',
+                description: 'An image your CI builds.',
+                tags: ['container'],
+                icon: 'container',
+                summary: 'Deploy to staging, then production.',
+                requires: { connectors: ['github'], executorKinds: ['github.workflow_dispatch'] }
+            }
+        ]
+        server.templateExports['container-web-app'] = {
+            kind: 'grant.template',
+            exportVersion: 1,
+            metadata: {
+                id: 'container-web-app',
+                name: 'Container web app',
+                version: '1.0.0',
+                description: 'An image your CI builds.',
+                requires: { connectors: ['github'], executorKinds: ['github.workflow_dispatch'] }
+            },
+            docs: {
+                summary: 'Deploy to staging, then production.',
+                readme: '## What you get\n\n- **Deploy** to staging.'
+            },
+            placeholders: {},
+            secrets: [],
+            document: {}
+        }
+        server.importCheck = {
+            kind: 'grant.template',
+            metadata: {
+                id: 'container-web-app',
+                name: 'Container web app',
+                version: '1.0.0',
+                description: 'An image your CI builds.'
+            },
+            docs: {
+                summary: 'Deploy to staging, then production.',
+                readme: '## What you get\n\n- **Deploy** to staging.'
+            },
+            project: { slug: 'template', name: 'Template' },
+            placeholders: [],
+            secrets: [],
+            risks: {
+                executors: [],
+                hosts: [],
+                runners: [],
+                unconfirmed: [],
+                hidingRules: [],
+                webhooks: [],
+                remoteOptions: [],
+                approvers: []
+            },
+            errors: [],
+            warnings: []
+        }
+        const router = await render('/projects')
+
+        const link = container.querySelector(
+            'a[href="/import?template=container-web-app"]'
+        ) as HTMLAnchorElement
+        await act(async () => link.click())
+        await settle()
+
+        expect(router.state.location.pathname).toBe('/import')
+        expect(container.querySelector('h1')?.textContent).toBe('New project from Container web app')
+        const details = container.querySelector('details')
+        expect(details?.querySelector('summary')?.textContent).toBe('The template, as JSON')
+        expect(details?.open).toBe(false)
+        expect(
+            JSON.parse(
+                (container.querySelector('textarea[aria-label="The export"]') as HTMLTextAreaElement).value
+            )
+        ).toEqual(server.templateExports['container-web-app'])
+        expect(sent('POST', '/import/check')).toHaveLength(1)
+        expect(container.querySelector('form')).not.toBeNull()
+        const notes = container.querySelector('[aria-label="Template notes"]')
+        expect(notes?.textContent).toContain('What you get')
+        expect(notes?.textContent).not.toContain('## What you get')
+        expect(notes?.querySelector('strong')?.textContent).toBe('Deploy')
+    })
+
+    it('says templates could not be read and tries again', async () => {
+        server.templateListProblem = {
+            status: 503,
+            body: { code: 'unavailable', detail: 'Templates are unavailable.' }
+        }
+        await render('/projects')
+        expect(alert()).toContain('Templates are unavailable.')
+
+        server.templateListProblem = null
+        server.templates = [
+            {
+                id: 'manual-checklist',
+                name: 'Manual release checklist',
+                version: '1.0.0',
+                description: 'Tick steps by hand.',
+                tags: ['manual'],
+                icon: 'list-checks',
+                summary: 'A checklist on the run page.',
+                requires: { connectors: [], executorKinds: ['manual.checklist'] }
+            }
+        ]
+        await press('Try again')
+        expect(container.textContent).toContain('Manual release checklist')
     })
 })
