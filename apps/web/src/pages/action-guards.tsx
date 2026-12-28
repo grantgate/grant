@@ -22,10 +22,13 @@ import {
 } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import { type ReactNode, useId, useRef, useState } from 'react'
-import { actionsOf, environmentsOf, listed, strings } from '../action-facts.ts'
+import { Trans, useTranslation } from 'react-i18next'
+import { actionsOf, environmentsOf, strings } from '../action-facts.ts'
 import { inBox } from '../action-sections.ts'
 import { ROLES } from '../action-sentence.ts'
+import { joinAnd, joinList } from '../builder-words.ts'
 import { isItemList, isObject, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import {
@@ -55,9 +58,12 @@ export function saidByGuards(path: readonly Step[]) {
 const ROLE_OPTIONS = PROJECT_ROLES.map((role) => ({ id: role, name: ROLES[role] }))
 
 export function GuardsSection({ action, document, published, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const { project } = useBuilder()
     const written = member(action, 'guards')
-    if (written !== undefined && !isObject(written)) return <Unreadable what="The guards are" />
+    if (written !== undefined && !isObject(written)) {
+        return <Unreadable what={t('guards.unreadable.guards')} many />
+    }
 
     const was = member(
         actionsOf(published).find((each) => each.id === action.id),
@@ -85,11 +91,17 @@ export function GuardsSection({ action, document, published, canEdit, found, put
             </fieldset>
             {canEdit && (
                 <p className="soft">
-                    Groups are added in{' '}
-                    <Link to="/projects/$project" params={{ project }} className="underline">
-                        the JSON of the configuration
-                    </Link>
-                    .
+                    <Trans
+                        i18nKey="guards.jsonNote"
+                        ns="build"
+                        values={{
+                            link: (
+                                <Link to="/projects/$project" params={{ project }} className="underline">
+                                    {t('guards.jsonLink')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             )}
         </>
@@ -129,12 +141,10 @@ const sameNames = (a: readonly string[], b: readonly string[]) => {
 /** Whether two lists name the same, in whatever order and however often. */
 const sameList = (a: Principals, b: Principals) =>
     sameNames(a.roles, b.roles) && sameNames(a.users, b.users) && sameNames(a.groups, b.groups)
-const either = (names: readonly string[]) =>
-    names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names.join('')
-
 function Runners({ written, was, write, found }: Part) {
+    const { t } = useTranslation('build')
     if (!readable(written.run)) {
-        return <Unreadable what="Who can run it is" found={found(['guards', 'run'])} />
+        return <Unreadable what={t('guards.unreadable.run')} found={found(['guards', 'run'])} />
     }
     const run = principalsOf(written.run) ?? (GUARD_DEFAULTS.run as Principals)
     const choose = (next: Principals) => {
@@ -147,44 +157,38 @@ function Runners({ written, was, write, found }: Part) {
 
     return (
         <Choices
-            legend="Who can run it"
+            legend={t('guards.run.legend')}
             options={ROLE_OPTIONS}
             chosen={run.roles}
             onChoose={(roles) => choose({ ...run, roles: roles as Principals['roles'] })}
             found={found(['guards', 'run'])}
         >
-            <p className="help">
-                Pressing a button takes the deployer or project admin role, or being an organization owner or
-                admin: this list narrows who of them can press this one.
-            </p>
+            <p className="help">{t('guards.run.help')}</p>
             <Named list={run} onChange={choose} what="run" />
             {nobody(run) && (
                 <p className="help" role="status">
-                    Nobody is named, so it is as left out: deployers and project admins can run it.
+                    {t('guards.run.nobody')}
                 </p>
             )}
             {groupsOnly(run) && (
                 <p className="fault fault--care" role="status">
-                    Nobody can press this button. Tick a role, or remove the groups.
+                    {t('guards.run.stuck')}
                 </p>
             )}
-            {run.groups.length > 0 && <p className="help">Groups do not count yet.</p>}
+            {run.groups.length > 0 && <p className="help">{t('guards.run.groups')}</p>}
         </Choices>
     )
 }
 
-const MODES = [
-    ['environment', 'As each environment says'],
-    ['anyone', 'Anyone who can approve in the project'],
-    ['these', 'Only these']
-] as const
-
 function Approvers({ action, written, was, write, found, places, nowhere }: Part) {
+    const { t } = useTranslation('build')
     const id = useId()
     // "Only these" is chosen before anyone is: nothing is written of it until then.
     const [picking, setPicking] = useState(false)
     const problems = found(['guards', 'approve'])
-    if (!readable(written.approve)) return <Unreadable what="Who can approve it is" found={problems} />
+    if (!readable(written.approve)) {
+        return <Unreadable what={t('guards.unreadable.approve')} found={problems} />
+    }
 
     const own = principalsOf(written.approve)
     const list = own ?? { roles: [], users: [], groups: [] }
@@ -195,8 +199,9 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
     const guarded = guardedAction(action)
     const stuck = places.filter((each) => runApprovalRequirement(guarded, each, false).required > 0)
     const named = stuck.flatMap((each) => (each ? [each.name] : []))
+    const modes = ['environment', 'anyone', 'these'] as const
 
-    const pick = (next: (typeof MODES)[number][0]) => {
+    const pick = (next: (typeof modes)[number]) => {
         setPicking(next === 'these')
         if (next === 'environment') write('approve', undefined)
         else if (next === 'anyone') {
@@ -212,44 +217,49 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
     }
     const whoIn = (environment: Environment) => {
         const theirs = runApproverPrincipals(guarded, environment)
-        if (!theirs) return 'anyone who can approve in the project'
-        if (groupsOnly(theirs)) return 'nobody, as its list names groups alone and groups do not count yet'
+        if (!theirs) return t('guards.approve.anyoneWho')
+        if (groupsOnly(theirs)) return t('guards.approve.nobodyGroups')
         // Of the table's own: a draft may hold any word.
         const roles = theirs.roles.map((role) => (member(ROLES, role) as string | undefined) ?? role)
 
-        return either([...roles, ...theirs.users])
+        return joinList([...roles, ...theirs.users], t)
     }
+    const stuckWhere = named.length
+        ? t('guards.approve.stuckWhere', { places: joinAnd(named, t) })
+        : t('guards.approve.stuckNowhere')
 
     return (
         <fieldset className="control" aria-describedby={messageIds(id, problems).join(' ') || undefined}>
-            <legend className="label">Who can approve it</legend>
+            <legend className="label">{t('guards.approve.legend')}</legend>
             <div className="choices">
-                {MODES.map(([value, words]) => (
+                {modes.map((value) => (
                     <label key={value} className="check">
                         <input type="radio" name={id} checked={mode === value} onChange={() => pick(value)} />
-                        {value === 'environment' && nowhere ? 'Not set here' : words}
+                        {value === 'environment' && nowhere
+                            ? t('guards.approve.notSet')
+                            : t(`guards.approve.${value}`)}
                     </label>
                 ))}
             </div>
-            <p className="help">
-                Approving takes the approver or project admin role, or being an organization owner or admin: a
-                list narrows who of them can.
-            </p>
+            <p className="help">{t('guards.approve.help')}</p>
             {mode === 'environment' &&
                 (theirs ? (
-                    <Holds lines={environments.map((each) => `${each.name}: ${whoIn(each)}.`)} />
+                    <Holds
+                        lines={environments.map((each) =>
+                            t('guards.holdsLine', { where: each.name, said: whoIn(each) })
+                        )}
+                    />
                 ) : (
                     <p className="help">
-                        {nowhere ? 'So anyone' : 'No environment has a list of its own, so anyone'} who can
-                        approve in the project can.
+                        {nowhere ? t('guards.approve.soAnyone') : t('guards.approve.anyoneCan')}
                     </p>
                 ))}
             {mode !== 'environment' && theirs && (mode === 'anyone' || !nobody(list)) && (
-                <p className="help">The environments’ own lists are not used.</p>
+                <p className="help">{t('guards.approve.ownLists')}</p>
             )}
             {mode === 'these' && (
                 <Choices
-                    legend="Roles that can"
+                    legend={t('guards.approve.roles')}
                     options={ROLE_OPTIONS}
                     chosen={list.roles}
                     onChoose={(roles) => choose({ ...list, roles: roles as Principals['roles'] })}
@@ -257,19 +267,17 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
                     <Named list={list} onChange={choose} what="approve" />
                     {nobody(list) && (
                         <p className="help" role="status">
-                            Tick who can: until then{' '}
-                            {own ? 'anyone who can approve in the project can' : 'each environment says'}.
+                            {own
+                                ? t('guards.approve.tickUntilAnyone')
+                                : t('guards.approve.tickUntilEnvironments')}
                         </p>
                     )}
                     {groupsOnly(list) && (
                         <p className="fault fault--care" role="status">
-                            Nobody can approve it
-                            {stuck.length > 0 &&
-                                `, so a run ${named.length ? `on ${listed(named)} ` : ''}cannot go ahead`}
-                            . Tick a role, or remove the groups.
+                            {t('guards.approve.stuck', { where: stuck.length ? stuckWhere : '' })}
                         </p>
                     )}
-                    {list.groups.length > 0 && <p className="help">Groups do not count yet.</p>}
+                    {list.groups.length > 0 && <p className="help">{t('guards.run.groups')}</p>}
                 </Choices>
             )}
             {problems.length > 0 && <Problems id={id} found={problems} />}
@@ -288,12 +296,13 @@ function Named({
     /** Whether the person is needed to press this action or to approve a run of it. */
     what: 'run' | 'approve'
 }) {
+    const { t } = useTranslation('build')
     const id = useId()
     const box = useRef<HTMLDivElement>(null)
     const field = useRef<HTMLInputElement>(null)
     const focusNext = useFocusNext()
     const [address, setAddress] = useState('')
-    const [problem, setProblem] = useState<string>()
+    const [problem, setProblem] = useState<'email' | 'limit' | 'already'>()
     const rows = (['users', 'groups'] as const).flatMap((key) =>
         [...new Set(list[key])].map((name) => ({ key, name }))
     )
@@ -311,20 +320,20 @@ function Named({
         const checked = userRef.safeParse(address.trim())
 
         if (!checked.success || PLACEHOLDER.test(checked.data)) {
-            setProblem('Enter an email address, such as name@example.com.')
+            setProblem('email')
             field.current?.focus()
 
             return
         }
         if (list.users.length >= LIMITS.users) {
-            setProblem(`A list names at most ${LIMITS.users} people.`)
+            setProblem('limit')
             field.current?.focus()
 
             return
         }
         // The server compares a guard's addresses with the person's verified email without case.
         if (list.users.some((each) => each.toLowerCase() === checked.data.toLowerCase())) {
-            setProblem('That person is already on the list.')
+            setProblem('already')
             field.current?.focus()
 
             return
@@ -341,15 +350,20 @@ function Named({
                 <ul className="named">
                     {rows.map(({ key, name }, at) => (
                         <li key={`${key}-${name}`}>
-                            <span>{key === 'groups' ? `The group ${name}` : name}</span>
+                            <span>{key === 'groups' ? t('guards.named.theGroup', { name }) : name}</span>
                             <Button
                                 variant="quiet"
                                 size="s"
                                 data-remove-name
-                                aria-label={`Remove ${key === 'groups' ? 'the group ' : ''}${name}`}
+                                aria-label={t(
+                                    key === 'groups'
+                                        ? 'guards.named.removeGroup'
+                                        : 'guards.named.removePerson',
+                                    { name }
+                                )}
                                 onClick={() => remove(at, key, name)}
                             >
-                                Remove
+                                {t('guards.named.remove')}
                             </Button>
                         </li>
                     ))}
@@ -363,14 +377,16 @@ function Named({
                 }}
             >
                 <label className="label" htmlFor={`${id}-person`}>
-                    Add a person
+                    {t('guards.named.addPerson')}
                 </label>
                 <div className="personadd__row">
                     <input
                         ref={field}
                         className="input"
                         id={`${id}-person`}
-                        aria-label={`Add a person to ${what === 'run' ? 'who can run it' : 'who can approve it'}`}
+                        aria-label={t(
+                            what === 'run' ? 'guards.named.addPersonToRun' : 'guards.named.addPersonToApprove'
+                        )}
                         aria-describedby={`${id}-person-help`}
                         autoComplete="off"
                         spellCheck={false}
@@ -390,17 +406,22 @@ function Named({
                         }}
                     />
                     <Button size="s" type="submit">
-                        Add
+                        {t('guards.named.add')}
                     </Button>
                 </div>
                 <p className="help" id={`${id}-person-help`}>
-                    They must also be a member of this organization with a role that can{' '}
-                    {what === 'run' ? 'press this action' : 'approve runs'}; naming them here does not add
-                    that role. Grant matches their verified email, without regard to case.
+                    {t(what === 'run' ? 'guards.named.helpRun' : 'guards.named.helpApprove')}
                 </p>
                 {problem && (
                     <p className="fault fault--care" role="alert">
-                        {problem}
+                        {t(
+                            problem === 'email'
+                                ? 'guards.named.email'
+                                : problem === 'limit'
+                                  ? 'guards.named.limit'
+                                  : 'guards.named.already',
+                            { count: LIMITS.users }
+                        )}
                     </p>
                 )}
             </form>
@@ -463,12 +484,12 @@ const UNITS = [
 ] as const
 
 /** "1 day", "1 hour 30 minutes". */
-function span(ms: number) {
+function span(ms: number, t: TFunction<'build'>) {
     let left = ms
     const parts = UNITS.flatMap(([size, name]) => {
         const count = Math.floor(left / size)
         left -= count * size
-        return count ? [`${count} ${name}${count === 1 ? '' : 's'}`] : []
+        return count ? [t(`guards.span.${name}`, { count })] : []
     })
 
     return parts.join(' ')
@@ -487,6 +508,7 @@ function Chosen({
     options: ReadonlyArray<readonly [value: unknown, words: string]>
     onChoose: (value: unknown) => void
 }) {
+    const { t } = useTranslation('build')
     const at = options.findIndex(([each]) => each === value)
 
     return (
@@ -503,7 +525,9 @@ function Chosen({
                     {words}
                 </option>
             ))}
-            {at < 0 && <option value="written">As written: {JSON.stringify(value)}</option>}
+            {at < 0 && (
+                <option value="written">{t('guards.written', { value: JSON.stringify(value) })}</option>
+            )}
         </select>
     )
 }
@@ -536,19 +560,22 @@ function ruledIn(
     )
 }
 
-const whereIs = (place: Environment | null) => place?.name ?? 'Without an environment'
+const whereIs = (place: Environment | null, t: TFunction<'build'>) => place?.name ?? t('guards.without')
 /** " on A and B", or nothing for a run without an environment. */
-const among = (places: ReadonlyArray<Environment | null>) => {
+const among = (places: ReadonlyArray<Environment | null>, t: TFunction<'build'>) => {
     const names = places.flatMap((place) => (place ? [place.name] : []))
 
-    return names.length ? ` on ${listed(names)}` : ''
+    return names.length ? t('guards.among', { places: joinAnd(names, t) }) : ''
 }
 
 function Approvals(part: Part & { document: unknown }) {
+    const { t } = useTranslation('build')
     const { action, written, was, write, found, places, nowhere, document } = part
     const approvals = written.approvals
     if (approvals !== undefined && !isObject(approvals)) {
-        return <Unreadable what="The approvals are" found={found(['guards', 'approvals'])} />
+        return (
+            <Unreadable what={t('guards.unreadable.approvals')} many found={found(['guards', 'approvals'])} />
+        )
     }
     const set = (key: string, value: unknown, kind: 'typing' | 'choice' = 'choice') => {
         const next: Item = { ...approvals, [key]: value }
@@ -562,7 +589,7 @@ function Approvals(part: Part & { document: unknown }) {
     const own = member(approvals, 'required')
     const self = member(approvals, 'preventSelfApproval')
     const counts = member(approvals, 'expiresAfter')
-    const unset = nowhere ? 'Not set here' : 'As the environment says'
+    const unset = nowhere ? t('guards.required.notSet') : t('guards.required.unset')
 
     const numbers = places.flatMap((each) => {
         const { required } = needed(each)
@@ -573,42 +600,52 @@ function Approvals(part: Part & { document: unknown }) {
             required === 0
                 ? ''
                 : (each?.policies.approvals.required ?? 0) === required
-                  ? ', as the environment asks'
-                  : ', the least a protected environment takes'
+                  ? t('guards.required.env')
+                  : t('guards.required.least')
 
         return [
-            `${whereIs(each)}: ${required || 'none'}${why}${hours ? ', and 1 outside business hours' : ''}.`
+            t('guards.required.line', {
+                where: whereIs(each, t),
+                count: required || t('guards.required.none'),
+                why,
+                hours: hours ? t('guards.required.hours') : ''
+            })
         ]
     })
     const none = places.filter((place) => needed(place).required === 0)
     const ruled = ruledIn(document, action, 'requireApproval', none)
     if (ruled.length) {
-        const where = among(ruled)
-        numbers.push(`A rule may ask for an approval${where && `${where},`} where none is needed.`)
+        const where = among(ruled, t)
+        numbers.push(where ? t('guards.required.ruleWhere', { where }) : t('guards.required.ruleNowhere'))
     }
 
     const selves = environments.flatMap((each) => {
         const kept = preventsSelfApproval(guarded, each)
         if (self === true || (self === false && !kept)) return []
         const why = each.protected
-            ? 'as it is protected'
+            ? t('guards.self.protected')
             : each.policies.approvals.preventSelfApproval
-              ? 'as the environment says'
+              ? t('guards.self.environment')
               : ''
-        const still = self === false ? 'still ' : ''
 
-        return [`${each.name}: they ${kept ? `${still}cannot, ${why}` : 'can'}.`]
+        if (!kept) return [t('guards.self.can', { where: each.name })]
+        if (self === false) return [t('guards.self.stillCannotWhy', { where: each.name, why })]
+
+        return [t('guards.self.cannotWhy', { where: each.name, why })]
     })
     if (nowhere && self !== true) {
-        const can = preventsSelfApproval(guarded, null) ? 'cannot' : 'can'
-        selves.push(`Whoever asked for a run ${can} approve it.`)
+        selves.push(
+            t(preventsSelfApproval(guarded, null) ? 'guards.self.whoeverCannot' : 'guards.self.whoeverCan')
+        )
     }
 
     const lasting =
         counts === undefined
             ? places.flatMap((each) => {
                   const { durationMs } = needed(each)
-                  return durationMs === null ? [] : [`${whereIs(each)}: ${span(durationMs)}.`]
+                  return durationMs === null
+                      ? []
+                      : [t('guards.counts.line', { where: whereIs(each, t), span: span(durationMs, t) })]
               })
             : []
     const under = (key: string) => found(['guards', 'approvals', key])
@@ -617,8 +654,8 @@ function Approvals(part: Part & { document: unknown }) {
     return (
         <>
             <Held
-                label="Approvals needed"
-                help={`From 0 to ${MAX_RUN_APPROVALS}. An environment or a rule can ask for more.`}
+                label={t('guards.required.label')}
+                help={t('guards.required.help', { max: MAX_RUN_APPROVALS })}
                 found={found(['guards', 'approvals']).filter((issue) => !apart.includes(String(issue.at[4])))}
                 lines={numbers}
             >
@@ -637,23 +674,23 @@ function Approvals(part: Part & { document: unknown }) {
                     />
                 )}
             </Held>
-            <Held label="Not by whoever asked for it" found={under('preventSelfApproval')} lines={selves}>
+            <Held label={t('guards.self.label')} found={under('preventSelfApproval')} lines={selves}>
                 {(tied) => (
                     <Chosen
                         tied={tied}
                         value={self}
                         options={[
                             [undefined, unset],
-                            [true, 'Yes: they cannot approve it'],
-                            [false, 'No: they can approve it']
+                            [true, t('guards.self.yes')],
+                            [false, t('guards.self.no')]
                         ]}
                         onChoose={(value) => set('preventSelfApproval', value)}
                     />
                 )}
             </Held>
             <Held
-                label="An approval counts for"
-                help="Such as 30m, 12h or 7d, up to 30 days. Empty: as the environment says, else a day."
+                label={t('guards.counts.label')}
+                help={t('guards.counts.help')}
                 found={under('expiresAfter')}
                 lines={lasting}
             >
@@ -672,22 +709,18 @@ function Approvals(part: Part & { document: unknown }) {
     )
 }
 
-const CONFIRMS: Record<(typeof CONFIRM_LEVELS)[number], string> = {
-    none: 'None',
-    dialog: 'A dialog',
-    typed: 'Typing the environment’s name'
-}
-const FREEZES: Record<GuardFreeze, string> = {
-    block: 'Held back until it ends',
-    break_glass: 'Break glass'
-}
+const FREEZE_KEYS = {
+    block: 'block',
+    break_glass: 'breakGlass'
+} as const satisfies Record<GuardFreeze, string>
 
 /** How a press is confirmed: by a dialog or by typing, with a passkey, with a reason; and in a freeze. */
 function Confirming(part: Part & { document: unknown }) {
+    const { t } = useTranslation('build')
     const { action, written, was, write, found, places, nowhere, document } = part
     const reason = useId()
     const guarded = guardedAction(action)
-    const unset = nowhere ? 'Not set here' : 'As the environment says'
+    const unset = nowhere ? t('guards.required.notSet') : t('guards.required.unset')
     // What a rule that warns adds is said apart, as it goes by the release.
     const asked = (place: Environment | null) =>
         confirmationAsked(guarded, place, { visibility: 'available' }, '')
@@ -700,38 +733,42 @@ function Confirming(part: Part & { document: unknown }) {
         const kind = asked(each).confirm?.kind
         // What is chosen here is said by the list itself.
         if (written.confirm !== undefined && (kind ?? 'none') === written.confirm) return []
-        const typed = each ? `typing “${each.name}”` : 'typing the release’s tag'
-        const words = kind === 'typed' ? typed : kind ? 'a dialog' : 'no confirm'
+        const typed = each ? t('guards.confirm.typedName', { name: each.name }) : t('guards.confirm.typedTag')
+        const words =
+            kind === 'typed' ? typed : kind ? t('guards.confirm.dialogWord') : t('guards.confirm.noConfirm')
         const danger = kind === 'typed' && action.style === 'danger'
         const why = each?.protected
-            ? `, as it is protected${danger ? ' and the button is a danger one' : ''}`
+            ? `${t('guards.confirm.protected')}${danger ? t('guards.confirm.danger') : ''}`
             : ''
 
-        return [`${whereIs(each)}: ${words}${why}.`]
+        return [t('guards.confirm.line', { where: whereIs(each, t), words, why })]
     })
     const untyped = places.filter((place) => asked(place).confirm?.kind !== 'typed')
     const warned = ruledIn(document, action, 'warn', untyped)
-    if (warned.length) confirms.push(`A rule that warns may ask for typing and a reason${among(warned)}.`)
+    if (warned.length) confirms.push(t('guards.confirm.rule', { where: among(warned, t) }))
 
     const passkeys = places.flatMap((each) => {
         const needs = needsStepUp(guarded, each)
         if (written.stepUp === true || (written.stepUp === false && !needs)) return []
-        if (!needs) return [`${whereIs(each)}: not asked.`]
-        const why = each?.protected ? 'as it is protected' : 'as the environment says'
+        if (!needs) return [t('guards.passkey.notAsked', { where: whereIs(each, t) })]
+        const why = each?.protected ? t('guards.passkey.protected') : t('guards.passkey.environment')
 
-        return [`${whereIs(each)}: ${written.stepUp === false ? 'still ' : ''}asked, ${why}.`]
+        return [
+            t(written.stepUp === false ? 'guards.passkey.stillAsked' : 'guards.passkey.asked', {
+                where: whereIs(each, t),
+                why
+            })
+        ]
     })
 
     const odd = written.reasonRequired !== undefined && typeof written.reasonRequired !== 'boolean'
     const reasons = [
-        ...(odd
-            ? [`Written as ${JSON.stringify(written.reasonRequired)}, which is neither on nor off.`]
-            : []),
+        ...(odd ? [t('guards.reason.written', { value: JSON.stringify(written.reasonRequired) })] : []),
         ...(guarded.guards.reasonRequired
             ? []
             : places
                   .filter((each) => asked(each).reasonRequired)
-                  .map((each) => `${whereIs(each)}: asked for anyway, as a typed confirm takes one.`))
+                  .map((each) => t('guards.reason.anyway', { where: whereIs(each, t) })))
     ]
 
     const problems = at('reasonRequired')
@@ -739,7 +776,7 @@ function Confirming(part: Part & { document: unknown }) {
 
     return (
         <>
-            <Held label="Confirmation" found={at('confirm')} lines={confirms}>
+            <Held label={t('guards.confirm.label')} found={at('confirm')} lines={confirms}>
                 {(tied) => (
                     <Chosen
                         tied={tied}
@@ -749,8 +786,8 @@ function Confirming(part: Part & { document: unknown }) {
                             ...CONFIRM_LEVELS.map((level) => {
                                 const words =
                                     level === 'typed' && nowhere
-                                        ? 'Typing the release’s tag'
-                                        : CONFIRMS[level]
+                                        ? t('guards.confirm.typedNowhere')
+                                        : t(`guards.confirm.${level}`)
 
                                 return [level, words] as const
                             })
@@ -759,15 +796,15 @@ function Confirming(part: Part & { document: unknown }) {
                     />
                 )}
             </Held>
-            <Held label="Confirming with a passkey" found={at('stepUp')} lines={passkeys}>
+            <Held label={t('guards.passkey.label')} found={at('stepUp')} lines={passkeys}>
                 {(tied) => (
                     <Chosen
                         tied={tied}
                         value={written.stepUp}
                         options={[
                             [undefined, unset],
-                            [true, 'Yes'],
-                            [false, nowhere ? 'No' : 'No, unless an environment asks']
+                            [true, t('guards.passkey.yes')],
+                            [false, nowhere ? t('guards.passkey.no') : t('guards.passkey.noUnless')]
                         ]}
                         onChoose={(value) => write('stepUp', value)}
                     />
@@ -782,14 +819,14 @@ function Confirming(part: Part & { document: unknown }) {
                         aria-describedby={tied.join(' ') || undefined}
                         onChange={(event) => keep('reasonRequired', event.target.checked, false)}
                     />
-                    A reason is needed
+                    {t('guards.reason.label')}
                 </label>
                 <Holds id={reason} lines={reasons} />
                 {problems.length > 0 && <Problems id={`${reason}-found`} found={problems} />}
             </div>
             <Held
-                label="During a freeze"
-                help="Break glass is not in this version yet: for now both hold a run back."
+                label={t('guards.freeze.label')}
+                help={t('guards.freeze.help')}
                 found={at('freeze')}
                 lines={[]}
             >
@@ -797,7 +834,9 @@ function Confirming(part: Part & { document: unknown }) {
                     <Chosen
                         tied={tied}
                         value={written.freeze === undefined ? 'block' : written.freeze}
-                        options={GUARD_FREEZE.map((freeze) => [freeze, FREEZES[freeze]] as const)}
+                        options={GUARD_FREEZE.map(
+                            (freeze) => [freeze, t(`guards.freeze.${FREEZE_KEYS[freeze]}`)] as const
+                        )}
                         onChoose={(value) => keep('freeze', value, 'block')}
                     />
                 )}
@@ -807,16 +846,23 @@ function Confirming(part: Part & { document: unknown }) {
 }
 
 /** A part the draft holds as something this cannot show: it is left, and named. */
-export function Unreadable({ what, found = [] }: { what: string; found?: readonly Located[] }) {
-    const many = what.endsWith(' are')
+export function Unreadable({
+    what,
+    many = false,
+    found = []
+}: {
+    what: string
+    /** Whether the part is spoken of in the plural. */
+    many?: boolean
+    found?: readonly Located[]
+}) {
+    const { t } = useTranslation('build')
 
     return (
         <div>
             <p className="soft">
-                {what} not written as the builder can show.{' '}
-                {many
-                    ? 'They are left as they are: change them in the JSON of the configuration.'
-                    : 'It is left as it is: change it in the JSON of the configuration.'}
+                <Trans i18nKey="guards.unreadable.notShown" ns="build" values={{ what }} />{' '}
+                {t(many ? 'guards.unreadable.leftMany' : 'guards.unreadable.leftOne')}
             </p>
             {/* A narrow screen lists them above, with all that the form draws. */}
             {found.length > 0 && (

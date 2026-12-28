@@ -5,9 +5,12 @@ import { EXECUTOR_CAPABILITIES } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import { useRef, useState } from 'react'
-import { actionsOf, capital, listed } from '../action-facts.ts'
+import { Trans, useTranslation } from 'react-i18next'
+import { actionsOf, capital } from '../action-facts.ts'
 import type { ExecutorKindView } from '../api.ts'
+import { joinAnd } from '../builder-words.ts'
 import { Dialog } from '../dialog.tsx'
 import { isObject, member, type Step } from '../draft-document.ts'
 import { ErrorNote } from '../ui.tsx'
@@ -52,7 +55,7 @@ const holds = (value: unknown) =>
     !(typeof value === 'object' && !Object.keys(value).length)
 
 /** What changing to `kind` clears, as a question names it. */
-function cleared(action: Item, kind: string, from: ExecutorKindView | undefined) {
+function cleared(action: Item, kind: string, from: ExecutorKindView | undefined, t: TFunction<'build'>) {
     const config = member(action.executor, 'config')
     const settings = isObject(config)
         ? Object.keys(config).map((key) => from?.settings?.find((each) => each.key === key)?.label ?? key)
@@ -63,11 +66,15 @@ function cleared(action: Item, kind: string, from: ExecutorKindView | undefined)
     return [
         holds(config) &&
             (settings
-                ? `the ${settings.length === 1 ? 'setting' : 'settings'} ${listed(settings)}`
-                : 'the settings as written'),
+                ? t(settings.length === 1 ? 'executor.settingOne' : 'executor.settingMany', {
+                      names: joinAnd(settings, t)
+                  })
+                : t('executor.settingsWritten')),
         holds(mapping) &&
-            (isObject(mapping) ? `the mapping of ${listed(Object.keys(mapping))}` : 'the mapping as written'),
-        !takes(kind, mode) && `the result mode ${String(mode)}`
+            (isObject(mapping)
+                ? t('executor.mappingOf', { keys: joinAnd(Object.keys(mapping), t) })
+                : t('executor.mappingWritten')),
+        !takes(kind, mode) && t('executor.resultMode', { mode: String(mode) })
     ].filter((each): each is string => typeof each === 'string')
 }
 
@@ -100,6 +107,7 @@ function retargeted(action: Item, live: Item | undefined, to: Target, back: Left
 }
 
 export function ExecutorSection({ action, published, document, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { client, organization } = builder
     const { kinds } = useExecutors(builder)
@@ -114,11 +122,7 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
 
     const executor = action.executor ?? {}
     if (!isObject(executor)) {
-        return (
-            <p className="soft">
-                What it runs is not written as the builder can show it. Correct it in the JSON.
-            </p>
-        )
+        return <p className="soft">{t('executor.notShown')}</p>
     }
     if (!kinds.data || !connections.data) {
         const own = found(['executor'])
@@ -127,10 +131,10 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
             <div className="edits">
                 <ErrorNote error={connections.error}>
                     <button type="button" className="underline" onClick={() => void connections.refetch()}>
-                        Try again
+                        {t('executor.tryAgain')}
                     </button>
                 </ErrorNote>
-                {!kinds.error && !connections.error && <p className="soft">Loading…</p>}
+                {!kinds.error && !connections.error && <p className="soft">{t('executor.loading')}</p>}
                 {own.length > 0 && <Problems found={own} />}
             </div>
         )
@@ -170,7 +174,7 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
         put([], retargeted(action, live, to, left.current.get(to.kind)), 'choice')
     }
     const change = (to: Target) => {
-        const lost = to.kind === kind || kind === undefined ? [] : cleared(action, to.kind, current)
+        const lost = to.kind === kind || kind === undefined ? [] : cleared(action, to.kind, current, t)
         if (lost.length) setAsked({ to, cleared: lost })
         else apply(to)
     }
@@ -189,11 +193,11 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
     }
     const status =
         row?.status === 'disabled'
-            ? 'This connection is turned off.'
+            ? t('executor.statusDisabled')
             : row?.status === 'error' || row?.status === 'degraded'
-              ? 'Its last check found a problem: the connections page says what.'
+              ? t('executor.statusProblem')
               : row?.status === 'pending'
-                ? 'It has not been checked yet.'
+                ? t('executor.statusPending')
                 : undefined
     // What no field here says: the settings say theirs, where there is a kind to draw them for.
     const fields = kind === undefined ? ['connection', 'kind'] : ['connection', 'kind', 'config']
@@ -201,7 +205,11 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
 
     return (
         <fieldset className="actform edits" disabled={!canEdit}>
-            <Labelled label="Connection" help={status} found={found(['executor', 'connection'])}>
+            <Labelled
+                label={t('executor.connection')}
+                help={status}
+                found={found(['executor', 'connection'])}
+            >
                 {(tied) => (
                     <select
                         {...tied}
@@ -211,10 +219,10 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                     >
                         {unset && (
                             <option value="?" disabled>
-                                Choose a connection
+                                {t('executor.chooseConnection')}
                             </option>
                         )}
-                        {localExecutors.length > 0 && <option value="">None: Grant runs it itself</option>}
+                        {localExecutors.length > 0 && <option value="">{t('executor.noneLocal')}</option>}
                         {rows
                             .filter((each) => offeredBy(each.id).length)
                             .map((each) => (
@@ -223,22 +231,28 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                                 </option>
                             ))}
                         {connection && !offeredBy(connection).length && (
-                            <option value={connection}>missing: {row?.name ?? connection}</option>
+                            <option value={connection}>
+                                {t('actions.missing', { id: row?.name ?? connection })}
+                            </option>
                         )}
                     </select>
                 )}
             </Labelled>
             {canEdit && (
                 <p className="help">
-                    Something missing?{' '}
+                    {t('executor.somethingMissing')}{' '}
                     {/* In a tab of its own, so that the draft stays; they are read again on return. */}
                     <Link to="/connections/new" target="_blank" rel="noopener" className="underline">
-                        Add a connection
+                        {t('executor.addConnection')}
                     </Link>{' '}
-                    (opens in a new tab).
+                    {t('executor.opensTab')}
                 </p>
             )}
-            <Labelled label="What it runs" help={current?.description} found={found(['executor', 'kind'])}>
+            <Labelled
+                label={t('executor.whatItRuns')}
+                help={current?.description}
+                found={found(['executor', 'kind'])}
+            >
                 {(tied) => (
                     <select
                         {...tied}
@@ -248,7 +262,7 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                     >
                         {kind === undefined && (
                             <option value="" disabled>
-                                Choose one
+                                {t('executor.chooseOne')}
                             </option>
                         )}
                         {offered.map((each) => (
@@ -257,11 +271,11 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                             </option>
                         ))}
                         {kind !== undefined && !offered.some((each) => each.kind === kind) && (
-                            <option value={kind}>{nameOf(kind)} (not offered here)</option>
+                            <option value={kind}>{t('executor.notOffered', { name: nameOf(kind) })}</option>
                         )}
                         {had.map((each) => (
                             <option key={each} value={each}>
-                                {nameOf(each)}, as you had it
+                                {t('executor.asHad', { name: nameOf(each) })}
                             </option>
                         ))}
                     </select>
@@ -289,11 +303,11 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
             {rest.length > 0 && <Problems found={rest} />}
             {asked && (
                 <Dialog
-                    title="Change what it runs?"
+                    title={t('executor.changeTitle')}
                     onClose={() => setAsked(undefined)}
                     actions={
                         <>
-                            <Button onClick={() => setAsked(undefined)}>Cancel</Button>
+                            <Button onClick={() => setAsked(undefined)}>{t('executor.cancel')}</Button>
                             <Button
                                 variant="danger-main"
                                 onClick={() => {
@@ -301,18 +315,22 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                                     apply(asked.to)
                                 }}
                             >
-                                Change
+                                {t('executor.change')}
                             </Button>
                         </>
                     }
                 >
                     <p>
-                        {capital(nameOf(asked.to.kind))} takes settings of its own. This clears{' '}
-                        {asked.cleared.join('; ')}.
+                        <Trans
+                            i18nKey="executor.clears"
+                            ns="build"
+                            values={{
+                                name: <>{capital(nameOf(asked.to.kind))}</>,
+                                cleared: <>{asked.cleared.join(t('executor.clearedJoin'))}</>
+                            }}
+                        />
                     </p>
-                    <p className="soft">
-                        Choose {nameOf(kind)} again before you leave this page to have them back.
-                    </p>
+                    <p className="soft">{t('executor.bringBack', { name: nameOf(kind) })}</p>
                 </Dialog>
             )}
         </fieldset>
