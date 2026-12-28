@@ -8,6 +8,7 @@ import {
     confirmationAsked,
     ENVIRONMENT_COLORS,
     needsStepUp,
+    RULE_OUTCOMES,
     runApprovalRequirement
 } from '@grantgate/config-model'
 import { isItemList, isObject, keyOf, member, strings } from './draft-document.ts'
@@ -124,9 +125,34 @@ export interface Referrer {
     name: string
 }
 
+/** The outcomes of a rule that each name any number of actions. */
+const OUTCOME_LISTS = RULE_OUTCOMES.filter((outcome) => outcome !== 'recommend')
+
 const ruleNames = (then: unknown, id: string) =>
-    member(then, 'recommend') === id ||
-    ['warn', 'disable', 'hide', 'requireApproval'].some((list) => strings(member(then, list)).includes(id))
+    member(then, 'recommend') === id || OUTCOME_LISTS.some((list) => strings(member(then, list)).includes(id))
+
+/** Whether what a rule does is written as something its actions can be read from. */
+const outcomesRead = (then: unknown) =>
+    then === undefined ||
+    (isObject(then) &&
+        ['string', 'undefined'].includes(typeof member(then, 'recommend')) &&
+        OUTCOME_LISTS.every((list) => {
+            const ids = member(then, list)
+
+            return ids === undefined || (Array.isArray(ids) && ids.every((id) => typeof id === 'string'))
+        }))
+
+/** The rules whose outcome names the action, in the order they are read. */
+export const rulesNaming = (document: unknown, id: string) =>
+    itemsAt(document, 'rules').filter((rule) => ruleNames(rule.then, id))
+
+/** Those, and how many others may name it for all that can be read of what they do. */
+export function rulesOfAction(document: unknown, id: string) {
+    const naming = rulesNaming(document, id)
+    const unread = itemsAt(document, 'rules').filter((rule) => !outcomesRead(rule.then))
+
+    return { naming, unread: unread.filter((rule) => !naming.includes(rule)).length }
+}
 
 /** Whether anything in a card's blocks, however deep, is a button for this action. */
 const hasButton = (value: unknown, id: string): boolean => {
@@ -156,7 +182,7 @@ function routesBy(when: unknown, id: string) {
  * notifications go with it.
  */
 export function referrers(document: unknown, id: string): Referrer[] {
-    const rules = itemsAt(document, 'rules').filter((rule) => ruleNames(rule.then, id))
+    const rules = rulesNaming(document, id)
     const cards = itemsAt(document, 'cards').filter((card) => hasButton(card.blocks, id))
     const routes = itemsAt(document, 'routing').filter((route) => routesBy(route.when, id))
 

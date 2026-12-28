@@ -8,13 +8,13 @@ import {
     capital,
     type Executor,
     listed,
-    referrers,
     releaseTypesOf,
+    rulesOfAction,
     strings,
     summaryOf
 } from './action-facts.ts'
 import type { SectionName } from './action-sentence.ts'
-import { isObject, member } from './draft-document.ts'
+import { isItemList, isObject, member } from './draft-document.ts'
 import type { Located } from './draft-issues.ts'
 
 type Action = Record<string, unknown>
@@ -73,6 +73,22 @@ const worded = (table: Record<string, string>, key: unknown) =>
     member(table, String(key)) as string | undefined
 const items = (value: unknown) => (Array.isArray(value) ? value : [])
 
+/** How many rules name the action, and how many cannot be read for whether they do. */
+function rulesLine(document: unknown, id: string) {
+    const list = member(document, 'rules')
+    // Written as something else, on the JSON page: none of them is known to leave the action alone.
+    if (list !== undefined && !isItemList(list)) return 'The rules cannot be read'
+
+    const { naming, unread } = rulesOfAction(document, id)
+    const names = naming.length
+        ? `${many(naming.length, 'rule')} ${naming.length === 1 ? 'names' : 'name'} it`
+        : ''
+
+    if (!unread) return names || 'No rule names it'
+
+    return names ? `${names}, ${unread} cannot be read` : `${many(unread, 'rule')} cannot be read`
+}
+
 export function sectionLines(
     action: Action,
     document: unknown,
@@ -96,7 +112,6 @@ export function sectionLines(
     // A lock of a whole environment, or none, takes no group's.
     const group = scope === 'environment' || scope === 'none' ? undefined : member(lock, 'group')
     const mode = member(result, 'mode')
-    const rules = referrers(document, String(action.id)).filter((each) => each.kind === 'rule').length
     const channels = new Set(items(action.notify).flatMap((each) => strings(member(each, 'channels')))).size
     const inputs = items(action.inputs).length
 
@@ -137,7 +152,7 @@ export function sectionLines(
                 : typeof group === 'string' && group
                   ? `${group}, ${locked}`
                   : capital(locked),
-        rules: rules ? `${many(rules, 'rule')} ${rules === 1 ? 'names' : 'name'} it` : 'No rule names it',
+        rules: rulesLine(document, String(action.id)),
         // What is not followed has no time it is followed for.
         result:
             how === 'fire_and_forget'

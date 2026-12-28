@@ -19,10 +19,13 @@ const STARTS = [
 
 export function NewRule({
     builder,
+    then = {},
     onClose,
     onMade
 }: {
     builder: Builder
+    /** What it does from the start, such as with the action it is made for. */
+    then?: Record<string, unknown>
     onClose: () => void
     onMade: (id: string) => void
 }) {
@@ -42,8 +45,7 @@ export function NewRule({
         const rules = rulesOf(draft)
         // Last, under the rules there are: none of them is overruled by one not finished yet.
         const id = idFor(name, [...rules, ...rulesOf(published)], 'rule')
-        // biome-ignore lint/suspicious/noThenProperty: a rule of a configuration has a `then`
-        const made = { id, name: name.trim(), when, then: {}, reason: '' }
+        const made = { id, name: name.trim(), when, then, reason: '' }
         const why = edit(['rules'], [...rules, made], 'choice')
         setRefused(why)
         if (why === undefined) onMade(id)

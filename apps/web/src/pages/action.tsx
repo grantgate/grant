@@ -5,7 +5,7 @@
 import { ErrorIcon, PlaceFlag, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { actionsOf, referrers } from '../action-facts.ts'
+import { actionsOf } from '../action-facts.ts'
 import { readActionSearch, SECTIONS, sectionLines, sectionOf } from '../action-sections.ts'
 import { type Part, type SectionName, sentenceOf } from '../action-sentence.ts'
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
@@ -21,6 +21,7 @@ import { MappingSection, saidByMapping } from './action-mapping.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
 import { useFollowed } from './follow.ts'
+import { ActionRules } from './lazy-page.tsx'
 import { Problems } from './problems.tsx'
 
 const ROUTE = '/projects/$project/configure/actions/$action'
@@ -40,7 +41,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     executor: { Form: ExecutorSection, says: saidByExecutor },
     mapping: { Form: MappingSection, says: saidByMapping },
     guards: { Form: GuardsSection, says: saidByGuards },
-    lock: { Form: LockSection, says: saidByLock }
+    lock: { Form: LockSection, says: saidByLock },
+    rules: { Form: ActionRules }
 }
 
 export function ProjectAction() {
@@ -148,7 +150,6 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
     }
     const lines = sectionLines(action, draft, executors)
     const parts = sentenceOf(action, draft, published, executors)
-    const rules = referrers(draft, String(action.id)).filter((each) => each.kind === 'rule')
 
     return (
         <div className="space-y-4">
@@ -222,14 +223,6 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                         <div className="phone-only">
                                             <Problems found={said} />
                                         </div>
-                                    )}
-                                    {name === 'rules' && rules.length > 0 && (
-                                        <ul>
-                                            {rules.map((rule, at) => (
-                                                // biome-ignore lint/suspicious/noArrayIndexKey: two rules may have one name, and the list only is read
-                                                <li key={at}>{rule.name}</li>
-                                            ))}
-                                        </ul>
                                     )}
                                     {Form && <Form action={action} {...form} />}
                                     {canEdit && !Form && (

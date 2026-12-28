@@ -25,6 +25,7 @@ afterEach(async () => {
 })
 
 const Loaded = () => <p>The rules</p>
+const Named = ({ name }: { name: string }) => <p>{name}</p>
 const gone = () => Promise.reject(new TypeError('Failed to fetch dynamically imported module'))
 const draw = async (chunk: ReturnType<typeof chunkOf>) => act(async () => root.render(<Chunk of={chunk} />))
 const again = () => act(async () => container.querySelector('button')?.click())
@@ -47,6 +48,17 @@ describe('a page that is loaded by itself', () => {
         expect(container.textContent).toBe('The rules')
         expect(load).toHaveBeenCalledTimes(3)
         expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('gives a part of a page what it takes, and calls it what it is when it cannot be had', async () => {
+        const load = vi.fn().mockImplementationOnce(gone).mockResolvedValue(Named)
+        const chunk = chunkOf<{ name: string }>(load)
+
+        await act(async () => root.render(<Chunk of={chunk} props={{ name: 'Rules' }} what="section" />))
+        expect(container.textContent).toContain('This section could not be loaded.')
+
+        await again()
+        expect(container.textContent).toBe('Rules')
     })
 
     it('asks once ahead, and shows it at once when it is opened', async () => {

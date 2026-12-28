@@ -13,7 +13,7 @@ import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { DraftBar, why } from './draft-bar.tsx'
-import { ruleChunk, rulesChunk } from './lazy-page.tsx'
+import { actionRulesChunk, ruleChunk, rulesChunk } from './lazy-page.tsx'
 
 /** What a check of the stored draft answers when that version is not the open one any more. */
 const NOT_THAT_DRAFT = [
@@ -77,6 +77,7 @@ export function ConfigureLayout() {
     useEffect(() => {
         rulesChunk.preload()
         ruleChunk.preload()
+        actionRulesChunk.preload()
     }, [])
 
     return (
