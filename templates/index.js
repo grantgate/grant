@@ -4,7 +4,8 @@
 
 import containerWebApp from './container-web-app.json' with { type: 'json' }
 import manualChecklist from './manual-checklist.json' with { type: 'json' }
+import mobileExpo from './mobile-expo.json' with { type: 'json' }
 import staticSite from './static-site.json' with { type: 'json' }
 
 /** In the order a list shows them. */
-export const templates = [containerWebApp, staticSite, manualChecklist]
+export const templates = [containerWebApp, staticSite, mobileExpo, manualChecklist]

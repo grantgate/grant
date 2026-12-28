@@ -9,6 +9,7 @@ project is made from one as it is from any export: checked, what it would run re
 | ------------------------ | ------------------------------------------------------------------------------- |
 | `container-web-app.json` | An image your CI builds: deployed to staging, then to production once approved. |
 | `static-site.json`       | A site a workflow publishes from a release, with one button.                    |
+| `mobile-expo.json`       | An Expo app: an OTA update or a native build, with rules that recommend one.    |
 | `manual-checklist.json`  | A release done by hand, ticked off on the run's page.                           |
 
 To add one:
