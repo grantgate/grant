@@ -16,23 +16,27 @@ import { isEntry } from './notify-entries.ts'
 
 type Action = Record<string, unknown>
 
-/** The key of the heading of each section, and where it stands in the page. */
-export const SECTION_TITLES = {
-    basics: 'basics',
-    availability: 'availability',
-    inputs: 'inputs',
-    executor: 'executor',
-    mapping: 'mapping',
-    guards: 'guards',
-    lock: 'lock',
-    rules: 'rules',
-    result: 'result',
-    notify: 'notify'
-} as const
+const NAMES: readonly SectionName[] = [
+    'basics',
+    'availability',
+    'inputs',
+    'executor',
+    'mapping',
+    'guards',
+    'lock',
+    'rules',
+    'result',
+    'notify'
+]
 
-export const SECTIONS: ReadonlyArray<{ name: SectionName; titleKey: string }> = (
-    Object.keys(SECTION_TITLES) as SectionName[]
-).map((name) => ({ name, titleKey: `action.section.${SECTION_TITLES[name]}` }))
+/** The sections of the page, in its order, each with the key of its heading. */
+export const SECTIONS: ReadonlyArray<{
+    name: SectionName
+    titleKey: `action.section.${SectionName}`
+}> = NAMES.map((name) => ({
+    name,
+    titleKey: `action.section.${name}`
+}))
 
 const isSection = (value: unknown): value is SectionName => SECTIONS.some((each) => each.name === value)
 
@@ -210,7 +214,7 @@ export function sectionLines(
     const types = strings(member(availability, 'releaseTypes')).map(
         (id) => releaseTypes.find((type) => type.id === id)?.name ?? id
     )
-    const where = [...places.map((place) => place.name), ...missing.map((id) => `missing: ${id}`)]
+    const where = places.map((place) => place.name)
 
     // What the configuration maps; a kind may send more of its own, such as grant_context.
     const mapped = isObject(mapping) ? Object.keys(mapping).length : 0
@@ -246,11 +250,12 @@ export function sectionLines(
             values: { id: action.id, style: String(action.style ?? 'default') }
         },
         availability: {
-            key: lineKeyOf.availability(types.length > 0, where.length > 0),
+            key: lineKeyOf.availability(types.length > 0, where.length + missing.length > 0),
             values: {
                 types,
                 where,
-                condition: member(availability, 'visibleWhen') !== undefined
+                missing,
+                condition: Boolean(member(availability, 'visibleWhen'))
             }
         },
         inputs: { key: lineKeyOf.inputs(inputs), values: { count: inputs } },

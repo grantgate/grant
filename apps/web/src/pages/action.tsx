@@ -202,7 +202,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                             aria-current={search.section === name ? 'true' : undefined}
                             onClick={() => show(name)}
                         >
-                            {t(titleKey as never)}
+                            {t(titleKey)}
                             <Count found={found.filter((issue) => sectionOf(issue) === name)} />
                         </button>
                     ))}
@@ -223,7 +223,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                 onToggle={(event) => set(name, event.currentTarget.open)}
                             >
                                 <summary className="fold__head">
-                                    <h2 className="h">{t(titleKey as never)}</h2>
+                                    <h2 className="h">{t(titleKey)}</h2>
                                     <span className="fold__line">
                                         <Line line={lines[name]} />
                                     </span>
@@ -319,6 +319,7 @@ function Sentence({
           )
         : ''
     const who = part('guards', sentence.who.changed, whoText)
+    const nobody = part('guards', sentence.who.changed, t('action.sentence.nobody'))
 
     const release = sentence.release.kinds.length ? (
         <Trans
@@ -370,7 +371,7 @@ function Sentence({
     const asks = sentence.asks.length
         ? sentence.asks.map((ask, index) => {
               const what = askWords(ask, t)
-              const on = ask.on ? t('action.sentence.asksOn', { places: joinList(ask.on, t) }) : ''
+              const on = ask.on ? t('action.sentence.asksOn', { places: joinAnd(ask.on, t) }) : ''
               const link = part('guards', ask.changed, what)
 
               return (
@@ -387,7 +388,11 @@ function Sentence({
           })
         : null
 
-    const runs = part('executor', sentence.runs.changed, sentence.runs.value ?? sentence.runs.name)
+    const runs = part(
+        'executor',
+        sentence.runs.changed,
+        sentence.runs.value ?? sentence.runs.name ?? t('actions.nothingYet')
+    )
 
     const inputs = sentence.inputs ? (
         <Trans
@@ -415,7 +420,8 @@ function Sentence({
                 values={{
                     article,
                     who,
-                    action: part('basics', sentence.labelChanged, sentence.label),
+                    nobody,
+                    action: part('basics', sentence.labelChanged, sentence.label || t('actions.unnamed')),
                     release,
                     places,
                     asks,
@@ -509,7 +515,12 @@ function lineValues(line: SectionLine, t: Word): Record<string, unknown> {
         case 'availabilityNone':
             return {
                 types: join(values.types as string[]),
-                places: join(values.where as string[]),
+                places: join([
+                    ...(values.where as string[]),
+                    ...((values.missing as string[] | undefined) ?? []).map((id) =>
+                        t('actions.missing', { id })
+                    )
+                ]),
                 condition: values.condition ? t('action.line.withCondition') : ''
             }
         case 'executor':
@@ -558,17 +569,23 @@ const asksLine = (asks: Parameters<typeof asksWords>[0], t: Word) => {
     return said === '' ? said : capital(said)
 }
 
-const lockWord = (scope: unknown, t: Word) => {
-    const known = ['release', 'release_environment', 'environment', 'none']
-    const key = typeof scope === 'string' && known.includes(scope) ? scope : undefined
+const lockWord = (scope: unknown, t: Word): string => {
+    const known = ['release', 'release_environment', 'environment', 'none'] as const
+    const key =
+        typeof scope === 'string' && (known as readonly string[]).includes(scope)
+            ? (scope as (typeof known)[number])
+            : undefined
 
-    return key ? t(`action.line.lockWord.${key}` as never) : String(scope)
+    return key ? t(`action.line.lockWord.${key}` as never) : (asWritten(scope) ?? '')
 }
 
-const resultWord = (mode: unknown, t: Word) => {
+const resultWord = (mode: unknown, t: Word): string => {
     if (mode === undefined) return t('action.line.mode.asExecutor')
-    const known = ['provider_status', 'callback', 'manual', 'fire_and_forget']
-    const key = typeof mode === 'string' && known.includes(mode) ? mode : undefined
+    const known = ['provider_status', 'callback', 'manual', 'fire_and_forget'] as const
+    const key =
+        typeof mode === 'string' && (known as readonly string[]).includes(mode)
+            ? (mode as (typeof known)[number])
+            : undefined
 
     return key ? t(`action.line.mode.${key}` as never) : (asWritten(mode) ?? '')
 }

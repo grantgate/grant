@@ -296,7 +296,7 @@ describe('what an action does, in a line', () => {
             name: 'other.kind',
             kind: 'other.kind'
         })
-        expect(on([], { executor: undefined }).runs).toEqual({ name: 'nothing yet' })
+        expect(on([], { executor: undefined }).runs).toEqual({ name: undefined })
     })
 
     it('keeps an environment that is chosen and not there, to be named', () => {
@@ -313,10 +313,10 @@ describe('what an action does, in a line', () => {
                 action('a', { availability: { environments: ['dev'] } }),
                 { ...document, rules: [{ id: 'r', then }] },
                 executors
-            ).also
+            ).alsoKeys
 
-        expect(rules({ warn: ['a'] })).toEqual(['a rule'])
-        expect(rules({ requireApproval: ['a'] })).toEqual(['a rule'])
+        expect(rules({ warn: ['a'] })).toEqual(['rule'])
+        expect(rules({ requireApproval: ['a'] })).toEqual(['rule'])
         expect(rules({ recommend: 'a', disable: ['a'], hide: ['a'] })).toEqual([])
         expect(rules({ warn: ['other'] })).toEqual([])
     })
@@ -329,10 +329,10 @@ describe('what an action does, in a line', () => {
                 action('a', { availability: { environments: ['dev'] }, ...over }),
                 { environments: [env] },
                 executors
-            ).also
+            ).alsoKeys
         }
 
-        expect(hours('require_approval')).toEqual(['business hours'])
+        expect(hours('require_approval')).toEqual(['hours'])
         expect(hours('block')).toEqual([])
         expect(hours('require_approval', { guards: { approvals: { required: 1 } } })).toEqual([])
     })
@@ -345,31 +345,33 @@ describe('what an action does, in a line', () => {
     })
 
     it('says nothing has to be confirmed or approved where that is so', () => {
-        expect(on(['dev']).before).toEqual([])
-        expect(on([]).before).toEqual([])
+        expect(on(['dev']).beforeAsks).toEqual([])
+        expect(on([]).beforeAsks).toEqual([])
     })
 
     it('says what a protected environment asks for, and where', () => {
-        expect(on(['production']).before).toEqual([{ what: 'a confirm, a passkey and 1 approval', on: null }])
-        expect(on(['dev', 'staging', 'production']).before).toEqual([
-            { what: '1 approval', on: ['Staging'] },
-            { what: 'a confirm, a passkey and 1 approval', on: ['Production'] }
+        expect(on(['production']).beforeAsks).toEqual([
+            { confirm: 'dialog', passkey: true, approvals: 1, on: null }
+        ])
+        expect(on(['dev', 'staging', 'production']).beforeAsks).toEqual([
+            { confirm: null, passkey: false, approvals: 1, on: ['Staging'] },
+            { confirm: 'dialog', passkey: true, approvals: 1, on: ['Production'] }
         ])
     })
 
     it('adds what the action itself asks for, typed where the server would ask it typed', () => {
         const guards = { confirm: 'dialog', approvals: { required: 2 }, stepUp: true }
 
-        expect(on(['dev'], { guards }).before).toEqual([
-            { what: 'a confirm, a passkey and 2 approvals', on: null }
+        expect(on(['dev'], { guards }).beforeAsks).toEqual([
+            { confirm: 'dialog', passkey: true, approvals: 2, on: null }
         ])
-        expect(on(['dev'], { guards: { confirm: 'typed' } }).before).toEqual([
-            { what: 'a typed confirm', on: null }
+        expect(on(['dev'], { guards: { confirm: 'typed' } }).beforeAsks).toEqual([
+            { confirm: 'typed', passkey: false, approvals: 0, on: null }
         ])
-        expect(on(['production'], { style: 'danger' }).before).toEqual([
-            { what: 'a typed confirm, a passkey and 1 approval', on: null }
+        expect(on(['production'], { style: 'danger' }).beforeAsks).toEqual([
+            { confirm: 'typed', passkey: true, approvals: 1, on: null }
         ])
-        expect(on(['dev'], { style: 'danger' }).before).toEqual([])
+        expect(on(['dev'], { style: 'danger' }).beforeAsks).toEqual([])
     })
 })
 

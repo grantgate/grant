@@ -285,15 +285,9 @@ export interface GuardAsk {
     on?: readonly string[] | null
 }
 
-function said({ confirm, passkey, approvals }: ReturnType<typeof guardsAt>) {
-    const parts = [
-        confirm && (confirm === 'typed' ? 'a typed confirm' : 'a confirm'),
-        passkey && 'a passkey',
-        approvals > 0 && `${approvals} ${approvals === 1 ? 'approval' : 'approvals'}`
-    ].filter((part): part is string => !!part)
-
-    return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
-}
+/** Whether a place asks for something before a run. */
+export const asksAt = ({ confirm, passkey, approvals }: GuardAsk) =>
+    confirm !== null || passkey || approvals > 0
 
 /** A run without an environment: nothing of an environment applies to it. */
 const NOWHERE: Place = { id: '', name: '', color: 'gray', protected: false }
@@ -309,10 +303,6 @@ function telling(config: unknown, settings: Executor['settings'] = []) {
 }
 
 export type AlsoKey = 'rule' | 'hours'
-
-/** The words those keys are, for the pages that still read `also`: to go when they read `alsoKeys`. */
-const alsoSaid = (keys: readonly AlsoKey[]) =>
-    keys.map((key) => (key === 'rule' ? 'a rule' : 'business hours'))
 
 /** What may ask for more than the configuration alone says: a rule, and business hours (06, 12 §14). */
 function alsoKeys(action: Item, document: unknown, places: readonly Place[]): AlsoKey[] {
@@ -347,21 +337,16 @@ export function summaryOf(action: Item, document: unknown, executors: ReadonlyMa
     }
     // Where every place asks the same, none has to be named.
     const beforeAsks = [...groups.values()]
-        .filter(({ ask }) => said(ask) !== '')
+        .filter(({ ask }) => asksAt(ask))
         .map(({ ask, names }) => ({ ...ask, on: groups.size > 1 ? names : null }))
-    const before = beforeAsks.map((ask) => ({ what: said(ask), on: ask.on ?? null }))
-    const keys = alsoKeys(action, document, places)
-    const also = alsoSaid(keys)
 
     return {
         places: places.map(({ policies: _, ...place }) => place),
         // Chosen and not among the environments: to be named, not passed over.
         missing: chosen.filter((id) => !all.some((place) => place.id === id)),
-        runs: { name: executor?.name ?? kind ?? 'nothing yet', kind, ...(value !== undefined && { value }) },
-        before,
+        runs: { name: executor?.name ?? kind, kind, ...(value !== undefined && { value }) },
         beforeAsks,
-        also,
-        alsoKeys: keys
+        alsoKeys: alsoKeys(action, document, places)
     }
 }
 
