@@ -13,6 +13,7 @@ import { ConnectionPage, Connections, NewConnection } from './pages/connections.
 import { ExportProject } from './pages/export.tsx'
 import { readAt } from './pages/follow.ts'
 import { ImportProject } from './pages/import.tsx'
+import { AcceptInvitation } from './pages/invitation.tsx'
 import { RulePage, RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
@@ -48,6 +49,11 @@ const loginRoute = createRoute({
 })
 /** What a chat button's link opens (08 §10.2). */
 const linkRoute = createRoute({ getParentRoute: () => rootRoute, path: '/l/$token', component: ConfirmLink })
+const invitationRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/invitations/$id',
+    component: AcceptInvitation
+})
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
 const passkeysRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -167,6 +173,7 @@ const router = createRouter({
         organizationsRoute,
         loginRoute,
         linkRoute,
+        invitationRoute,
         setupRoute,
         passkeysRoute,
         tokensRoute,

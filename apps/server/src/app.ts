@@ -222,9 +222,11 @@ export function createApp(options: AppOptions): Hono {
     // The same document as a page to read.
     referenceRoutes(app, openapiJson)
 
-    // The dashboard's confirm page (08 §10.2) holds a chat link in its address, and so does sign-in when it
-    // is to return there. A page's `fetch` still says its origin under `no-referrer`, for the check below.
+    // The dashboard's confirm page (08 §10.2) holds a chat link in its address, the invitation page a
+    // token in its fragment, and sign-in a path to return to. A page's `fetch` still says its origin under
+    // `no-referrer`, for the check below.
     app.use('/l/*', confidential)
+    app.use('/invitations/*', confidential)
     app.use('/login', confidential)
 
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).

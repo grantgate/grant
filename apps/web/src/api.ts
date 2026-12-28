@@ -531,6 +531,22 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/** What an invitation link offers the signed-in person, as far as its organization tells. */
+export interface InvitationOffer {
+    organization: { id: string; name: string }
+    email: string
+    role: string
+    invitedBy: string | null
+    expiresAt: string
+    /** The signed-in person is a member already: there is nothing to accept. */
+    member: boolean
+}
+
+export interface JoinedInvitation {
+    organization: { id: string; name: string }
+    role: string
+}
+
 /** A field an action asks for, without what only the server works out. */
 export interface LinkInput {
     key: string
@@ -1273,6 +1289,13 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 reason === undefined ? {} : { reason },
                 { 'if-match': etag }
             ),
+        /** The token is sent only in the body. */
+        viewInvitation: (id: string, token: string) =>
+            post<InvitationOffer>(`${API_BASE_PATH}/invitations/${encodeURIComponent(id)}/view`, { token }),
+        acceptInvitation: (id: string, token: string) =>
+            post<JoinedInvitation>(`${API_BASE_PATH}/invitations/${encodeURIComponent(id)}/accept`, {
+                token
+            }),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(
