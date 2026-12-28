@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
 import {
     draftAt,
+    refetchDraft,
     render,
     scriptedPages,
     sent,
@@ -197,6 +198,23 @@ describe('the inputs of an action', () => {
         expect(section().textContent).toContain('Moved Channel to position 2.')
     })
 
+    it('drops a written default with the type it was of, and keeps an expression', async () => {
+        await open({
+            inputs: [
+                { ...channel, default: 'beta' },
+                { ...note, default: { expr: 'release.tag' } }
+            ]
+        })
+        await press('Channel')
+        await choose('Type', 'number')
+        expect(first()).toEqual({ ...channel, type: 'number' })
+
+        await press('Channel')
+        await press('Note')
+        await choose('Type', 'text')
+        expect(saved()?.inputs?.[1]).toMatchObject({ type: 'text', default: { expr: 'release.tag' } })
+    })
+
     it('offers only the types a run can ask for, and keeps one that is written already', async () => {
         await open({ inputs: [{ ...channel, type: 'secret' }, note] })
         const offered = () => [...field<HTMLSelectElement>('Type').options].map((each) => each.textContent)
@@ -208,6 +226,97 @@ describe('the inputs of an action', () => {
         await press('Channel')
         await press('Note')
         expect(offered()).toHaveLength(7)
+    })
+
+    it('writes a number as a number, and nothing while it is half typed', async () => {
+        await open({ inputs: [{ ...channel, type: 'number' }] })
+        await press('Channel')
+
+        await type(field('Default'), '2.')
+        expect(row(0).textContent).toContain('Write a number')
+        await type(field('Default'), '2.5')
+        await stopTyping()
+
+        expect(first()?.default).toBe(2.5)
+        expect(field('Default').value).toBe('2.5')
+    })
+
+    it('writes yes or no, and choices one a line', async () => {
+        await open({
+            inputs: [
+                { ...channel, type: 'boolean' },
+                { ...note, type: 'multiselect' }
+            ]
+        })
+        await press('Channel')
+        await choose('Default', 'false')
+        expect(first()?.default).toBe(false)
+
+        await press('Channel')
+        await press('Note')
+        const box = () => field<HTMLTextAreaElement>('Default')
+        await type(box(), 'a\n')
+        expect(box().value).toBe('a\n')
+        await type(box(), 'a\nb')
+        await stopTyping()
+
+        expect(saved()?.inputs?.[1]?.default).toEqual(['a', 'b'])
+    })
+
+    it('works the default out with an expression when asked to, and writes none that is empty', async () => {
+        await open({ inputs: [{ ...channel, default: 'beta' }] })
+        await press('Channel')
+
+        await tick('Work out the default with an expression')
+        expect(first()).not.toHaveProperty('default')
+        await type(field('Default'), 'release.tag')
+        await stopTyping()
+        expect(first()?.default).toEqual({ expr: 'release.tag' })
+
+        await type(field('Default'), '')
+        await stopTyping()
+        expect(first()).not.toHaveProperty('default')
+    })
+
+    it('stays the box of an expression while one that was written is cleared and written again', async () => {
+        published({ inputs: [{ ...channel, default: '' }] })
+        await open({ inputs: [{ ...channel, default: { expr: 'release.tag' } }] })
+        await press('Channel')
+        const box = field('Default')
+        box.focus()
+
+        await type(box, '')
+        await stopTyping()
+        await type(box, 'actor.id')
+        await stopTyping()
+
+        expect(field('Default')).toBe(box)
+        expect(document.activeElement).toBe(box)
+        expect(first()?.default).toEqual({ expr: 'actor.id' })
+    })
+
+    it('takes the box of the value that comes from someone else', async () => {
+        await open({ inputs: [{ ...channel, default: { expr: 'release.tag' } }] })
+        await press('Channel')
+
+        server.draft = draftAt(2, {
+            ...starter,
+            actions: [action({ inputs: [{ ...channel, default: 'beta' }] })]
+        })
+        await refetchDraft()
+
+        expect(field('Default').value).toBe('beta')
+        expect(field('Work out the default with an expression').checked).toBe(false)
+    })
+
+    it('says that a secret takes no default, and removes the one it holds without showing it', async () => {
+        await open({ inputs: [{ ...channel, type: 'secret', default: 'hunter2' }] })
+        await press('Channel')
+
+        expect(row(0).textContent).toContain('A secret takes no default')
+        expect(row(0).innerHTML).not.toContain('hunter2')
+        await press('Remove the default')
+        expect(first()).not.toHaveProperty('default')
     })
 
     it('leaves nothing written where required was never written', async () => {
