@@ -19,7 +19,8 @@ const schema = z.object({
     GRANT_BASE_URL: z.url({ error: 'is required and must be a full URL, such as https://grant.example.com' }),
     GRANT_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
     GRANT_DATABASE_URL: z.string().default('file:/data/grant.db'),
-    // A comma separated list: the first key encrypts, the rest only decrypt (D-13.2).
+    // A comma separated list: the first key encrypts, the rest only decrypt (D-13.2). Sessions and open
+    // invitation links are signed with the first alone, so a new first key ends them.
     GRANT_MASTER_KEY: z
         .string({ error: 'is required' })
         .min(1, 'is required')

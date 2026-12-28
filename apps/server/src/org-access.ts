@@ -25,7 +25,7 @@ export interface OrgAccess {
     permissions: ReadonlySet<Permission>
 }
 
-const notSignedIn = (c: Context) =>
+export const notSignedIn = (c: Context) =>
     problem(c, {
         status: 401,
         code: 'auth.unauthenticated',

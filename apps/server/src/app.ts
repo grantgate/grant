@@ -27,6 +27,7 @@ import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnecti
 import { type DryRunOptions, dryRunRoutes } from './dry-run.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
+import { type InvitationRouteOptions, invitationRoutes, orgInvitationRoutes } from './invitations.ts'
 import { type LegacyDeployResultOptions, legacyDeployResult } from './legacy-release-deploy.ts'
 import { type LegacyReleaseReadyOptions, legacyReleaseReady } from './legacy-release-ready.ts'
 import { type LegacyReleaseOptions, legacyReleaseRoutes } from './legacy-release-routes.ts'
@@ -139,6 +140,8 @@ export interface AppOptions {
         hooks?: Omit<HookOptions, 'auth'>
         /** The confirm page's reads of a chat link (08 §10.2). */
         links?: Omit<LinkRouteOptions, 'auth'>
+        /** Inviting people to an organization, and accepting (12 §11.2). */
+        invitations?: Omit<InvitationRouteOptions, 'auth' | 'baseUrl' | 'clientIp'>
         /** Deciding on runs that await approval (12 §14). */
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
@@ -452,6 +455,12 @@ export function createApp(options: AppOptions): Hono {
                 ...identity.runWork
             }
             app.route('/api/v1/runs', runWorkRoutes(routes))
+        }
+
+        if (identity.invitations) {
+            const routes = { auth: identity.auth, baseUrl, clientIp, ...identity.invitations }
+            app.route('/api/v1/org/invitations', orgInvitationRoutes(routes))
+            app.route('/api/v1/invitations', invitationRoutes(routes))
         }
 
         if (identity.tokens) {
