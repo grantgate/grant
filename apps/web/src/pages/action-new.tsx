@@ -18,6 +18,7 @@ import {
 import { asked, choicesOf, initial, newAction, readSetting, type Setting } from '../action-new.ts'
 import { askText } from '../builder-words.ts'
 import { Dialog } from '../dialog.tsx'
+import type { DraftWord } from '../draft-saver.ts'
 import { ErrorNote } from '../ui.tsx'
 import { Choices } from './choices.tsx'
 import type { Builder } from './configure.tsx'
@@ -51,7 +52,7 @@ export function NewAction({
     const [runs, setRuns] = useState('')
     const [answers, setAnswers] = useState<Record<string, Answer>>({})
     const [tried, setTried] = useState(false)
-    const [refused, setRefused] = useState<string>()
+    const [refused, setRefused] = useState<DraftWord>()
 
     const choices = choicesOf(
         connections.data ?? [],
@@ -168,14 +169,14 @@ export function NewAction({
                         key={`${runs} ${setting.key}`}
                         setting={setting}
                         value={answers[setting.key] ?? initial(setting)}
-                        error={tried ? error : undefined}
+                        error={tried && error ? t(error) : undefined}
                         onChange={(value) => setAnswers((now) => ({ ...now, [setting.key]: value }))}
                     />
                 ))}
                 <Guarded draft={draft} places={places} />
                 {refused && (
                     <p role="alert" className="fault">
-                        {refused}
+                        {t(refused)}
                     </p>
                 )}
             </form>
@@ -244,7 +245,11 @@ function SettingField({
     const asJson = type === 'map' || type === 'group' || type === 'list'
 
     return (
-        <Labelled label={label} help={asJson ? `${help} Written as JSON.` : help} error={error}>
+        <Labelled
+            label={label}
+            help={asJson ? (help ? `${help} ${t('newAction.asJson')}` : t('newAction.asJson')) : help}
+            error={error}
+        >
             {(tied) => {
                 const common = {
                     ...tied,

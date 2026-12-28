@@ -5,6 +5,7 @@
 
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useId } from 'react'
+import { i18n, useLocale } from '../i18n.ts'
 
 export interface Found {
     code: string
@@ -35,6 +36,7 @@ export function Problems({
     /** Marks the place in the text; offered for the problems whose range holds something. */
     onShow?: (range: NonNullable<Found['range']>) => void
 }) {
+    useLocale()
     const own = useId()
     const messages = messageIds(id ?? own, found)
 
@@ -53,7 +55,11 @@ export function Problems({
                         {error ? <ErrorIcon /> : <WarnIcon />}
                         <span>
                             <span id={messages[at]}>
-                                <span className="sr-only">{error ? 'Error: ' : 'Warning: '}</span>
+                                <span className="sr-only">
+                                    {error
+                                        ? i18n.t('errors:problems.error')
+                                        : i18n.t('errors:problems.warning')}{' '}
+                                </span>
                                 {coded(message)}
                             </span>
                             {/* Under the sentence: beside it, a small screen has no room for both. */}
@@ -65,7 +71,7 @@ export function Problems({
                                     aria-describedby={messages[at]}
                                     onClick={() => onShow(range)}
                                 >
-                                    Show in the text
+                                    {i18n.t('errors:problems.showInText')}
                                 </Button>
                             )}
                         </span>

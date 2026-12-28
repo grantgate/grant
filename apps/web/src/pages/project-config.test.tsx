@@ -5,6 +5,7 @@
 
 import { act } from 'react'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -841,6 +842,26 @@ describe('a project configuration', () => {
 
         expect(container.textContent).toContain('signed out now, so nothing was sent again')
         expect(sent('POST', '/publish')).toHaveLength(1)
+    })
+
+    it('says why a confirmation failed in the language shown when it is drawn', async () => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        await render('/projects/web')
+        server.once = needsConfirmation
+        await press('Publish')
+        passkey.signIn.mockImplementationOnce(async () => {
+            server.me = 'ended'
+        })
+
+        await press('Confirm with your passkey')
+        expect(container.textContent).toContain('signed out now')
+
+        await chooseLocale('th')
+        await settle()
+        expect(container.textContent).toContain('เบราว์เซอร์นี้ออกจากระบบแล้ว')
+        await chooseLocale('en', false)
+        await settle()
     })
 
     it('offers no confirmation once what was ticked has changed since the refusal', async () => {

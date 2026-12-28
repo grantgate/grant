@@ -279,7 +279,12 @@
         "restoring": "Restoring…",
         "restoreProject": "Restore project",
         "whoRestore": "A builder or project admin of this project, or an owner or admin of the organization, can restore it.",
-        "restoreUnknown": "So this page cannot say whether you may restore it."
+        "restoreUnknown": "So this page cannot say whether you may restore it.",
+        "gateApprovals": "Needs {count, plural, one {# approval} other {# approvals}}",
+        "gateFrozen": "Frozen",
+        "gateLocked": "Locked",
+        "gateShut": "Nothing can run here now",
+        "gateOpen": "Open"
     },
     "runs": {
         "title": "Runs",

@@ -7,6 +7,7 @@ import { TEMPLATE_ID } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import type { TOptions } from 'i18next'
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import {
@@ -18,6 +19,7 @@ import {
     type ImportPlaceholder
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
+import type { SettingsErrorWord } from '../error-words.ts'
 import { Markdown } from '../markdown.tsx'
 import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
@@ -108,9 +110,9 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
 
 /** A page-written problem, kept as a key and its values so a language switch still follows. */
 interface SaidProblem {
-    saidKey: string
+    saidKey: SettingsErrorWord
     saidValues?: Record<string, unknown>
-    hintKey?: string
+    hintKey?: SettingsErrorWord
     code: string
     status: number
     body: Record<string, unknown>
@@ -118,9 +120,9 @@ interface SaidProblem {
 
 const saidProblem = (
     code: string,
-    saidKey: string,
+    saidKey: SettingsErrorWord,
     saidValues?: Record<string, unknown>,
-    hintKey?: string
+    hintKey?: SettingsErrorWord
 ): SaidProblem => ({ code, status: 0, body: {}, saidKey, saidValues, hintKey })
 
 function ImportErrorNote({ error }: { error: unknown }) {
@@ -135,8 +137,8 @@ function ImportErrorNote({ error }: { error: unknown }) {
                     code: said.code,
                     status: said.status,
                     body: said.body,
-                    message: t(said.saidKey as never, said.saidValues as never),
-                    hint: said.hintKey ? t(said.hintKey as never) : undefined
+                    message: t(said.saidKey, said.saidValues as TOptions),
+                    hint: said.hintKey ? t(said.hintKey) : undefined
                 }}
             />
         )

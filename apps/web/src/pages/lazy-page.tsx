@@ -5,6 +5,7 @@
 
 import { Button, ErrorIcon } from '@grantgate/ui'
 import { type ComponentType, createElement, useEffect, useState } from 'react'
+import { i18n, useLocale } from '../i18n.ts'
 import type { SectionForm } from './action-basics.tsx'
 
 /** A page to be fetched: once, and again after that has failed. */
@@ -46,8 +47,9 @@ export function Chunk<Props extends object = Record<never, never>>({
     /** What the page takes, where it is a part of one. */
     props?: Props
     /** What it is called where it cannot be had. */
-    what?: string
+    what?: 'page' | 'section'
 }) {
+    useLocale()
     const [{ Page, failed }, setState] = useState(() => ({ Page: of.page, failed: false }))
 
     useEffect(() => {
@@ -65,18 +67,21 @@ export function Chunk<Props extends object = Record<never, never>>({
     }, [of, Page, failed])
 
     if (Page) return createElement(Page, props as Props)
-    if (!failed) return <p>Loading…</p>
+    if (!failed) return <p>{i18n.t('errors:chunk.loading')}</p>
 
     return (
         <div className="space-y-4">
             <p role="alert" className="fault">
                 <ErrorIcon />
                 <span>
-                    This {what} could not be loaded. Check your connection and try again. If Grant has just
-                    been upgraded, reload this window once your changes are saved.
+                    {what === 'section'
+                        ? i18n.t('errors:chunk.failedSection')
+                        : i18n.t('errors:chunk.failedPage')}
                 </span>
             </p>
-            <Button onClick={() => setState({ Page: undefined, failed: false })}>Try again</Button>
+            <Button onClick={() => setState({ Page: undefined, failed: false })}>
+                {i18n.t('errors:chunk.tryAgain')}
+            </Button>
         </div>
     )
 }

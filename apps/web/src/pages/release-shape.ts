@@ -4,6 +4,7 @@
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type { GateProps } from '@grantgate/ui'
+import type { TFunction } from 'i18next'
 import type { ActionPlace, Blocked, ListedRun } from '../api.ts'
 
 export type Placed = ActionPlace & { environment: NonNullable<ActionPlace['environment']> }
@@ -65,11 +66,11 @@ export function layoutOf(places: Placed[]): Layout {
 }
 
 /** The approvals a run takes at the least, where any of these takes one. */
-function approvalGate(offers: ActionPlace['actions']): GateProps | undefined {
+function approvalGate(offers: ActionPlace['actions'], t: TFunction<'operate'>): GateProps | undefined {
     const needed = Math.min(...offers.map((offer) => offer.approvalsRequired))
     if (offers.length === 0 || needed === 0) return undefined
 
-    return { state: 'approval', title: `Needs ${needed} approval${needed === 1 ? '' : 's'}` }
+    return { state: 'approval', title: t('releases.gateApprovals', { count: needed }) }
 }
 
 /** A refusal of the person, which says nothing of the place: it stands in for a freeze or a lock. */
@@ -77,25 +78,25 @@ const ofPerson = (blocked: Blocked | null) =>
     blocked?.code === 'auth.forbidden' || blocked?.code === 'run.not_in_run_list'
 
 /** What a place's gate asks for. None where there is nothing to say. */
-export function gateOf(place: ActionPlace): GateProps | undefined {
+export function gateOf(place: ActionPlace, t: TFunction<'operate'>): GateProps | undefined {
     if (place.blocked) return { state: 'shut', title: place.blocked.title }
 
     const offers = place.actions.filter((offer) => !ofPerson(offer.blocked))
     // Where each refuses the person, nothing here can be called open.
-    if (offers.length === 0) return approvalGate(place.actions)
+    if (offers.length === 0) return approvalGate(place.actions, t)
 
     const free = offers.filter((offer) => !offer.blocked)
 
     if (free.length === 0) {
         const all = (code: string) => offers.every((offer) => offer.blocked?.code === code)
 
-        if (all('run.freeze_active')) return { state: 'frozen', title: 'Frozen' }
-        if (all('run.lock_conflict')) return { state: 'locked', title: 'Locked' }
+        if (all('run.freeze_active')) return { state: 'frozen', title: t('releases.gateFrozen') }
+        if (all('run.lock_conflict')) return { state: 'locked', title: t('releases.gateLocked') }
 
-        return { state: 'shut', title: 'Nothing can run here now' }
+        return { state: 'shut', title: t('releases.gateShut') }
     }
 
-    return approvalGate(free) ?? { state: 'open', title: 'Open' }
+    return approvalGate(free, t) ?? { state: 'open', title: t('releases.gateOpen') }
 }
 
 /**

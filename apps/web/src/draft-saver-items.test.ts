@@ -210,7 +210,7 @@ describe('an item that is back by any way', () => {
         theirs(from, (now) => ({ actions: [...now.actions, published.actions[1]] }))
         await read(saver, from)
 
-        expect(saver.edit([...gone, 'label'], 'x')).toMatch(/not in the draft/)
+        expect(saver.edit([...gone, 'label'], 'x')).toBe('draft.notInDraft')
     })
 })
 
@@ -224,14 +224,14 @@ describe('an offer that is taken, or goes', () => {
         theirs(from, (now) => ({ actions: now.actions.slice(1) }))
         await read(saver, from)
 
-        expect(saver.take(offer as never)).toMatch(/Someone else removed/)
+        expect(saver.take(offer as never)).toBe('draft.goneKept')
         expect(saver.state.conflicts).toContain(offer)
 
         const { held, release } = gate()
         from.holdRead = held
         const dropped = saver.drop()
         await pass()
-        expect(saver.take(offer as never)).toMatch(/being read/)
+        expect(saver.take(offer as never)).toBe('draft.readingAgain')
         expect(saver.state.conflicts).toContain(offer)
         release()
         await dropped
@@ -297,7 +297,7 @@ describe('an item we remove, or one that moves', () => {
         saver.edit(['actions'], ['see', 'also'], 'choice')
         await pass()
 
-        expect(saver.take(saver.state.conflicts[0] as never)).toMatch(/Dismiss this/)
+        expect(saver.take(saver.state.conflicts[0] as never)).toBe('draft.listGone')
         await pass()
         expect(from.document).toEqual({ actions: ['see', 'also'] })
     })
@@ -413,7 +413,7 @@ describe('what does not fit what the draft holds', () => {
         saver.edit(['guards'], { only: [] })
         const before = plain(saver.state.document)
 
-        expect(saver.edit(path as never, 'x', 'typing', [])).toMatch(/holds something else/)
+        expect(saver.edit(path as never, 'x', 'typing', [])).toBe('draft.holdsOther')
         expect(plain(saver.state.document)).toEqual(before)
     })
 
@@ -421,13 +421,13 @@ describe('what does not fit what the draft holds', () => {
         const { saver, gone } = await removed()
         const inner = [...gone, 'steps', { key: 'nobody' }, 'run']
 
-        expect(saver.edit(inner, 'x')).toMatch(/not taken. Type it again once the item is back/)
-        expect(saver.edit([...gone, 'nothing'], undefined)).toMatch(/not taken/)
+        expect(saver.edit(inner, 'x')).toBe('draft.goneNotTaken')
+        expect(saver.edit([...gone, 'nothing'], undefined)).toBe('draft.goneNotTaken')
         expect(names(saver)).toEqual([])
-        expect(saver.edit([...gone, 'label'], 'Ship')).toMatch(/is kept/)
+        expect(saver.edit([...gone, 'label'], 'Ship')).toBe('draft.goneKept')
         expect(names(saver)).toEqual(['gone actions[ota]'])
         // Typed back to what it was, the offer says that too.
-        expect(saver.edit([...gone, 'label'], 'Publish')).toMatch(/is kept/)
+        expect(saver.edit([...gone, 'label'], 'Publish')).toBe('draft.goneKept')
         expect(saver.state.conflicts[0]?.other).toMatchObject({ value: { label: 'Publish' } })
     })
 })
@@ -466,7 +466,7 @@ describe('a list or a document written whole, as plain JSON', () => {
 })
 
 describe('an edit to an item that is not there', () => {
-    const lost = /not in the draft any more/
+    const lost = 'draft.notInDraft'
 
     it('is said to be not taken', async () => {
         const { saver } = await saved()
@@ -478,7 +478,7 @@ describe('an edit to an item that is not there', () => {
     it('is said to be kept where someone else removed it', async () => {
         const { saver, gone } = await removed()
 
-        expect(saver.edit([...gone, 'label'], 'Ship')).toMatch(/Someone else removed/)
+        expect(saver.edit([...gone, 'label'], 'Ship')).toBe('draft.goneKept')
     })
 
     it.each([

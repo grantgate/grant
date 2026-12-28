@@ -97,12 +97,19 @@ function heldWord(held: IdHeld | undefined, t: TFunction<'build'>) {
     return t('action.basics.idHeldPublished')
 }
 
+const ID_PROBLEM_KEYS = {
+    idFormat: 'action.basics.idFormat',
+    idReserved: 'action.basics.idReserved',
+    idTaken: 'action.basics.idTaken',
+    idPublished: 'action.basics.idPublished'
+} as const satisfies Record<IdProblem['key'], string>
+
 /** Why the id cannot be, in the words of the page. */
 function problemWord(problem: IdProblem | undefined, t: TFunction<'build'>) {
     if (!problem) return undefined
     if (problem.key === 'idReserved') return t('action.basics.idReserved', { id: problem.values.id })
 
-    return t(`action.basics.${problem.key}` as never) as string
+    return t(ID_PROBLEM_KEYS[problem.key])
 }
 
 export function saidByBasics(path: readonly Step[]) {

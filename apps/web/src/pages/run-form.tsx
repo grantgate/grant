@@ -9,6 +9,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
+import { errorWord } from '../error-text.ts'
 import { i18n } from '../i18n.ts'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
@@ -249,7 +250,11 @@ function shownError(error: Error | null, words: Words, asked: Asked, titled: boo
         return said
     }
 
-    return { code: error.code, hint: error.hint, message: `${error.body.title}. ${error.message}` }
+    return {
+        code: error.code,
+        hint: error.hint,
+        message: `${error.body.title}. ${errorWord(error) ?? error.message}`
+    }
 }
 
 /** What is said of the refusal of a check: first that nothing was run, where its own words do not say so. */
@@ -258,11 +263,13 @@ function nothingRun(said: Error | Worded | null): Worded {
     const worded = said && !(said instanceof Error) ? said : null
     if (worded?.nothingRan) return worded
 
+    const message = said instanceof Error ? (errorWord(said) ?? said.message) : said?.message
+
     return {
         code: worded?.code ?? (said instanceof ApiError ? said.code : undefined),
         hint: worded?.hint,
         nothingRan: true,
-        message: said ? `${t('press.nothingRun')} ${said.message}` : t('press.nothingRun')
+        message: message ? `${t('press.nothingRun')} ${message}` : t('press.nothingRun')
     }
 }
 

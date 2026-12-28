@@ -165,7 +165,9 @@ export function Repositories({
         const twice = names.find((name, at) => names.indexOf(name) !== at)
 
         if (twice !== undefined) {
-            fail(new Error(`${twice} is listed twice. Remove one of them.`))
+            const error = new ApiError(0, 'form', `${twice} is listed twice. Remove one of them.`)
+            error.terms = { key: 'repositories.duplicate', values: { name: twice } }
+            fail(error)
             return
         }
 

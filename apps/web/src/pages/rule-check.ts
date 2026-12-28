@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { releaseTypesOf } from '../action-facts.ts'
 import { ApiError, type RuleProblem, type TriedTag } from '../api.ts'
 import { isItemList, isObject, keyOf, member } from '../draft-document.ts'
+import type { ErrorTerms } from '../error-words.ts'
 import { rulesOf } from '../rule-words.ts'
 import type { Tried } from '../tried.ts'
 import type { Builder } from './configure.tsx'
@@ -107,10 +108,10 @@ export interface TriedAnswer {
 /** Why a request gave no answer, as data the page writes in its own words. */
 export type Unsaid =
     | { kind: 'paused' }
-    | { kind: 'rulesFailed'; detail?: string | undefined }
-    | { kind: 'checkFailed'; detail?: string | undefined }
-    | { kind: 'configUnreadable'; detail?: string | undefined }
-    | { kind: 'configOther'; detail?: string | undefined }
+    | { kind: 'rulesFailed'; detail?: string | undefined; terms?: ErrorTerms }
+    | { kind: 'checkFailed'; detail?: string | undefined; terms?: ErrorTerms }
+    | { kind: 'configUnreadable'; detail?: string | undefined; terms?: ErrorTerms }
+    | { kind: 'configOther'; detail?: string | undefined; terms?: ErrorTerms }
 
 export interface RequestRecord {
     asked: Asked
@@ -246,10 +247,10 @@ const isSampleRefusal = (error: unknown): error is ApiError => {
 
 const whyNot = (error: unknown, all = false): Unsaid => {
     if (!(error instanceof ApiError) || error.code !== 'config.invalid') {
-        return {
-            kind: all ? 'rulesFailed' : 'checkFailed',
-            detail: error instanceof Error ? error.message : ''
-        }
+        const kind = all ? 'rulesFailed' : 'checkFailed'
+        if (error instanceof ApiError && error.terms) return { kind, terms: error.terms }
+
+        return { kind, detail: error instanceof Error ? error.message : '' }
     }
     const errors = member(error.body, 'errors')
     const first = Array.isArray(errors)

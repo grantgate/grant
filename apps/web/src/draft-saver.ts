@@ -29,6 +29,9 @@ import {
     withValue
 } from './draft-document.ts'
 import { type Conflict, carries, type Doubt, type Gone, merge3, overtaken } from './draft-merge.ts'
+import type { DraftWord } from './error-words.ts'
+
+export type { DraftWord } from './error-words.ts'
 
 /** What the server holds: the open draft, or with none, what a first change opens one from. */
 export type Stored =
@@ -76,7 +79,8 @@ export interface DraftState {
 
 export const TYPING_MS = 800
 const RETRY_MS = [2000, 5000, 15_000, 30_000]
-const BEING_READ = 'The draft is being read again. Try again once that is done.'
+
+const BEING_READ: DraftWord = 'draft.readingAgain'
 
 /** Answers that say the server's document is not the one written over. */
 const MOVED = [
@@ -261,11 +265,11 @@ export class DraftSaver {
         value: unknown,
         kind: 'typing' | 'choice' = 'typing',
         after?: readonly string[]
-    ): string | undefined {
+    ): DraftWord | undefined {
         if (this.#disposed) return
         if (this.#busy) return BEING_READ
         if (value !== undefined && !writable(value)) {
-            return 'This cannot be saved. Check that each number is finite and each entry of a list is filled in.'
+            return 'draft.cannotSave'
         }
 
         // An item that is not there is only put back where it is said to go; a new one is added to its list.
@@ -277,7 +281,7 @@ export class DraftSaver {
         )
         if (absent >= 0) return this.#tooLate(path, absent + 1, value, after)
         if (value !== undefined && !fits(this.#mine, path)) {
-            return 'The draft holds something else here than this writes into. Change it on the JSON page.'
+            return 'draft.holdsOther'
         }
 
         const had = keysIn(this.#mine)
@@ -333,9 +337,9 @@ export class DraftSaver {
      * The other way with a conflict: theirs where ours was kept, or what of ours was left out. Where that cannot
      * be written now, why is returned, and the offer stays.
      */
-    take(conflict: Conflict): string | undefined {
+    take(conflict: Conflict): DraftWord | undefined {
         const { other, path } = conflict
-        let refused: string | undefined
+        let refused: DraftWord | undefined
 
         if (other && 'order' in other) refused = this.#reorder(path, other.order)
         else if (other) refused = this.edit(path, other.value, 'choice', other.after)
@@ -347,7 +351,7 @@ export class DraftSaver {
     /** What is in the list at `path`, in the order `theirs` has what they share. */
     #reorder(path: Path, theirs: readonly string[]) {
         const list = valueAt(this.#mine, path)
-        if (!isItemList(list)) return 'This list no longer holds what can be put in that order. Dismiss this.'
+        if (!isItemList(list)) return 'draft.listGone'
 
         const now = list.map((item) => keyOf(item) as string)
         const order = arrange(theirs, now, (key) => now.includes(key))
@@ -719,12 +723,12 @@ export class DraftSaver {
      * An edit to an item that is not there: not a word if we removed it; where someone else did, it is kept in
      * the offer to put the item back.
      */
-    #tooLate(path: Path, depth: number, value: unknown, after?: readonly string[]) {
+    #tooLate(path: Path, depth: number, value: unknown, after?: readonly string[]): DraftWord | undefined {
         const { key } = path[depth - 1] as { key: string }
         const gone = this.#gone.get(key)
         if (!gone) {
             if (this.#removed.has(key)) return
-            return 'This item is not in the draft any more, so this was not taken. Open it again from its list.'
+            return 'draft.notInDraft'
         }
 
         const rest = path.slice(depth)
@@ -733,7 +737,7 @@ export class DraftSaver {
         // there is nothing to offer.
         const nothing = same(item, gone.item) && same(item, gone.was)
         if (nothing || !same(valueAt(item, rest), value)) {
-            return 'Someone else removed this item, so this was not taken. Type it again once the item is back.'
+            return 'draft.goneNotTaken'
         }
 
         // Kept, so that what is typed next joins it.
@@ -742,7 +746,7 @@ export class DraftSaver {
         this.#conflicts = noted(this.#conflicts, [{ kind: 'gone', path: gone.path, name: gone.name, other }])
         this.#tell()
 
-        return 'Someone else removed this item. What you typed is kept: put the item back to keep it.'
+        return 'draft.goneKept'
     }
 
     /**

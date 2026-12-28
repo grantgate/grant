@@ -38,7 +38,20 @@ const WITH_PROVIDER = {
 
 /** The way a result is followed, where it is one Grant knows. */
 const knownMode = (mode: unknown) => RESULT_MODES.find((each) => each === mode)
-const TITLES: ReadonlyArray<readonly [key: string, label: string, status: RunStatus]> = [
+const MODE_KEYS = {
+    provider_status: 'action.line.mode.provider_status',
+    callback: 'action.line.mode.callback',
+    manual: 'action.line.mode.manual',
+    fire_and_forget: 'action.line.mode.fire_and_forget'
+} as const satisfies Record<ResultMode, string>
+
+type TitleWord =
+    | 'result.titleSucceeded'
+    | 'result.titleFailed'
+    | 'result.titleCancelled'
+    | 'result.titleTimedOut'
+
+const TITLES: ReadonlyArray<readonly [key: string, label: TitleWord, status: RunStatus]> = [
     ['succeeded', 'result.titleSucceeded', 'succeeded'],
     ['failed', 'result.titleFailed', 'failed'],
     ['cancelled', 'result.titleCancelled', 'cancelled'],
@@ -142,7 +155,7 @@ export function ResultSection({ action, document, published, canEdit, found, put
                     help={member(result, 'mode') === undefined ? t('result.noneWritten') : undefined}
                     options={modes.map((each) => [
                         each,
-                        t(`action.line.mode.${each}` as never),
+                        t(MODE_KEYS[each]),
                         modes.includes('provider_status')
                             ? `${t(LEARNED[each])}${
                                   each === 'callback'
@@ -197,8 +210,8 @@ export function ResultSection({ action, document, published, canEdit, found, put
                     {TITLES.map(([key, name, status]) => (
                         <TemplateField
                             key={key}
-                            label={t(name as never)}
-                            into={t(name as never)}
+                            label={t(name)}
+                            into={t(name)}
                             oneLine
                             context="result"
                             names={names}

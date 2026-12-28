@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
+import type { DraftWord } from '../draft-saver.ts'
 
 import { failingNote, ruleName, ruleSentence, rulesOf, unsaidWords } from '../rule-words.ts'
 import { countsOf, type RuleHits } from '../tried.ts'
@@ -31,7 +32,7 @@ export function ProjectRules() {
     const written = member(draft, 'rules')
     const unreadable = written !== undefined && !isItemList(written)
     const [removing, setRemoving] = useState<string | null>(null)
-    const [refused, setRefused] = useState<string | undefined>()
+    const [refused, setRefused] = useState<DraftWord | undefined>()
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const order = useOrder(list)
@@ -90,7 +91,7 @@ export function ProjectRules() {
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
-                    <span>{refused}</span>
+                    <span>{t(refused)}</span>
                 </p>
             )}
             {!unreadable && rules.length > 0 && (

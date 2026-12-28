@@ -117,4 +117,51 @@ describe('a new action in Thai', () => {
         expect(body()).toContain('ข้อความบนปุ่ม')
         expect(field().value).toBe('ดีพลอย')
     })
+
+    it('says a setting error and its JSON help in Thai', async () => {
+        server.connections = []
+        server.connectorKinds = []
+        server.localExecutors = [
+            {
+                kind: 'manual.many',
+                name: 'Many',
+                settings: [
+                    { key: 'text', label: 'Text', help: '', type: 'text', required: true },
+                    { key: 'number', label: 'Number', help: '', type: 'number', required: true },
+                    { key: 'list', label: 'List', help: '', type: 'list', required: true },
+                    { key: 'map', label: 'Map', help: '', type: 'map', required: true }
+                ]
+            }
+        ]
+        server.draft = draftAt(1, guarded)
+        await chooseLocale('th')
+        await render('/projects/web/configure/actions')
+        await press('สร้าง Action')
+
+        const dialog = () => document.querySelector('dialog') as HTMLElement
+        const fieldFor = (label: string) => {
+            const found = [...dialog().querySelectorAll('label')].find((each) => each.textContent === label)
+            if (!found) throw new Error(`No field ${label} in ${dialog().textContent}`)
+            return document.getElementById(found.htmlFor) as HTMLInputElement | HTMLTextAreaElement
+        }
+        await type(fieldFor('ข้อความบนปุ่ม'), 'ดีพลอย')
+        const select = dialog().querySelector('select') as HTMLSelectElement
+        await act(async () => {
+            select.value = 'manual.many'
+            select.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+        expect(dialog().textContent).toContain('เขียนเป็น JSON')
+
+        await type(fieldFor('Text'), '')
+        await type(fieldFor('Number'), '2.5')
+        await type(fieldFor('List'), '{}')
+        await type(fieldFor('Map'), '[]')
+        await press('สร้าง')
+
+        expect(dialog().textContent).toContain('กรอกช่องนี้: การรันขาดไม่ได้')
+        expect(dialog().textContent).toContain('เขียนเป็นจำนวนเต็ม')
+        expect(dialog().textContent).toContain('เขียนเป็นลิสต์ JSON เช่น [ … ]')
+        expect(dialog().textContent).toContain('เขียนเป็นออบเจกต์ JSON เช่น { … }')
+    })
 })

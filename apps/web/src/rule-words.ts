@@ -13,6 +13,8 @@ import {
 } from '@grantgate/expression/rows'
 import type { TFunction } from 'i18next'
 import { isItemList, member } from './draft-document.ts'
+import { termsWord } from './error-text.ts'
+import type { ErrorTerms } from './error-words.ts'
 import { i18n } from './i18n.ts'
 import { declaredFieldsOf, releaseFieldLabel, releaseFieldsOf } from './release-fields.ts'
 
@@ -95,7 +97,11 @@ export const outcomeWord = (outcome: string, t?: TFunction<'build'>) => {
 
 /** Why the last check gave no answer, in the words of the page. */
 export function unsaidWords(
-    unsaid: { kind: string; detail?: string | undefined },
+    unsaid: {
+        kind: string
+        detail?: string | undefined
+        terms?: ErrorTerms | undefined
+    },
     t?: TFunction<'build'>
 ): string {
     const key =
@@ -109,7 +115,9 @@ export function unsaidWords(
                   ? 'rules.unsaid.configUnreadable'
                   : 'rules.unsaid.configOther'
 
-    return words(t)(key, { detail: unsaid.detail ? ` ${unsaid.detail}` : '' })
+    const detail = unsaid.terms ? termsWord(unsaid.terms) : unsaid.detail
+
+    return words(t)(key, { detail: detail ? ` ${detail}` : '' })
 }
 
 export const rulesOf = (document: unknown): Record<string, unknown>[] => {

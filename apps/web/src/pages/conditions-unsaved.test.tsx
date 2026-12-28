@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // What rows hold that the draft does not have: unfinished, discarded, or met by a change made elsewhere.
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import { field, holding, movedClock, rows, value, written } from './conditions.fixtures.tsx'
 import {
     draftAt,
@@ -126,5 +127,41 @@ describe('rows the draft does not have', () => {
 
         expect(page()).toContain('Not saved: a condition is too long.')
         expect(page()).not.toContain('not finished')
+    })
+})
+
+describe('rows the draft does not have, in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    const valueThai = (row: number) =>
+        window.document.querySelector<HTMLInputElement>(
+            `input[aria-label="ค่าของเงื่อนไขที่ ${row}"]`
+        ) as HTMLInputElement
+
+    it('says why a row is not saved in Thai', async () => {
+        await chooseLocale('th')
+        await holding('release.version.patch == 0')
+        await press('เงื่อนไข')
+
+        expect(page()).toContain('ยังไม่ได้บันทึก: เงื่อนไขยังเขียนไม่เสร็จ')
+    })
+
+    it('says a condition too long in Thai', async () => {
+        await chooseLocale('th')
+        await holding('release.commit.branch == "main"')
+        await type(valueThai(1), 'x'.repeat(2000))
+
+        expect(page()).toContain('ยังไม่ได้บันทึก: เงื่อนไขยาวเกินไป')
+    })
+
+    it('says a condition changed elsewhere in Thai', async () => {
+        await chooseLocale('th')
+        await holding('release.version.patch == 0')
+        await press('เงื่อนไข')
+        await elsewhere('release.version.minor == 4')
+
+        expect(page()).toContain('ยังไม่ได้บันทึก: เงื่อนไขถูกเปลี่ยนที่อื่น')
     })
 })

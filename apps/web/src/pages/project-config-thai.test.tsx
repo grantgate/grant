@@ -79,6 +79,56 @@ describe('the configuration page in Thai', () => {
         expect(container.textContent).not.toContain('การแก้ไขของคุณเก็บไว้ข้างกันให้คัดลอก')
     })
 
+    it('says its own ETag refusals in Thai, with the hint', async () => {
+        server.draft = draftAt(2, { v: 2 })
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+
+        server.stripEtag = true
+        await type(editor(), '{"v": 3}')
+        await press('บันทึก')
+
+        const alerts = [...container.querySelectorAll('[role="alert"]')].map((each) => each.textContent)
+        expect(alerts.some((each) => each?.includes('บันทึกแล้ว'))).toBe(true)
+        expect(container.textContent).toContain('Grant ตอบโดยไม่มี ETag จึงบันทึกฉบับร่างอย่างปลอดภัยไม่ได้')
+        expect(container.textContent).toContain('ตรวจว่าไม่มี proxy ระหว่างคุณกับ Grant')
+    })
+
+    it('says a proxy changed the ETag in Thai', async () => {
+        server.draft = draftAt(2, { v: 2 })
+        server.proxyEtag = () => '"5d41402abc4b2a76"'
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+
+        expect(alert()).toContain('proxy เปลี่ยน ETag ของ Grant ("5d41402abc4b2a76")')
+        expect(alert()).toContain('ตรวจว่าไม่มี proxy ระหว่างคุณกับ Grant')
+    })
+
+    it('says a server answer with no words in Thai', async () => {
+        server.draft = draftAt(2, { v: 2 })
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+        await type(editor(), '{"v": 3}')
+        server.once = { status: 500, body: {} }
+        await press('บันทึก')
+
+        expect(alert()).toContain('เซิร์ฟเวอร์ตอบ 500 ลองอีกครั้ง')
+    })
+
+    it('says a JSON number out of range in Thai', async () => {
+        server.draft = draftAt(2, { v: 2 })
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+        await type(editor(), '{"v": 1e400}')
+        await press('บันทึก')
+
+        expect(alert()).toContain('ตัวเลขอยู่นอกช่วง JSON ที่รองรับ')
+    })
+
     it('passes the page words of a refusal in Thai', async () => {
         server.draft = draftAt(2, { v: 2 })
         server.once = {

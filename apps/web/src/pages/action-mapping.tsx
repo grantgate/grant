@@ -128,8 +128,15 @@ interface RowsForm {
     onWrite: (value: Item, kind: 'typing' | 'choice') => void
 }
 
+const ROW_PROBLEM_KEYS = {
+    rowName: 'mapping.rowName',
+    rowValue: 'mapping.rowValue',
+    rowSame: 'mapping.rowSame',
+    rowDraft: 'mapping.rowDraft'
+} as const satisfies Record<RowProblem, string>
+
 const rowProblem = (problem: RowProblem | undefined, t: TFunction<'build'>) =>
-    problem ? t(`mapping.${problem}` as never) : undefined
+    problem ? t(ROW_PROBLEM_KEYS[problem]) : undefined
 
 function Rows({ executor, config, names: offered, ask, value, canEdit, found, onWrite }: RowsForm) {
     const { t } = useTranslation('build')

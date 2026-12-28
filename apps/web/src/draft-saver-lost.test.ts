@@ -300,7 +300,7 @@ describe('what is said while something stands in the way', () => {
         const dropped = saver.drop()
         await pass()
 
-        expect(saver.edit(['title'], 'Meanwhile')).toMatch(/being read/)
+        expect(saver.edit(['title'], 'Meanwhile')).toBe('draft.readingAgain')
         release()
         await dropped
     })
@@ -310,7 +310,7 @@ describe('what is said while something stands in the way', () => {
         const holes = ['a']
         holes[2] = 'c'
 
-        expect(saver.edit(['list'], holes)).toMatch(/cannot be saved/)
-        expect(saver.edit(['list'], { inner: holes })).toMatch(/cannot be saved/)
+        expect(saver.edit(['list'], holes)).toBe('draft.cannotSave')
+        expect(saver.edit(['list'], { inner: holes })).toBe('draft.cannotSave')
     })
 })

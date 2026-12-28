@@ -8,6 +8,7 @@ import {
     alert,
     button,
     container,
+    press,
     render,
     scriptedPages,
     server,
@@ -113,6 +114,17 @@ describe('the import page in Thai', () => {
 
         expect(container.textContent).toContain('องค์กรนี้ยังไม่มี Connection GitHub เว้นไว้ก่อนได้')
         expect(field('CONNECTION_GITHUB')).toBeDefined()
+    })
+
+    it('says a JSON number out of range in Thai', async () => {
+        await chooseLocale('th')
+        await render('/import')
+        await settle()
+        await type(source(), '{"v": 1e400}')
+        await press('ตรวจหาปัญหา')
+
+        expect(container.textContent).toContain('ตัวเลขอยู่นอกช่วง JSON ที่รองรับ')
+        expect(container.textContent).toContain('ลองอีกครั้ง')
     })
 
     it('says why a template id is not one Grant ships, in Thai', async () => {

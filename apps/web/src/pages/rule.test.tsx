@@ -240,9 +240,7 @@ describe('the page of a rule', () => {
 
     it('says why an edit was not taken', async () => {
         await open()
-        const refusing = vi
-            .spyOn(DraftSaver.prototype, 'edit')
-            .mockReturnValue('The draft is being read again.')
+        const refusing = vi.spyOn(DraftSaver.prototype, 'edit').mockReturnValue('draft.readingAgain')
 
         await choose(control<HTMLSelectElement>('Recommend'), 'back')
         refusing.mockRestore()

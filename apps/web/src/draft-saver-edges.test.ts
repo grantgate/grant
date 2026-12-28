@@ -341,7 +341,7 @@ describe('what is refused, gone or thrown away while the person goes on', () => 
         const { from, saver } = await saved()
         const item = action(saver, 'ota')
 
-        expect(saver.edit(['limit'], Number.NaN)).toMatch(/cannot be saved/)
+        expect(saver.edit(['limit'], Number.NaN)).toBe('draft.cannotSave')
         expect(saver.edit(['actions', item], { id: 'ota', most: [Number.POSITIVE_INFINITY] })).toBeTruthy()
         expect(saver.edit(['title'], 'Fine', 'choice')).toBeUndefined()
         await expect(saver.flush()).resolves.toBe(true)

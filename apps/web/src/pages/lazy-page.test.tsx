@@ -4,6 +4,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import { Chunk, chunkOf } from './lazy-page.tsx'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -21,6 +22,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     vi.restoreAllMocks()
 })
 
@@ -59,6 +61,26 @@ describe('a page that is loaded by itself', () => {
 
         await again()
         expect(container.textContent).toBe('Rules')
+    })
+
+    it('says that it is loading and that it failed in Thai', async () => {
+        await chooseLocale('th')
+        const pending = new Promise<typeof Loaded>(() => {})
+        await act(async () => root.render(<Chunk of={chunkOf(() => pending)} />))
+        expect(container.textContent).toBe('กำลังโหลด…')
+
+        const load = vi.fn().mockImplementationOnce(gone).mockResolvedValue(Named)
+        await act(async () =>
+            root.render(
+                <Chunk of={chunkOf<{ name: string }>(load)} props={{ name: 'Rules' }} what="section" />
+            )
+        )
+        expect(container.textContent).toContain('โหลดส่วนนี้ไม่ได้')
+        expect(container.querySelector('button')?.textContent).toBe('ลองอีกครั้ง')
+
+        const page = vi.fn().mockImplementationOnce(gone).mockResolvedValue(Loaded)
+        await draw(chunkOf(page))
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('โหลดหน้านี้ไม่ได้')
     })
 
     it('asks once ahead, and shows it at once when it is opened', async () => {

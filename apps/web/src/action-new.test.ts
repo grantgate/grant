@@ -71,12 +71,12 @@ describe('what is typed into a setting', () => {
         const error = (type: Setting['type'], typed: string) =>
             readSetting(setting('a', { type }), typed).error
 
-        expect(error('text', '   ')).toBe('Fill this in: a run cannot do without it.')
-        expect(error('number', '2.5')).toBe('Write a whole number.')
-        expect(error('number', 'two')).toBe('Write a whole number.')
-        expect(error('list', '{}')).toBe('Write a JSON list, such as [ … ].')
-        expect(error('group', '[]')).toBe('Write a JSON object, such as { … }.')
-        expect(error('map', '{')).toBe('Write a JSON object, such as { … }.')
+        expect(error('text', '   ')).toBe('newAction.fill')
+        expect(error('number', '2.5')).toBe('newAction.wholeNumber')
+        expect(error('number', 'two')).toBe('newAction.wholeNumber')
+        expect(error('list', '{}')).toBe('newAction.jsonList')
+        expect(error('group', '[]')).toBe('newAction.jsonObject')
+        expect(error('map', '{')).toBe('newAction.jsonObject')
     })
 })
 
