@@ -62,3 +62,48 @@ describe('openSqlite, asking whether it may write', () => {
         holder.close()
     })
 })
+
+describe('openSqlite, reading and then writing in one step', () => {
+    it('holds the write lock from before it reads, so that no other process writes in between', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'grant-write-'))
+        const path = join(dir, 'grant.db')
+        const store = openSqlite(path)
+        const other = new Database(path, { timeout: 0 })
+
+        try {
+            other.exec(`
+                INSERT INTO auth_organization (id, name, slug, created_at) VALUES ('o', 'Acme', 'acme', 0);
+                INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at)
+                    VALUES ('u', 'Sam', 'sam@acme.test', 1, 0, 0);
+                INSERT INTO auth_member (id, organization_id, user_id, role, created_at)
+                    VALUES ('m', 'o', 'u', 'member', 0);
+            `)
+            const prepare = Database.prototype.prepare
+            let refused: unknown
+            vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (
+                this: never,
+                source: string
+            ) {
+                if (source.startsWith('update "auth_member"') && refused === undefined) {
+                    try {
+                        other.exec("UPDATE auth_organization SET name = 'Other'")
+                        refused = null
+                    } catch (error) {
+                        refused = error
+                    }
+                }
+
+                return prepare.call(this, source)
+            })
+
+            const writes = store.authDatabase.memberWrites(store.authDatabase.db)
+            expect(await writes.setRole('m', 'admin')).toMatchObject({ before: 'member', changed: true })
+            expect(refused).toMatchObject({ code: 'SQLITE_BUSY' })
+        } finally {
+            vi.restoreAllMocks()
+            other.close()
+            await store.close()
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+})

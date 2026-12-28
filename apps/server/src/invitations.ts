@@ -341,7 +341,10 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
         if (!asked.ok) return asked.response
 
         const { session, found } = asked
-        const taken = await auth.invitations.accept(c.req.raw.headers, found, session.user.id)
+        const taken = await auth.invitations.accept(c.req.raw.headers, found, session.user.id, {
+            actor: session.user.id,
+            ...callerOf(c, clientIp)
+        })
 
         if (taken.outcome !== 'joined') {
             if (taken.outcome === 'member') return alreadyMember(c, found)

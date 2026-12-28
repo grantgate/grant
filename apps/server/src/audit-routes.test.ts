@@ -246,6 +246,12 @@ describe('GET /api/v1/audit', () => {
         expect(outsiderProject.body).toMatchObject({ code: 'auth.forbidden', permission: 'audit.read' })
     })
 
+    it('accepts the member actions as filters, as the catalogue lists them', async () => {
+        for (const action of ['org.member.removed', 'org.member.role_changed']) {
+            expect((await page(owner, `?action=${action}`)).status).toBe(200)
+        }
+    })
+
     it('filters an actor by kind as well as id, and matches a UUID in any case', async () => {
         expect((await page(owner, '?actor=user:system')).body.items).toEqual([])
         expect(

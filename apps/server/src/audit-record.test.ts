@@ -10,7 +10,13 @@ import { uuidv7Generator } from '@grantgate/core'
 import type { AuditStore, NewAuditEvent } from '@grantgate/db'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type AuditEvent, actorOf, createAuditRecorder, MAX_USER_AGENT } from './audit-record.ts'
+import {
+    type AuditEvent,
+    actorOf,
+    createAuditRecorder,
+    MAX_USER_AGENT,
+    memberReports
+} from './audit-record.ts'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import type { ProjectEvent } from './projects.ts'
@@ -173,6 +179,21 @@ describe('the audit recorder', () => {
             actor
         },
         {
+            type: 'org.member.removed',
+            orgId: org,
+            userId: actor.slice(5),
+            role: 'admin',
+            actor
+        },
+        {
+            type: 'org.member.role_changed',
+            orgId: org,
+            userId: actor.slice(5),
+            before: 'admin',
+            after: 'owner',
+            actor
+        },
+        {
             type: 'connection.created',
             connectionId: otherId,
             orgId: org,
@@ -277,6 +298,24 @@ describe('the audit recorder', () => {
             await event(by(each) as AuditEvent)
             expect(rows.at(-1)).toMatchObject({ subjectType: 'invitation', subjectId: otherId })
         }
+
+        await event(by('org.member.removed') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({
+            action: 'org.member.removed',
+            subjectType: 'user',
+            subjectId: actor.slice(5),
+            projectId: null
+        })
+        expect(rows.at(-1)?.payload).toEqual({ role: 'admin' })
+
+        await event(by('org.member.role_changed') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({
+            action: 'org.member.role_changed',
+            subjectType: 'user',
+            subjectId: actor.slice(5),
+            projectId: null
+        })
+        expect(rows.at(-1)?.payload).toEqual({ before: 'admin', after: 'owner' })
 
         await event(by('connection.updated') as AuditEvent)
         expect(rows.at(-1)).toMatchObject({ subjectType: 'connection', subjectId: otherId })
@@ -427,6 +466,46 @@ describe('the audit recorder', () => {
         )
     })
 
+    it('records what sign-in tells of a member', async () => {
+        const reports = memberReports((each) => void event(each))
+        const about = { organizationId: org, userId: otherId, actor: actor.slice(5), ...caller }
+
+        reports.onMemberRoleChanged({ ...about, before: 'member', after: 'admin' })
+        reports.onRolesTaken({ ...about, projectId, roles: ['builder', 'viewer'] })
+        reports.onMemberRemoved({ ...about, role: 'admin', actor: null })
+        await recorder.settled()
+
+        const row = {
+            orgId: org,
+            subjectType: 'user',
+            subjectId: otherId,
+            ip: ADDRESS,
+            userAgent: USER_AGENT
+        }
+        const person = { ...row, actorType: 'user', actorId: actor.slice(5) }
+        expect(rows).toMatchObject([
+            {
+                ...person,
+                action: 'org.member.role_changed',
+                projectId: null,
+                payload: { before: 'member', after: 'admin' }
+            },
+            {
+                ...person,
+                action: 'project.role.changed',
+                projectId,
+                payload: { before: ['builder', 'viewer'], after: [] }
+            },
+            {
+                ...row,
+                actorType: 'system',
+                action: 'org.member.removed',
+                projectId: null,
+                payload: { role: 'admin' }
+            }
+        ])
+    })
+
     it('waits for writes that have begun in settled()', async () => {
         let release: () => void = () => {}
         const gate = new Promise<void>((resolve) => {
@@ -479,11 +558,13 @@ describe('the audit recorder', () => {
             ids,
             log
         })
-        await expect(refused.record(events[1] as AuditEvent)).resolves.toBeUndefined()
-        expect(errorLog).toHaveBeenCalledWith(
-            { event: events[1], errorName: 'Error' },
-            'could not record an audit event'
-        )
+        for (const each of [events[1], events.find((one) => one.type === 'org.member.removed')]) {
+            await expect(refused.record(each as AuditEvent)).resolves.toBeUndefined()
+            expect(errorLog).toHaveBeenCalledWith(
+                { event: each, errorName: 'Error' },
+                'could not record an audit event'
+            )
+        }
     })
 })
 

@@ -4,6 +4,8 @@
 // begin and end with them. A member who goes with their user or organization is removed by the database
 // itself, and is not held back here.
 
+import type { ProjectRole } from '@grantgate/config-model'
+
 export interface MemberRow {
     id: string
     organizationId: string
@@ -12,18 +14,37 @@ export interface MemberRow {
     createdAt: Date
 }
 
-/** Whose project roles a write took away, and in which projects they were in force. */
+/** A project where the member held roles in force, and those roles. */
+export interface MemberProjectRoles {
+    projectId: string
+    /** Every role they held there, in force, before the write took them. */
+    roles: ProjectRole[]
+}
+
+/** Whose project roles a write took away, and in which projects. */
 export interface MemberRoles {
     organizationId: string
     userId: string
-    projectIds: string[]
+    projects: MemberProjectRoles[]
+}
+
+/** A member who is gone, the role they held, and the project roles that went with them. */
+export interface MemberRemovalResult extends MemberRoles {
+    role: string
 }
 
 /** 'last_owner' where the member is left as they were; null where there is no such member. */
-export type MemberRemoval = Promise<MemberRoles | 'last_owner' | null>
+export type MemberRemoval = Promise<MemberRemovalResult | 'last_owner' | null>
 
-/** The row as written, and otherwise as for a removal. */
-export type MemberWrite = Promise<MemberRow | 'last_owner' | null>
+/** The row as written, the role it held before, and whether the stored role changed. */
+export interface MemberRoleWrite {
+    member: MemberRow
+    before: string
+    changed: boolean
+}
+
+/** The row as written and changed, and otherwise as for a removal. */
+export type MemberWrite = Promise<MemberRoleWrite | 'last_owner' | null>
 
 export interface MemberWrites {
     /** A new member holds no project role: what an earlier membership left behind goes in the same step. */

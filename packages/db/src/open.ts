@@ -83,13 +83,16 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
         migrateSqlite(db, { migrationsFolder: migrationsFolder('sqlite') })
         refuseReadOnly(client)
 
+        // The write lock is taken before anything is read: a group that reads first and only then writes is refused
+        // outright when another process wrote in between, with no wait for its turn.
+        const inOneWrite: typeof db.transaction = (run) => db.transaction(run, { behavior: 'immediate' })
         const driver: SqliteDriver = {
             db: db as unknown as SqliteDb,
             async atomic(statements) {
                 const changes: number[] = []
 
                 // better-sqlite3 transactions are synchronous; every statement runs inside BEGIN … COMMIT.
-                db.transaction(() => {
+                inOneWrite(() => {
                     for (const statement of statements) {
                         const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
                         // Builders are lazy and need run(); raw db.run(sql) has already executed.
@@ -100,7 +103,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
                 return changes
             },
             async atomicTaking(take, rest) {
-                return db.transaction(() => {
+                return inOneWrite(() => {
                     const rows = (take(db as unknown as SqliteDb) as { all(): unknown[] }).all()
                     const changes = rest.map((statement) => {
                         const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
@@ -111,13 +114,24 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
                 })
             },
             async atomicResult(statements, result) {
-                return db.transaction(() => {
+                return inOneWrite(() => {
                     for (const statement of statements) {
                         const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
                         query?.run?.()
                     }
                     return db.get<{ changed: unknown }>(result)?.changed
                 })
+            },
+            async atomicRows(statements) {
+                return inOneWrite(() =>
+                    statements.map((statement) => {
+                        const query = statement(db as unknown as SqliteDb) as {
+                            all?: () => unknown[]
+                        }
+
+                        return query?.all?.() ?? []
+                    })
+                )
             },
             async close() {
                 client.close()

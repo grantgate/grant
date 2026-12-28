@@ -30,7 +30,9 @@ describe('the guard of member writes', () => {
             refusals: { remove: refusal, setRole: refusal },
             clock,
             ids,
-            report: () => {}
+            removed: () => {},
+            roleChanged: () => {},
+            rolesTaken: () => {}
         }
 
         return keepingAnOwner(store.authDatabase, options)({})

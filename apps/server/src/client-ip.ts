@@ -4,13 +4,13 @@
 // a client cannot pick its own address.
 
 import { isIP } from 'node:net'
+import { MAX_USER_AGENT } from '@grantgate/auth'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { Context } from 'hono'
 
-export type ClientIp = (c: Context) => string | null
+export { MAX_USER_AGENT }
 
-/** The longest user agent kept: a browser sends a few hundred bytes, and none needs more. */
-export const MAX_USER_AGENT = 256
+export type ClientIp = (c: Context) => string | null
 
 /** Who a request comes from, as the audit log keeps it: the address, and the client's user agent, cut. */
 export interface Caller {
@@ -18,15 +18,15 @@ export interface Caller {
     userAgent: string | null
 }
 
-/** The caller of a request, from the configured address source and the User-Agent header alone. */
-export const callerOf = (c: Context, clientIp: ClientIp): Caller => {
-    const userAgent = c.req.header('user-agent')
+/** A caller from an address and the user agent the request carried, cut once. */
+export const callerFrom = (ip: string | null, userAgent: string | null): Caller => ({
+    ip,
+    userAgent: userAgent === null ? null : userAgent.slice(0, MAX_USER_AGENT)
+})
 
-    return {
-        ip: clientIp(c),
-        userAgent: userAgent === undefined ? null : userAgent.slice(0, MAX_USER_AGENT)
-    }
-}
+/** The caller of a request, from the configured address source and the User-Agent header alone. */
+export const callerOf = (c: Context, clientIp: ClientIp): Caller =>
+    callerFrom(clientIp(c), c.req.header('user-agent') ?? null)
 
 /**
  * A bare address from an X-Forwarded-For entry. Some proxies add the client's port (`203.0.113.9:51234`,

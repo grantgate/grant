@@ -6,11 +6,13 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { passkey } from '@better-auth/passkey'
+import type { ProjectRole } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { uuidv7Generator } from '@grantgate/core'
 import { betterAuth } from 'better-auth'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { type AuthCaller, MAX_USER_AGENT } from './caller.ts'
 import {
     CLOSED_INVITATION_PATHS,
     INVITATION_SECONDS,
@@ -24,6 +26,31 @@ import { passkeyRules } from './passkey-rules.ts'
 import { passkeyProofOf, passkeySessions, signedIn } from './passkey-session.ts'
 import { roleStepUp } from './role-step-up.ts'
 import { safeLogLine } from './safe-log.ts'
+
+/** A project where a member held roles in force, and those roles. */
+export interface MemberProjectRoles {
+    projectId: string
+    roles: readonly ProjectRole[]
+}
+
+/** Whose project roles a write took away, and in which projects, with the roles they held. */
+export interface MemberRoles {
+    organizationId: string
+    userId: string
+    projects: MemberProjectRoles[]
+}
+
+/** A member who is gone, the role they held, and the project roles that went with them. */
+export interface MemberRemovalResult extends MemberRoles {
+    role: string
+}
+
+/** The member row as written, the role it held before, and whether the stored role changed. */
+export interface MemberRoleWrite {
+    member: object
+    before: string
+    changed: boolean
+}
 
 /** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
 export interface AuthDatabase {
@@ -39,12 +66,9 @@ export interface AuthDatabase {
         add(
             member: { id: string; organizationId: string; userId: string; role: string; createdAt: Date },
             now: Date
-        ): Promise<{ organizationId: string; userId: string; projectIds: string[] }>
-        remove(
-            memberId: string,
-            now: Date
-        ): Promise<{ organizationId: string; userId: string; projectIds: string[] } | 'last_owner' | null>
-        setRole(memberId: string, role: string): Promise<object | 'last_owner' | null>
+        ): Promise<MemberRoles>
+        remove(memberId: string, now: Date): Promise<MemberRemovalResult | 'last_owner' | null>
+        setRole(memberId: string, role: string): Promise<MemberRoleWrite | 'last_owner' | null>
     }
 }
 
@@ -79,13 +103,36 @@ export interface AuthConfig {
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
     /** A project role that went with a member, or was left from before they became one. */
-    onRolesTaken?(taken: {
-        organizationId: string
-        userId: string
-        projectId: string
-        /** The person who removed them or left; null where no request of theirs did it. */
-        actor: string | null
-    }): void
+    onRolesTaken?(
+        taken: {
+            organizationId: string
+            userId: string
+            projectId: string
+            /** Every role they held in that project, before the write took them. */
+            roles: readonly ProjectRole[]
+            /** The person who removed them or left; null where no request of theirs did it. */
+            actor: string | null
+        } & AuthCaller
+    ): void
+    /** A member who is gone, with the role they held. */
+    onMemberRemoved?(
+        removed: {
+            organizationId: string
+            userId: string
+            role: string
+            actor: string | null
+        } & AuthCaller
+    ): void
+    /** A member's stored organization role changed. */
+    onMemberRoleChanged?(
+        change: {
+            organizationId: string
+            userId: string
+            before: string
+            after: string
+            actor: string | null
+        } & AuthCaller
+    ): void
     /**
      * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in with a provider
      * stays at 3 per 10 seconds, with a passkey at 20. `false` turns it off, for tests only.
@@ -215,9 +262,10 @@ export interface AuthSession {
 export interface Auth {
     /**
      * Serves `/api/auth/*`. `clientIp` is the address the server resolved from the socket and
-     * GRANT_TRUST_PROXY (on Workers, `cf-connecting-ip`); rate limits are kept per address.
+     * GRANT_TRUST_PROXY (on Workers, `cf-connecting-ip`); rate limits are kept per address. `userAgent`,
+     * when given, is the caller's already cut; otherwise the request's own is cut here.
      */
-    handler(request: Request, clientIp: string | null): Promise<Response>
+    handler(request: Request, clientIp: string | null, userAgent?: string | null): Promise<Response>
     /**
      * The session of an app request. Send `headers` back with the response: they carry the refreshed
      * session cookie, or the cookie's removal when the session ended.
@@ -323,10 +371,21 @@ export function createAuth(config: AuthConfig): Auth {
     ])
     // Better Auth does not name the provider in every line its callback logs.
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
-    // Who sent the request that a member's removal is part of, for the record of the roles it takes.
-    const asking = new AsyncLocalStorage<{ userId?: string }>()
-    // Told of the member an invitation's accept adds, once the write is for good.
-    const accepting = new AsyncLocalStorage<() => void>()
+    // Who sent the request that a member's removal or role change is part of, for the record of it.
+    const asking = new AsyncLocalStorage<{ userId?: string; caller: AuthCaller }>()
+    // Told of the member an invitation's accept adds, once the write is for good, and by whom.
+    const accepting = new AsyncLocalStorage<{ added(): void; actor?: string } & AuthCaller>()
+    /** Who made the request a member write belongs to: the request itself, or the accept it is part of. */
+    const about = (): { actor: string | null } & AuthCaller => {
+        const asked = asking.getStore()
+        const accepted = accepting.getStore()
+
+        return {
+            actor: asked?.userId ?? accepted?.actor ?? null,
+            ip: asked?.caller.ip ?? accepted?.ip ?? null,
+            userAgent: asked?.caller.userAgent ?? accepted?.userAgent ?? null
+        }
+    }
     const passkeys = passkeySessions({ clock, log })
     const rules = passkeyRules({ clock, log, proofSeconds: SESSION.freshSeconds })
     const noPasskeys =
@@ -402,13 +461,27 @@ export function createAuth(config: AuthConfig): Auth {
             },
             clock,
             ids,
-            report: ({ organizationId, userId, projectIds }) => {
-                accepting.getStore()?.()
-                const actor = asking.getStore()?.userId ?? null
+            rolesTaken: ({ organizationId, userId, projects }) => {
+                accepting.getStore()?.added()
+                const who = about()
 
-                for (const projectId of projectIds) {
-                    config.onRolesTaken?.({ organizationId, userId, projectId, actor })
+                for (const { projectId, roles } of projects) {
+                    config.onRolesTaken?.({ organizationId, userId, projectId, roles, ...who })
                 }
+            },
+            removed: ({ organizationId, userId, role }) => {
+                const who = about()
+                config.onMemberRemoved?.({ organizationId, userId, role, ...who })
+            },
+            roleChanged: ({ member, before }) => {
+                const row = member as { organizationId: string; userId: string; role: string }
+                config.onMemberRoleChanged?.({
+                    organizationId: row.organizationId,
+                    userId: row.userId,
+                    before,
+                    after: row.role,
+                    ...about()
+                })
             }
         }),
         // The library's lists of members answer any member with everyone's address, and its routes for
@@ -493,7 +566,7 @@ export function createAuth(config: AuthConfig): Auth {
                 }
                 await roles.before(ctx)
                 const request = asking.getStore()
-                if (request && /^\/organization\/(remove-member|leave)$/.test(ctx.path)) {
+                if (request && /^\/organization\/(remove-member|leave|update-member-role)$/.test(ctx.path)) {
                     request.userId = (await signedIn(ctx, clock.now()))?.user.id
                 }
                 return rules.before(ctx)
@@ -628,9 +701,16 @@ export function createAuth(config: AuthConfig): Auth {
     })
 
     return {
-        async handler(request, clientIp) {
+        async handler(request, clientIp, userAgent) {
             const headers = new Headers(request.headers)
             headers.delete(CLIENT_IP_HEADER)
+            // The route that called us knows the caller; a direct call (a Worker, a test) gives what the
+            // request itself carries. Either way the agent is cut before anything keeps it.
+            const agent = userAgent === undefined ? request.headers.get('user-agent') : userAgent
+            const caller: AuthCaller = {
+                ip: clientIp,
+                userAgent: agent === null ? null : agent.slice(0, MAX_USER_AGENT)
+            }
 
             if (clientIp) {
                 headers.set(CLIENT_IP_HEADER, clientIp)
@@ -669,7 +749,7 @@ export function createAuth(config: AuthConfig): Auth {
             const { pathname } = new URL(request.url)
             const callback = /^\/api\/auth\/callback\/([^/]+)$/.exec(pathname)?.[1]
             let response = await callbackProvider.run(callback, () =>
-                asking.run({}, () => auth.handler(new Request(request, { headers })))
+                asking.run({ caller }, () => auth.handler(new Request(request, { headers })))
             )
 
             // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it. A call
@@ -769,9 +849,20 @@ export function createAuth(config: AuthConfig): Auth {
         invitations: invitations({
             context: () => auth.$context,
             create: (headers, body) => auth.api.createInvitation({ headers, body }),
-            accept: (headers, invitationId, added) =>
-                accepting.run(added, () =>
-                    auth.api.acceptInvitation({ headers, body: { invitationId }, returnHeaders: true })
+            accept: (headers, invitationId, added, about) =>
+                accepting.run(
+                    {
+                        added,
+                        actor: about?.actor,
+                        ip: about?.ip ?? null,
+                        userAgent: about?.userAgent ?? null
+                    },
+                    () =>
+                        auth.api.acceptInvitation({
+                            headers,
+                            body: { invitationId },
+                            returnHeaders: true
+                        })
                 ),
             keepCookie,
             memberRole,

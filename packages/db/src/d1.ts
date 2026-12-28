@@ -103,6 +103,19 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
             const rows = results.at(-1) as readonly { changed: unknown }[] | undefined
             return rows?.[0]?.changed
         },
+        async atomicRows(statements) {
+            const queries = statements.map((statement) => statement(db as unknown as SqliteDb))
+            const results = (await db.batch(
+                queries as unknown as Parameters<typeof db.batch>[0]
+            )) as readonly unknown[]
+
+            return results.map((result) => {
+                if (Array.isArray(result)) return result
+                const rows = (result as { results?: unknown[] }).results
+
+                return rows ?? []
+            })
+        },
         async close() {}
     }
 
