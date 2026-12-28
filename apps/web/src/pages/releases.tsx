@@ -3,7 +3,7 @@
 // shared, and one release with what may be run on it, its runs, its fields and what happened to it.
 
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
-import { GateIcon, SearchIcon, StatusStamp } from '@grantgate/ui'
+import { GateIcon, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
@@ -19,6 +19,7 @@ import {
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
+import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ArchivedNote } from './project-archive.tsx'
 import { ActionPanel } from './release-actions.tsx'

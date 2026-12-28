@@ -13,6 +13,7 @@ import {
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { chooseLocale } from './i18n.ts'
 import { OrgGate } from './org-gate.tsx'
 import { Frame, NotFound } from './shell.tsx'
 import { followOtherTabs } from './theme.ts'
@@ -153,6 +154,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    await chooseLocale('en', false)
     delete document.documentElement.dataset.theme
     vi.unstubAllGlobals()
     window.localStorage.clear()
@@ -169,6 +171,20 @@ describe('the frame', () => {
         expect(container.querySelectorAll('main')).toHaveLength(1)
         expect(container.querySelector('nav[aria-label="Project"]')).toBeNull()
         expect(crumbs()).toEqual(['Acme', 'Connections'])
+    })
+
+    it('says the frame in Thai when Thai is chosen', async () => {
+        await chooseLocale('th')
+        await render('/connections')
+
+        expect(texts('.side nav a')).toEqual(['ภาพรวม', 'Projects', 'Connections', 'API tokens', 'Passkeys'])
+        expect(texts('.crumbs li')).toEqual(['Acme', 'Connections'])
+        expect(one('.side nav').getAttribute('aria-label')).toBe('เมนูหลัก')
+        expect(one('.crumbs').getAttribute('aria-label')).toBe('เส้นทางนำทาง')
+        expect(one('a').textContent).toBe('ข้ามไปยังเนื้อหา')
+        expect(button('ออกจากระบบ')).toBeDefined()
+        expect(button('เปิดเมนู')).toBeDefined()
+        expect(one('.person').textContent).toContain('ธีม')
     })
 
     it('offers only what the person may open', async () => {
@@ -266,6 +282,60 @@ describe('the frame', () => {
 
         expect(document.activeElement).toBe(one('main'))
     })
+
+    it('opens the sign-in page in another tab when the session ends on a kept page', async () => {
+        await render('/projects')
+        one<HTMLInputElement>('[aria-label="Draft"]').value = 'kept'
+
+        server.signedIn = false
+        await act(() => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle()
+
+        const link = one<HTMLAnchorElement>('[role="alert"] a')
+        expect(link.getAttribute('href')).toBe('/login')
+        expect(link.getAttribute('target')).toBe('_blank')
+        expect(link.getAttribute('rel')).toContain('noopener')
+        expect(link.textContent).toBe('sign in again')
+        expect(one<HTMLInputElement>('[aria-label="Draft"]').value).toBe('kept')
+    })
+
+    it.each(['Globex', null])(
+        'opens the Organizations page in another tab after the session changes to %s',
+        async (working) => {
+            server.organizations = ['Acme', 'Globex']
+            await render('/projects')
+            one<HTMLInputElement>('[aria-label="Draft"]').value = 'kept'
+
+            server.working = working
+            await act(() => queries.invalidateQueries({ queryKey: ['me'] }))
+            await settle()
+
+            const link = one<HTMLAnchorElement>('[role="alert"] a')
+            expect(link.getAttribute('href')).toBe('/organizations')
+            expect(link.getAttribute('target')).toBe('_blank')
+            expect(link.getAttribute('rel')).toContain('noopener')
+            expect(link.textContent).toBe('the Organizations page')
+            expect(one<HTMLInputElement>('[aria-label="Draft"]').value).toBe('kept')
+        }
+    )
+
+    it.each(['<link>x</link>', 'A & B <b>'])(
+        'shows an organization name as text, not markup: %s',
+        async (name) => {
+            server.organizations = [name, 'Globex']
+            server.working = name
+            await render('/projects')
+
+            server.working = 'Globex'
+            await act(() => queries.invalidateQueries({ queryKey: ['me'] }))
+            await settle()
+
+            const alert = one('[role="alert"]')
+            expect(alert.textContent).toContain(name)
+            expect(alert.querySelectorAll('a')).toHaveLength(1)
+            expect(alert.querySelector('b, link')).toBeNull()
+        }
+    )
 
     it('keeps the page, and names its organization, when another tab switches', async () => {
         server.organizations = ['Acme', 'Globex']

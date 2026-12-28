@@ -54,3 +54,9 @@
         font-size: var(--size-l);
     }
 }
+
+/* Thai marks sit above and below the line: headings keep the room the body has, never the Latin tight lead. */
+:lang(th) :is(h1, h2, h3, h4, h5, h6, .title, .h) {
+    line-height: 1.4;
+    letter-spacing: 0;
+}

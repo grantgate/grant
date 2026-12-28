@@ -3,7 +3,7 @@
 // what was pressed. The list advises; `POST /runs` decides, and nothing is sent until Run is pressed there.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { InfoIcon, Note, Places, Stations, StatusStamp, Trail, WarnIcon } from '@grantgate/ui'
+import { InfoIcon, Note, Places, Stations, Trail, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -19,6 +19,7 @@ import {
     type ReleaseActions
 } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { nextSteps } from './release-next.tsx'
 import { isDanger, Notes, Place, Why } from './release-place.tsx'

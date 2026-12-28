@@ -5,6 +5,7 @@ import { Button, PasskeyIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api.ts'
 import { Door } from '../door.tsx'
 import { LocaleSwitch } from '../locale-switch.tsx'
@@ -32,6 +33,7 @@ export function readLoginSearch(search: Record<string, unknown>): { next?: strin
 }
 
 export function Login() {
+    const { t } = useTranslation()
     const router = useRouter()
     const next = returnPath((useSearch({ strict: false }) as { next?: unknown }).next)
     const queryClient = useQueryClient()
@@ -60,7 +62,7 @@ export function Login() {
     const passkey = meta.data?.auth?.passkey === true
 
     return (
-        <Door title="Sign in to Grant" steps={<LocaleSwitch />}>
+        <Door title={t('signIn.title')} footer={<LocaleSwitch compact />}>
             {meta.isError && <ErrorNote error={meta.error} />}
             <ErrorNote error={error} />
             {meta.data && (
@@ -82,10 +84,10 @@ export function Login() {
                             }
                         >
                             <PasskeyIcon />
-                            Sign in with a passkey
+                            {t('signIn.passkey')}
                         </Button>
                     )}
-                    {passkey && providers.length > 0 && <p className="or">or</p>}
+                    {passkey && providers.length > 0 && <p className="or">{t('signIn.or')}</p>}
                     {/* With a passkey to press, having no provider is nothing to mend. */}
                     {(providers.length > 0 || !passkey) && (
                         <ProviderButtons

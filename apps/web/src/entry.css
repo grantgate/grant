@@ -45,6 +45,13 @@
         font-size: var(--size-s);
     }
 
+    .door__foot-end {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-3);
+    }
+
     .door__view {
         position: relative;
         display: grid;

@@ -19,6 +19,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { api, type Me, type Project } from './api.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { Person } from './person.tsx'
@@ -31,6 +32,7 @@ const ALONE = new Set(['/login', '/setup', '/l/$token'])
 const MISSING = 'not-found'
 
 export function Frame() {
+    const { t } = useTranslation()
     const match = useRouterState({ select: (state) => state.matches.at(-1) })
     // An address no page answers to may still begin like one, with a project in it.
     const missing = useRouterState({ select: (state) => state.matches.some((each) => each._notFound) })
@@ -64,7 +66,7 @@ export function Frame() {
                             document.getElementById('main')?.focus()
                         }}
                     >
-                        Skip to content
+                        {t('frame.skip')}
                     </a>
                 )}
                 {framed && <div className="side">{menu}</div>}
@@ -84,14 +86,21 @@ export function Frame() {
 
 /** For an address that no page answers to. */
 export function NotFound() {
+    const { t } = useTranslation()
+
     return (
-        <Page title="This address does not exist">
+        <Page title={t('notFound.title')}>
             <p>
-                Check it for a typing mistake, or go to{' '}
-                <Link to="/" className="underline">
-                    the home page
-                </Link>
-                .
+                <Trans
+                    i18nKey="notFound.help"
+                    values={{
+                        link: (
+                            <Link to="/" className="underline">
+                                {t('homePage')}
+                            </Link>
+                        )
+                    }}
+                />
             </p>
         </Page>
     )
@@ -109,10 +118,11 @@ const OverviewIcon = () => (
 )
 
 function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
+    const { t } = useTranslation()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const working = workingIn(me)
     const name = useProjectName(working?.id, project)
-    const home = working?.name ?? (me ? 'Choose an organization' : 'Home')
+    const home = working?.name ?? (me ? t('nav.chooseOrganization') : t('nav.home'))
 
     const entry = (to: LinkProps['to'], icon: ReactNode, label: string, exact = true) => (
         <Link
@@ -134,19 +144,21 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                 <MarkIcon />
                 {/* Without a name to show while it is read who is signed in, the link still has one. */}
                 <span className={me ? 'side__label' : 'sr'}>{home}</span>
-                {working && <span className="sr">, organization</span>}
+                {working && <span className="sr">{t('nav.organizationSuffix')}</span>}
             </Link>
-            <nav className="nav" aria-label="Main">
-                {working && entry('/', <OverviewIcon />, 'Overview')}
-                {working && entry('/projects', <ProjectsIcon />, 'Projects')}
-                {working && entry('/connections', <ConnectionsIcon />, 'Connections', false)}
+            <nav className="nav" aria-label={t('nav.main')}>
+                {working && entry('/', <OverviewIcon />, t('nav.overview'))}
+                {working && entry('/projects', <ProjectsIcon />, t('nav.projects'))}
+                {working && entry('/connections', <ConnectionsIcon />, t('nav.connections'), false)}
                 {working &&
                     me?.permissions.includes('token.manage') &&
-                    entry('/tokens', <TokensIcon />, 'API tokens')}
-                {me && meta.data?.auth?.passkey && entry('/account/passkeys', <PasskeyIcon />, 'Passkeys')}
+                    entry('/tokens', <TokensIcon />, t('nav.apiTokens'))}
+                {me &&
+                    meta.data?.auth?.passkey &&
+                    entry('/account/passkeys', <PasskeyIcon />, t('nav.passkeys'))}
             </nav>
             {project && working && (
-                <nav className="nav" aria-label="Project">
+                <nav className="nav" aria-label={t('nav.project')}>
                     <Link
                         to="/projects"
                         className="nav__project"
@@ -154,15 +166,15 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                         title={name}
                     >
                         <span className="side__label">{name}</span>
-                        <span className="sr">, all projects</span>
+                        <span className="sr">{t('nav.allProjects')}</span>
                         <SwitchIcon />
                     </Link>
-                    {entry('/projects/$project/releases', <ReleasesIcon />, 'Releases', false)}
-                    {entry('/projects/$project/runs', <RunsIcon />, 'Runs', false)}
-                    {entry('/projects/$project', <ConfigureIcon />, 'Configuration')}
-                    {entry('/projects/$project/configure/actions', <ActionsIcon />, 'Actions', false)}
-                    {entry('/projects/$project/configure/rules', <RulesIcon />, 'Rules', false)}
-                    {entry('/projects/$project/export', <ExportIcon />, 'Export')}
+                    {entry('/projects/$project/releases', <ReleasesIcon />, t('nav.releases'), false)}
+                    {entry('/projects/$project/runs', <RunsIcon />, t('nav.runs'), false)}
+                    {entry('/projects/$project', <ConfigureIcon />, t('nav.configuration'))}
+                    {entry('/projects/$project/configure/actions', <ActionsIcon />, t('nav.actions'), false)}
+                    {entry('/projects/$project/configure/rules', <RulesIcon />, t('nav.rules'), false)}
+                    {entry('/projects/$project/export', <ExportIcon />, t('nav.export'))}
                 </nav>
             )}
             {me && <Person user={me.user} />}
@@ -184,43 +196,45 @@ function useProjectName(organization: string | undefined, project: string | unde
 
 type Crumb = [label: string, to?: LinkProps['to']]
 
-const RELEASES: Crumb = ['Releases', '/projects/$project/releases']
-const RUNS: Crumb = ['Runs', '/projects/$project/runs']
-const CONNECTIONS: Crumb = ['Connections', '/connections']
-
 /** What follows the organization, and for a page of a project its name, by route. */
-const TRAILS: Record<string, Crumb[]> = {
-    '/': [['Overview']],
-    '/organizations': [['Organizations']],
-    '/projects': [['Projects']],
-    '/import': [['Projects', '/projects'], ['Import a project']],
-    '/projects/$project': [['Configuration']],
-    '/projects/$project/configure/actions': [['Configuration', '/projects/$project'], ['Actions']],
+const TRAILS = {
+    '/': [['nav.overview']],
+    '/organizations': [['nav.organizations']],
+    '/projects': [['nav.projects']],
+    '/import': [['nav.projects', '/projects'], ['crumbs.importProject']],
+    '/projects/$project': [['nav.configuration']],
+    '/projects/$project/configure/actions': [['nav.configuration', '/projects/$project'], ['nav.actions']],
     '/projects/$project/configure/actions/$action': [
-        ['Configuration', '/projects/$project'],
-        ['Actions', '/projects/$project/configure/actions'],
-        ['Action']
+        ['nav.configuration', '/projects/$project'],
+        ['nav.actions', '/projects/$project/configure/actions'],
+        ['crumbs.action']
     ],
-    '/projects/$project/configure/rules': [['Configuration', '/projects/$project'], ['Rules']],
+    '/projects/$project/configure/rules': [['nav.configuration', '/projects/$project'], ['nav.rules']],
     '/projects/$project/configure/rules/$rule': [
-        ['Configuration', '/projects/$project'],
-        ['Rules', '/projects/$project/configure/rules'],
-        ['Rule']
+        ['nav.configuration', '/projects/$project'],
+        ['nav.rules', '/projects/$project/configure/rules'],
+        ['crumbs.rule']
     ],
-    '/projects/$project/export': [['Export']],
-    '/projects/$project/releases': [['Releases']],
-    '/projects/$project/runs': [['Runs']],
-    '/projects/$project/runs/$number': [RUNS, ['Run']],
-    '/projects/$project/releases/new': [RELEASES, ['Create a release']],
-    '/projects/$project/releases/$releaseId': [RELEASES, ['Release']],
-    '/connections': [['Connections']],
-    '/connections/new': [CONNECTIONS, ['Add a connection']],
-    '/connections/$connection': [CONNECTIONS, ['Connection']],
-    '/tokens': [['API tokens']],
-    '/account/passkeys': [['Passkeys']],
-    '/older-release-route': [['Older release route']],
-    [MISSING]: [['Not found']]
-}
+    '/projects/$project/export': [['nav.export']],
+    '/projects/$project/releases': [['nav.releases']],
+    '/projects/$project/runs': [['nav.runs']],
+    '/projects/$project/runs/$number': [['nav.runs', '/projects/$project/runs'], ['crumbs.run']],
+    '/projects/$project/releases/new': [
+        ['nav.releases', '/projects/$project/releases'],
+        ['crumbs.createRelease']
+    ],
+    '/projects/$project/releases/$releaseId': [
+        ['nav.releases', '/projects/$project/releases'],
+        ['crumbs.release']
+    ],
+    '/connections': [['nav.connections']],
+    '/connections/new': [['nav.connections', '/connections'], ['crumbs.addConnection']],
+    '/connections/$connection': [['nav.connections', '/connections'], ['crumbs.connection']],
+    '/tokens': [['nav.apiTokens']],
+    '/account/passkeys': [['nav.passkeys']],
+    '/older-release-route': [['crumbs.olderReleaseRoute']],
+    [MISSING]: [['crumbs.notFound']]
+} as const
 
 function Crumbs({
     route,
@@ -234,16 +248,21 @@ function Crumbs({
     /** The organization the page opened in, where it has said. */
     page: FrameOrganization | undefined
 }) {
+    const { t } = useTranslation()
     const organization = page ?? workingIn(me)
     const name = useProjectName(organization?.id, project)
     const trail: Crumb[] = [
         ...(organization ? [[organization.name, '/'] as Crumb] : []),
-        ...(project ? [['Projects', '/projects'] as Crumb, [name, RELEASES[1]] as Crumb] : []),
-        ...(TRAILS[route] ?? [])
+        ...(project
+            ? [[t('nav.projects'), '/projects'] as Crumb, [name, '/projects/$project/releases'] as Crumb]
+            : []),
+        ...(TRAILS[route as keyof typeof TRAILS] ?? []).map(
+            ([key, to]) => [t(key), to ? to : undefined] as Crumb
+        )
     ]
 
     return (
-        <nav className="crumbs" aria-label="Breadcrumb">
+        <nav className="crumbs" aria-label={t('crumbs.label')}>
             <ol>
                 {trail.map(([label, to], index) => (
                     <li

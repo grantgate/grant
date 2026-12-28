@@ -5,9 +5,21 @@
 import { MARK_PATH, MarkIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { api } from './api.ts'
 
-export function Door({ title, steps, children }: { title: string; steps?: ReactNode; children: ReactNode }) {
+export function Door({
+    title,
+    steps,
+    footer,
+    children
+}: {
+    title: string
+    steps?: ReactNode
+    footer?: ReactNode
+    children: ReactNode
+}) {
+    const { t } = useTranslation()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
 
     return (
@@ -22,10 +34,13 @@ export function Door({ title, steps, children }: { title: string; steps?: ReactN
                     <h1 className="title">{title}</h1>
                     {children}
                 </div>
-                <p className="door__foot">
+                <div className="door__foot">
                     <span>{window.location.host}</span>
-                    {meta.data && <span>Grant {meta.data.version}, open source</span>}
-                </p>
+                    <div className="door__foot-end">
+                        {meta.data && <span>{t('door.openSource', { version: meta.data.version })}</span>}
+                        {footer}
+                    </div>
+                </div>
             </div>
             {/* A picture, not this server's environments. */}
             <div className="door__view" aria-hidden="true">

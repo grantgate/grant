@@ -4,5 +4,117 @@
         "english": "English",
         "thai": "ไทย",
         "loadFailed": "Thai could not be loaded. Try again."
-    }
+    },
+    "nav": {
+        "main": "Main",
+        "project": "Project",
+        "overview": "Overview",
+        "projects": "Projects",
+        "organizations": "Organizations",
+        "connections": "Connections",
+        "apiTokens": "API tokens",
+        "passkeys": "Passkeys",
+        "releases": "Releases",
+        "runs": "Runs",
+        "configuration": "Configuration",
+        "actions": "Actions",
+        "rules": "Rules",
+        "export": "Export",
+        "chooseOrganization": "Choose an organization",
+        "home": "Home",
+        "organizationSuffix": ", organization",
+        "allProjects": ", all projects"
+    },
+    "menu": {
+        "open": "Open menu",
+        "close": "Close menu",
+        "name": "Menu"
+    },
+    "theme": {
+        "label": "Theme",
+        "light": "Day",
+        "dark": "Night",
+        "system": "As the device"
+    },
+    "person": {
+        "organizationsAccount": "Organizations and account",
+        "signOut": "Sign out"
+    },
+    "signIn": {
+        "title": "Sign in to Grant",
+        "passkey": "Sign in with a passkey",
+        "or": "or",
+        "continueWith": "Continue with {provider}",
+        "noMethod": "No sign-in method is set up. Set GRANT_AUTH_GITHUB_CLIENT_ID and GRANT_AUTH_GITHUB_CLIENT_SECRET (or the Google or OIDC variables) on the server, restart it, then reload this page."
+    },
+    "door": {
+        "openSource": "Grant {version}, open source"
+    },
+    "crumbs": {
+        "label": "Breadcrumb",
+        "action": "Action",
+        "rule": "Rule",
+        "run": "Run",
+        "release": "Release",
+        "connection": "Connection",
+        "importProject": "Import a project",
+        "createRelease": "Create a release",
+        "addConnection": "Add a connection",
+        "olderReleaseRoute": "Older release route",
+        "notFound": "Not found"
+    },
+    "notFound": {
+        "title": "This address does not exist",
+        "help": "Check it for a typing mistake, or go to {link}."
+    },
+    "time": {
+        "justNow": "just now",
+        "justNowTitle": "Just now",
+        "today": "Today",
+        "yesterday": "Yesterday"
+    },
+    "status": {
+        "run": {
+            "created": "Created",
+            "awaiting_approval": "Awaiting approval",
+            "blocked": "Blocked",
+            "rejected": "Rejected",
+            "expired": "Expired",
+            "queued": "Queued",
+            "cancelled": "Cancelled",
+            "dispatch_failed": "Dispatch failed",
+            "running": "Running",
+            "succeeded": "Succeeded",
+            "failed": "Failed",
+            "timed_out": "Timed out"
+        },
+        "release": {
+            "building": "Building",
+            "ready": "Ready",
+            "failed": "Build failed",
+            "superseded": "Superseded",
+            "withdrawn": "Withdrawn"
+        }
+    },
+    "frame": {
+        "skip": "Skip to content"
+    },
+    "loading": {
+        "generic": "Loading…"
+    },
+    "gate": {
+        "noOrganization": "You are not in an organization yet. Ask an admin of your organization to invite you.",
+        "chooseOrganization": "Choose the organization to work in on the {link} first.",
+        "roleNeeds": "Your role in this organization does not allow this page (it needs {permission}).",
+        "roleLost": "Your role in this organization no longer allows this page (it needs {permission}).",
+        "sessionEnded": "Your session ended. Nothing here can be saved until you {link} in another tab; edits on this page stay as they are.",
+        "someoneElse": "{current} signed in since this page opened for {previous}, so it stopped. Sign in again as {previous} to go on here.",
+        "memberLost": "You are no longer a member of {organization}, so this page stopped. Ask an admin of {organization} to invite you again.",
+        "workElsewhere": "You now work in {now}, chosen in another tab, so this page for {organization} stopped. Choose {organization} again on {link} to go on here.",
+        "noOrganizationNow": "This session works in no organization now (signing in again starts one with none chosen), so this page for {organization} stopped. Choose {organization} on {link} to go on here.",
+        "itsOrganization": "its organization",
+        "signInAgain": "sign in again",
+        "organizationsPage": "the Organizations page"
+    },
+    "homePage": "the home page"
 }

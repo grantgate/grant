@@ -39,6 +39,8 @@ export const runStatusWord = (status: RunStatus) => RUN[status]?.[2] ?? status
 export type StatusStampProps = ({ run: RunStatus } | { release: ReleaseStatus }) & {
     /** Hides the word from sight, not from screen readers: only where the row already says it. */
     bare?: boolean
+    /** The word in the page's language; the status's own English word when not given. */
+    word?: ReactNode
 }
 
 export interface StampProps {
@@ -71,7 +73,7 @@ export function StatusStamp(props: StatusStampProps) {
 
     return (
         <Stamp tone={tone} glyph={glyph} bare={props.bare}>
-            {word}
+            {props.word ?? word}
         </Stamp>
     )
 }

@@ -16,11 +16,11 @@ import {
     type Reason,
     SnowflakeIcon,
     StarIcon,
-    StatusStamp,
     WarnIcon
 } from '@grantgate/ui'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ActionOffer, ActionPlace, Blocked, ListedRun } from '../api.ts'
+import { StatusStamp } from '../status.tsx'
 import { gateOf, otherBuild } from './release-shape.ts'
 import { ageText, timeText } from './shown.ts'
 
