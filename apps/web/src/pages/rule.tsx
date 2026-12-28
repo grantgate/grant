@@ -5,10 +5,10 @@
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
-import { actionsOf, environmentsOf, releaseTypesOf } from '../action-facts.ts'
+import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from '../action-facts.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
-import { failingNote, outcomeParts, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+import { failingNote, isTextsOrAbsent, OUTCOMES, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
 import { ExpressionField } from './expression-field.tsx'
@@ -30,6 +30,16 @@ const NO_CONDITION = {
 }
 
 type Rule = Record<string, unknown>
+
+/** What a rule can do to any number of actions, each under the words the sentences use for it. */
+const HOLDING = OUTCOMES.filter(([outcome]) => outcome !== 'recommend')
+/** What is worth knowing of one before ticking it. */
+const NOTES: Record<string, string> = {
+    warn: 'Whoever presses it is asked to confirm, with the reason in view.',
+    disable: 'Its button is shown, and cannot be pressed.',
+    hide: 'Its button is not shown.',
+    requireApproval: 'A run of it then needs at least one approval.'
+}
 
 export function ProjectRule() {
     const { project, document: draft, canEdit } = useBuilder()
@@ -91,7 +101,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
     const when = text(rule.when)
     const reason = text(rule.reason)
-    const { answer, unasked, again } = useRuleCheck(builder, key, when, reason)
+    const { answer, unasked, paused, again } = useRuleCheck(builder, key, when, reason)
 
     const put = (path: Path, value: unknown, kind: 'typing' | 'choice' = 'typing') =>
         setRefused(edit(['rules', { key }, ...path], value, kind))
@@ -124,17 +134,25 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
 
     const then = rule.then ?? {}
     const recommended = text(member(then, 'recommend'))
-    const actions = actionsOf(draft).map((action) => ({
-        id: String(action.id),
-        name: String(action.label || action.id)
-    }))
-    if (recommended && !actions.some((each) => each.id === recommended)) {
-        actions.push({ id: recommended, name: `missing: ${recommended}` })
-    }
+    // Each id once, as a merge may leave two of one, and none without: a rule names an action by it.
+    const actions = [
+        ...new Map(
+            inShownOrder(actionsOf(draft)).flatMap(({ id, label }) =>
+                typeof id === 'string' && id ? [[id, { id, name: String(label || id) }]] : []
+            )
+        ).values()
+    ]
+    const lost = recommended !== '' && !actions.some((each) => each.id === recommended)
     const recommend = (id: string) => {
         // Nothing is a key left out: written there as undefined, it would still be taken for one.
         if (rule.then === undefined) put(['then'], id ? { recommend: id } : {}, 'choice')
         else put(['then', 'recommend'], id || undefined, 'choice')
+    }
+    const holds = (outcome: string, ids: string[]) => {
+        // As with where it applies: an empty list is left out, unless the published rule writes it.
+        const kept = ids.length > 0 || member(member(live, 'then'), outcome) !== undefined
+        if (rule.then === undefined) put(['then'], kept ? { [outcome]: ids } : {}, 'choice')
+        else put(['then', outcome], kept ? ids : undefined, 'choice')
     }
     const writable = (value: unknown) => value === undefined || typeof value === 'string'
     const conditionFound = told('when', when)
@@ -147,8 +165,6 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
         ...['name', 'when', 'reason'].filter((each) => writable(rule[each]))
     ]
     const listed = found().filter((issue) => !fields.includes(String(issue.at[2])))
-    const others = isObject(then) ? { ...then, recommend: undefined } : {}
-    const also = Object.values(others).some((each) => [each ?? []].flat().length > 0)
     const note = failingNote(rule)
     const twin = rulesOf(draft).some((each) => keyOf(each) !== key && each.id === rule.id)
     const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
@@ -238,7 +254,9 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                 ) : (
                     <Unwritable what="The condition" />
                 )}
-                {isObject(rule.appliesTo ?? {}) ? (
+                {isObject(rule.appliesTo ?? {}) &&
+                isTextsOrAbsent(member(rule.appliesTo, 'releaseTypes')) &&
+                isTextsOrAbsent(member(rule.appliesTo, 'environments')) ? (
                     <>
                         <Choices
                             legend="Only these kinds of release"
@@ -263,7 +281,11 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                 <Problems found={found('appliesTo')} />
 
                 <h2 className="h">Then</h2>
-                {isObject(then) ? (
+                {!isObject(then) ? (
+                    <Unwritable what="What it does" />
+                ) : !writable(then.recommend) ? (
+                    <Unwritable what="What it recommends" />
+                ) : (
                     <Labelled label="Recommend">
                         {(tied) => (
                             <select
@@ -278,24 +300,42 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                                         {action.name}
                                     </option>
                                 ))}
+                                {lost && <option value={recommended}>missing: {recommended}</option>}
                             </select>
                         )}
                     </Labelled>
-                ) : (
-                    <Unwritable what="What it does" />
                 )}
-                <p className="soft">
-                    {also && (
-                        <>
-                            This rule can also <Said parts={outcomeParts(draft, others)} />.{' '}
-                        </>
+                {actions.length === 0 && (
+                    <p className="soft">
+                        The project has no action yet: add one on{' '}
+                        <Link
+                            to="/projects/$project/configure/actions"
+                            params={{ project }}
+                            className="underline"
+                        >
+                            the Actions page
+                        </Link>
+                        .
+                    </p>
+                )}
+                {isObject(then) &&
+                    // With no action to offer, only a list that names something is left to untick.
+                    HOLDING.filter(([outcome]) => actions.length || [then[outcome] ?? []].flat().length).map(
+                        ([outcome, words]) =>
+                            isTextsOrAbsent(then[outcome]) ? (
+                                <Choices
+                                    key={outcome}
+                                    legend={`${words.charAt(0).toUpperCase()}${words.slice(1)}`}
+                                    options={actions}
+                                    chosen={[then[outcome] ?? []].flat().map(String)}
+                                    onChoose={(ids) => holds(outcome, ids)}
+                                >
+                                    {NOTES[outcome] && <p className="help">{NOTES[outcome]}</p>}
+                                </Choices>
+                            ) : (
+                                <Unwritable key={outcome} what={`What it says to ${words}`} />
+                            )
                     )}
-                    Warn on, hold back, hide and require approval are set in{' '}
-                    <Link to="/projects/$project" params={{ project }} className="underline">
-                        the JSON of the configuration
-                    </Link>
-                    .
-                </p>
                 <Problems found={found('then')} />
 
                 {writable(rule.reason) ? (
@@ -304,7 +344,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                         context="rule.reason"
                         value={reason}
                         problems={reasonFound}
-                        help="It stands under the button, and in the question before a warned one runs."
+                        help="People read it with what the rule does to a button, such as why one is held back."
                         onChange={(value) => put(['reason'], value)}
                     />
                 ) : (
@@ -318,9 +358,11 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                         <WarnIcon />
                         <span>{unasked}</span>
                     </p>
-                    <Button size="s" onClick={again}>
-                        Check again
-                    </Button>
+                    {!paused && (
+                        <Button size="s" onClick={again}>
+                            Check again
+                        </Button>
+                    )}
                 </div>
             )}
         </div>
