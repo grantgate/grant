@@ -6,6 +6,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     container,
@@ -102,6 +103,10 @@ beforeEach(() => {
             return new Response(JSON.stringify(body), { status: 200 })
         })
     )
+})
+
+afterEach(async () => {
+    await chooseLocale('en', false)
 })
 
 const open = (patch: Partial<RunDetail> = {}) => {
@@ -604,5 +609,38 @@ describe('the page of a run', () => {
             await pass(60)
             expect(api.reads).toBe(2)
         })
+    })
+})
+
+describe('the page of a run in Thai', () => {
+    it('says why a run did not start, and what runs where, in Thai', async () => {
+        await chooseLocale('th')
+        await open({
+            status: 'dispatch_failed',
+            unstarted: 'never',
+            startedAt: null,
+            finishedAt: at('09:00:11'),
+            external: null,
+            result: { error: { message: 'The trigger is missing.' } }
+        } as Partial<RunDetail>)
+
+        expect(container.textContent).toContain('Deploy ไม่ได้เริ่ม')
+        expect(container.textContent).toContain('ไม่มีอะไรได้รันบน Production')
+        expect(container.textContent).toContain('รันที่ไหน')
+        expect(container.textContent).toContain('The trigger is missing.')
+    })
+
+    it('writes the running station’s since in Thai', async () => {
+        await chooseLocale('th')
+        await open({ status: 'running', startedAt: at('09:00:10') })
+
+        expect(container.textContent).toContain('ตั้งแต่')
+    })
+
+    it('writes the unknown start in the Sent station in Thai', async () => {
+        await chooseLocale('th')
+        await open({ status: 'cancelled', unstarted: 'not_known', startedAt: null, finishedAt: null })
+
+        expect(container.textContent).toContain('ไม่ทราบ')
     })
 })

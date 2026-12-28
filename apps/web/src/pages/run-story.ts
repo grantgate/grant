@@ -5,13 +5,14 @@
 import type { ExecutorKind } from '@grantgate/config-model'
 import type { Step } from '@grantgate/ui'
 import type { RunDetail, RunEvent } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { isOver } from './run-outcome.ts'
 import type { Actor } from './run-who.tsx'
 import { durationText } from './shown.ts'
 
 /** The provider's name, where the kind of executor says it. */
 export const providerOf = (executor: ExecutorKind | null) =>
-    executor === 'github.workflow_dispatch' ? 'GitHub' : 'the provider'
+    executor === 'github.workflow_dispatch' ? 'GitHub' : i18n.getFixedT(null, 'operate')('runs.provider')
 
 /** A station; `at` is a moment for the page to write in the reader's zone, before `said`. */
 export interface Station {
@@ -32,31 +33,53 @@ function approvalStation(run: RunDetail): Station[] {
     if (!approval) return []
     const { required, decisions, expiresAt } = approval
     const approved = decisions.filter((each) => each.decision === 'approved')
-    const station = { key: 'approval', name: 'Approval' }
+    const t = i18n.getFixedT(null, 'operate')
+    const station = { key: 'approval', name: t('runs.approvalStation') }
 
     if (status === 'awaiting_approval') {
-        const so = `${approval.counting ?? approved.length} of ${required} so far`
+        const so = t('runs.soFar', { count: approval.counting ?? approved.length, required })
 
-        return [{ ...station, state: 'hold', ...(expiresAt && { said: 'expires', at: expiresAt }), more: so }]
+        return [
+            {
+                ...station,
+                state: 'hold',
+                ...(expiresAt && { said: t('runs.expiresSaid'), at: expiresAt }),
+                more: so
+            }
+        ]
     }
     const no = decisions.find((each) => each.decision === 'rejected')
     if (status === 'rejected')
-        return [{ ...station, name: 'Rejected', state: 'bad', at: no?.at, who: no?.by }]
+        return [
+            {
+                ...station,
+                name: t('runs.rejectedStation'),
+                state: 'bad',
+                at: no?.at,
+                who: no?.by
+            }
+        ]
 
     const last = approved.at(-1)
     if (run.approvals.recorded >= required)
         return [
             {
                 ...station,
-                name: 'Approved',
+                name: t('runs.approvedStation'),
                 state: 'done',
                 at: last?.at,
                 who: last?.by,
-                more: `${run.approvals.recorded} of ${required}`
+                more: t('runs.approvedOf', { count: run.approvals.recorded, required })
             }
         ]
 
-    return [{ ...station, state: 'next', said: status === 'expired' ? 'expired' : 'not given' }]
+    return [
+        {
+            ...station,
+            state: 'next',
+            said: status === 'expired' ? t('runs.expiredSaid') : t('runs.notGivenSaid')
+        }
+    ]
 }
 
 /** Core's IN_FLIGHT_GRACE_MS: longer than a send takes. */
@@ -86,12 +109,20 @@ export function unanswered(events: RunEvent[], at: number) {
     return reason === 'accepted' ? 'accepted' : reason === 'timeout' ? 'silent' : 'unclear'
 }
 
-const WAITS = { accepted: 'not found yet', silent: 'no answer yet', unclear: 'not known yet' }
+const waitWords = () => {
+    const t = i18n.getFixedT(null, 'operate')
 
-const REPORTS: Record<string, string> = {
-    succeeded: 'it succeeded',
-    failed: 'it failed',
-    cancelled: 'it was cancelled'
+    return {
+        accepted: t('runs.waitAccepted'),
+        silent: t('runs.waitSilent'),
+        unclear: t('runs.waitUnclear')
+    }
+}
+
+const reportKey: Record<string, 'runs.reportSucceeded' | 'runs.reportFailed' | 'runs.reportCancelled'> = {
+    succeeded: 'runs.reportSucceeded',
+    failed: 'runs.reportFailed',
+    cancelled: 'runs.reportCancelled'
 }
 
 /**
@@ -101,20 +132,28 @@ const REPORTS: Record<string, string> = {
 export function reportedAfter({ status: stands }: RunDetail, events: RunEvent[]) {
     if (stands !== 'cancelled') return undefined
     const late = events.findLast(
-        ({ type, payload }) => type === 'late_update' && Object.hasOwn(REPORTS, String(payload.status))
+        ({ type, payload }) => type === 'late_update' && Object.hasOwn(reportKey, String(payload.status))
     )
     if (!late) return undefined
     const { status, note } = late.payload
 
-    return { said: REPORTS[String(status)], note: typeof note === 'string' ? note : undefined }
+    return {
+        said: i18n.getFixedT(null, 'operate')(reportKey[String(status)] as 'runs.reportSucceeded'),
+        note: typeof note === 'string' ? note : undefined
+    }
 }
 
 function sentStation(run: RunDetail, sent: ReturnType<typeof unanswered>, reported: boolean): Station {
+    const t = i18n.getFixedT(null, 'operate')
     // Nothing is sent for a run that is done by hand: it only starts.
     const byHand = run.executor === 'manual.checklist'
-    const station = { key: 'sent', name: byHand ? 'Started' : 'Sent' }
-    const followed = run.resultMode === 'fire_and_forget' ? ', not followed' : ''
-    const to = byHand ? 'by hand' : `to ${providerOf(run.executor)}${followed}`
+    const station = { key: 'sent', name: byHand ? t('runs.startedStation') : t('runs.sentStation') }
+    const provider = providerOf(run.executor)
+    const to = byHand
+        ? t('runs.byHandDetail')
+        : t(run.resultMode === 'fire_and_forget' ? 'runs.toProviderFollowed' : 'runs.toProvider', {
+              provider
+          })
 
     if (run.startedAt) return { ...station, state: 'done', at: run.startedAt, more: to }
     // It reported its end, so it did arrive.
@@ -123,42 +162,50 @@ function sentStation(run: RunDetail, sent: ReturnType<typeof unanswered>, report
     const unsure = run.unstarted === 'not_known'
     if (run.status === 'dispatch_failed')
         return unsure
-            ? { ...station, state: 'bad', said: 'not known', at: end, more: to }
-            : { ...station, state: 'bad', said: 'failed', at: end }
+            ? { ...station, state: 'bad', said: t('runs.notKnownSaid'), at: end, more: to }
+            : { ...station, state: 'bad', said: t('runs.failedSaid'), at: end }
     // It may be there, or on its way: the line does not say that it was not reached.
-    if (unsure && isOver(run.status)) return { ...station, state: 'bad', said: 'not known', more: to }
-    if (unsure && !sent) return { ...station, state: 'now', said: 'sending', more: to }
-    if (unsure && sent) return { ...station, state: 'hold', said: WAITS[sent], more: to }
+    if (unsure && isOver(run.status))
+        return { ...station, state: 'bad', said: t('runs.notKnownSaid'), more: to }
+    if (unsure && !sent) return { ...station, state: 'now', said: t('runs.sendingSaid'), more: to }
+    if (unsure && sent) return { ...station, state: 'hold', said: waitWords()[sent], more: to }
 
-    return { ...station, state: 'next', ...(run.status === 'queued' && { said: 'queued' }) }
+    return { ...station, state: 'next', ...(run.status === 'queued' && { said: t('runs.queuedSaid') }) }
 }
 
 function runningStation(run: RunDetail, now: number): Station {
+    const t = i18n.getFixedT(null, 'operate')
     const { startedAt, finishedAt, status } = run
-    const station = { key: 'running', name: 'Running' }
+    const station = { key: 'running', name: t('runs.runningStation') }
 
     if (status === 'running')
-        return { ...station, state: 'now', ...(startedAt && { said: 'since', at: startedAt }) }
-    if (!startedAt || !isOver(status)) return ahead('running', 'Running')
+        return { ...station, state: 'now', ...(startedAt && { said: t('runs.sinceSaid'), at: startedAt }) }
+    if (!startedAt || !isOver(status)) return ahead('running', t('runs.runningStation'))
     const end = finishedAt ? Date.parse(finishedAt) : now
 
-    return { ...station, state: 'done', said: `for ${durationText(end - Date.parse(startedAt))}` }
+    return {
+        ...station,
+        state: 'done',
+        said: t('runs.forDuration', { duration: durationText(end - Date.parse(startedAt)) })
+    }
 }
 
-const ENDS: Partial<Record<RunDetail['status'], [name: string, state: Station['state']]>> = {
-    succeeded: ['Done', 'done'],
-    failed: ['Failed', 'bad'],
-    timed_out: ['Timed out', 'bad'],
-    cancelled: ['Cancelled', 'bad']
-}
+const ENDS = {
+    succeeded: ['runs.doneStation', 'done'],
+    failed: ['runs.failedStation', 'bad'],
+    timed_out: ['runs.timedOutStation', 'bad'],
+    cancelled: ['runs.cancelledStation', 'bad']
+} as const satisfies Partial<Record<RunDetail['status'], [string, Station['state']]>>
 
 function doneStation(run: RunDetail): Station {
-    const end = ENDS[run.status]
+    const t = i18n.getFixedT(null, 'operate')
+    const end = ENDS[run.status as keyof typeof ENDS]
     // Cancelled before anything was sent is an end too, but not one of the line's last station.
-    if (!end || (run.status === 'cancelled' && run.unstarted === 'never')) return ahead('done', 'Done')
-    const [name, state] = end
+    if (!end || (run.status === 'cancelled' && run.unstarted === 'never'))
+        return ahead('done', t('runs.doneStation'))
+    const [key, state] = end
 
-    return { key: 'done', name, state, ...(run.finishedAt && { at: run.finishedAt }) }
+    return { key: 'done', name: t(key), state, ...(run.finishedAt && { at: run.finishedAt }) }
 }
 
 export const stationsOf = (
@@ -169,7 +216,7 @@ export const stationsOf = (
 ): Station[] => [
     {
         key: 'asked',
-        name: 'Asked',
+        name: i18n.getFixedT(null, 'operate')('runs.askedStation'),
         state: 'done',
         at: run.createdAt,
         who: run.requester

@@ -7,7 +7,9 @@ import { ArrowIcon, Note, OutIcon, ShieldIcon, Trail } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -30,9 +32,14 @@ const QUIET_AFTER = 15 * 60_000
 
 export function Run() {
     const { project, number } = useParams({ from: '/projects/$project/runs/$number' })
+    const { t } = useTranslation('operate')
 
     return (
-        <OrgGate title={NUMBER.test(number) ? `Run #${number}` : 'Run'} wide ownHeading>
+        <OrgGate
+            title={NUMBER.test(number) ? t('runs.runNumber', { number }) : t('runs.run')}
+            wide
+            ownHeading
+        >
             {(_me, organization) => (
                 <RunPage
                     key={`${project}/${number}`}
@@ -48,6 +55,7 @@ export function Run() {
 type PageProps = { project: string; number: string; organization: PinnedOrganization }
 
 function RunPage({ project, number, organization }: PageProps) {
+    const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
     // Only for the colour of the place: the page stands without it.
     const config = useQuery({
@@ -78,29 +86,31 @@ function RunPage({ project, number, organization }: PageProps) {
 
     return (
         <>
-            {!read.data && <h1 className="title">{NUMBER.test(number) ? `Run #${number}` : 'Run'}</h1>}
+            {!read.data && (
+                <h1 className="title">
+                    {NUMBER.test(number) ? t('runs.runNumber', { number }) : t('runs.run')}
+                </h1>
+            )}
             <ProjectNotes project={project} organization={organization} saysAccess={false} />
             {!NUMBER.test(number) && (
                 <p role="alert">
-                    There is no such run.{' '}
+                    {t('runs.noSuchRun')}{' '}
                     <Link to="/projects/$project/runs" params={{ project }} className="underline">
-                        See the runs of the project
+                        {t('runs.seeRuns')}
                     </Link>
                 </p>
             )}
-            {read.isLoading && <Waiting label="Loading the run…" />}
+            {read.isLoading && <Waiting label={t('runs.loadingRun')} />}
             {read.isPending && read.isPaused && (
                 <p className="text-sm" role="status">
-                    This browser is offline. The run is read once it is back online.
+                    {t('runs.offlineRun')}
                 </p>
             )}
-            <ErrorNote error={read.error}>
-                {read.isRefetchError && <p>So this page may be out of date.</p>}
-            </ErrorNote>
+            <ErrorNote error={read.error}>{read.isRefetchError && <p>{t('runs.staleRun')}</p>}</ErrorNote>
             {read.error && !isRefused(read.error) && (
                 <p>
                     <button type="button" className="btn btn--s" onClick={() => void read.refetch()}>
-                        Read again
+                        {t('runs.readAgain')}
                     </button>
                 </p>
             )}
@@ -133,6 +143,7 @@ type ShownProps = {
 }
 
 function Shown({ project, answer, readAt, organization, following, color, now }: ShownProps) {
+    const { t } = useTranslation('operate')
     const { run, events } = answer
     const link = run.external?.url && isWebUrl(run.external.url) ? run.external.url : undefined
     const provider = providerOf(run.executor)
@@ -157,12 +168,12 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                             <span className="plate">
                                 <StatusStamp run={run.status} />
                             </span>
-                            <span>Run #{run.number}</span>
+                            <span>{t('runs.runNumber', { number: run.number })}</span>
                         </p>
                         <h1 className="title">{run.action.label}</h1>
                         <p className="runhead__to">
                             {run.release.tag === null ? (
-                                <span>Release not kept</span>
+                                <span>{t('runs.releaseNotKept')}</span>
                             ) : (
                                 <Link
                                     to="/projects/$project/releases/$releaseId"
@@ -175,12 +186,12 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                             {environment && (
                                 <>
                                     <ArrowIcon />
-                                    <span className="sr">to </span>
+                                    <span className="sr">{t('runs.to')}</span>
                                     <span>{environment.name}</span>
                                     {environment.protected && (
                                         <>
                                             <ShieldIcon />
-                                            <span className="sr">, protected</span>
+                                            <span className="sr">{t('runs.protected')}</span>
                                         </>
                                     )}
                                 </>
@@ -197,7 +208,7 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                         <div className="runhead__do">
                             {link && (
                                 <a href={link} target="_blank" rel="noopener noreferrer" className="btn">
-                                    Open {provider === 'GitHub' ? 'in GitHub' : 'at the provider'}
+                                    {provider === 'GitHub' ? t('runs.openGithub') : t('runs.openProvider')}
                                     <OutIcon />
                                 </a>
                             )}
@@ -210,8 +221,8 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                                     onClick={() => setCancelling(!cancelling)}
                                 >
                                     {withdraws(run, organization.viewer)
-                                        ? 'Withdraw request…'
-                                        : 'Cancel run…'}
+                                        ? t('runs.withdrawRequest')
+                                        : t('runs.cancelRun')}
                                 </button>
                             )}
                             {/* The release's own form asks and decides: nothing is sent from here. */}
@@ -222,7 +233,7 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                                     search={{ action: run.action.id, environment: environment?.id }}
                                     className="btn"
                                 >
-                                    Run again
+                                    {t('runs.runAgain')}
                                 </Link>
                             )}
                         </div>
@@ -230,7 +241,7 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                     <div className="runhead__line">
                         <Trail
                             across
-                            label="How far this run is"
+                            label={t('runs.howFar')}
                             steps={stepsOf(stationsOf(run, sent, !!reported, now), now)}
                         />
                     </div>
@@ -315,44 +326,49 @@ function clockOf(
     now: number,
     reported: boolean
 ): { big: string; small?: ReactNode } | undefined {
+    const t = i18n.getFixedT(null, 'operate')
     const { startedAt, finishedAt, status, approval } = run
     // `at 10:51:07` today; another day is named in its place.
     const at = (value: string) => {
         const text = momentText(value, now, now)
 
-        return (
-            <>
-                {text.includes(',') ? '' : 'at '}
-                <Moment at={value} text={within(text)} />
-            </>
+        return text.includes(',') ? (
+            <Moment at={value} text={within(text)} />
+        ) : (
+            <Trans
+                ns="operate"
+                i18nKey="runs.at"
+                values={{ time: <Moment at={value} text={within(text)} /> }}
+            />
         )
     }
 
     if (startedAt) {
-        if (run.resultMode === 'fire_and_forget') return { big: 'Sent', small: 'Grant does not follow it' }
+        if (run.resultMode === 'fire_and_forget') return { big: t('runs.sent'), small: t('runs.notFollowed') }
         const from = Date.parse(startedAt)
         if (finishedAt)
             return {
                 big: durationText(Date.parse(finishedAt) - from),
-                small: <>finished {at(finishedAt)}</>
+                small: <Trans ns="operate" i18nKey="runs.finishedAt" values={{ when: at(finishedAt) }} />
             }
 
         return isOver(status) ? undefined : { big: durationText(Math.max(1000, now - from)) }
     }
     if (status === 'awaiting_approval' && approval) {
         const needed = Math.max(0, approval.required - (approval.counting ?? run.approvals.recorded))
-        const word = needed === 1 ? 'approval' : 'approvals'
-
-        return { big: `${needed} of ${approval.required}`, small: `${word} still needed` }
+        return {
+            big: t('runs.approvedOf', { count: needed, required: approval.required }),
+            small: t('runs.approvalsStill', { count: needed })
+        }
     }
     if (!finishedAt || reported) return undefined
     if (run.unstarted === 'never')
         return {
-            big: run.executor === 'manual.checklist' ? 'Not started' : 'Not sent',
+            big: run.executor === 'manual.checklist' ? t('runs.notStarted') : t('runs.notSent'),
             small: at(finishedAt)
         }
 
-    return { big: 'Not known', small: 'whether it started' }
+    return { big: t('runs.notKnownShort'), small: t('runs.whetherStarted') }
 }
 
 const mayStillRun = ({ status, unstarted, result }: RunDetail, reported: boolean) =>
@@ -376,11 +392,12 @@ type NotesProps = {
 
 /** What a person should know before doing anything about this run. */
 function RunNotes({ run, events, readAt, link, sent, reported }: NotesProps) {
+    const { t } = useTranslation('operate')
     const { status, action, result, environment } = run
     const provider = providerOf(run.executor)
-    const Provider = provider === 'GitHub' ? provider : 'The provider'
+    const Provider = provider === 'GitHub' ? provider : t('runs.providerTitle')
     const byHand = run.resultMode === 'manual'
-    const where = environment ? ` on ${environment.name}` : ''
+
     const error = result?.error
     const said = error?.message ?? result?.note
     const words = (
@@ -403,87 +420,82 @@ function RunNotes({ run, events, readAt, link, sent, reported }: NotesProps) {
         <>
             {status === 'dispatch_failed' &&
                 (run.unstarted === 'never' ? (
-                    <Note tone="error" title={`${action.label} did not start`}>
+                    <Note tone="error" title={t('runs.didNotStart', { action: action.label })}>
                         {words}
-                        <p>Nothing ran{where}.</p>
+                        <p>
+                            {environment
+                                ? t('runs.nothingRanAt', { place: environment.name })
+                                : t('runs.nothingRan')}
+                        </p>
                     </Note>
                 ) : (
-                    <Note tone="error" title={`Grant cannot say whether ${action.label} started`}>
+                    <Note tone="error" title={t('runs.cannotSayStarted', { action: action.label })}>
                         {words}
-                        {advice(`It may be running. Check at ${provider} before running it again.`)}
+                        {advice(t('runs.mayBeRunningCheck', { provider }))}
                     </Note>
                 ))}
             {status === 'failed' && (
                 <Note
                     tone="error"
-                    title={`${action.label} failed${where}`}
+                    title={
+                        environment
+                            ? t('runs.failedAt', { action: action.label, place: environment.name })
+                            : t('runs.failed', { action: action.label })
+                    }
                     actions={
                         plain &&
                         link && (
                             <Out href={link}>
-                                Open {provider === 'GitHub' ? 'in GitHub' : 'at the provider'}
+                                {provider === 'GitHub' ? t('runs.openGithub') : t('runs.openProvider')}
                             </Out>
                         )
                     }
                 >
                     {words}
-                    {plain && (
-                        <p>
-                            {byHand
-                                ? 'It was marked as failed by hand. Check what was done'
-                                : `See what went wrong at ${provider}`}{' '}
-                            before running the action again.
-                        </p>
-                    )}
+                    {plain && <p>{byHand ? t('runs.failedByHand') : t('runs.seeWrong', { provider })}</p>}
                 </Note>
             )}
             {reported && (
-                <Note tone="care" title={`The run reported afterwards that ${reported.said}`}>
+                <Note tone="care" title={t('runs.reportedAfter', { said: reported.said })}>
                     {reported.note && <p className="said">{reported.note}</p>}
-                    <p>It stays cancelled in Grant.</p>
+                    <p>{t('runs.staysCancelled')}</p>
                 </Note>
             )}
             {mayStillRun(run, !!reported) && (
-                <Note tone="care" title="It may still be running">
+                <Note tone="care" title={t('runs.mayStillRunning')}>
                     {words}
-                    {advice(
-                        `Grant cancelled it on its side only. Check at ${provider} before running it again.`
-                    )}
+                    {advice(t('runs.cancelledSide', { provider }))}
                 </Note>
             )}
             {status === 'timed_out' && (
-                <Note tone="care" title="Grant stopped waiting for a result">
+                <Note tone="care" title={t('runs.stoppedWaiting')}>
                     {words}
-                    {advice(
-                        byHand
-                            ? 'Check whether the work was done before running the action again.'
-                            : `It may still be running at ${provider}. Check there before running it again.`
-                    )}
+                    {advice(byHand ? t('runs.checkDone') : t('runs.checkThere', { provider }))}
                 </Note>
             )}
             {status === 'running' && !byHand && silent >= QUIET_AFTER && (
-                <Note tone="care" title={`No updates for ${durationText(silent)}`}>
-                    <p>The run may still be going. Check at {provider}.</p>
+                <Note tone="care" title={t('runs.noUpdatesFor', { duration: durationText(silent) })}>
+                    <p>{t('runs.mayStillGoing', { provider })}</p>
                 </Note>
             )}
             {waiting === 'silent' && (
-                <Note tone="care" title="It was sent and no answer came back">
-                    <p>{Provider} may be running it.</p>
+                <Note tone="care" title={t('runs.sentNoAnswer')}>
+                    <p>{t('runs.providerMayBeRunning', { provider: Provider })}</p>
                 </Note>
             )}
             {waiting === 'unclear' && (
-                <Note tone="care" title="Grant cannot tell whether it started">
-                    <p>{Provider} may be running it.</p>
+                <Note tone="care" title={t('runs.cannotTellStarted')}>
+                    <p>{t('runs.providerMayBeRunning', { provider: Provider })}</p>
                 </Note>
             )}
             {waiting === 'accepted' && (
-                <Note tone="care" title="Sent, and Grant is looking for the run">
-                    <p>{Provider} accepted it without saying which run it started.</p>
+                <Note tone="care" title={t('runs.sentLooking')}>
+                    <p>{t('runs.acceptedWithoutRun', { provider: Provider })}</p>
                 </Note>
             )}
             {run.releaseChanged && status === 'awaiting_approval' && (
-                <Note tone="care" title="The release was built again after this was asked">
-                    <p>It can no longer be approved. Ask again from the release.</p>
+                <Note tone="care" title={t('runs.builtAgain')}>
+                    <p>{t('runs.cannotApprove')}</p>
                 </Note>
             )}
         </>
@@ -493,24 +505,24 @@ function RunNotes({ run, events, readAt, link, sent, reported }: NotesProps) {
 type Value = NonNullable<RunDetail['inputs']>[number]['value']
 
 const valueText = (value: Value): string => {
-    if (Array.isArray(value)) return value.map(valueText).join(', ') || 'None'
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+    const t = i18n.getFixedT(null, 'operate')
 
-    return value === null || value === '' ? 'None' : String(value)
+    if (Array.isArray(value)) return value.map(valueText).join(', ') || t('runs.none')
+    if (typeof value === 'boolean') return value ? t('runs.yes') : t('runs.no')
+
+    return value === null || value === '' ? t('runs.none') : String(value)
 }
 
 /** The inputs as they were given. The server leaves a secret one out. */
 function Given({ run }: { run: RunDetail }) {
+    const { t } = useTranslation('operate')
+
     return (
         <section aria-labelledby="given">
             <h2 className="h" id="given">
-                What it was given
+                {t('runs.given')}
             </h2>
-            {run.inputs === null && (
-                <p className="text-ink-soft">
-                    Grant cannot show the inputs: the settings this run was asked with cannot be read.
-                </p>
-            )}
+            {run.inputs === null && <p className="text-ink-soft">{t('runs.cannotShowInputs')}</p>}
             <dl className="facts">
                 {run.inputs?.map(({ key, label, value }) => (
                     <div key={key}>
@@ -519,19 +531,19 @@ function Given({ run }: { run: RunDetail }) {
                     </div>
                 ))}
                 <div>
-                    <dt>Reason</dt>
-                    <dd>{run.reason ?? <span className="text-ink-soft">None given</span>}</dd>
+                    <dt>{t('runs.reason')}</dt>
+                    <dd>{run.reason ?? <span className="text-ink-soft">{t('runs.noneGiven')}</span>}</dd>
                 </div>
             </dl>
         </section>
     )
 }
 
-const EXECUTORS: Partial<Record<ExecutorKind, string>> = {
-    'github.workflow_dispatch': 'A GitHub workflow',
-    'http.request': 'An HTTP request',
-    'manual.checklist': 'A checklist, done by hand'
-}
+const EXECUTORS = {
+    'github.workflow_dispatch': 'runs.githubWorkflow',
+    'http.request': 'runs.httpRequest',
+    'manual.checklist': 'runs.checklistExecutor'
+} as const satisfies Partial<Record<ExecutorKind, string>>
 
 function Out({ href, children }: { href: string; children: ReactNode }) {
     return (
@@ -543,7 +555,9 @@ function Out({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function Runs({ run, link, reported }: { run: RunDetail; link: string | undefined; reported: boolean }) {
+    const { t } = useTranslation('operate')
     const { executor, external, result, release } = run
+    const executorKey = executor ? EXECUTORS[executor as keyof typeof EXECUTORS] : undefined
     // The provider's own word only: `conclusion` is Grant's, and says what the stamp says.
     const providerStatus = result?.providerStatus
     // Once for each address.
@@ -554,25 +568,25 @@ function Runs({ run, link, reported }: { run: RunDetail; link: string | undefine
     )
     // A connector with no id of the provider's own keeps the run's, which names nothing there.
     const theirs = external?.id === run.id ? undefined : external?.id
-    const name = theirs ? `Run ${theirs}` : 'The run there'
+    const name = theirs ? t('runs.runId', { id: theirs }) : t('runs.runThere')
 
     return (
         <section aria-labelledby="runs">
             <h2 className="h" id="runs">
-                Where it runs
+                {t('runs.whereRuns')}
             </h2>
             <dl className="facts">
                 <div>
-                    <dt>Executor</dt>
-                    <dd>{executor ? (EXECUTORS[executor] ?? executor) : 'Not known'}</dd>
+                    <dt>{t('runs.executor')}</dt>
+                    <dd>{executor ? (executorKey ? t(executorKey) : executor) : t('runs.notKnownShort')}</dd>
                 </div>
                 {(release.commitSha || run.releaseChanged) && (
                     <div>
-                        <dt>Commit</dt>
+                        <dt>{t('runs.commit')}</dt>
                         <dd>
                             {/* The release is read as it is now: a later build's commit is not this run's. */}
                             {run.releaseChanged ? (
-                                'Built again since'
+                                t('runs.builtAgainSince')
                             ) : (
                                 <code title={release.commitSha ?? ''}>{release.commitSha?.slice(0, 7)}</code>
                             )}
@@ -581,19 +595,19 @@ function Runs({ run, link, reported }: { run: RunDetail; link: string | undefine
                 )}
                 {providerStatus && (
                     <div>
-                        <dt>Provider said</dt>
+                        <dt>{t('runs.providerSaid')}</dt>
                         <dd>{providerStatus}</dd>
                     </div>
                 )}
                 {result?.note && !noteNoticed(run, reported) && (
                     <div>
-                        <dt>Note</dt>
+                        <dt>{t('runs.note')}</dt>
                         <dd>{result.note}</dd>
                     </div>
                 )}
                 {(link || theirs || links.size > 0) && (
                     <div>
-                        <dt>Links</dt>
+                        <dt>{t('runs.links')}</dt>
                         <dd>
                             {link ? <Out href={link}>{name}</Out> : theirs && <span>{name}</span>}
                             {[...links].map(([url, label]) => (

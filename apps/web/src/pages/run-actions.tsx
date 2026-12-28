@@ -7,10 +7,13 @@ import { CANCELLABLE_RUN_STATUSES, type RunStatus } from '@grantgate/config-mode
 import { Button } from '@grantgate/ui'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiError, apiFor, pastClockSkew, type RunBlocked, type RunDetail, type RunPress } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { type ProjectAccess, useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
+import { runStatusWord } from '../status.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
 import { providerOf } from './run-story.ts'
 import { nameOf } from './run-who.tsx'
@@ -20,15 +23,18 @@ import { timeText } from './shown.ts'
 const MAX_COMMENT = 2000
 
 /** Said where nothing can be sent any more. */
-export const STOPPED = 'This page stopped, so nothing can be sent from it.'
+export const stoppedWord = () => i18n.getFixedT(null, 'operate')('runs.stopped')
 
-export function recorded(sent: RunPress, step = 'The step') {
-    if (sent.kind === 'approve') return 'Your approval is recorded.'
-    if (sent.kind === 'reject') return 'The run is rejected.'
-    if (sent.kind === 'cancel') return 'The run is cancelled.'
-    if (sent.kind === 'finish') return `The run is recorded as ${sent.status}.`
+export function recorded(sent: RunPress, step = i18n.getFixedT(null, 'operate')('runs.aStep')) {
+    const t = i18n.getFixedT(null, 'operate')
 
-    return `${step} is ${sent.checked ? 'ticked' : 'unticked'}.`
+    if (sent.kind === 'approve') return t('runs.recordedApproval')
+    if (sent.kind === 'reject') return t('runs.recordedReject')
+    if (sent.kind === 'cancel') return t('runs.recordedCancel')
+    if (sent.kind === 'finish')
+        return t('runs.recordedFinish', { status: runStatusWord(sent.status).toLowerCase() })
+
+    return t(sent.checked ? 'runs.recordedTicked' : 'runs.recordedUnticked', { step })
 }
 
 const STEP_UP = 'auth.step_up_required'
@@ -106,6 +112,7 @@ type RefusalProps = {
 
 /** A refused press, and the ways on from it. */
 export function Refusal({ press, organization, words, mayResend = true }: RefusalProps) {
+    const { t } = useTranslation('operate')
     const { error, variables } = press
     const { viewer, stopped } = organization
     // Unheard, or not finished: sending the same again never records it twice.
@@ -126,7 +133,7 @@ export function Refusal({ press, organization, words, mayResend = true }: Refusa
                         disabled={press.isPending || stopped}
                         onClick={() => press.mutate(variables)}
                     >
-                        Send again
+                        {t('runs.sendAgain')}
                     </Button>
                 </p>
             )}
@@ -156,26 +163,27 @@ export function Outcome(props: RefusalProps) {
 
 /** Why the reader cannot decide, in the page's words where the API's title is not a sentence for them. */
 function why({ code, title, decision, freezeReason, freezeEndsAt }: RunBlocked): ReactNode {
+    const t = i18n.getFixedT(null, 'operate')
+
     if (code === 'approval.duplicate')
-        return `You have already ${decision === 'rejected' ? 'rejected' : 'approved'} this run.`
-    if (code === 'auth.forbidden')
-        return 'Only an approver of this project can decide on this run. A project admin can give you the role.'
-    if (code === 'approval.self_approval') return 'You asked for this run, so someone else decides on it.'
-    if (code === 'approval.not_eligible') return 'You are not one of those who can decide on this run.'
+        return t(decision === 'rejected' ? 'runs.alreadyDecidedRejected' : 'runs.alreadyDecidedApproved')
+    if (code === 'auth.forbidden') return t('runs.onlyApprover')
+    if (code === 'approval.self_approval') return t('runs.selfApproval')
+    if (code === 'approval.not_eligible') return t('runs.notEligible')
     if (code === 'auth.passkey_required')
         return (
             <>
-                Deciding here needs a passkey, and you have none yet.{' '}
+                {t('runs.passkeyNeeded')}{' '}
                 <a href="/account/passkeys" target="_blank" rel="noopener" className="underline">
-                    Add a passkey
+                    {t('runs.addPasskey')}
                 </a>
-                , then read this page again.
+                {t('runs.readAgainAfterPasskey')}
             </>
         )
     const more = [
         // A freeze's reason is as its writer put it.
         freezeReason?.replace(/([^.!?…])$/, '$1.'),
-        freezeEndsAt && `It ends ${timeText(freezeEndsAt)}.`
+        freezeEndsAt && t('runs.endsAt', { time: timeText(freezeEndsAt) })
     ]
 
     return [`${title}.`, ...more].filter(Boolean).join(' ')
@@ -183,18 +191,25 @@ function why({ code, title, decision, freezeReason, freezeEndsAt }: RunBlocked):
 
 /** Who the configuration lets approve: roles, and how many people it names, never who. */
 function approversText({ roles, named }: { roles: string[]; named: number }) {
-    const who = [
-        roles.length > 0 && `the role ${roles.map((role) => role.replaceAll('_', ' ')).join(' or ')}`,
-        named > 0 && `${named} named ${named === 1 ? 'person' : 'people'}`
-    ].filter(Boolean)
+    const t = i18n.getFixedT(null, 'operate')
+    const roleText =
+        roles.length > 0
+            ? t('runs.role', { roles: roles.map((role) => role.replaceAll('_', ' ')).join(' or ') })
+            : undefined
+    const namedText = named > 0 ? t('runs.namedPeople', { count: named }) : undefined
+    const who =
+        roleText && namedText
+            ? t('runs.approversBoth', { roles: roleText, named: namedText })
+            : (roleText ?? namedText)
 
-    return who.length > 0 ? `Who can approve: ${who.join(', or ')}.` : undefined
+    return who ? t('runs.approversPrefix', { who }) : undefined
 }
 
 type DecideProps = { run: RunDetail; organization: PinnedOrganization }
 
 /** Approve or reject, while the run waits. It stays mounted, to say what came of a press. */
 export function Decide({ run, organization }: DecideProps) {
+    const { t } = useTranslation('operate')
     const press = usePress(run, organization)
     const [comment, setComment] = useState('')
     const [rejecting, setRejecting] = useState(false)
@@ -216,7 +231,7 @@ export function Decide({ run, organization }: DecideProps) {
     const rejectBlocked = mine?.rejectBlocked
     const rejectStepUp = rejectBlocked?.code === STEP_UP
     const mayReject = mine?.canReject || rejectStepUp
-    const reasons = held ? STOPPED : blocked && !stepUp ? why(blocked) : undefined
+    const reasons = held ? stoppedWord() : blocked && !stepUp ? why(blocked) : undefined
     // Rejecting's own reason, where it is not the one said already.
     const alsoWhy =
         !held && !mayReject && rejectBlocked && rejectBlocked.code !== blocked?.code
@@ -237,20 +252,19 @@ export function Decide({ run, organization }: DecideProps) {
             {approval && mine && (
                 <section aria-labelledby="decide">
                     <h2 className="h" id="decide">
-                        Your decision
+                        {t('runs.decision')}
                     </h2>
                     {approvers && <p className="text-ink-soft">{approvers}</p>}
                     {reasons && <p id="why">{reasons}</p>}
                     {alsoWhy && <p id="why-reject">{why(alsoWhy)}</p>}
-                    {!held && !decided && (stepUp || rejectStepUp) && (
-                        <p>You are asked to confirm with your passkey when you press.</p>
-                    )}
+                    {!held && !decided && (stepUp || rejectStepUp) && <p>{t('runs.passkeyWhenPress')}</p>}
                     {!decided && !rejecting && (
                         <>
                             {(mine.canApprove || stepUp) && (
                                 <label className="control">
                                     <span className="label">
-                                        Comment <span className="text-ink-soft">optional</span>
+                                        {t('runs.comment')}{' '}
+                                        <span className="text-ink-soft">{t('runs.optional')}</span>
                                     </span>
                                     <input
                                         className="input"
@@ -271,7 +285,7 @@ export function Decide({ run, organization }: DecideProps) {
                                     }
                                     onClick={() => setRejecting(true)}
                                 >
-                                    Reject…
+                                    {t('runs.rejectOpen')}
                                 </button>
                                 <Button
                                     variant="main"
@@ -281,8 +295,11 @@ export function Decide({ run, organization }: DecideProps) {
                                     onClick={approve}
                                 >
                                     {have + 1 >= approval.required
-                                        ? 'Approve and run'
-                                        : `Approve (${have + 1} of ${approval.required})`}
+                                        ? t('runs.approveAndRun')
+                                        : t('runs.approveCount', {
+                                              count: have + 1,
+                                              required: approval.required
+                                          })}
                                 </Button>
                             </div>
                         </>
@@ -294,8 +311,10 @@ export function Decide({ run, organization }: DecideProps) {
                         >
                             <label className="control">
                                 <span className="label">
-                                    Why not?{' '}
-                                    <span className="text-ink-soft">{nameOf(run.requester)} can read it</span>
+                                    {t('runs.whyNot')}{' '}
+                                    <span className="text-ink-soft">
+                                        {t('runs.canRead', { name: nameOf(run.requester) })}
+                                    </span>
                                 </span>
                                 <textarea
                                     // The form was just asked for: its field is where the person goes on.
@@ -309,7 +328,7 @@ export function Decide({ run, organization }: DecideProps) {
                                 />
                             </label>
                             <div className="press__buttons">
-                                <Button onClick={() => setRejecting(false)}>Cancel</Button>
+                                <Button onClick={() => setRejecting(false)}>{t('runs.cancel')}</Button>
                                 <Button
                                     type="submit"
                                     variant="danger-main"
@@ -317,7 +336,7 @@ export function Decide({ run, organization }: DecideProps) {
                                     disabled={held || !reason.trim()}
                                     aria-describedby={held ? 'why' : undefined}
                                 >
-                                    Reject
+                                    {t('runs.reject')}
                                 </Button>
                             </div>
                         </form>
@@ -336,10 +355,10 @@ function toldOfCancel(error: unknown, { executor }: RunDetail, sent: RunPress | 
     const { status } = (error.body.run ?? {}) as { status?: RunStatus }
     if (!status || !cancellable({ status })) return error
     if (sent?.kind === 'cancel' && sent.confirmMayStillBeRunning)
-        return { message: 'Grant may still be sending this run. Cancel it again in a moment.' }
+        return { message: i18n.getFixedT(null, 'operate')('runs.cancelNotYet') }
 
     return {
-        message: `Grant may have sent this run to ${providerOf(executor)} meanwhile, and cannot tell whether it started. Check there, and stop it if it must not go on. Then cancel again with the box ticked.`
+        message: i18n.getFixedT(null, 'operate')('runs.cancelMayHaveSent', { provider: providerOf(executor) })
     }
 }
 
@@ -355,6 +374,7 @@ type CancelProps = DecideProps & {
 
 /** The press that cancels, asked for in the head. It stays mounted, to say what came of it. */
 export function Cancel({ run, organization, asked, open, onClose, roles, inFlight }: CancelProps) {
+    const { t } = useTranslation('operate')
     const press = usePress(run, organization, { onDone: onClose })
     const [comment, setComment] = useState('')
     const [confirmed, setConfirmed] = useState(false)
@@ -389,7 +409,7 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
 
     return (
         <div className="decide">
-            {roles && <AccessNote access={roles} unknown="So this page cannot offer to cancel this run." />}
+            {roles && <AccessNote access={roles} unknown={t('runs.cancelUnknown')} />}
             {open && (
                 <form
                     aria-labelledby="cancel"
@@ -397,7 +417,9 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
                     onKeyDown={(event) => event.key === 'Escape' && onClose()}
                 >
                     <h2 className="h" id="cancel" ref={heading} tabIndex={-1}>
-                        {withdraw ? 'Withdraw this request?' : `Cancel run #${run.number}?`}
+                        {withdraw
+                            ? t('runs.withdrawThis')
+                            : t('runs.cancelRunQuestion', { number: run.number })}
                     </h2>
                     {unsure ? (
                         <label className="check">
@@ -406,17 +428,14 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
                                 checked={confirmed}
                                 onChange={(event) => setConfirmed(event.target.checked)}
                             />
-                            <span>
-                                It may be running at {providerOf(run.executor)}. Cancel it in Grant all the
-                                same: that does not stop it there.
-                            </span>
+                            <span>{t('runs.mayRunProvider', { provider: providerOf(run.executor) })}</span>
                         </label>
                     ) : (
-                        <p>It has not been sent, so nothing runs.</p>
+                        <p>{t('runs.notSentNothing')}</p>
                     )}
                     <label className="control">
                         <span className="label">
-                            Comment <span className="text-ink-soft">optional</span>
+                            {t('runs.comment')} <span className="text-ink-soft">{t('runs.optional')}</span>
                         </span>
                         <input
                             className="input"
@@ -426,14 +445,10 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
                         />
                     </label>
                     {/* By this browser's clock, so a word only: the server judges whether it is too soon. */}
-                    {unsure && inFlight && (
-                        <p id="in-flight">
-                            Grant may still be sending it. If cancelling is refused, try again in a moment.
-                        </p>
-                    )}
-                    {organization.stopped && <p id="held">{STOPPED}</p>}
+                    {unsure && inFlight && <p id="in-flight">{t('runs.mayStillSending')}</p>}
+                    {organization.stopped && <p id="held">{t('runs.stopped')}</p>}
                     <div className="press__buttons">
-                        <Button onClick={onClose}>Keep it</Button>
+                        <Button onClick={onClose}>{t('runs.keepIt')}</Button>
                         <Button
                             type="submit"
                             variant="danger-main"
@@ -443,7 +458,7 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
                                 organization.stopped ? 'held' : unsure && inFlight ? 'in-flight' : undefined
                             }
                         >
-                            {withdraw ? 'Withdraw request' : 'Cancel run'}
+                            {withdraw ? t('runs.withdraw') : t('runs.cancelRunButton')}
                         </Button>
                     </div>
                 </form>
