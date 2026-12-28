@@ -180,7 +180,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
         ...['name', 'when', 'reason'].filter((each) => writable(rule[each]))
     ]
     const listed = found().filter((issue) => !fields.includes(String(issue.at[2])))
-    const note = failingNote(rule)
+    const note = failingNote(rule, draft)
     const twin = rulesOf(draft).some((each) => keyOf(each) !== key && each.id === rule.id)
     const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
 

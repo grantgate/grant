@@ -3,6 +3,7 @@
 // wherever a rule is shown.
 
 import type { ReleaseSourceKind } from '@grantgate/config-model'
+import type { BuiltInField } from '@grantgate/expression/rows'
 import {
     type ConditionRow,
     type ConditionRows,
@@ -11,8 +12,9 @@ import {
     readRows
 } from '@grantgate/expression/rows'
 import { isItemList, member } from './draft-document.ts'
+import { declaredFieldsOf, releaseFieldLabel, releaseFieldsOf } from './release-fields.ts'
 
-export const FIELD_WORDS: Record<RowField, string> = {
+export const FIELD_WORDS: Record<BuiltInField, string> = {
     'release.version.major': 'major',
     'release.version.minor': 'minor',
     'release.version.patch': 'patch',
@@ -98,7 +100,17 @@ function rowWords(document: unknown, { field, op, value }: ConditionRow): string
     // Several values are set apart: their `or` would else run into the one that joins the rows.
     const all = values.length > 1 ? `(${listed(values, 'or')})` : values.join('')
 
-    return [FIELD_WORDS[field], OP_WORDS[op], all].filter(Boolean).join(' ')
+    const projectLabel = field.startsWith('release.fields.')
+        ? releaseFieldLabel(releaseFieldsOf(document), field)
+        : undefined
+    const fieldLabel =
+        projectLabel === undefined
+            ? (FIELD_WORDS[field as BuiltInField] ?? field)
+            : Object.values(FIELD_WORDS).includes(projectLabel) || projectLabel === 'tag'
+              ? `${projectLabel} (release field)`
+              : projectLabel
+
+    return [fieldLabel, OP_WORDS[op], all].filter(Boolean).join(' ')
 }
 
 function rowsWords(document: unknown, { join, items }: ConditionRows): string {
@@ -207,7 +219,7 @@ export function ruleSentence(document: unknown, rule: unknown): Part[] {
 
     if (!when.trim()) return [`${lead('with no condition yet')}, `, ...does]
 
-    const read = readRows(when)
+    const read = readRows(when, declaredFieldsOf(document))
 
     if (!('rows' in read)) return [lead('when '), { code: when }, ', ', ...does]
 
@@ -232,7 +244,7 @@ export const subjectOf = (field: RowField) =>
  * A second line for a rule that holds something back and has a row written without its test: where there is
  * nothing to read, the condition fails, and everything but a recommendation applies then all the same.
  */
-export function failingNote(rule: unknown): string | undefined {
+export function failingNote(rule: unknown, document: unknown): string | undefined {
     const then = member(rule, 'then')
     const holds = OUTCOMES.some(
         ([outcome]) => outcome !== 'recommend' && [member(then, outcome) ?? []].flat().length > 0
@@ -240,12 +252,22 @@ export function failingNote(rule: unknown): string | undefined {
 
     if (!holds || unreadable(rule)) return
 
-    const read = readRows(conditionOf(rule))
+    const read = readRows(conditionOf(rule), declaredFieldsOf(document))
 
     if (!('rows' in read)) return
 
     const rows = read.rows.items.flatMap((item) => ('group' in item ? item.group : [item]))
-    const missing = [...new Set(rows.filter((row) => row.unguarded).map((row) => subjectOf(row.field)))]
+    const missing = [
+        ...new Set(
+            rows
+                .filter((row) => row.unguarded)
+                .map((row) =>
+                    row.field.startsWith('release.fields.')
+                        ? releaseFieldLabel(releaseFieldsOf(document), row.field)
+                        : subjectOf(row.field)
+                )
+        )
+    ]
 
     if (missing.length === 0) return
 

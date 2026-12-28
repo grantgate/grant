@@ -5,11 +5,14 @@
 import {
     type ConditionRow,
     type ConditionRows,
+    type DeclaredFields,
+    isDeclaredNumber,
     type Refused,
-    ROW_FIELDS,
     type RowField,
     type RowOp,
     readRows,
+    rowKind,
+    rowOps,
     writeRows
 } from '@grantgate/expression/rows'
 
@@ -54,24 +57,25 @@ export const newKey = () => ++keys
 export const takesList = (op: RowOp) => op === 'one_of' || op === 'not_one_of'
 export const takesNothing = (op: RowOp) => ['empty', 'not_empty', 'yes', 'no'].includes(op)
 /** Whether the values of a field are a few known ones, which are chosen and not typed. */
-export const isChosen = (field: RowField) => ROW_FIELDS[field] === 'choice'
+export const isChosen = (field: RowField, declared: DeclaredFields = {}) =>
+    rowKind(field, declared) === 'choice'
 
-function formRow({ field, op, value, covered, unguarded }: ConditionRow): FormRow {
+function formRow({ field, op, value, covered, unguarded }: ConditionRow, declared: DeclaredFields): FormRow {
     const several = Array.isArray(value)
 
     return {
         key: newKey(),
         field,
         op,
-        typed: several ? (isChosen(field) ? '' : value.join('\n')) : String(value ?? ''),
-        chosen: several && isChosen(field) ? value : [],
+        typed: several ? (isChosen(field, declared) ? '' : value.join('\n')) : String(value ?? ''),
+        chosen: several && isChosen(field, declared) ? value : [],
         ...(covered && { covered }),
         ...(unguarded && { unguarded })
     }
 }
 
-export function shownAsRows(text: string): Shown {
-    const read = readRows(text)
+export function shownAsRows(text: string, declared: DeclaredFields = {}): Shown {
+    const read = readRows(text, declared)
 
     if (!('rows' in read)) {
         return {
@@ -87,10 +91,10 @@ export function shownAsRows(text: string): Shown {
 
     if (rows.length < items.length) return { refused: REFUSALS.group }
 
-    const form = { text, join, rows: rows.map(formRow) }
+    const form = { text, join, rows: rows.map((row) => formRow(row, declared)) }
     // Shown only where the boxes, untouched, say the same: they trim, have no line breaks and nothing empty.
-    const said = textOfForm(form)
-    const was = writeRows(read.rows)
+    const said = textOfForm(form, declared)
+    const was = writeRows(read.rows, declared)
     const held =
         !rows.length ||
         ('text' in said &&
@@ -108,21 +112,36 @@ const lines = (typed: string) =>
         .filter(Boolean)
 
 /** The row a form row says, once it says one. */
-export function rowOf({ field, op, typed, chosen, covered, unguarded }: FormRow): ConditionRow | undefined {
+export function rowOf(
+    { field, op, typed, chosen, covered, unguarded }: FormRow,
+    declared: DeclaredFields = {}
+): ConditionRow | undefined {
     const marks = { ...(covered && { covered }), ...(unguarded && { unguarded }) }
     const row = (value?: unknown) =>
         ({ field, op, ...(value !== undefined && { value }), ...marks }) as ConditionRow
 
+    // A field dropped or retyped since the rows were read cannot keep an operator it no longer takes.
+    if (!rowOps(field, declared).includes(op)) return undefined
     if (takesNothing(op)) return row()
     if (takesList(op)) {
-        const values = isChosen(field) ? chosen : lines(typed)
+        const values = isChosen(field, declared) ? chosen : lines(typed)
         return values.length ? row(values) : undefined
     }
-    if (ROW_FIELDS[field] !== 'number') return typed ? row(typed) : undefined
+    if (rowKind(field, declared) !== 'number') return typed ? row(typed) : undefined
 
-    const number = /^\s*\d+\s*$/.test(typed) ? Number(typed) : Number.NaN
+    const project = field.startsWith('release.fields.')
+    const number = (project ? /^\s*-?(?:\d+\.?\d*|\.\d+)\s*$/ : /^\s*\d+\s*$/).test(typed)
+        ? Number(typed)
+        : Number.NaN
 
-    return Number.isSafeInteger(number) ? row(number) : undefined
+    // A decimal rounded by Number() to an integer, or a whole beyond the safe range, is not what was typed.
+    const whole = /^\s*-?\d+(?:\.0*)?\s*$/.test(typed)
+    const fractional = /^\s*-?(?:\d+\.\d*[1-9]\d*|\.\d*[1-9]\d*)\s*$/.test(typed)
+    const exactWhole = !(fractional && Number.isInteger(number)) && (!whole || Number.isSafeInteger(number))
+
+    return (project ? exactWhole && isDeclaredNumber(number) : Number.isSafeInteger(number) && number >= 0)
+        ? row(number)
+        : undefined
 }
 
 export type Said =
@@ -133,20 +152,23 @@ export type Said =
     | { why: 'long' }
 
 /** The condition the form says now, or why it says none yet. */
-export function textOfForm({ text, join, rows }: Form): Said {
+export function textOfForm({ text, join, rows }: Form, declared: DeclaredFields = {}): Said {
     // No row is no condition, which publishing refuses; `true` stays where it was chosen.
     if (!rows.length) return { text: text.trim() === 'true' ? text : '', rows }
 
-    const found = rows.map(rowOf)
+    const found = rows.map((row) => rowOf(row, declared))
     const at = found.indexOf(undefined)
     if (at >= 0) return { why: 'unfinished', at }
 
     const items = found as ConditionRow[]
-    let written = writeRows({ join, items })
+    let written = writeRows({ join, items }, declared)
     let kept = rows
     // Some rows written without their test do not read as rows again: then each gets one.
-    if ('source' in written && !('rows' in readRows(written.source))) {
-        written = writeRows({ join, items: items.map(({ unguarded, ...row }) => row as ConditionRow) })
+    if ('source' in written && !('rows' in readRows(written.source, declared))) {
+        written = writeRows(
+            { join, items: items.map(({ unguarded, ...row }) => row as ConditionRow) },
+            declared
+        )
         kept = rows.map(({ unguarded, ...row }) => row)
     }
 
@@ -154,23 +176,24 @@ export function textOfForm({ text, join, rows }: Form): Said {
 }
 
 /** Whether a row fails where there is nothing to read: written without its test, with none before it. */
-export function isBare({ join, rows }: Form, at: number): boolean {
-    const row = rows[at] && rowOf(rows[at])
+export function isBare({ join, rows }: Form, at: number, declared: DeclaredFields = {}): boolean {
+    const row = rows[at] && rowOf(rows[at], declared)
     if (!row?.unguarded) return false
 
-    const before = rows.slice(0, at).flatMap((each) => rowOf(each) ?? [])
+    const before = rows.slice(0, at).flatMap((each) => rowOf(each, declared) ?? [])
     const { unguarded, ...tested } = row
-    const written = (last: ConditionRow) => JSON.stringify(writeRows({ join, items: [...before, last] }))
+    const written = (last: ConditionRow) =>
+        JSON.stringify(writeRows({ join, items: [...before, last] }, declared))
 
     // Behind a test made before it, a row is written the same with the mark and without.
     return written(row) !== written({ ...tested, covered: true } as ConditionRow)
 }
 
 /** Compared another way, keeping what was typed or chosen where it still fits. */
-export function compared(row: FormRow, op: RowOp): FormRow {
+export function compared(row: FormRow, op: RowOp, declared: DeclaredFields = {}): FormRow {
     const listed = takesList(op)
 
-    if (!isChosen(row.field)) {
+    if (!isChosen(row.field, declared)) {
         // A box of one value keeps the first of the lines.
         const one = !listed && !takesNothing(op) && row.typed.includes('\n')
         return { ...row, op, typed: one ? (lines(row.typed)[0] ?? '') : row.typed }

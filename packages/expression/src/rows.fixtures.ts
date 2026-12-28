@@ -10,11 +10,13 @@ import {
     writeRows
 } from './rows-write.ts'
 
-export const fields = Object.keys(ROW_FIELDS) as RowField[]
+type BuiltIn = keyof typeof ROW_FIELDS
+
+export const fields = Object.keys(ROW_FIELDS) as BuiltIn[]
 
 export const valueFor = (field: RowField, op: RowOp, text = 'a') => {
     if (['yes', 'no', 'empty', 'not_empty'].includes(op)) return undefined
-    if (ROW_FIELDS[field] === 'number') return 0
+    if (ROW_FIELDS[field as BuiltIn] === 'number') return 0
 
     return op === 'one_of' || op === 'not_one_of' ? [text, 'b'] : text
 }

@@ -18,12 +18,21 @@ export const ROW_FIELDS = {
     'environment.protected': 'yesno'
 } as const satisfies Record<string, 'number' | 'text' | 'choice' | 'yesno' | 'presence'>
 
-export type RowField = keyof typeof ROW_FIELDS
-export type RowKind = (typeof ROW_FIELDS)[RowField]
+export type BuiltInField = keyof typeof ROW_FIELDS
+export type RowField = BuiltInField | `release.fields.${string}`
+export type RowKind = (typeof ROW_FIELDS)[BuiltInField]
 
-type Fields<Kind extends RowKind> = {
-    [Field in RowField]: (typeof ROW_FIELDS)[Field] extends Kind ? Field : never
-}[RowField]
+/** The kinds a release field a project declares can have; never `presence`, which only a built-in has. */
+export type DeclaredKind = 'number' | 'text' | 'choice'
+
+/** The comparison kind of each release field the project declares. */
+export type DeclaredFields = Readonly<Record<string, DeclaredKind>>
+
+type Fields<Kind extends RowKind> =
+    | {
+          [Field in BuiltInField]: (typeof ROW_FIELDS)[Field] extends Kind ? Field : never
+      }[BuiltInField]
+    | `release.fields.${string}`
 
 const COMPARED = ['is', 'is_not', 'above', 'at_least', 'below', 'at_most'] as const
 const MATCHED = ['is', 'is_not', 'starts_with', 'ends_with', 'contains'] as const
@@ -49,9 +58,33 @@ export const NULLABLE: ReadonlySet<RowField> = new Set([
     'release.commit.branch'
 ])
 
+/**
+ * A number a project's field may hold, and be written as it was typed: finite, safe where whole, and never
+ * with an exponent. `9007199254740993` and `0.0000001` are not.
+ */
+export const isDeclaredNumber = (value: unknown): value is number =>
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    (!Number.isInteger(value) || Number.isSafeInteger(value)) &&
+    !/[eE]/.test(String(value))
+
+/** The kind of a field: one Grant records, or one the project declares, by its own key only. */
+export const rowKind = (field: string, declared: DeclaredFields = {}): RowKind | undefined =>
+    Object.hasOwn(ROW_FIELDS, field)
+        ? ROW_FIELDS[field as BuiltInField]
+        : Object.hasOwn(declared, field)
+          ? declared[field]
+          : undefined
+
 /** What a row can ask of a field. */
-export const rowOps = (field: RowField): readonly RowOp[] =>
-    NULLABLE.has(field) ? [...OPS[ROW_FIELDS[field]], ...BLANKS] : OPS[ROW_FIELDS[field]]
+export const rowOps = (field: string, declared: DeclaredFields = {}): readonly RowOp[] => {
+    const kind = rowKind(field, declared)
+
+    if (!kind) return []
+    if (Object.hasOwn(declared, field)) return OPS[kind]
+
+    return NULLABLE.has(field as RowField) ? [...OPS[kind], ...BLANKS] : OPS[kind]
+}
 
 export type ConditionRow = {
     /**
@@ -104,28 +137,32 @@ const FAILING: ReadonlySet<RowOp> = new Set([
 ])
 
 /** What has to be there before a row can be asked, so that it says no where that is missing. */
-export function guardOf({ field, op }: ConditionRow): string | undefined {
+export function guardOf({ field, op }: ConditionRow, declared: DeclaredFields = {}): string | undefined {
     // An action without an environment has no `environment` to read at all.
     if (field.startsWith('environment.')) return 'environment'
+    if (Object.hasOwn(declared, field)) return field
 
-    return NULLABLE.has(field) && FAILING.has(op) ? field : undefined
+    return NULLABLE.has(field as RowField) && FAILING.has(op) ? field : undefined
 }
 
 export const isText = (value: unknown) => typeof value === 'string'
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
 
 /** Throws where a row is not one `readRows` could give: the form keeps a row until it is filled in. */
-function check({ field, op, value }: ConditionRow): void {
+function check({ field, op, value }: ConditionRow, declared: DeclaredFields = {}): void {
+    const kind = rowKind(field, declared)
     const asked: string = op
     const fits =
-        Object.hasOwn(ROW_FIELDS, field) &&
-        rowOps(field).includes(op) &&
+        kind !== undefined &&
+        rowOps(field, declared).includes(op) &&
         (['empty', 'not_empty', 'yes', 'no'].includes(asked)
             ? value === undefined
             : asked === 'one_of' || asked === 'not_one_of'
               ? Array.isArray(value) && value.length > 0 && value.every(isText)
-              : ROW_FIELDS[field] === 'number'
-                ? isCount(value)
+              : kind === 'number'
+                ? Object.hasOwn(declared, field)
+                    ? isDeclaredNumber(value)
+                    : isCount(value)
                 : isText(value))
 
     if (!fits) throw new Error(`A row cannot ask "${op}" of ${field} with ${JSON.stringify(value)}`)
@@ -164,18 +201,20 @@ function asked({ field, op, value }: ConditionRow): string {
 export const NOTHING: ReadonlySet<string> = new Set()
 
 /** What a row, written with whatever test it needs, is false without: what it makes sure of for later ones. */
-function madeSure(row: ConditionRow): string | undefined {
+function madeSure(row: ConditionRow, declared: DeclaredFields = {}): string | undefined {
     const { field, op } = row
-    const guard = guardOf(row)
+    const guard = guardOf(row, declared)
 
     // A covered row is behind the test of an earlier one, or has just had its own written.
     if (guard) return row.unguarded ? undefined : guard
 
-    return NULLABLE.has(field) && (op === 'is' || op === 'one_of' || op === 'not_empty') ? field : undefined
+    return NULLABLE.has(field as RowField) && (op === 'is' || op === 'one_of' || op === 'not_empty')
+        ? field
+        : undefined
 }
 
-export const including = (sure: ReadonlySet<string>, row: ConditionRow) => {
-    const more = madeSure(row)
+export const including = (sure: ReadonlySet<string>, row: ConditionRow, declared: DeclaredFields = {}) => {
+    const more = madeSure(row, declared)
 
     return more ? new Set([...sure, more]) : sure
 }
@@ -184,26 +223,38 @@ export const including = (sure: ReadonlySet<string>, row: ConditionRow) => {
  * A row as it stands among `count` of them, after what is `sure` there: one with its test is bracketed among
  * alternatives.
  */
-function amid(row: ConditionRow, join: ConditionRows['join'], count: number, sure: ReadonlySet<string>) {
-    check(row)
+function amid(
+    row: ConditionRow,
+    join: ConditionRows['join'],
+    count: number,
+    sure: ReadonlySet<string>,
+    declared: DeclaredFields = {}
+) {
+    check(row, declared)
 
-    const guard = guardOf(row)
+    const guard = guardOf(row, declared)
 
     if (!guard || row.unguarded || (row.covered && sure.has(guard))) return asked(row)
 
-    const both = `${guard} != null && ${asked(row)}`
+    const before = Object.hasOwn(declared, guard) ? `has(${guard})` : `${guard} != null`
+    const both = `${before} && ${asked(row)}`
 
     return join === 'any' && count > 1 ? `(${both})` : both
 }
 
-function joined(rows: readonly ConditionRow[], join: ConditionRows['join'], sure: ReadonlySet<string>) {
+function joined(
+    rows: readonly ConditionRow[],
+    join: ConditionRows['join'],
+    sure: ReadonlySet<string>,
+    declared: DeclaredFields = {}
+) {
     let known = sure
 
     return rows
         .map((row) => {
-            const text = amid(row, join, rows.length, known)
+            const text = amid(row, join, rows.length, known, declared)
 
-            if (join === 'all') known = including(known, row)
+            if (join === 'all') known = including(known, row, declared)
 
             return text
         })
@@ -214,22 +265,22 @@ function joined(rows: readonly ConditionRow[], join: ConditionRows['join'], sure
 const held = (items: ConditionRows['items']) =>
     items.flatMap((item) => ('group' in item && item.group.length < 2 ? item.group : [item]))
 
-export function textOf({ join, items }: ConditionRows): string {
+export function textOf({ join, items }: ConditionRows, declared: DeclaredFields = {}): string {
     const parts = held(items)
     const other = join === 'all' ? 'any' : 'all'
     const [only] = parts
     let sure = NOTHING
 
     if (!only) return 'true'
-    if (parts.length === 1 && 'group' in only) return joined(only.group, other, sure)
+    if (parts.length === 1 && 'group' in only) return joined(only.group, other, sure, declared)
 
     return parts
         .map((item) => {
-            if ('group' in item) return `(${joined(item.group, other, sure)})`
+            if ('group' in item) return `(${joined(item.group, other, sure, declared)})`
 
-            const text = amid(item, join, parts.length, sure)
+            const text = amid(item, join, parts.length, sure, declared)
 
-            if (join === 'all') sure = including(sure, item)
+            if (join === 'all') sure = including(sure, item, declared)
 
             return text
         })
@@ -237,8 +288,8 @@ export function textOf({ join, items }: ConditionRows): string {
 }
 
 /** The condition the rows say. No row at all is `true`: every release. */
-export function writeRows(rows: ConditionRows): WrittenRows {
-    const source = textOf(rows)
+export function writeRows(rows: ConditionRows, declared: DeclaredFields = {}): WrittenRows {
+    const source = textOf(rows, declared)
 
     return source.length > SOURCE_CHARS ? { refused: 'long' } : { source }
 }

@@ -32,6 +32,242 @@ import {
 scriptedPages()
 movedClock()
 
+const withFields = (fields: Record<string, unknown>[], extraTypes = 0) => {
+    const first = document_.releaseTypes[0]
+    const other = Array.from({ length: extraTypes }, (_, at) => ({
+        ...first,
+        id: `other-${at}`,
+        name: `Other ${at}`,
+        fields: []
+    }))
+
+    return {
+        ...document_,
+        releaseTypes: [{ ...first, fields }, ...other],
+        rules: [{ ...patch, when: 'true' }]
+    }
+}
+
+describe('release fields as rows', () => {
+    it('offers declared fields by label and the comparisons of their type', async () => {
+        await open(
+            withFields([
+                { key: 'os', label: 'OS', type: 'text' },
+                { key: 'build', label: 'Build', type: 'number', required: true },
+                {
+                    key: 'channel',
+                    label: 'Channel',
+                    type: 'enum',
+                    required: true,
+                    options: ['beta', 'stable']
+                }
+            ])
+        )
+        await press('Condition')
+
+        const what = field('What condition 1 looks at')
+        expect([...what.options].map((option) => option.textContent)).toEqual(
+            expect.arrayContaining(['OS', 'Build', 'Channel'])
+        )
+        await choose(what, 'release.fields.build')
+        expect([...field('How condition 1 compares').options].map((option) => option.value)).toEqual([
+            'is',
+            'is_not',
+            'above',
+            'at_least',
+            'below',
+            'at_most'
+        ])
+        await choose(what, 'release.fields.channel')
+        expect([...field('How condition 1 compares').options].map((option) => option.value)).toEqual([
+            'is',
+            'is_not',
+            'one_of',
+            'not_one_of'
+        ])
+        expect([...field('Value of condition 1').options].map((option) => option.textContent)).toEqual([
+            'Choose one',
+            'beta',
+            'stable'
+        ])
+    })
+
+    it('guards a field that may be empty', async () => {
+        await open(withFields([{ key: 'build', label: 'Build', type: 'number' }]))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await choose(field('How condition 1 compares'), 'above')
+        await type(value(1), '2')
+
+        expect(await written()).toBe('has(release.fields.build) && release.fields.build > 2')
+    })
+
+    it('guards a field a kind of release lacks too', async () => {
+        await open(withFields([{ key: 'build', label: 'Build', type: 'number', required: true }], 1))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await type(value(1), '2')
+
+        expect(await written()).toBe('has(release.fields.build) && release.fields.build == 2')
+    })
+
+    it('says a number should be one, not a whole one, and leaves numeric input to Grant’s fields', async () => {
+        await open(withFields([{ key: 'build', label: 'Build', type: 'number' }]))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await type(value(1), 'x')
+
+        expect(page()).toContain('Write a number, such as 3 or -0.5.')
+        expect(value(1).getAttribute('inputmode')).toBeNull()
+    })
+
+    it('tells two fields with one label apart, and drops a field whose key is a CEL word', async () => {
+        await open(
+            withFields([
+                { key: 'os', label: 'Target', type: 'text' },
+                { key: 'os2', label: 'Target', type: 'text' },
+                { key: 'in', label: 'In', type: 'text' }
+            ])
+        )
+        await press('Condition')
+        const options = [...field('What condition 1 looks at').options].map((option) => option.textContent)
+        expect(options).toContain('Target (os)')
+        expect(options).toContain('Target (os2)')
+        expect(options).not.toContain('In')
+        await choose(field('What condition 1 looks at'), 'release.fields.os2')
+        await choose(field('How condition 1 compares'), 'is')
+        await type(value(1), 'ios')
+
+        expect(sentence()).toContain('Target (os2)')
+    })
+
+    it.each([
+        ['json', 'text'],
+        ['text', 'json'],
+        ['text', 'number']
+    ])('leaves out a field that is %s on one kind of release and %s on another', async (one, two) => {
+        const document = withFields([{ key: 'meta', label: 'Meta', type: one }])
+        const other = {
+            ...document.releaseTypes[0],
+            id: 'other',
+            fields: [{ key: 'meta', label: 'Meta', type: two }]
+        }
+        await open({ ...document, releaseTypes: [...document.releaseTypes, other] })
+        await press('Condition')
+
+        const options = [...field('What condition 1 looks at').options].map((option) => option.textContent)
+        expect(options).not.toContain('Meta')
+    })
+
+    it('says an enum with no options has none yet', async () => {
+        await open(withFields([{ key: 'channel', label: 'Channel', type: 'enum', options: [] }]))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.channel')
+
+        expect(page()).toContain('Channel has no options yet: add one under Configuration.')
+    })
+
+    it('reads and writes a choice field by its label', async () => {
+        const document = withFields([
+            { key: 'channel', label: 'Channel', type: 'enum', required: true, options: ['beta', 'stable'] }
+        ])
+        await open({ ...document, rules: [{ ...patch, when: 'release.fields.channel == "beta"' }] })
+
+        expect(field('What condition 1 looks at').value).toBe('release.fields.channel')
+        expect(field('Value of condition 1').value).toBe('beta')
+        expect(sentence()).toContain('Channel')
+    })
+
+    it('offers datetime as text, but not a prototype name as a field type', async () => {
+        await open(
+            withFields([
+                { key: 'when', label: 'When', type: 'datetime' },
+                { key: 'bad', label: 'Bad', type: 'constructor' }
+            ])
+        )
+        await press('Condition')
+        const what = field('What condition 1 looks at')
+        expect([...what.options].map((option) => option.textContent)).toContain('When')
+        expect([...what.options].map((option) => option.textContent)).not.toContain('Bad')
+        await choose(what, 'release.fields.when')
+        expect([...field('How condition 1 compares').options].map((option) => option.value)).toEqual([
+            'is',
+            'is_not',
+            'starts_with',
+            'ends_with',
+            'contains',
+            'one_of',
+            'not_one_of'
+        ])
+    })
+
+    it.each(['9007199254740993', '0.0000001', '1234567890123456789012'])(
+        'does not write the declared number %s as a different number',
+        async (number) => {
+            await open(withFields([{ key: 'build', label: 'Build', type: 'number' }]))
+            await press('Condition')
+            await choose(field('What condition 1 looks at'), 'release.fields.build')
+            await type(value(1), number)
+
+            expect((await written()) ?? '').not.toContain('release.fields.build')
+            expect(page()).toContain('Write a number')
+        }
+    )
+
+    it('writes a declared negative decimal without changing it', async () => {
+        await open(withFields([{ key: 'build', label: 'Build', type: 'number' }]))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await type(value(1), '-0.25')
+
+        expect(await written()).toBe('has(release.fields.build) && release.fields.build == -0.25')
+    })
+
+    it('rereads the same condition when a newer draft drops or retypes its field', async () => {
+        const original = withFields([{ key: 'build', label: 'Build', type: 'number' }])
+        const when = 'release.fields.build > 2'
+        await open({ ...original, rules: [{ ...patch, when }] })
+        expect(field('What condition 1 looks at').value).toBe('release.fields.build')
+
+        const dropped = withFields([])
+        server.draft = draftAt(2, { ...dropped, rules: [{ ...patch, when }] })
+        await refetchDraft()
+        expect(box('Expression').value).toBe(when)
+        expect(page()).toContain('It reads release.fields.build')
+
+        const retyped = withFields([{ key: 'build', label: 'Build', type: 'text' }])
+        server.draft = draftAt(3, { ...retyped, rules: [{ ...patch, when }] })
+        await refetchDraft()
+        expect(box('Expression').value).toBe(when)
+        expect(page()).toContain('It asks something no row can')
+    })
+
+    it('keeps unfinished rows when a newer draft retypes their field', async () => {
+        await open(withFields([{ key: 'build', label: 'Build', type: 'number' }]))
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await type(value(1), '')
+        expect(page()).toContain('Not saved: finish condition 1')
+
+        const retyped = withFields([{ key: 'build', label: 'Build', type: 'text' }])
+        server.draft = draftAt(2, retyped)
+        await refetchDraft()
+        expect(field('What condition 1 looks at').value).toBe('release.fields.build')
+        expect(page()).toContain('Not saved: finish condition 1')
+    })
+
+    it('keeps a condition about a field the project no longer declares as an expression', async () => {
+        await open({
+            ...document_,
+            rules: [{ ...patch, when: 'release.fields.gone == "x"' }]
+        })
+
+        expect(box('Expression').value).toBe('release.fields.gone == "x"')
+        expect(radio('Conditions')?.disabled).toBe(true)
+        expect(page()).toContain('It reads release.fields.gone')
+    })
+})
+
 describe('a condition as rows', () => {
     it('shows the rows of an expression and writes what is changed in them', async () => {
         await holding('release.version.patch == 0')
@@ -232,6 +468,47 @@ describe('a condition as rows', () => {
         await type(value(1), '1')
 
         expect(await written()).toBe('release.version.patch == 1')
+    })
+
+    it('judges an unfinished row with the declaration it was drawn with', async () => {
+        await open({
+            ...withFields([{ key: 'build', label: 'Build', type: 'number' }]),
+            rules: [{ ...patch, when: 'true' }]
+        })
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+        await choose(field('How condition 1 compares'), 'above')
+        server.draft = draftAt(2, withFields([{ key: 'build', label: 'Build', type: 'text' }]))
+        await refetchDraft()
+
+        await type(value(1), '3')
+
+        expect(page()).not.toContain('Give it a value.')
+        expect(page()).not.toContain('missing: above')
+    })
+
+    it('refuses a fractional number that would be rounded into an integer', async () => {
+        await open({ ...withFields([{ key: 'build', label: 'Build', type: 'number' }]) })
+        await press('Condition')
+        await choose(field('What condition 1 looks at'), 'release.fields.build')
+
+        await type(value(1), '1.0000000000000001')
+
+        expect(page()).toContain('Write a number, such as 3 or -0.5.')
+    })
+
+    it('tells apart labels that collide even after adding a key', async () => {
+        await open(
+            withFields([
+                { key: 'os', label: 'Target', type: 'text' },
+                { key: 'os2', label: 'Target', type: 'text' },
+                { key: 'x', label: 'Target (os)', type: 'text' }
+            ])
+        )
+        await press('Condition')
+
+        const labels = [...field('What condition 1 looks at').options].map((each) => each.textContent)
+        expect(new Set(labels).size).toBe(labels.length)
     })
 
     it('can be read either way by someone who may only look, and not changed', async () => {

@@ -38,7 +38,7 @@ export function RulesSection({ action, document, canEdit }: SectionForm) {
                 <ul className="rulerows">
                     {naming.map((rule) => {
                         const key = keyOf(rule) as string
-                        const also = failingNote(rule)
+                        const also = failingNote(rule, document)
                         // Two of one id, as a merge may leave: the key says which was pressed.
                         const twin = all.some((each) => keyOf(each) !== key && each.id === rule.id)
 
