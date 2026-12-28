@@ -3,8 +3,9 @@
 // The overview: what waits for the person, what runs now, and where every release stands.
 
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OverviewNeed, OverviewProject, OverviewRun } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -808,5 +809,58 @@ describe('the overview', () => {
         expect(container.querySelector('a[href="/organizations"]')?.textContent).toBe(
             'Organizations and account'
         )
+    })
+})
+
+describe('the overview in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says its blocks and items in Thai, with names as they were written', async () => {
+        await chooseLocale('th')
+        needs([
+            approval(7, {
+                project: { id: 'p-app', slug: 'app', name: 'A & B <b>' },
+                action: { id: 'ota', label: 'Publish OTA' },
+                release: { id: 'rel-7', tag: 'mobile-v1.4.2', version: '1.4.2' }
+            }),
+            {
+                kind: 'config_approval',
+                since: '2026-12-10T08:00:00.000Z',
+                project: { id: 'p-api', slug: 'api', name: '<link>x</link>' },
+                revisionId: 'rev-9',
+                submittedBy: null
+            }
+        ])
+        running([run(8, { status: 'running', action: { id: 'ship', label: 'Ship' } })])
+        environments([project('web', 'A & B <b>', [place('staging', 'A & B <i>', 'yellow')])])
+        await open()
+
+        expect([...container.querySelectorAll('h2')].map((each) => each.textContent).slice(0, 3)).toEqual([
+            'รอคุณ',
+            'กำลังทำงาน',
+            'สถานะ Release ในแต่ละที่'
+        ])
+        expect(container.textContent).toContain('อนุมัติ Publish OTA')
+        expect(container.textContent).toContain('Run #8 Ship')
+        expect(container.textContent).toContain('กำลังทำงาน')
+        expect(container.textContent).toContain('Release ล่าสุดที่สำเร็จในแต่ละที่')
+        expect(container.textContent).toContain('A & B <b>')
+        expect(container.textContent).toContain('<link>x</link>')
+        expect(container.textContent).toContain('A & B <i>')
+        expect(container.querySelectorAll('b, i, link')).toHaveLength(0)
+        expect(container.querySelector('a[href="/projects/app/runs/7"]')?.textContent).toBe('ตรวจ')
+    })
+
+    it('says a cell and an empty organization in Thai', async () => {
+        await chooseLocale('th')
+        environments([project('web', 'Web shop', [place('staging', 'Staging', 'yellow')])])
+        await open()
+
+        expect(container.textContent).toContain('web-staging')
+        expect(container.textContent).not.toContain('Release not kept')
+        expect(container.textContent).toContain('Run #3')
+        expect(container.textContent).toContain('ไม่มีรายการที่รอคุณ')
     })
 })

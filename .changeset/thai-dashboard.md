@@ -8,3 +8,5 @@ For now Thai is picked by hand, until the remaining pages are translated. The pa
 Thai messages load as their own chunk only once Thai is used.
 
 The frame, sign-in page, shared states, dates, ages and error notes now speak Thai too.
+
+The Overview page is the first page translated whole.

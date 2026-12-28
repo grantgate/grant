@@ -7,6 +7,7 @@ import { GateIcon, ShieldIcon, Stamp } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type CSSProperties, type ReactNode, useMemo } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     apiFor,
     isRefused,
@@ -50,14 +51,17 @@ type BlockQuery = {
 }
 
 export function Overview() {
+    const { t } = useTranslation('operate')
+
     return (
-        <OrgGate title="Overview" wide>
+        <OrgGate title={t('overview.title')} wide>
             {(me, organization) => <Dashboard viewer={me.user.id} organization={organization} />}
         </OrgGate>
     )
 }
 
 function Dashboard({ viewer, organization }: { viewer: string; organization: PinnedOrganization }) {
+    const { t } = useTranslation('operate')
     const client = useMemo(() => apiFor(organization.id, viewer), [organization.id, viewer])
 
     return (
@@ -67,7 +71,7 @@ function Dashboard({ viewer, organization }: { viewer: string; organization: Pin
             <Projects viewer={viewer} organization={organization} client={client} />
             <p className="text-sm">
                 <Link to="/organizations" className="underline">
-                    Organizations and account
+                    {t('overview.organizationsAccount')}
                 </Link>
             </p>
         </div>
@@ -89,18 +93,20 @@ function Block({
     retry?: () => unknown
     children: ReactNode
 }) {
+    const { t } = useTranslation('operate')
+
     return (
         <>
             {query.isLoading && <Waiting label={label} />}
             {query.isPending && query.isPaused && (
                 <p className="text-sm" role="status">
-                    This browser is offline. This list is read once it is back online.
+                    {t('overview.offline')}
                 </p>
             )}
             {query.error && (
                 <>
                     <ErrorNote error={query.error}>
-                        {(stale ?? query.data !== undefined) && <p>So this list may be out of date.</p>}
+                        {(stale ?? query.data !== undefined) && <p>{t('overview.stale')}</p>}
                         {note}
                     </ErrorNote>
                     {!isRefused(query.error) && (
@@ -110,7 +116,7 @@ function Block({
                                 className="btn btn--s"
                                 onClick={() => void (retry ? retry() : query.refetch())}
                             >
-                                Read again
+                                {t('overview.readAgain')}
                             </button>
                         </p>
                     )}
@@ -128,6 +134,7 @@ const when = (at: string, now: number) => (
 )
 
 function Needs({ viewer, organization, client }: BlockProps) {
+    const { t } = useTranslation('operate')
     const { id: org, stopped } = organization
     const query = useQuery({
         queryKey: ['overview', 'needs-you', org, viewer],
@@ -154,12 +161,12 @@ function Needs({ viewer, organization, client }: BlockProps) {
         <section aria-labelledby="overview-needs">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
                 <h2 className="h" id="overview-needs">
-                    Needs you
+                    {t('overview.needsTitle')}
                 </h2>
             </div>
-            <Block query={query} label="Loading what needs you…">
+            <Block query={query} label={t('overview.loadingNeeds')}>
                 {query.data && items.length === 0 && !query.data.more && (
-                    <p className="text-ink-soft">You’re all caught up.</p>
+                    <p className="text-ink-soft">{t('overview.caughtUp')}</p>
                 )}
                 {items.length > 0 && (
                     <ol className="rows overview-rows">
@@ -176,68 +183,74 @@ function Needs({ viewer, organization, client }: BlockProps) {
                         ))}
                     </ol>
                 )}
-                {query.data?.more && (
-                    <p className="text-sm text-ink-soft">
-                        The list is not whole: there may be more waiting than are shown.
-                    </p>
-                )}
+                {query.data?.more && <p className="text-sm text-ink-soft">{t('overview.needsCut')}</p>}
             </Block>
         </section>
     )
 }
 
 function Need({ item, now }: { item: OverviewNeed; now: number }) {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     if (item.kind === 'config_approval') {
         return (
             <li>
                 <Stamp tone="wait" glyph="wait">
-                    Awaiting approval
+                    {common('status.run.awaiting_approval')}
                 </Stamp>
                 <div className="rows__main">
-                    <p className="rows__name">Approve the configuration change</p>
+                    <p className="rows__name">{t('overview.configTitle')}</p>
                     <p className="text-sm text-ink-soft">
-                        {item.project.name}
-                        {item.submittedBy && ` · sent by ${nameOf(item.submittedBy)}`} ·{' '}
-                        {when(item.since, now)}
+                        <Trans
+                            ns="operate"
+                            i18nKey={item.submittedBy ? 'overview.configDetailBy' : 'overview.configDetail'}
+                            values={{
+                                project: <>{item.project.name}</>,
+                                ...(item.submittedBy && { sender: <>{nameOf(item.submittedBy)}</> }),
+                                age: when(item.since, now)
+                            }}
+                        />
                     </p>
                 </div>
                 <Link
                     to="/projects/$project"
                     params={{ project: item.project.slug }}
                     className="btn btn--s btn--main"
-                    aria-label={`Review the configuration change of ${item.project.name}`}
+                    aria-label={t('overview.configReview', { project: item.project.name })}
                 >
-                    Review
+                    {t('overview.review')}
                 </Link>
             </li>
         )
     }
 
     const { run } = item
-    const tag = run.release.tag ?? run.release.version ?? 'Release not kept'
-    const place = run.environment ? ` on ${run.environment.name}` : ''
-    const [title, main] =
+    const tag = run.release.tag ?? run.release.version ?? t('overview.releaseNotKept')
+    const main = item.kind === 'approval'
+    const title =
         item.kind === 'approval'
-            ? [`Approve ${run.action.label}`, true]
+            ? t('overview.approvalTitle', { action: run.action.label })
             : item.kind === 'hand_work'
-              ? [`Finish ${run.action.label} by hand`, false]
+              ? t('overview.handTitle', { action: run.action.label })
               : item.kind === 'failed'
-                ? [`Run #${run.number} ${run.action.label} ${runStatusWord(run.status).toLowerCase()}`, false]
-                : [`Run #${run.number} ${run.action.label} has gone quiet`, false]
-    const detail =
-        item.kind === 'approval'
-            ? `asked by ${nameOf(run.requester)} · run #${run.number} · `
-            : item.kind === 'stalled'
-              ? 'last heard '
-              : item.kind === 'failed'
-                ? ''
-                : `run #${run.number} · `
+                ? t('overview.failedTitle', {
+                      number: run.number,
+                      action: run.action.label,
+                      status: runStatusWord(run.status).toLowerCase()
+                  })
+                : t('overview.stalledTitle', { number: run.number, action: run.action.label })
+    const detail = {
+        approval: run.environment ? 'overview.approvalDetailPlace' : 'overview.approvalDetail',
+        hand_work: run.environment ? 'overview.handDetailPlace' : 'overview.handDetail',
+        failed: run.environment ? 'overview.failedDetailPlace' : 'overview.failedDetail',
+        stalled: run.environment ? 'overview.stalledDetailPlace' : 'overview.stalledDetail'
+    } as const
 
     return (
         <li>
             {item.kind === 'stalled' ? (
                 <Stamp tone="quiet" glyph="queue">
-                    No updates
+                    {t('overview.noUpdates')}
                 </Stamp>
             ) : (
                 <StatusStamp run={run.status} />
@@ -245,24 +258,37 @@ function Need({ item, now }: { item: OverviewNeed; now: number }) {
             <div className="rows__main">
                 <p className="rows__name">{title}</p>
                 <p className="text-sm text-ink-soft">
-                    {run.project.name} · {tag}
-                    {place} · {detail}
-                    {when(item.since, now)}
+                    <Trans
+                        ns="operate"
+                        i18nKey={detail[item.kind]}
+                        values={{
+                            project: <>{run.project.name}</>,
+                            tag: <>{tag}</>,
+                            ...(run.environment && { place: <>{run.environment.name}</> }),
+                            requester: <>{nameOf(run.requester)}</>,
+                            number: run.number,
+                            age: when(item.since, now)
+                        }}
+                    />
                 </p>
             </div>
             <Link
                 to="/projects/$project/runs/$number"
                 params={{ project: run.project.slug, number: String(run.number) }}
                 className={`btn btn--s${main ? ' btn--main' : ''}`}
-                aria-label={`${main ? 'Review' : 'Open'} run #${run.number} of ${run.project.name}`}
+                aria-label={t(main ? 'overview.reviewRun' : 'overview.openRunLabel', {
+                    number: run.number,
+                    project: run.project.name
+                })}
             >
-                {main ? 'Review' : 'Open run'}
+                {t(main ? 'overview.review' : 'overview.openRun')}
             </Link>
         </li>
     )
 }
 
 function Running({ viewer, organization, client }: BlockProps) {
+    const { t } = useTranslation('operate')
     const { id: org, stopped } = organization
     const query = useQuery({
         queryKey: ['overview', 'running', org, viewer],
@@ -285,11 +311,13 @@ function Running({ viewer, organization, client }: BlockProps) {
         <section aria-labelledby="overview-running">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
                 <h2 className="h" id="overview-running">
-                    Running now
+                    {t('overview.runningTitle')}
                 </h2>
             </div>
-            <Block query={query} label="Loading runs under way…">
-                {query.data && items.length === 0 && <p className="text-ink-soft">Nothing is running now.</p>}
+            <Block query={query} label={t('overview.loadingRunning')}>
+                {query.data && items.length === 0 && (
+                    <p className="text-ink-soft">{t('overview.runningNone')}</p>
+                )}
                 {items.length > 0 && (
                     <ul className="rows overview-rows">
                         {items.map((run) => (
@@ -297,21 +325,19 @@ function Running({ viewer, organization, client }: BlockProps) {
                         ))}
                     </ul>
                 )}
-                {query.data?.more && (
-                    <p className="text-sm text-ink-soft">
-                        There are more runs under way than are shown here.
-                    </p>
-                )}
+                {query.data?.more && <p className="text-sm text-ink-soft">{t('overview.runningCut')}</p>}
             </Block>
         </section>
     )
 }
 
 function RunRow({ run, now }: { run: OverviewRun; now: number }) {
-    const tag = run.release.tag ?? run.release.version ?? 'Release not kept'
-    const place = run.environment ? ` on ${run.environment.name}` : ''
+    const { t } = useTranslation('operate')
+    const tag = run.release.tag ?? run.release.version ?? t('overview.releaseNotKept')
     const elapsed =
-        run.startedAt !== null ? durationText(Math.max(1000, now - Date.parse(run.startedAt))) : 'Not started'
+        run.startedAt !== null
+            ? durationText(Math.max(1000, now - Date.parse(run.startedAt)))
+            : t('overview.notStarted')
 
     return (
         <li>
@@ -322,11 +348,20 @@ function RunRow({ run, now }: { run: OverviewRun; now: number }) {
                     params={{ project: run.project.slug, number: String(run.number) }}
                     className="rows__name"
                 >
-                    #{run.number} {run.action.label}
+                    {t('overview.runName', { number: run.number, action: run.action.label })}
                 </Link>
                 <p className="text-sm text-ink-soft">
-                    {run.project.name} · {tag}
-                    {place} · asked by {nameOf(run.requester)} · {when(run.createdAt, now)}
+                    <Trans
+                        ns="operate"
+                        i18nKey={run.environment ? 'overview.runningDetailPlace' : 'overview.runningDetail'}
+                        values={{
+                            project: <>{run.project.name}</>,
+                            tag: <>{tag}</>,
+                            ...(run.environment && { place: <>{run.environment.name}</> }),
+                            requester: <>{nameOf(run.requester)}</>,
+                            age: when(run.createdAt, now)
+                        }}
+                    />
                 </p>
             </div>
             {run.startedAt !== null ? (
@@ -367,6 +402,8 @@ function lanesOf(projects: OverviewProject[]): Lane[] {
 }
 
 function Projects({ viewer, organization, client }: BlockProps) {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const { id: org, stopped } = organization
     const query = useInfiniteQuery({
         queryKey: ['overview', 'environments', org, viewer],
@@ -399,15 +436,15 @@ function Projects({ viewer, organization, client }: BlockProps) {
         <section aria-labelledby="overview-where">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
                 <h2 className="h" id="overview-where">
-                    Where every release stands
+                    {t('overview.whereTitle')}
                 </h2>
-                <p className="text-sm text-ink-soft">The latest release that succeeded in each place</p>
+                <p className="text-sm text-ink-soft">{t('overview.whereCaption')}</p>
             </div>
             <Block
                 query={query}
-                label="Loading projects…"
+                label={t('overview.loadingProjects')}
                 stale={query.isRefetchError}
-                note={query.isFetchNextPageError && <p>So the rest of the projects are not shown.</p>}
+                note={query.isFetchNextPageError && <p>{t('overview.projectsRest')}</p>}
                 retry={query.isFetchNextPageError ? () => query.fetchNextPage() : undefined}
             >
                 {query.data && projects.length === 0 && <FirstProject />}
@@ -426,14 +463,14 @@ function Projects({ viewer, organization, client }: BlockProps) {
                                     >
                                         {project.name}
                                     </Link>
-                                    <span className="rows__under">No environments published yet</span>
+                                    <span className="rows__under">{t('overview.noEnvironments')}</span>
                                 </div>
                                 <Link
                                     to="/projects/$project"
                                     params={{ project: project.slug }}
                                     className="btn btn--s"
                                 >
-                                    Configure
+                                    {t('overview.configure')}
                                 </Link>
                             </li>
                         ))}
@@ -441,14 +478,16 @@ function Projects({ viewer, organization, client }: BlockProps) {
                 )}
                 {query.hasNextPage && (
                     <p className="flex flex-wrap items-center gap-3 text-sm">
-                        <span className="text-ink-soft">More projects are not shown yet.</span>
+                        <span className="text-ink-soft">{t('overview.moreProjects')}</span>
                         <button
                             type="button"
                             className="btn btn--s"
                             disabled={query.isFetchingNextPage}
                             onClick={() => void query.fetchNextPage()}
                         >
-                            {query.isFetchingNextPage ? 'Loading…' : 'Load more projects'}
+                            {query.isFetchingNextPage
+                                ? common('loading.generic')
+                                : t('overview.loadMoreProjects')}
                         </button>
                     </p>
                 )}
@@ -458,24 +497,24 @@ function Projects({ viewer, organization, client }: BlockProps) {
 }
 
 function FirstProject() {
+    const { t } = useTranslation('operate')
+
     return (
         <div className="empty">
             <span className="empty__line" aria-hidden="true">
                 <GateIcon state="open" />
             </span>
-            <h2 className="h">Create your first project</h2>
-            <p className="text-ink-soft">
-                A project holds its places and the actions people press. Create one in Projects, or import a
-                template.
-            </p>
+            <h2 className="h">{t('overview.firstProject')}</h2>
+            <p className="text-ink-soft">{t('overview.firstProjectHelp')}</p>
             <Link to="/projects" className="btn btn--main">
-                Open Projects
+                {t('overview.openProjects')}
             </Link>
         </div>
     )
 }
 
 function LaneView({ lane, now }: { lane: Lane; now: number }) {
+    const { t } = useTranslation('operate')
     const label = lane.places.map((place) => place.name).join(', ')
 
     return (
@@ -484,7 +523,7 @@ function LaneView({ lane, now }: { lane: Lane; now: number }) {
                 className="overview-scroll"
                 // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it
                 tabIndex={0}
-                aria-label={`Releases in each environment: ${label}`}
+                aria-label={t('overview.laneLabel', { places: label })}
             >
                 <table
                     className="ledger overview-map"
@@ -493,14 +532,16 @@ function LaneView({ lane, now }: { lane: Lane; now: number }) {
                     <thead>
                         <tr>
                             <th scope="col">
-                                <span className="sr">Project</span>
+                                <span className="sr">{t('overview.project')}</span>
                             </th>
                             {lane.places.map((place) => (
                                 <th key={place.id} scope="col">
                                     <span className="overview-place field" data-place={colorOf(place.color)}>
                                         {place.protected && <ShieldIcon />}
                                         {place.name}
-                                        {place.protected && <span className="sr">, protected</span>}
+                                        {place.protected && (
+                                            <span className="sr">{t('overview.protected')}</span>
+                                        )}
                                     </span>
                                 </th>
                             ))}
@@ -531,6 +572,7 @@ function LaneView({ lane, now }: { lane: Lane; now: number }) {
 }
 
 function Cell({ project, place, now }: { project: OverviewProject; place: OverviewPlace; now: number }) {
+    const { t } = useTranslation('operate')
     const last = place.lastSucceeded
     const tag = last?.release.tag ?? last?.release.version
     const newest = place.newest && place.newest.id !== last?.run.id ? place.newest : null
@@ -538,10 +580,10 @@ function Cell({ project, place, now }: { project: OverviewProject; place: Overvi
         <>
             <span className="overview-cell__line">
                 <StatusStamp run="succeeded" bare />
-                <span className="overview-cell__tag">{tag ?? 'Release not kept'}</span>
+                <span className="overview-cell__tag">{tag ?? t('overview.releaseNotKept')}</span>
             </span>
             <span className="overview-cell__meta">
-                {ageText(last.run.finishedAt, now)} · run #{last.run.number}
+                {t('overview.lastRun', { age: ageText(last.run.finishedAt, now), number: last.run.number })}
             </span>
         </>
     )
@@ -562,7 +604,9 @@ function Cell({ project, place, now }: { project: OverviewProject; place: Overvi
                         <div className="overview-cell__not-kept">{about}</div>
                     )
                 ) : (
-                    <span className="overview-cell__none">{place.newest ? 'Nothing here yet' : '—'}</span>
+                    <span className="overview-cell__none">
+                        {place.newest ? t('overview.nothingHere') : '—'}
+                    </span>
                 )}
                 {newest && (
                     <Link
@@ -570,8 +614,11 @@ function Cell({ project, place, now }: { project: OverviewProject; place: Overvi
                         params={{ project: project.slug, number: String(newest.number) }}
                         className="overview-cell__run"
                     >
-                        <StatusStamp run={newest.status} />
-                        <span> · run #{newest.number}</span>
+                        <Trans
+                            ns="operate"
+                            i18nKey="overview.newestRun"
+                            values={{ status: <StatusStamp run={newest.status} />, number: newest.number }}
+                        />
                     </Link>
                 )}
             </div>
