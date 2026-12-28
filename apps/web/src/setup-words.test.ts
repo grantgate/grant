@@ -275,6 +275,27 @@ describe('completion and marks', () => {
         expect(completeLine(undefined)).toBe('Setup complete.')
     })
 
+    it('says the server reason when a workflow could not be checked rather than that it was unchecked', () => {
+        const names = setupNamesOf({ actions: [{ id: 'deploy-production', label: 'Deploy to production' }] })
+        const item = one('workflow', 'not_known', {
+            count: 1,
+            problems: [{ action: 'deploy-production', reason: 'rate_limited' }]
+        })
+        expect(completeLine(item, names)).toBe(
+            'Setup complete. Deploy to production: workflow files could not all be checked now.'
+        )
+        expect(completeLine(item, names)).not.toContain('The workflow files were not checked.')
+        expect(
+            completeLine(
+                one('workflow', 'not_known', {
+                    count: 1,
+                    problems: [{ action: 'deploy-production', reason: 'not_checked' }]
+                }),
+                names
+            )
+        ).toBe('Setup complete. The workflow files were not checked.')
+    })
+
     it('gives each state its mark: open for not done, locked only for what is held back', () => {
         expect(markOf(one('environments', 'done', { count: 1 }))).toEqual({
             tone: 'pass',

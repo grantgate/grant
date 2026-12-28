@@ -896,4 +896,106 @@ describe('importing a project', () => {
         expect(container.textContent).not.toContain('connection yet: leave it for later')
         expect(container.textContent).not.toContain('Add one on the')
     })
+
+    it('checks the new envelope when the template changes, and starts over when revisiting one', async () => {
+        const other = {
+            ...templateExport,
+            metadata: { ...templateExport.metadata, id: 'worker-service', name: 'Worker service' }
+        }
+        server.templateExports['container-web-app'] = templateExport
+        server.templateExports['worker-service'] = other
+        server.importCheck = checked()
+        const router = await render('/import?template=container-web-app')
+        await settle()
+        expect(sent('POST', '/import/check')).toHaveLength(1)
+        await type(source(), '{"changed": true}')
+
+        await act(async () => {
+            await router.navigate({ to: '/import', search: { template: 'worker-service' } })
+        })
+        await settle()
+
+        expect(sent('GET', '/templates/worker-service')).toHaveLength(1)
+        expect(sent('POST', '/import/check')).toEqual([
+            expect.objectContaining({ body: { envelope: templateExport } }),
+            expect.objectContaining({ body: { envelope: other } })
+        ])
+        expect(JSON.parse(source().value)).toEqual(other)
+        expect(container.querySelector('h1')?.textContent).toBe('New project from Worker service')
+        expect(container.querySelector('form')).not.toBeNull()
+
+        await act(async () => {
+            await router.navigate({ to: '/import', search: {} })
+        })
+        await settle()
+        expect(source().value).toBe('')
+
+        await act(async () => {
+            await router.navigate({ to: '/import', search: { template: 'container-web-app' } })
+        })
+        await settle()
+        expect(JSON.parse(source().value)).toEqual(templateExport)
+        expect(sent('POST', '/import/check')).toHaveLength(3)
+        expect(container.querySelector('form')).not.toBeNull()
+    })
+
+    it('lets only the latest check commit when an earlier template check answers later', async () => {
+        let releaseFirst = () => {}
+        server.holdImportChecks = [
+            new Promise<void>((resolve) => {
+                releaseFirst = resolve
+            })
+        ]
+        const other = {
+            ...templateExport,
+            metadata: { ...templateExport.metadata, id: 'worker-service', name: 'Worker service' }
+        }
+        server.templateExports['container-web-app'] = templateExport
+        server.templateExports['worker-service'] = other
+        server.importCheck = checked()
+        const router = await render('/import?template=container-web-app')
+        await settle()
+        expect(sent('POST', '/import/check')).toHaveLength(1)
+
+        await act(async () => {
+            await router.navigate({ to: '/import', search: { template: 'worker-service' } })
+        })
+        await settle()
+        expect(sent('POST', '/import/check')).toHaveLength(2)
+        expect(container.querySelector('h1')?.textContent).toBe('New project from Worker service')
+        expect(container.querySelector('form')).not.toBeNull()
+
+        await act(async () => releaseFirst())
+        await settle()
+        expect(JSON.parse(source().value)).toEqual(other)
+        expect(container.querySelector('h1')?.textContent).toBe('New project from Worker service')
+        expect(container.querySelector('form')).not.toBeNull()
+    })
+
+    it('does not promise a file import in the invalid-template alert when the role cannot configure', async () => {
+        server.permissions = ['project.create']
+        await render('/import?template=Bad_Id')
+
+        expect(alert()).toContain('Bad_Id is not one Grant ships')
+        expect(alert()).not.toContain('or import a file below')
+    })
+
+    it('creates a new project from a template as a draft to review and publish', async () => {
+        server.templateExports['container-web-app'] = templateExport
+        server.importCheck = checked()
+        await render('/import?template=container-web-app')
+        await settle()
+        await type(field('REPO') as HTMLInputElement, 'acme/shop')
+        await act(async () =>
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(sent('POST', '/projects/import')[0]?.body).toEqual(
+            expect.objectContaining({ envelope: templateExport })
+        )
+        expect(container.textContent).toContain('Imported Template as a draft.')
+        expect(container.textContent).toContain('Review it, then publish it.')
+    })
 })
