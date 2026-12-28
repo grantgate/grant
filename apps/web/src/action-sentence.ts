@@ -14,6 +14,7 @@ import {
     summaryOf
 } from './action-facts.ts'
 import { member } from './draft-document.ts'
+import { GUARD_DEFAULTS } from './guard-facts.ts'
 
 export type SectionName =
     | 'basics'
@@ -31,15 +32,18 @@ export type Part = string | { section: SectionName; text: string; changed: boole
 
 type Action = Record<string, unknown>
 
-const ROLES: Record<ProjectRole, string> = {
+export const ROLES: Record<ProjectRole, string> = {
     project_admin: 'Project admin',
     builder: 'Builder',
     deployer: 'Deployer',
     approver: 'Approver',
     viewer: 'Viewer'
 }
-/** Who may press where the action says nothing, as the configuration's default has it (03 §8). */
-const RUNNERS = { roles: ['deployer', 'project_admin'] }
+const names = (principals: unknown, list: string) => strings(member(principals, list)).length > 0
+/** A list with nobody on it is as one left out (12 §13.3): the default's roles may run. */
+const unnamed = (run: unknown) => !['roles', 'users', 'groups'].some((list) => names(run, list))
+/** Groups do not count yet, so one that names nothing else lets nobody run. */
+const stuck = (run: unknown) => names(run, 'groups') && !names(run, 'roles') && !names(run, 'users')
 
 const article = (word: string) => (/^[aeiou]/i.test(word) ? 'an ' : 'a ')
 const either = (names: readonly string[]) =>
@@ -51,11 +55,7 @@ function who(principals: unknown): [article: string, name: string] {
         (role) => (member(ROLES, role) as string | undefined) ?? role
     )
     const users = strings(member(principals, 'users')).length
-    const groups = strings(member(principals, 'groups')).length
-    const others = [
-        users > 0 && (users === 1 ? '1 named person' : `one of ${users} named people`),
-        groups > 0 && `a member of ${groups} ${groups === 1 ? 'group' : 'groups'}`
-    ].filter((each): each is string => !!each)
+    const others = users > 1 ? [`one of ${users} named people`] : users ? ['1 named person'] : []
     const all = either([...roles, ...others])
     const [first] = roles
 
@@ -82,7 +82,10 @@ export function sentenceOf(
     })
 
     const { places, missing, runs, before, also } = summaryOf(action, document, executors)
-    const runners = (from: Action) => member(from.guards, 'run') ?? RUNNERS
+    const runners = (from: Action) => {
+        const run = member(from.guards, 'run')
+        return unnamed(run) ? GUARD_DEFAULTS.run : run
+    }
     const [a, name] = who(runners(action))
 
     const types = releaseTypesOf(document)
@@ -108,10 +111,12 @@ export function sentenceOf(
     const label = String(action.label || action.id || 'Without a name')
     const others = also.join(' or ')
 
+    const opening = stuck(runners(action))
+        ? [part('guards', 'Nobody can press it yet', differs(runners)), '. When someone presses ']
+        : [`When ${a}`, part('guards', name, differs(runners)), ' presses ']
+
     return [
-        `When ${a}`,
-        part('guards', name, differs(runners)),
-        ' presses ',
+        ...opening,
         part(
             'basics',
             label,

@@ -362,7 +362,7 @@ describe('the list of actions', () => {
         await settle()
 
         expect(document.body.textContent).toContain(
-            'Opening an action edits its basics, where it shows, its inputs, what it runs and what it sends. The rest'
+            'where it shows, its inputs, what it runs, what it sends and who can run and approve it. The rest'
         )
     })
 })

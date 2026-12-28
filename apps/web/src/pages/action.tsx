@@ -14,6 +14,7 @@ import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
 import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
 import { ExecutorSection, saidByExecutor } from './action-executor.tsx'
+import { GuardsSection, saidByGuards } from './action-guards.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
 import { MappingSection, saidByMapping } from './action-mapping.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
@@ -36,7 +37,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     availability: { Form: Availability, says: saidByAvailability },
     inputs: { Form: Inputs, says: saidByInputs, narrow: true },
     executor: { Form: ExecutorSection, says: saidByExecutor },
-    mapping: { Form: MappingSection, says: saidByMapping }
+    mapping: { Form: MappingSection, says: saidByMapping },
+    guards: { Form: GuardsSection, says: saidByGuards }
 }
 
 export function ProjectAction() {
