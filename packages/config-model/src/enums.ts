@@ -80,6 +80,45 @@ export const RUN_EVENT_TYPES = [
 ] as const
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number]
 
+/**
+ * What the audit log records: the things people do, never a machine's own step. An action is added here when
+ * something writes it; the catalogue grows without a schema change.
+ */
+export const AUDIT_ACTIONS = [
+    'setup.completed',
+    'project.created',
+    'project.renamed',
+    'project.archived',
+    'project.restored',
+    'config.revision.submitted',
+    'config.revision.approved',
+    'config.revision.changes_requested',
+    'config.revision.published',
+    'config.revision.withdrawn',
+    'config.revision.discarded',
+    'config.revision.restored',
+    'project.role.changed',
+    'org.member.invited',
+    'org.member.invitation_withdrawn',
+    'org.member.joined',
+    'connection.created',
+    'connection.updated',
+    'connection.deleted',
+    'token.created',
+    'token.revoked',
+    'legacy_shim.settings_saved',
+    'legacy_shim.secret_written',
+    'run.started',
+    'run.warning_acknowledged',
+    'run.approved',
+    'run.rejected',
+    'run.cancelled',
+    'run.finished',
+    'release.announced',
+    'release.reannounced'
+] as const
+export type AuditAction = (typeof AUDIT_ACTIONS)[number]
+
 export const RELEASE_STATUSES = ['building', 'ready', 'failed', 'superseded', 'withdrawn'] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
 

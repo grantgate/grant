@@ -6,6 +6,7 @@
 import { drizzle } from 'drizzle-orm/d1'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
+import { createSqliteAuditStore } from './sqlite-audit-store.ts'
 import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
@@ -112,6 +113,7 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
         ...createSqliteConfigStore(driver),
         ...createSqliteSetupStore(driver),
         ...createSqliteApiTokenStore(driver),
+        ...createSqliteAuditStore(driver),
         ...createSqliteConnectionStore(driver),
         ...createSqliteLegacyShimStore(driver),
         ...createSqliteCardMessageStore(driver),
