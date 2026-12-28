@@ -1907,16 +1907,30 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(rolesTaken).toContainEqual({ userId, projectId, actor: null })
         })
 
-        it('closes the library’s route that answers with the whole organization', async () => {
+        it('closes the library’s route that answers with the whole organization, and those for invitations', async () => {
             const b = browser()
             await signIn(b, person())
             const organizationId = await newOrganization(b)
-            const url = `${APP}/api/auth/organization/get-full-organization?organizationId=${organizationId}`
+            const reads = [
+                'get-full-organization',
+                'list-invitations',
+                'get-invitation',
+                'list-user-invitations'
+            ]
+            const writes = ['invite-member', 'accept-invitation', 'reject-invitation', 'cancel-invitation']
 
-            expect((await b.fetch(url)).status).toBe(404)
+            for (const path of reads) {
+                const url = `${APP}/api/auth/organization/${path}?organizationId=${organizationId}`
+                expect([path, (await b.fetch(url)).status]).toEqual([path, 404])
+            }
+            for (const path of writes) {
+                const url = `${APP}/api/auth/organization/${path}`
+                const response = await b.fetch(url, json({ organizationId, invitationId: organizationId }))
+                expect([path, response.status]).toEqual([path, 404])
+            }
         })
 
-        it('lists members and invitations for owners and admins of the organization only', async () => {
+        it('lists members for owners and admins of the organization only', async () => {
             const b = browser()
             await signIn(b, person())
             const organizationId = await newOrganization(b)
@@ -1931,8 +1945,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
 
             for (const path of [
                 `list-members?organizationId=${organizationId}`,
-                `list-members?organizationSlug=${slug}`,
-                `list-invitations?organizationId=${organizationId}`
+                `list-members?organizationSlug=${slug}`
             ]) {
                 expect([path, await status(b, path), await status(admin.b, path)]).toEqual([path, 200, 200])
                 expect([path, await status(member.b, path), await status(stranger, path)]).toEqual([
@@ -1954,34 +1967,22 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const organizationId = await newOrganization(b)
             const slug = `powers-${sequence}`
             const member = await joined(b, organizationId, 'member')
-            const list = async (who: Browser, query: string, path: string) => {
-                const response = await who.fetch(`${APP}/api/auth/organization/${path}?${query}`)
+            const list = async (who: Browser, query: string) => {
+                const response = await who.fetch(`${APP}/api/auth/organization/list-members?${query}`)
 
                 return { status: response.status, text: await response.text() }
             }
-            const paths = ['list-members', 'list-invitations']
+
             // A key given twice reaches the hooks as a list.
-            const twice = [`organizationId=${organizationId}`, `organizationSlug=${slug}`].map(
-                (one) => `${one}&${one}`
-            )
-
-            for (const who of [b, member.b]) {
-                expect((await list(who, twice[0] as string, 'list-members')).status).toBe(400)
-                expect((await list(who, twice[1] as string, 'list-members')).status).toBe(400)
-                expect((await list(who, twice[0] as string, 'list-invitations')).status).toBe(400)
+            for (const one of [`organizationId=${organizationId}`, `organizationSlug=${slug}`]) {
+                for (const who of [b, member.b]) expect((await list(who, `${one}&${one}`)).status).toBe(400)
             }
-            // That list takes no slug, so one given to it, twice or not, changes nothing.
-            expect((await list(member.b, twice[1] as string, 'list-invitations')).status).toBe(403)
-            expect((await list(b, twice[1] as string, 'list-invitations')).status).toBe(200)
-
             // None named and none active: an owner is told that, not that the list is not theirs.
             expect((await to(b, 'set-active', { organizationId: null })).status).toBe(200)
-            for (const path of paths) {
-                const { status, text } = await list(b, '', path)
+            const { status, text } = await list(b, '')
 
-                expect([path, status]).toEqual([path, 400])
-                expect(text).not.toContain('@acme.test')
-            }
+            expect(status).toBe(400)
+            expect(text).not.toContain('@acme.test')
         })
 
         it('counts an owner beyond the first hundred members, which the library reads unless told', async () => {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Invitations to an organization (12 §11.2), in Better Auth's tables: what Grant's routes ask of them.
+// Invitations to an organization (12 §11.2), in Better Auth's tables. Its own routes for them are closed over
+// HTTP, as they ask for nothing but the invitation's id: Grant's routes stand in for them and ask for the
+// secret of the link.
 
 import type { Clock } from '@grantgate/core'
 import type { AuthContext } from 'better-auth'
@@ -7,6 +9,16 @@ import { APIError } from 'better-auth/api'
 import { powerOf } from './role-step-up.ts'
 
 export const INVITATION_SECONDS = 7 * 24 * 60 * 60
+
+export const CLOSED_INVITATION_PATHS = [
+    '/organization/invite-member',
+    '/organization/accept-invitation',
+    '/organization/reject-invitation',
+    '/organization/cancel-invitation',
+    '/organization/get-invitation',
+    '/organization/list-invitations',
+    '/organization/list-user-invitations'
+]
 
 /** Whether a member holding `giver` may give `role`: an owner or admin, and none above their own. */
 export const mayGive = (giver: string | null, role: string) =>

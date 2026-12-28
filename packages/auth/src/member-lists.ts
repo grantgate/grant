@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The library's lists of members and of invitations hold addresses, and answer any member. Until Grant lists
-// them itself, they are for those who manage the organization (12 §12.3, `org.manage`).
+// The library's list of members holds their addresses, and answers any member. Until Grant lists them itself,
+// it is for those who manage the organization (12 §12.3, `org.manage`).
 
 import type { Clock } from '@grantgate/core'
 import type { GenericEndpointContext } from 'better-auth'
@@ -9,7 +9,6 @@ import { signedIn } from './passkey-session.ts'
 import { permissionsOfOrgRole } from './rbac.ts'
 
 const MEMBERS = '/organization/list-members'
-const INVITATIONS = '/organization/list-invitations'
 
 /** For Better Auth's `hooks.before`. `roleOf` reads the role a person holds in an organization now. */
 export async function managersList(
@@ -17,11 +16,11 @@ export async function managersList(
     clock: Clock,
     roleOf: (userId: string, organizationId: string) => Promise<string | null>
 ) {
-    if (ctx.path !== MEMBERS && ctx.path !== INVITATIONS) return
+    if (ctx.path !== MEMBERS) return
 
     // What the endpoint reads to choose the organization. In any other shape (a key given twice is a list),
     // the endpoint's own validation refuses the request.
-    const slug: unknown = ctx.path === MEMBERS ? ctx.query?.organizationSlug : undefined
+    const slug: unknown = ctx.query?.organizationSlug
     const named: unknown = ctx.query?.organizationId
     if (![slug, named].every((value) => value === undefined || typeof value === 'string')) return
 
@@ -45,8 +44,7 @@ export async function managersList(
     if (!permissionsOfOrgRole(role).has('org.manage')) {
         throw new APIError('FORBIDDEN', {
             code: 'auth.forbidden',
-            message:
-                'Only owners and admins of the organization can list its members and invitations. Ask one of them.'
+            message: 'Only owners and admins of the organization can list its members. Ask one of them.'
         })
     }
 }

@@ -11,7 +11,13 @@ import { uuidv7Generator } from '@grantgate/core'
 import { betterAuth } from 'better-auth'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
-import { INVITATION_SECONDS, type Invitations, invitations, mayGive } from './invitations.ts'
+import {
+    CLOSED_INVITATION_PATHS,
+    INVITATION_SECONDS,
+    type Invitations,
+    invitations,
+    mayGive
+} from './invitations.ts'
 import { managersList } from './member-lists.ts'
 import { keepingAnOwner } from './owner-guard.ts'
 import { passkeyRules } from './passkey-rules.ts'
@@ -406,9 +412,10 @@ export function createAuth(config: AuthConfig): Auth {
                 }
             }
         }),
-        // It answers any member with every member and their address, as long as the library reads. The two
-        // lists that remain are kept to owners and admins (member-lists.ts).
-        disabledPaths: ['/organization/get-full-organization'],
+        // get-full-organization answers any member with every member and their address, as long as the library
+        // reads; list-members is kept to owners and admins (member-lists.ts) until Grant lists them itself.
+        // Its routes for invitations take nothing but an id, or list them to any member: Grant's stand in.
+        disabledPaths: ['/organization/get-full-organization', ...CLOSED_INVITATION_PATHS],
         emailAndPassword: { enabled: false },
         // On in every environment (Better Auth enables it only in production). The memory store is per
         // replica or isolate; Grant's shared limiter for /api/auth/* (13) replaces it in Phase 2.
