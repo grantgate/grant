@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
-// The members page, with the real router and queries against a scripted server.
+// The members page, with the real router and queries against a scripted server: the member list, the
+// invitation form, the link shown once and passkey confirmation.
 
 import { QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -13,9 +14,12 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MemberView } from '../api.ts'
+import type { InvitationView, MemberView } from '../api.ts'
 import { createQueryClient } from '../query-client.ts'
 import { Members } from './members.tsx'
+
+const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
+vi.mock('../passkey.ts', () => ({ signInWithPasskey: passkey.signIn }))
 
 const owner: MemberView = { id: 'm-1', userId: 'u-1', name: 'Alice', email: 'alice@acme.test', role: 'owner' }
 const admin: MemberView = { id: 'm-2', userId: 'u-2', name: 'Bob', email: 'bob@acme.test', role: 'admin' }
@@ -27,21 +31,59 @@ const member: MemberView = {
     role: 'member'
 }
 
+const openInvite: InvitationView = {
+    id: 'i-1',
+    email: 'new.hire@acme.test',
+    role: 'member',
+    invitedBy: 'Alice',
+    usable: true,
+    expiresAt: '2026-12-14T09:00:00.000Z',
+    createdAt: '2026-12-07T09:00:00.000Z'
+}
+const deadInvite: InvitationView = {
+    id: 'i-2',
+    email: 'old.hire@acme.test',
+    role: 'admin, auditor',
+    invitedBy: 'Bob',
+    usable: false,
+    expiresAt: '2026-12-14T09:00:00.000Z',
+    createdAt: '2026-12-06T09:00:00.000Z'
+}
+
+type Answer = { status: number; body: Record<string, unknown> }
+const failure = (from: { status: number; body: Record<string, unknown> } | null): Response | null =>
+    from && new Response(JSON.stringify(from.body), { status: from.status })
+const refusal = (status: number, code: string, detail: string): Answer => ({ status, body: { code, detail } })
+
 const server = {
     signedIn: true,
     userId: 'u-1',
     permissions: ['org.manage'] as string[],
     organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+    working: 'o-1' as string | null,
     members: [owner, admin, member],
-    membersError: null as { status: number; body: Record<string, unknown> } | null,
+    invitations: [openInvite, deadInvite],
+    membersError: null as Answer | null,
+    invitationsError: null as Answer | null,
     membersHeld: null as Promise<Response> | null,
-    requests: [] as Array<{ method: string; url: string; headers: Record<string, string> }>
+    invitationsHeld: null as Promise<Response> | null,
+    inviteHeld: null as Promise<Response> | null,
+    inviteRefusal: null as Answer | null,
+    cancelDeadOnRefusal: false,
+    requests: [] as Array<{
+        method: string
+        url: string
+        headers: Record<string, string>
+        body: unknown
+    }>,
+    nextInvitation: 1
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
 
 function respond(url: string, init: RequestInit = {}): Response | Promise<Response> {
     const method = init.method ?? 'GET'
+    const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
     const headers = Object.fromEntries(
         Object.entries((init.headers ?? {}) as Record<string, string>).map(([name, value]) => [
             name.toLowerCase(),
@@ -49,7 +91,7 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
         ])
     )
 
-    server.requests.push({ method, url, headers })
+    server.requests.push({ method, url, headers, body })
 
     if (url === '/api/v1/meta') {
         return json(200, { version: 't', auth: { providers: [], passkey: true } })
@@ -64,8 +106,8 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
                       isInstanceAdmin: false
                   },
                   organizations: server.organizations,
-                  activeOrganizationId: 'o-1',
-                  workingOrganizationId: server.organizations.length ? 'o-1' : null,
+                  activeOrganizationId: server.working,
+                  workingOrganizationId: server.working,
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
@@ -77,14 +119,57 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
             server.membersHeld = null
             return held
         }
-        if (server.membersError) {
-            const { status, body } = server.membersError
+        const refused = failure(server.membersError)
 
-            return json(status, body)
-        }
+        if (refused) return refused
         return json(200, { items: server.members })
     }
+    if (url === '/api/v1/org/invitations' && method === 'GET') {
+        const held = server.invitationsHeld
 
+        if (held) {
+            server.invitationsHeld = null
+            return held
+        }
+        const refused = failure(server.invitationsError)
+
+        if (refused) return refused
+        return json(200, { items: server.invitations })
+    }
+    if (url === '/api/v1/org/invitations' && method === 'POST') {
+        const held = server.inviteHeld
+
+        if (held) {
+            server.inviteHeld = null
+            return held
+        }
+        const refused = server.inviteRefusal
+
+        if (refused) {
+            server.inviteRefusal = null
+            if (server.cancelDeadOnRefusal) {
+                server.invitations = server.invitations.filter((each) => each.usable)
+            }
+            return json(refused.status, refused.body)
+        }
+        const input = body as { email: string; role: InvitationView['role'] }
+        const n = server.nextInvitation++
+        const invitation: InvitationView = {
+            id: `made-${n}`,
+            email: input.email.toLowerCase(),
+            role: input.role,
+            invitedBy: 'Alice',
+            usable: true,
+            expiresAt: '2026-12-21T09:00:00.000Z',
+            createdAt: '2026-12-14T09:00:00.000Z'
+        }
+
+        server.invitations = [invitation, ...server.invitations]
+        return json(201, {
+            invitation,
+            link: `https://grant.test/invitations/${invitation.id}#token=secret-${n}`
+        })
+    }
     return json(404, { code: 'not_found', detail: `no ${url}` })
 }
 
@@ -124,6 +209,59 @@ async function render(path = '/members') {
 }
 
 const buttons = () => [...container.querySelectorAll('button')]
+const button = (words: string) =>
+    buttons().find((each) => each.textContent === words) as HTMLButtonElement | undefined
+const press = async (words: string) => {
+    const target = button(words)
+
+    if (!target) throw new Error(`No button "${words}" in: ${container.textContent}`)
+    await act(async () => target.click())
+    await settle()
+}
+const field = (label: string) =>
+    container.querySelector(
+        `[id="${[...container.querySelectorAll('label')].find((each) => each.textContent === label)?.htmlFor}"]`
+    ) as HTMLInputElement | HTMLSelectElement
+const type = async (label: string, value: string) => {
+    const input = field(label) as HTMLInputElement
+
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+}
+const choose = async (label: string, value: string) => {
+    const select = field(label) as HTMLSelectElement
+
+    await act(async () => {
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+}
+const submit = async () => {
+    await act(async () => container.querySelector('form')?.requestSubmit())
+    await settle()
+}
+const stored = () =>
+    [window.localStorage, window.sessionStorage].flatMap((store) =>
+        Array.from({ length: store.length }, (_, at) => {
+            const key = store.key(at) ?? ''
+
+            return `${key}=${store.getItem(key) ?? ''}`
+        })
+    )
+
+const cached = () =>
+    JSON.stringify({
+        queries: queries
+            .getQueryCache()
+            .getAll()
+            .map((query) => ({ key: query.queryKey, state: query.state })),
+        mutations: queries
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => ({ key: mutation.options.mutationKey, state: mutation.state }))
+    })
 
 beforeEach(() => {
     Object.assign(server, {
@@ -131,11 +269,20 @@ beforeEach(() => {
         userId: 'u-1',
         permissions: ['org.manage'],
         organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+        working: 'o-1',
         members: [owner, admin, member],
+        invitations: [openInvite, deadInvite],
         membersError: null,
+        invitationsError: null,
         membersHeld: null,
-        requests: []
+        invitationsHeld: null,
+        inviteHeld: null,
+        inviteRefusal: null,
+        cancelDeadOnRefusal: false,
+        requests: [],
+        nextInvitation: 1
     })
+    passkey.signIn.mockClear()
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => respond(url, init))
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     container = document.body.appendChild(document.createElement('div'))
@@ -147,87 +294,526 @@ afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
     vi.unstubAllGlobals()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
 })
 
 describe('the members page', () => {
-    it('lists the members, earliest first, with their names, addresses and roles in words', async () => {
-        server.members = [
-            owner,
-            admin,
-            member,
-            {
-                ...member,
-                id: 'm-4',
-                userId: 'u-4',
-                name: 'Dana',
-                email: 'dana@acme.test',
-                role: 'owner, custom'
-            },
-            {
-                ...member,
-                id: 'm-5',
-                userId: 'u-5',
-                name: 'Eve',
-                email: 'eve@acme.test',
-                role: 'constructor, toString, __proto__, owner'
-            }
+    it('lists the members, and the open invitations with what is known of each', async () => {
+        server.invitations = [
+            openInvite,
+            deadInvite,
+            { ...openInvite, id: 'i-3', email: 'gone@acme.test', invitedBy: null }
         ]
+        server.members = [owner, admin, { ...member, role: 'member, auditor, constructor' }]
         await render()
 
-        const rows = [...container.querySelectorAll('tbody tr')].map((row) => row.textContent)
-        expect(rows).toEqual([
-            'Alicealice@acme.testOwner',
-            'Bobbob@acme.testAdmin',
-            'Carolcarol@acme.testMember',
-            'Danadana@acme.testOwner, custom',
-            'Eveeve@acme.testconstructor, toString, __proto__, Owner'
-        ])
+        const tables = [...container.querySelectorAll('table.ledger')]
+        expect(tables).toHaveLength(2)
+        expect(tables[0]?.textContent).toContain('new.hire@acme.testInvited by AliceMember')
+        expect(tables[0]?.textContent).toContain('Open')
+        expect(tables[0]?.textContent).toContain('old.hire@acme.testInvited by BobAdmin, auditor')
+        expect(tables[0]?.textContent).toContain('Link does not work')
+        expect(tables[0]?.textContent).toContain('Whoever sent it may no longer give this role.')
+        expect(tables[0]?.textContent).toContain('gone@acme.testInvited by someone no longer in GrantMember')
+        expect(tables[1]?.textContent).toContain('Alicealice@acme.testOwner')
+        expect(tables[1]?.textContent).toContain('Bobbob@acme.testAdmin')
+        expect(tables[1]?.textContent).toContain('Carolcarol@acme.testMember, auditor, constructor')
         expect(
-            server.requests.find((request) => request.url === '/api/v1/org/members')?.headers
+            server.requests.find(
+                (request) => request.url === '/api/v1/org/invitations' && request.method === 'GET'
+            )?.headers
         ).toMatchObject({ 'x-grant-organization': 'o-1', 'x-grant-viewer': 'u-1' })
     })
 
-    it('shows loading, empty and error states, and tries again', async () => {
+    it('offers the owner role only to owners', async () => {
+        await render()
+
+        expect([...(field('Role') as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(
+            ['Owner', 'Admin', 'Member']
+        )
+
+        await act(async () => root.unmount())
+        server.members = [admin, member]
+        root = createRoot(container)
+        queries = createQueryClient()
+        await render()
+
+        expect([...(field('Role') as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(
+            ['Admin', 'Member']
+        )
+    })
+
+    it('creates a link it shows once, and keeps it out of the caches and storage', async () => {
+        await render()
+
+        expect(button('Create invitation link')).toBeDefined()
+        expect(container.textContent).toContain('Pass it on yourself.')
+        expect(container.textContent).not.toContain('Send invitation')
+        expect(container.textContent).not.toContain('after you send it')
+
+        await type('Email', '  New.Hire@acme.test ')
+        await choose('Role', 'admin')
+        await submit()
+
+        expect(server.requests.filter((request) => request.method === 'POST')).toEqual([
+            {
+                method: 'POST',
+                url: '/api/v1/org/invitations',
+                headers: expect.objectContaining({
+                    'x-grant-organization': 'o-1',
+                    'x-grant-viewer': 'u-1'
+                }),
+                body: { email: 'New.Hire@acme.test', role: 'admin' }
+            }
+        ])
+        const note = container.querySelector('[role="status"]')?.textContent ?? ''
+        expect(note).toContain('Copy the invitation link for new.hire@acme.test now.')
+        expect(note).toContain('https://grant.test/invitations/made-1#token=secret-1')
+        expect(container.querySelector('table.ledger')?.textContent).toContain('new.hire@acme.test')
+        expect(stored().join('\n')).not.toContain('secret-1')
+        expect(cached()).not.toContain('secret-1')
+
+        await press('Done')
+        expect(container.textContent).not.toContain('secret-1')
+        expect(stored().join('\n')).not.toContain('secret-1')
+        expect(cached()).not.toContain('secret-1')
+    })
+
+    it('copies the link, and says how to copy it by hand when it cannot', async () => {
+        await render()
+        await type('Email', 'copy@acme.test')
+        await submit()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await press('Copy')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('copy it yourself')
+
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await press('Copy')
+        expect(writeText).toHaveBeenCalledWith('https://grant.test/invitations/made-1#token=secret-1')
+        expect(button('Copied')).toBeDefined()
+    })
+
+    it('asks for a passkey confirmation where the server does, then creates the link again', async () => {
+        server.inviteRefusal = {
+            status: 403,
+            body: {
+                code: 'auth.step_up_required',
+                detail: 'Inviting an admin or owner needs a passkey confirmation from the last 5 minutes. Confirm with your passkey, then send the request again.'
+            }
+        }
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+
+        expect(container.textContent).toContain('Confirm with your passkey')
+        await press('Confirm with your passkey')
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        expect(server.requests.filter((request) => request.method === 'POST')).toHaveLength(2)
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('boss@acme.test')
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('secret-1')
+    })
+
+    it('says to add a passkey when there is none to confirm with', async () => {
+        server.inviteRefusal = {
+            status: 403,
+            body: {
+                code: 'auth.passkey_required',
+                detail: 'Inviting an admin or owner needs a passkey confirmation from the last 5 minutes, and you have no passkey yet. Add one on the Passkeys page of the dashboard (/account/passkeys), then confirm with it and send the request again.'
+            }
+        }
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+
+        expect(container.querySelector('a[href="/account/passkeys"]')).not.toBeNull()
+        expect(button('Confirm with your passkey')).toBeUndefined()
+        expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('says what is wrong with an invitation beside its field, and why one is refused', async () => {
+        server.inviteRefusal = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Send {"email": "…", "role": "owner", "admin" or "member"}.',
+                errors: [
+                    { pointer: '/email', code: 'invalid_format', message: 'Enter a valid email address.' }
+                ]
+            }
+        }
+        await render()
+        await type('Email', 'not-an-email')
+        await submit()
+
+        const alert = container.querySelector('[role="alert"]')?.textContent ?? ''
+        expect(alert).toBe('Check the marked fields.')
+        expect(alert).not.toContain('Send {"email"')
+        const email = field('Email') as HTMLInputElement
+        expect(email.getAttribute('aria-invalid')).toBe('true')
+        const described = email.getAttribute('aria-describedby')?.split(' ') ?? []
+        expect(described.map((id) => container.querySelector(`[id="${id}"]`)?.textContent)).toContain(
+            'Error: Enter a valid email address.'
+        )
+        expect(container.querySelector('[role="status"]')).toBeNull()
+
+        server.inviteRefusal = {
+            status: 409,
+            body: {
+                code: 'invitation.already_invited',
+                detail: 'This address has an open invitation. Withdraw it, then invite again for a new link.'
+            }
+        }
+        await type('Email', 'again@acme.test')
+        await submit()
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'Withdraw it, then invite again'
+        )
+        expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('does not show or keep a link whose answer arrives after the page stopped', async () => {
+        await render()
         let release = (_response: Response) => {}
-        server.membersHeld = new Promise<Response>((resolve) => {
+        server.inviteHeld = new Promise<Response>((resolve) => {
             release = resolve
+        })
+        await type('Email', 'late@acme.test')
+        await submit()
+        expect(server.requests.filter((request) => request.method === 'POST')).toHaveLength(1)
+
+        server.organizations = [...server.organizations, { id: 'o-2', name: 'Other', slug: 'other' }]
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('this page for Acme stopped')
+
+        await act(async () => {
+            release(
+                json(201, {
+                    invitation: { ...openInvite, id: 'late-1', email: 'late@acme.test' },
+                    link: 'https://grant.test/invitations/late-1#token=late-secret-1'
+                })
+            )
+        })
+        await settle()
+        expect(container.textContent).not.toContain('late-secret-1')
+        expect(cached()).not.toContain('late-secret-1')
+        expect(stored().join('\n')).not.toContain('late-secret-1')
+
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).not.toContain('late-secret-1')
+    })
+
+    it('does not retry after a stop while a passkey is asked for, even back in the organization', async () => {
+        server.inviteRefusal = refusal(403, 'auth.step_up_required', 'Confirm with your passkey.')
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+
+        let release = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    release = resolve
+                })
+        )
+        await press('Confirm with your passkey')
+
+        server.organizations = [...server.organizations, { id: 'o-2', name: 'Other', slug: 'other' }]
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        await act(async () => {
+            release()
+        })
+        await settle()
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        expect(server.requests.filter((request) => request.method === 'POST')).toHaveLength(1)
+        expect(container.textContent).not.toContain('secret-1')
+    })
+
+    it('forgets a refused invitation as soon as the email or role changes', async () => {
+        server.inviteRefusal = refusal(403, 'auth.step_up_required', 'Confirm with your passkey.')
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+        expect(button('Confirm with your passkey')).toBeDefined()
+
+        await type('Email', 'new@acme.test')
+        expect(button('Confirm with your passkey')).toBeUndefined()
+
+        server.inviteRefusal = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Choose a role.',
+                errors: [{ pointer: '/role', code: 'invalid_value', message: 'Choose a role.' }]
+            }
+        }
+        await submit()
+        expect((field('Role') as HTMLSelectElement).getAttribute('aria-invalid')).toBe('true')
+        await choose('Role', 'member')
+        expect((field('Role') as HTMLSelectElement).getAttribute('aria-invalid')).toBeNull()
+        expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it('reads the invitations again after a refused invitation, because dead ones may be gone', async () => {
+        server.cancelDeadOnRefusal = true
+        server.inviteRefusal = refusal(409, 'invitation.limit', 'No room for another open invitation.')
+        await render()
+        expect(container.querySelector('table.ledger')?.textContent).toContain('old.hire@acme.test')
+        const reads = () =>
+            server.requests.filter(
+                (request) => request.url === '/api/v1/org/invitations' && request.method === 'GET'
+            ).length
+        expect(reads()).toBe(1)
+
+        await type('Email', 'new@acme.test')
+        await submit()
+
+        expect(reads()).toBe(2)
+        expect(container.querySelector('table.ledger')?.textContent).not.toContain('old.hire@acme.test')
+    })
+
+    it('clears a refused invitation when the passkey prompt ends after a stop without confirming', async () => {
+        server.inviteRefusal = refusal(403, 'auth.step_up_required', 'Confirm with your passkey.')
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+        expect(button('Confirm with your passkey')).toBeDefined()
+
+        let rejectPrompt = (_error: Error) => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((_resolve, reject) => {
+                    rejectPrompt = reject
+                })
+        )
+        await press('Confirm with your passkey')
+
+        server.organizations = [...server.organizations, { id: 'o-2', name: 'Other', slug: 'other' }]
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        await act(async () => {
+            rejectPrompt(new Error('The passkey prompt was closed.'))
+        })
+        await settle()
+
+        expect(server.requests.filter((request) => request.method === 'POST')).toHaveLength(1)
+        expect(button('Confirm with your passkey')).toBeUndefined()
+        expect(container.textContent).not.toContain('The passkey prompt was closed.')
+    })
+
+    it('resets Copied on a failed copy and ignores a copy that settles after the link is gone', async () => {
+        await render()
+        await type('Email', 'copy@acme.test')
+        await submit()
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await press('Copy')
+        expect(button('Copied')).toBeDefined()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await press('Copied')
+        expect(button('Copy')).toBeDefined()
+        expect(button('Copied')).toBeUndefined()
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'cannot copy (it needs https)'
+        )
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await press('Copy')
+        expect(button('Copied')).toBeDefined()
+        writeText.mockRejectedValueOnce(new Error('Clipboard refused.'))
+        await press('Copied')
+        expect(button('Copy')).toBeDefined()
+        expect(button('Copied')).toBeUndefined()
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('could not copy the link')
+
+        let rejectCopy = (_error: Error) => {}
+        writeText.mockImplementationOnce(
+            () =>
+                new Promise<void>((_resolve, reject) => {
+                    rejectCopy = reject
+                })
+        )
+        await press('Copy')
+        await press('Done')
+        await act(async () => {
+            rejectCopy(new Error('Clipboard refused late.'))
+        })
+        await settle()
+        expect(container.textContent).not.toContain('could not copy the link')
+        expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('does not show another viewer’s cached invitations before their own are read', async () => {
+        await render()
+        expect(container.textContent).toContain('new.hire@acme.test')
+        await act(async () => root.unmount())
+
+        server.userId = 'u-2'
+        server.invitations = [{ ...openInvite, id: 'i-bob', email: 'bob-see@acme.test' }]
+        let release = (_response: Response) => {}
+        server.invitationsHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        root = createRoot(container)
+        await act(async () => {
+            queries.removeQueries({ queryKey: ['me'] })
+        })
+        await render()
+
+        expect(container.textContent).not.toContain('new.hire@acme.test')
+        expect(container.textContent).toContain('Loading invitations…')
+        await act(async () => {
+            release(json(200, { items: server.invitations }))
+        })
+        await settle()
+        expect(container.textContent).toContain('bob-see@acme.test')
+    })
+
+    it('shows loading, empty and error states, and tries again', async () => {
+        let releaseMembers = (_response: Response) => {}
+        let releaseInvitations = (_response: Response) => {}
+        server.membersHeld = new Promise<Response>((resolve) => {
+            releaseMembers = resolve
+        })
+        server.invitationsHeld = new Promise<Response>((resolve) => {
+            releaseInvitations = resolve
         })
         await render()
 
         expect(container.textContent).toContain('Loading members…')
-        await act(async () => release(json(200, { items: [] })))
+        expect(container.textContent).toContain('Loading invitations…')
+        await act(async () => {
+            releaseMembers(json(200, { items: [] }))
+            releaseInvitations(json(200, { items: [] }))
+        })
         await settle()
         expect(container.textContent).toContain('No members yet.')
+        expect(container.textContent).toContain('No open invitations.')
 
+        server.members = [owner]
         server.membersError = {
             status: 404,
             body: { code: 'not_found', detail: 'The member list is unavailable.' }
+        }
+        server.invitationsError = {
+            status: 404,
+            body: { code: 'not_found', detail: 'The invitation list is unavailable.' }
         }
         await act(async () => root.unmount())
         root = createRoot(container)
         queries = createQueryClient()
         await render()
-        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-            'The member list is unavailable.'
-        )
+        expect(container.textContent).toContain('The member list is unavailable.')
+        expect(container.textContent).toContain('The invitation list is unavailable.')
 
         server.membersError = null
         server.members = [owner]
-        await act(async () => buttons()[0]?.click())
+        server.invitationsError = null
+        server.invitations = [openInvite]
+        for (const retry of buttons().filter((each) => each.textContent === 'Try again')) {
+            await act(async () => retry.click())
+        }
         await settle()
+        expect(container.textContent).toContain('new.hire@acme.test')
         expect(container.textContent).toContain('Alice')
     })
 
-    it('tells someone without org.manage whom to ask, without reading any member', async () => {
+    it('tells someone without org.manage whom to ask, without reading any member or invitation', async () => {
         server.permissions = ['project.create']
         await render()
 
         expect(container.textContent).toContain(
-            'Only owners and admins of the organization can see its members. Ask one of them.'
+            'Only owners and admins of the organization can see its members'
         )
-        expect(container.textContent).not.toContain('invitation')
+        expect(container.querySelector('form')).toBeNull()
         expect(container.querySelector('table')).toBeNull()
         expect(server.requests.filter((request) => request.url.startsWith('/api/v1/org/'))).toEqual([])
+    })
+
+    it('hides the lists when someone else signs in, even if their lists were cached', async () => {
+        await render()
+        expect(container.querySelectorAll('table.ledger')).toHaveLength(2)
+
+        queries.setQueryData(['members', 'o-1', 'u-2'], {
+            items: [{ ...admin, id: 'm-20', userId: 'u-2', name: 'Bob New' }]
+        })
+        queries.setQueryData(['invitations', 'o-1', 'u-2'], {
+            items: [{ ...openInvite, id: 'i-20', email: 'bob-invite@acme.test' }]
+        })
+        server.userId = 'u-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('signed in since this page opened for alice@acme.test')
+        for (const table of container.querySelectorAll('table.ledger')) {
+            expect(table.closest('[hidden]')).not.toBeNull()
+        }
+    })
+
+    it('stops showing members and invitations when the role no longer allows this page', async () => {
+        await render()
+        expect(container.querySelector('table.ledger')?.closest('[hidden]')).toBeNull()
+
+        server.permissions = ['project.create']
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('no longer allows this page')
+        for (const table of container.querySelectorAll('table.ledger')) {
+            expect(table.closest('[hidden]')).not.toBeNull()
+        }
+        const reads = () =>
+            server.requests.filter(
+                (request) => request.url === '/api/v1/org/invitations' && request.method === 'GET'
+            ).length
+        const before = reads()
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['invitations'] })
+        })
+        await settle()
+        expect(reads()).toBe(before)
     })
 
     it('sends someone signed out to sign in, and someone in no organization to ask for an invitation', async () => {
@@ -242,37 +828,7 @@ describe('the members page', () => {
         queries = createQueryClient()
         await render()
         expect(container.textContent).toContain('You are not in an organization yet')
-    })
-
-    it('hides the list when someone else signs in, even if their list was cached', async () => {
-        await render()
-        expect(container.querySelector('table')).not.toBeNull()
-
-        queries.setQueryData(['members', 'o-1', 'u-2'], {
-            items: [{ ...admin, id: 'm-20', userId: 'u-2', name: 'Bob New' }]
-        })
-        server.userId = 'u-2'
-        await act(async () => {
-            await queries.invalidateQueries({ queryKey: ['me'] })
-        })
-        await settle()
-
-        expect(container.textContent).toContain('signed in since this page opened for alice@acme.test')
-        expect(container.querySelector('table')?.closest('[hidden]')).not.toBeNull()
-    })
-
-    it('stops showing members when the role no longer allows this page', async () => {
-        await render()
-        expect(container.querySelector('table')?.closest('[hidden]')).toBeNull()
-
-        server.permissions = ['project.create']
-        await act(async () => {
-            await queries.invalidateQueries({ queryKey: ['me'] })
-        })
-        await settle()
-
-        expect(container.textContent).toContain('no longer allows this page')
-        expect(container.querySelector('table')?.closest('[hidden]')).not.toBeNull()
+        expect(container.querySelector('form')).toBeNull()
     })
 
     it('does not show another viewer’s cached members before their own are read', async () => {

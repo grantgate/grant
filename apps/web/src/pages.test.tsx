@@ -784,8 +784,7 @@ describe('home', () => {
 
         const link = container.querySelector('a[href="/members"]')
         expect(link).not.toBeNull()
-        expect(link?.parentElement?.textContent).toContain('who is in it')
-        expect(link?.parentElement?.textContent).not.toContain('invitation')
+        expect(link?.parentElement?.textContent).toContain('invitations to join it')
     })
 
     it('asks to choose again when the chosen organization is no longer theirs', async () => {
