@@ -6,6 +6,7 @@ import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from '../action-facts.ts'
+import type { TriedTag } from '../api.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { failingNote, isTextsOrAbsent, OUTCOMES, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
@@ -15,7 +16,7 @@ import { readAt, useFollowed } from './follow.ts'
 import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
-import { useRuleCheck } from './rule-check.ts'
+import { kindChoices, useRuleCheck } from './rule-check.ts'
 import { RuleTester } from './rule-tester.tsx'
 import { Said, UnreadableRules } from './said.tsx'
 import { TemplateField } from './template-field.tsx'
@@ -103,7 +104,12 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const reason = text(rule.reason)
     // Releases are not tried in the middle of a word: a box is left first.
     const [typing, setTyping] = useState(false)
-    const check = useRuleCheck(builder, key, when, reason, typing)
+    const [typed, setSample] = useState<TriedTag>()
+    const kinds = kindChoices(draft)
+    // A kind taken out of the draft is not asked for any more.
+    const sample =
+        typed?.type === undefined || kinds.some(({ id }) => id === typed.type) ? typed : { tag: typed.tag }
+    const check = useRuleCheck(builder, key, when, reason, typing, sample)
     const { answer, unasked, paused, again } = check
     const form = useRef<HTMLDivElement>(null)
     // A box that is taken away, or disabled, under the focus says nothing of having been left.
@@ -380,6 +386,10 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     check={check}
                     held={canEdit ? (typing ? 'typing' : undefined) : 'locked'}
                     unready={!when.trim() || conditionFound.some((each) => each.severity === 'error')}
+                    kinds={kinds}
+                    sample={sample}
+                    onTry={setSample}
+                    onAgain={check.again}
                 />
             )}
             {/* Outside the form: it is said on a narrow screen too, where what was checked is. */}
