@@ -199,7 +199,7 @@ async function webApp() {
     if (passkeyIssue || !login.passkey) {
         // Step-up is a passkey confirmation (12 §6), and nothing stands in for it.
         log.warn(
-            'without passkeys, Grant refuses to publish a change to a protected environment, to run or decide on a run in one or one with a step-up guard, and to set the secret of the older release route'
+            'without passkeys, Grant refuses to make anyone an owner or admin, to publish a change to a protected environment, to run or decide on a run in one or one with a step-up guard, and to set the secret of the older release route'
         )
     }
 

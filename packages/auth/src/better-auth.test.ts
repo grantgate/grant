@@ -1535,6 +1535,159 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             }
             expect(attempts).toBe(3)
         })
+
+        const to = (b: Browser, path: string, body: unknown) =>
+            b.fetch(`${APP}/api/auth/organization/${path}`, json(body))
+        const answer = async <T>(response: Promise<Response>) => (await (await response).json()) as T
+        const newOrganization = async (b: Browser) =>
+            (await answer<{ id: string }>(to(b, 'create', { name: 'Powers', slug: `powers-${++sequence}` })))
+                .id
+
+        /** Someone new, signed in, whom `b` has invited with `role` and who has accepted. */
+        async function joined(b: Browser, organizationId: string, role: string) {
+            const who = person()
+            const invited = to(b, 'invite-member', { organizationId, email: who.email, role })
+            const { id: invitationId } = await answer<{ id: string }>(invited)
+            const theirs = browser()
+            await signIn(theirs, who)
+            const accepted = to(theirs, 'accept-invitation', { invitationId })
+            const memberId = (await answer<{ member: { id: string } }>(accepted)).member.id
+
+            return { b: theirs, memberId, userId: (await sessionOf(theirs))?.user.id as string }
+        }
+
+        /** A request with `b`'s session to a server set up without passkeys. */
+        const withoutPasskeys = (b: Browser, path: string, body: unknown) => {
+            const server = createAuth({
+                database: store.authDatabase,
+                baseURL: APP,
+                secret: SECRET,
+                passkey: false,
+                rateLimit: false,
+                log: () => {}
+            })
+            const headers = cookieHeader(b)
+            headers.set('origin', APP)
+            headers.set('content-type', 'application/json')
+            const url = `${APP}/api/auth/organization/${path}`
+
+            return server.handler(new Request(url, { ...json(body), headers }), CLIENT)
+        }
+
+        it('gives the role of owner or admin, to a member or by invitation, only with a proof', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const organizationId = await newOrganization(b)
+            const invite = (role: unknown) =>
+                to(b, 'invite-member', { organizationId, email: person().email, role })
+            // Someone joins as a member, which takes no passkey.
+            const them = await joined(b, organizationId, 'member')
+            const give = (role: unknown) =>
+                to(b, 'update-member-role', { organizationId, memberId: them.memberId, role })
+            const held = () => auth.memberRole(them.userId, organizationId)
+            logged.length = 0
+
+            for (const role of ['admin', 'owner', ['member', 'admin'], 'member, owner']) {
+                expect([role, await codeOf(await give(role))]).toEqual([role, needsProof])
+                expect([role, await codeOf(await invite(role))]).toEqual([role, needsProof])
+            }
+            expect(await held()).toBe('member')
+            expect(logged).toContainEqual(['info', `A step-up was refused for account ${userId}`])
+
+            expect((await prove(b, authenticator)).status).toBe(200)
+            expect((await invite('owner')).status).toBe(200)
+            expect((await give('owner')).status).toBe(200)
+            expect(await held()).toBe('owner')
+
+            // A proof counts for five minutes. What gives nobody more takes none.
+            await setSession(userId, { passkeyAt: minutesAgo(6) })
+            expect((await give('owner')).status).toBe(200)
+            expect((await give('admin')).status).toBe(200)
+            expect((await give('admin')).status).toBe(200)
+            expect(await codeOf(await give('owner'))).toEqual(needsProof)
+            expect((await give('member')).status).toBe(200)
+            expect(await codeOf(await give('admin'))).toEqual(needsProof)
+            expect(await held()).toBe('member')
+        })
+
+        it('leaves those the endpoint refuses to it, and logs no step-up for them', async () => {
+            const { b, authenticator } = await enrolled()
+            const organizationId = await newOrganization(b)
+            expect((await prove(b, authenticator)).status).toBe(200)
+            const admin = await joined(b, organizationId, 'admin')
+            const member = await joined(b, organizationId, 'member')
+            const stranger = browser()
+            await signIn(stranger, person())
+            const asks = (who: Browser, role: string) => [
+                to(who, 'update-member-role', { organizationId, memberId: member.memberId, role }),
+                to(who, 'invite-member', { organizationId, email: person().email, role })
+            ]
+            logged.length = 0
+
+            for (const response of [
+                ...asks(member.b, 'admin'),
+                ...asks(stranger, 'admin'),
+                // An admin may make admins, and no owner.
+                ...asks(admin.b, 'owner')
+            ]) {
+                const { code } = await codeOf(await response)
+                expect(code).toMatch(/NOT_ALLOWED|NOT_FOUND/)
+            }
+            expect(logged.filter(([, message]) => message.startsWith('A step-up'))).toEqual([])
+            expect(await auth.memberRole(member.userId, organizationId)).toBe('member')
+        })
+
+        it('judges an invitation sent again by the role it keeps, whatever the request says', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const organizationId = await newOrganization(b)
+            const [admin, member] = [person().email, person().email]
+            const invite = (email: string, role: string, resend = false) =>
+                to(b, 'invite-member', { organizationId, email, role, resend })
+            expect((await prove(b, authenticator)).status).toBe(200)
+            const sent = await answer<{ id: string; role: string }>(invite(admin, 'admin'))
+            expect((await invite(member, 'member')).status).toBe(200)
+            await setSession(userId, { passkeyAt: minutesAgo(6) })
+
+            expect(await codeOf(await invite(admin, 'member', true))).toEqual(needsProof)
+            expect(await codeOf(await invite(admin.toUpperCase(), 'member', true))).toEqual(needsProof)
+            // Sent again, a member's invitation stays a member's.
+            expect((await invite(member, 'admin', true)).status).toBe(200)
+
+            expect((await prove(b, authenticator)).status).toBe(200)
+            const again = await answer<{ id: string; role: string }>(invite(admin, 'member', true))
+            expect(again).toMatchObject({ id: sent.id, role: 'admin' })
+        })
+
+        it('says when the person has no passkey to confirm with', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const body = { organizationId, email: person().email, role: 'admin' }
+
+            expect(await codeOf(await to(b, 'invite-member', body))).toEqual({
+                status: 403,
+                code: 'auth.passkey_required'
+            })
+            // With no session there is nobody to ask a proof of.
+            expect((await to(browser(), 'invite-member', body)).status).toBe(401)
+        })
+
+        it('still lowers a role on a server that takes no passkey, and gives none', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const organizationId = await newOrganization(b)
+            expect((await prove(b, authenticator)).status).toBe(200)
+            const admin = await joined(b, organizationId, 'admin')
+            // No proof from before passkeys were turned off.
+            await setSession(userId, { passkeyAt: minutesAgo(6) })
+            const change = (role: string) =>
+                withoutPasskeys(b, 'update-member-role', { organizationId, memberId: admin.memberId, role })
+
+            expect((await change('member')).status).toBe(200)
+            expect(await codeOf(await change('admin'))).toEqual({
+                status: 403,
+                code: 'auth.passkey_unavailable'
+            })
+            expect(await auth.memberRole(admin.userId, organizationId)).toBe('member')
+        })
     })
 
     // Slow by nature: 21 people sign in and enrol before the limit is tried, over a hundred requests with
