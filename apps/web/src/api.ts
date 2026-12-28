@@ -1337,6 +1337,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 `${API_BASE_PATH}/org/invitations`,
                 invitation
             ),
+        withdrawInvitation: (id: string) =>
+            call<void>(`${API_BASE_PATH}/org/invitations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(

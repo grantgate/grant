@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The members page, with the real router and queries against a scripted server: the member list, the
-// invitation form, the link shown once and passkey confirmation.
+// invitation form, the link shown once, passkey confirmation and withdrawing through a dialog.
 
 import { QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -69,6 +69,8 @@ const server = {
     invitationsHeld: null as Promise<Response> | null,
     inviteHeld: null as Promise<Response> | null,
     inviteRefusal: null as Answer | null,
+    withdrawRefusal: null as Answer | null,
+    withdrawHeld: null as Promise<Response> | null,
     cancelDeadOnRefusal: false,
     requests: [] as Array<{
         method: string
@@ -170,6 +172,30 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
             link: `https://grant.test/invitations/${invitation.id}#token=secret-${n}`
         })
     }
+    const withdrawing = /^\/api\/v1\/org\/invitations\/(.+)$/.exec(url)
+
+    if (withdrawing && method === 'DELETE') {
+        const held = server.withdrawHeld
+
+        if (held) {
+            server.withdrawHeld = null
+            return held.then((response) => {
+                if (response.status === 204) {
+                    server.invitations = server.invitations.filter((each) => each.id !== withdrawing[1])
+                }
+                return response
+            })
+        }
+        const refused = server.withdrawRefusal
+
+        if (refused) {
+            server.withdrawRefusal = null
+            return json(refused.status, refused.body)
+        }
+        server.invitations = server.invitations.filter((each) => each.id !== withdrawing[1])
+        return new Response(null, { status: 204 })
+    }
+
     return json(404, { code: 'not_found', detail: `no ${url}` })
 }
 
@@ -242,6 +268,18 @@ const submit = async () => {
     await act(async () => container.querySelector('form')?.requestSubmit())
     await settle()
 }
+const dialog = () => container.querySelector('dialog')
+const inDialog = async (words: string) => {
+    const target = [...(dialog()?.querySelectorAll('button') ?? [])].find(
+        (each) => each.textContent === words
+    )
+
+    if (!target) throw new Error(`No "${words}" button in the dialog`)
+    await act(async () => target.click())
+    await settle()
+}
+const withdrawButton = (email: string) =>
+    buttons().find((each) => each.textContent === `Withdraw ${email}`) as HTMLButtonElement
 const stored = () =>
     [window.localStorage, window.sessionStorage].flatMap((store) =>
         Array.from({ length: store.length }, (_, at) => {
@@ -278,6 +316,8 @@ beforeEach(() => {
         invitationsHeld: null,
         inviteHeld: null,
         inviteRefusal: null,
+        withdrawRefusal: null,
+        withdrawHeld: null,
         cancelDeadOnRefusal: false,
         requests: [],
         nextInvitation: 1
@@ -705,6 +745,166 @@ describe('the members page', () => {
         })
         await settle()
         expect(container.textContent).toContain('bob-see@acme.test')
+    })
+
+    it('asks before withdrawing an invitation, withdraws it when confirmed, and keeps the keyboard near', async () => {
+        await render()
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('Withdraw the invitation for new.hire@acme.test?')
+        expect(dialog()?.textContent).toContain('Its link stops working at once.')
+        await inDialog('Cancel')
+        expect(dialog()).toBeNull()
+        expect(server.requests.some((request) => request.method === 'DELETE')).toBe(false)
+
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(dialog()).toBeNull()
+        expect(
+            server.requests
+                .filter((request) => request.method === 'DELETE')
+                .map(({ url, headers }) => ({ url, headers }))
+        ).toEqual([
+            {
+                url: '/api/v1/org/invitations/i-1',
+                headers: expect.objectContaining({
+                    'x-grant-organization': 'o-1',
+                    'x-grant-viewer': 'u-1'
+                })
+            }
+        ])
+        expect(container.querySelector('table.ledger')?.textContent).not.toContain('new.hire@acme.test')
+        expect(document.activeElement).toBe(withdrawButton('old.hire@acme.test'))
+
+        await act(async () => withdrawButton('old.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(container.textContent).toContain('No open invitations.')
+        const heading = [...container.querySelectorAll('h2')].find(
+            (each) => each.textContent === 'Open invitations'
+        )
+        expect(document.activeElement).toBe(heading)
+    })
+
+    it('says why withdrawing failed, keeps the keyboard near and reads the list again', async () => {
+        server.withdrawRefusal = {
+            status: 404,
+            body: {
+                code: 'not_found',
+                detail: 'This organization has no open invitation with that id: it may have been taken, withdrawn or expired.'
+            }
+        }
+        await render()
+        server.invitations = [deadInvite]
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('may have been taken')
+        expect(container.querySelector('[role="status"]')).toBeNull()
+        expect(container.querySelector('table.ledger')?.textContent).not.toContain('new.hire@acme.test')
+        expect(document.activeElement).toBe(withdrawButton('old.hire@acme.test'))
+    })
+
+    it('clears the shown link when its invitation is withdrawn', async () => {
+        await render()
+        await type('Email', 'copy@acme.test')
+        await submit()
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('secret-1')
+
+        await act(async () => withdrawButton('copy@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(container.querySelector('[role="status"]')).toBeNull()
+        expect(container.textContent).not.toContain('secret-1')
+    })
+
+    it('drops a withdrawal that fails after the page stopped, and shows no note when it returns', async () => {
+        await render()
+        let release = (_response: Response) => {}
+        server.withdrawHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        server.organizations = [...server.organizations, { id: 'o-2', name: 'Other', slug: 'other' }]
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('this page for Acme stopped')
+
+        await act(async () => {
+            release(json(409, { code: 'auth.organization_changed', detail: 'Now in another organization.' }))
+        })
+        await settle()
+        expect(container.textContent).not.toContain('Now in another organization.')
+
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).not.toContain('Now in another organization.')
+    })
+
+    it('lets Escape close the withdrawal dialog while the withdrawal is still under way', async () => {
+        await render()
+        let release = (_response: Response) => {}
+        server.withdrawHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+        expect(dialog()).not.toBeNull()
+
+        await act(async () => {
+            ;(dialog() as HTMLDialogElement).close()
+        })
+        await settle()
+        expect(dialog()).toBeNull()
+
+        await act(async () => {
+            release(new Response(null, { status: 204 }))
+        })
+        await settle()
+        expect(container.querySelector('table.ledger')?.textContent).not.toContain('new.hire@acme.test')
+    })
+
+    it('holds withdrawal still while a passkey confirmation is under way', async () => {
+        server.inviteRefusal = refusal(403, 'auth.step_up_required', 'Confirm with your passkey.')
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+        let release = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    release = resolve
+                })
+        )
+        await press('Confirm with your passkey')
+
+        expect(withdrawButton('new.hire@acme.test').disabled).toBe(true)
+        expect(withdrawButton('old.hire@acme.test').disabled).toBe(true)
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        expect(dialog()).toBeNull()
+
+        await act(async () => {
+            release()
+        })
+        await settle()
     })
 
     it('shows loading, empty and error states, and tries again', async () => {

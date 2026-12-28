@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // The people of an organization (12 §11.2, §12.3): owners and admins read its members, create an
-// invitation link for an email address that is shown once, and read open invitations. Nobody else opens
-// this page.
+// invitation link for an email address that is shown once, read open invitations and withdraw them. Nobody
+// else opens this page.
 
 import { Button, Stamp, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { ApiError, apiFor, type MemberView, ORG_ROLES, type OrgRole } from '../api.ts'
+import { ApiError, apiFor, type InvitationView, type MemberView, ORG_ROLES, type OrgRole } from '../api.ts'
+import { Dialog } from '../dialog.tsx'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Labelled } from './labelled.tsx'
+import { useFocusNext } from './order-buttons.tsx'
 import { type Found, Problems } from './problems.tsx'
 
 const TITLE = 'Members'
@@ -80,6 +82,7 @@ export function Members() {
 function MemberList({ organization, canManage }: { organization: PinnedOrganization; canManage: boolean }) {
     const queryClient = useQueryClient()
     const askAgain = useAskAgainWhenRefused()
+    const focusNext = useFocusNext()
     const { id: org, viewer, stopped, someoneElse } = organization
     const client = apiFor(org, viewer)
     const members = useQuery({
@@ -97,21 +100,27 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
 
     const [email, setEmail] = useState('')
     const [role, setRole] = useState<OrgRole>('member')
-    const [busy, setBusy] = useState(false)
+    const [pending, setPending] = useState(0)
     const [confirming, setConfirming] = useState(false)
-    const [created, setCreated] = useState<{ link: string; email: string } | null>(null)
+    const [created, setCreated] = useState<{ id: string; link: string; email: string } | null>(null)
     const [failedInvite, setFailedInvite] = useState<{
         error: unknown
         email: string
         role: OrgRole
     } | null>(null)
+    const [failedWithdraw, setFailedWithdraw] = useState<unknown>(null)
+    const [withdrawing, setWithdrawing] = useState<InvitationView | null>(null)
     const [copied, setCopied] = useState(false)
     const [copyError, setCopyError] = useState<unknown>(null)
+    const invitationsSection = useRef<HTMLElement>(null)
+    const invitationsHeading = useRef<HTMLHeadingElement>(null)
     const createdRef = useRef(created)
     const stoppedRef = useRef(stopped)
+    const pendingRef = useRef(0)
     const confirmingRef = useRef(false)
     const wasStopped = useRef(stopped)
     const epoch = useRef(0)
+    const busy = pending > 0
 
     createdRef.current = created
 
@@ -125,6 +134,8 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
 
         createdRef.current = null
         setCreated(null)
+        setFailedWithdraw(null)
+        setWithdrawing(null)
         setCopied(false)
         setCopyError(null)
         if (!confirmingRef.current) setFailedInvite(null)
@@ -135,12 +146,22 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         : ROLES.filter((each) => each.id !== 'owner')
     const chosen = offered.some((each) => each.id === role) ? role : 'member'
 
+    function beginWork() {
+        pendingRef.current += 1
+        setPending((count) => count + 1)
+    }
+
+    function finishWork() {
+        pendingRef.current -= 1
+        setPending((count) => count - 1)
+    }
+
     async function sendInvite(to: string, as: OrgRole) {
-        if (stoppedRef.current) return
+        if (stoppedRef.current || pendingRef.current > 0 || confirmingRef.current) return
 
         const at = epoch.current
 
-        setBusy(true)
+        beginWork()
         setFailedInvite(null)
         setCopyError(null)
 
@@ -148,7 +169,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             const made = await client.invite({ email: to, role: as })
 
             if (stoppedRef.current || epoch.current !== at) return
-            createdRef.current = { link: made.link, email: made.invitation.email }
+            createdRef.current = {
+                id: made.invitation.id,
+                link: made.link,
+                email: made.invitation.email
+            }
             setCreated(createdRef.current)
             setCopied(false)
             setEmail('')
@@ -159,7 +184,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             setFailedInvite({ error: caught, email: to, role: as })
         } finally {
             void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
-            setBusy(false)
+            finishWork()
         }
     }
 
@@ -196,6 +221,54 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             setCopyError(
                 new Error('This page could not copy the link. Select it above and copy it yourself.')
             )
+        }
+    }
+
+    async function remove(invitation: InvitationView) {
+        if (stoppedRef.current || pendingRef.current > 0 || confirmingRef.current) return
+
+        const key = ['invitations', org, viewer] as const
+        const row = invitations.data?.items.findIndex((each) => each.id === invitation.id) ?? -1
+        const atEpoch = epoch.current
+        const refocus = () => {
+            focusNext(() => {
+                const buttons = [
+                    ...(invitationsSection.current?.querySelectorAll<HTMLButtonElement>('tbody button') ?? [])
+                ]
+
+                return buttons[Math.min(Math.max(row, 0), buttons.length - 1)] ?? invitationsHeading.current
+            })
+        }
+
+        beginWork()
+        setFailedWithdraw(null)
+
+        try {
+            await client.withdrawInvitation(invitation.id)
+            if (stoppedRef.current || epoch.current !== atEpoch) return
+            await queryClient.cancelQueries({ queryKey: key })
+            queryClient.setQueryData<{ items: InvitationView[] }>(key, (list) =>
+                list ? { items: list.items.filter((each) => each.id !== invitation.id) } : list
+            )
+            if (createdRef.current?.id === invitation.id) {
+                createdRef.current = null
+                setCreated(null)
+                setCopied(false)
+                setCopyError(null)
+            }
+            setWithdrawing(null)
+            refocus()
+            void queryClient.invalidateQueries({ queryKey: key })
+        } catch (caught) {
+            askAgain(caught)
+            if (stoppedRef.current || epoch.current !== atEpoch) return
+            setFailedWithdraw(caught)
+            setWithdrawing(null)
+            await queryClient.invalidateQueries({ queryKey: key })
+            if (stoppedRef.current || epoch.current !== atEpoch) return
+            refocus()
+        } finally {
+            finishWork()
         }
     }
 
@@ -327,8 +400,10 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                 </Button>
             </form>
 
-            <section className="space-y-4">
-                <h2 className="h">Open invitations</h2>
+            <section ref={invitationsSection} className="space-y-4">
+                <h2 ref={invitationsHeading} tabIndex={-1} className="h">
+                    Open invitations
+                </h2>
                 {invitations.isPending && <p>Loading invitations…</p>}
                 <ErrorNote error={invitations.error}>
                     <button type="button" className="underline" onClick={() => void invitations.refetch()}>
@@ -344,6 +419,9 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                 <th scope="col">Role</th>
                                 <th scope="col">Expires</th>
                                 <th scope="col">Status</th>
+                                <th scope="col">
+                                    <span className="sr">Withdraw</span>
+                                </th>
                             </tr>
                         </thead>
                         <tbody>
@@ -372,11 +450,22 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                             </span>
                                         )}
                                     </td>
+                                    <td className="ledger__end">
+                                        <Button
+                                            variant="danger"
+                                            size="s"
+                                            disabled={busy || confirming || stopped || !canManage}
+                                            onClick={() => setWithdrawing(invitation)}
+                                        >
+                                            Withdraw <span className="sr">{invitation.email}</span>
+                                        </Button>
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
                 )}
+                <ErrorNote error={stopped ? null : failedWithdraw} />
             </section>
 
             <section className="space-y-4">
@@ -413,6 +502,32 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                     </table>
                 )}
             </section>
+
+            {withdrawing && (
+                <Dialog
+                    title="Withdraw invitation?"
+                    onClose={() => setWithdrawing(null)}
+                    actions={
+                        <>
+                            <Button disabled={busy || confirming} onClick={() => setWithdrawing(null)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="danger-main"
+                                disabled={busy || confirming}
+                                onClick={() => void remove(withdrawing)}
+                            >
+                                Withdraw
+                            </Button>
+                        </>
+                    }
+                >
+                    <p>Withdraw the invitation for {withdrawing.email}?</p>
+                    <p className="soft">
+                        Its link stops working at once. You can invite the address again for a new link.
+                    </p>
+                </Dialog>
+            )}
         </div>
     )
 }
