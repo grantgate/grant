@@ -2,7 +2,7 @@
 // One action (04 §10): what it does as a sentence, and its sections, each with what it holds in a line. A
 // part of the sentence, and the menu beside the sections, open the section it comes from.
 
-import { ErrorIcon, PlaceFlag, WarnIcon } from '@grantgate/ui'
+import { ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { actionsOf } from '../action-facts.ts'
@@ -10,6 +10,7 @@ import { readActionSearch, SECTIONS, sectionLines, sectionOf } from '../action-s
 import { type Part, type SectionName, sentenceOf } from '../action-sentence.ts'
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
+import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
 import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'

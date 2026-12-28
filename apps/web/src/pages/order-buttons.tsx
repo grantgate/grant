@@ -3,6 +3,7 @@
 
 import { DownIcon, UpIcon } from '@grantgate/ui'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 /** Where the keyboard goes once the page is drawn again, what it was on having moved or gone. */
 export function useFocusNext() {
@@ -24,14 +25,15 @@ export function useFocusNext() {
  * what is written in it to be read out.
  */
 export function useOrder(list: RefObject<HTMLElement | null>) {
-    const [said, setSaid] = useState('')
+    const { t } = useTranslation()
+    const [said, setSaid] = useState<{ name: string; position: number } | null>(null)
     const focusNext = useFocusNext()
 
     return {
         focusNext,
         status: (
             <p role="status" className="sr-only">
-                {said}
+                {said && t('order.moved', said)}
             </p>
         ) as ReactNode,
         /** `position` is the one it has moved to, counted from 1. */
@@ -43,7 +45,7 @@ export function useOrder(list: RefObject<HTMLElement | null>) {
                 // At an end the one pressed is off, and takes no focus.
                 return pressed?.disabled ? other : pressed
             })
-            setSaid(`Moved ${name} to position ${position}.`)
+            setSaid({ name, position })
         }
     }
 }
@@ -60,12 +62,14 @@ export function OrderButtons({
     last: boolean
     onMove: (way: -1 | 1) => void
 }) {
+    const { t } = useTranslation()
+
     return (
         <span className="orderbtns edits">
             <button
                 type="button"
                 className="iconbtn"
-                aria-label={`Move ${name} up`}
+                aria-label={t('order.up', { name })}
                 disabled={first}
                 onClick={() => onMove(-1)}
             >
@@ -74,7 +78,7 @@ export function OrderButtons({
             <button
                 type="button"
                 className="iconbtn"
-                aria-label={`Move ${name} down`}
+                aria-label={t('order.down', { name })}
                 disabled={last}
                 onClick={() => onMove(1)}
             >

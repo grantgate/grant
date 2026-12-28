@@ -2,10 +2,10 @@
 // Availability (04 §10.3): the kinds of release, places and statuses an action is there for.
 
 import { RELEASE_STATUSES } from '@grantgate/config-model'
-import { PlaceFlag } from '@grantgate/ui'
 import { useState } from 'react'
 import { environmentsOf, listed, releaseTypesOf, strings, summaryOf } from '../action-facts.ts'
 import { member, type Step } from '../draft-document.ts'
+import { PlaceFlag } from '../place-flag.tsx'
 import { emptied, type SectionForm } from './action-basics.tsx'
 import { Choices } from './choices.tsx'
 import { ExpressionField } from './expression-field.tsx'

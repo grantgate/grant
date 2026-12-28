@@ -151,5 +151,14 @@
         "elsewhere": "Elsewhere",
         "loadingSearch": "Loading search…",
         "loadFailed": "Search could not be loaded. Reload the page once your work is saved."
+    },
+    "place": {
+        "protected": "protected",
+        "frozen": "frozen"
+    },
+    "order": {
+        "up": "Move {name} up",
+        "down": "Move {name} down",
+        "moved": "Moved {name} to position {position}."
     }
 }

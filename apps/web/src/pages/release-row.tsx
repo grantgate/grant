@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // The cells of a row of the releases list that are more than a word.
 
-import { CopyIcon, PlaceFlag } from '@grantgate/ui'
+import { CopyIcon } from '@grantgate/ui'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ListedRelease, ReleaseView } from '../api.ts'
+import { PlaceFlag } from '../place-flag.tsx'
 import { StatusStamp } from '../status.tsx'
 import { type Place, ranIn } from './release-ran.ts'
 

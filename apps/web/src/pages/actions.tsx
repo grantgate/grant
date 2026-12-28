@@ -2,7 +2,7 @@
 // The buttons of a project's releases, in the order people see them (04 §9): what each does in one line, how
 // much of it is wrong, and the way to reorder, copy and delete them.
 
-import { ActionsIcon, Button, ErrorIcon, PlaceFlag, PlusIcon, WarnIcon } from '@grantgate/ui'
+import { ActionsIcon, Button, ErrorIcon, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Fragment, useRef, useState } from 'react'
@@ -23,6 +23,7 @@ import {
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
+import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { NewAction } from './action-new.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
