@@ -23,7 +23,9 @@ import type {
     NewRelease,
     ReleaseChangeView,
     ReleaseEventView,
-    ReleaseView
+    ReleaseView,
+    TemplateExport,
+    TemplateSummary
 } from '../api.ts'
 import { valueAt } from '../draft-document.ts'
 import { Home, Organizations } from '../home.tsx'
@@ -37,7 +39,7 @@ import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './con
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { readAt } from './follow.ts'
-import { ImportProject } from './import.tsx'
+import { ImportProject, readImportSearch } from './import.tsx'
 import { actionRulesChunk } from './lazy-page.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
@@ -155,6 +157,13 @@ export const server = {
     createProblem: null as Problem | null,
     /** What checking an export answers. */
     importCheck: null as Record<string, unknown> | null,
+    /** The built-in templates, and the export envelope of each. */
+    templates: [] as TemplateSummary[],
+    templateExports: {} as Record<string, TemplateExport>,
+    /** What listing the templates answers instead, while set. */
+    templateListProblem: null as Problem | null,
+    /** What reading one template answers instead, while set. */
+    templateProblem: null as Problem | null,
     /** The organization's connections. */
     connections: [] as ConnectionView[],
     /** The kinds of connection the server offers. */
@@ -611,6 +620,29 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return connections(url, method, body as Record<string, any> | undefined)
     }
 
+    if (url === '/api/v1/templates' && method === 'GET') {
+        return server.templateListProblem
+            ? json(server.templateListProblem.status, server.templateListProblem.body)
+            : json(200, { items: server.templates })
+    }
+
+    const templateAt = /^\/api\/v1\/templates\/([^/]+)$/.exec(url)
+
+    if (templateAt && method === 'GET') {
+        if (server.templateProblem) {
+            return json(server.templateProblem.status, server.templateProblem.body)
+        }
+        const found = server.templateExports[decodeURIComponent(templateAt[1] as string)]
+
+        return found
+            ? json(200, found)
+            : json(404, {
+                  code: 'template.not_found',
+                  title: 'No such template',
+                  detail: 'Grant ships no template of this id. List them with GET /api/v1/templates.'
+              })
+    }
+
     if (url === '/api/v1/projects/import/check' && method === 'POST') {
         return json(200, server.importCheck)
     }
@@ -1036,7 +1068,12 @@ export async function render(path: string, framed = false) {
             }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
-            createRoute({ getParentRoute: () => rootRoute, path: '/import', component: ImportProject }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/import',
+                validateSearch: readImportSearch,
+                component: ImportProject
+            }),
             createRoute({ getParentRoute: () => rootRoute, path: '/connections', component: Connections }),
             createRoute({
                 getParentRoute: () => rootRoute,
@@ -1250,6 +1287,10 @@ export function scriptedPages() {
             approve: 'published',
             createProblem: null,
             importCheck: null,
+            templates: [],
+            templateExports: {},
+            templateListProblem: null,
+            templateProblem: null,
             connections: [],
             connectorKinds: [],
             localExecutors: [],

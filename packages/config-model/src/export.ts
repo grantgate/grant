@@ -17,6 +17,8 @@ export const EXPORT_KINDS = ['grant.project', 'grant.template'] as const
 
 /** A placeholder's name: as long as a variable's at most, so every name an export may declare can be bound. */
 const NAME = /^[A-Z][A-Z0-9_]{0,63}$/
+/** A built-in template's id, as the export schema allows it. */
+export const TEMPLATE_ID = /^[a-z0-9][a-z0-9-]{1,47}$/
 const SEMVER = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 /** What an import accepts besides the document: placeholders, secrets and a template's docs. */
 export const EXPORT_LIMITS = {
@@ -73,7 +75,7 @@ export const exportEnvelopeSchema = z
         // Template-only (14 §2.2): read and kept, not used by the import itself.
         metadata: z
             .strictObject({
-                id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/),
+                id: z.string().regex(TEMPLATE_ID),
                 name: label,
                 version: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 1.2.0')),
                 description: text(200),
