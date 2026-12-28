@@ -427,18 +427,19 @@
         max-width: 40rem;
     }
 
+    /* The parts a viewer cannot change, around the switch that they can. */
+    .ruleform fieldset.ruleform__part {
+        gap: var(--s-4);
+    }
+
     .ruleform fieldset {
         display: grid;
         gap: var(--s-2);
         min-width: 0;
     }
 
-    /* The parts a viewer cannot change, around what they can. */
-    .ruleform fieldset.ruleform__part {
-        gap: var(--s-4);
-    }
-
-    .ruleform .h {
+    .ruleform .h,
+    .ruleform__head {
         border-top: 1px solid var(--line);
         padding-top: var(--s-4);
     }
@@ -498,6 +499,73 @@
     /* A name is read, not pressed for what it does: no heavier than the text around it. */
     .names__list .btn {
         font-weight: 400;
+    }
+
+    /* The two ways to write a condition, and its rows: a word that joins, three choices and a way out. */
+    .ruleform__head .h {
+        border: 0;
+        padding: 0;
+    }
+
+    .ruleform__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-2) var(--s-4);
+    }
+
+    .ruleform .seg label:has(input:disabled) {
+        cursor: default;
+        opacity: 0.6;
+    }
+
+    .conds,
+    .conds__rows {
+        display: grid;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
+    .conds__do {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+    }
+
+    .conds__join {
+        width: max-content;
+    }
+
+    .cond {
+        display: grid;
+        grid-template-columns: 2rem minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+        align-items: start;
+        gap: var(--s-1) var(--s-2);
+    }
+
+    .cond__join {
+        align-self: center;
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+
+    .cond__note {
+        grid-column: 2 / -1;
+    }
+
+    /* The row says which value the boxes are of; the heading is for who cannot see the row. */
+    .cond legend {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .cond .choices {
+        padding-block: var(--s-2);
     }
 
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */

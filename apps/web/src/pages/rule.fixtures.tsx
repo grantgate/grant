@@ -36,7 +36,10 @@ export const main = () => window.document.querySelector('main') as HTMLElement
 export const page = () => main().textContent ?? ''
 export const sentence = () => main().querySelector('.sentence')?.textContent
 export const control = <Element extends HTMLElement>(label: string) => {
-    const found = [...main().querySelectorAll('label')].find((each) => each.textContent === label)
+    // A label of its own for a field, not one that holds its box.
+    const found = [...main().querySelectorAll('label')].find(
+        (each) => each.htmlFor && each.textContent === label
+    )
     if (!found) throw new Error(`No field "${label}" in: ${page()}`)
     return window.document.getElementById(found.htmlFor) as unknown as Element
 }
@@ -74,3 +77,12 @@ export const answer = (status: number, body: unknown, headers: Record<string, st
             ...headers
         }
     })
+
+/** Chooses one of the two ways to write the condition. */
+export const tab = async (name: 'Conditions' | 'Expression') => {
+    const found = [...main().querySelectorAll('.seg label')].find((each) => each.textContent === name)
+    const input = found?.querySelector('input')
+    if (!input) throw new Error(`No tab "${name}" in: ${page()}`)
+    await act(async () => input.click())
+    await settle()
+}

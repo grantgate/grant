@@ -29,6 +29,7 @@ import {
     published,
     saved,
     sentence,
+    tab,
     tick
 } from './rule.fixtures.tsx'
 
@@ -56,6 +57,7 @@ const turn = async (legend: string, name: string) => {
 describe('the page of a rule', () => {
     it('says the rule and holds what it is made of', async () => {
         await open()
+        await tab('Expression')
 
         expect(main().querySelector('h1')?.textContent).toBe('Patch releases')
         expect(sentence()).toBe('When patch is 0, recommend Deploy and warn on Roll back.')
@@ -68,6 +70,7 @@ describe('the page of a rule', () => {
 
     it('writes what is typed and chosen, and keeps what it has no field for', async () => {
         await open()
+        await tab('Expression')
 
         await type(box('Name') as unknown as HTMLInputElement, 'New runtime')
         await type(box('Expression'), 'release.version.minor == 0')

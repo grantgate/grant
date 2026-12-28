@@ -13,7 +13,7 @@ import {
     type,
     waitInAct
 } from './project-pages.fixtures.tsx'
-import { answer, asked, box, document_, main, open, page, patch, published } from './rule.fixtures.tsx'
+import { answer, asked, box, document_, main, open, page, patch, published, tab } from './rule.fixtures.tsx'
 import { CHECK_AFTER_MS } from './rule-check.ts'
 
 scriptedPages()
@@ -81,6 +81,8 @@ describe('the check of a rule', () => {
     it('says of an empty condition what to write', async () => {
         await open({ ...document_, rules: [{ ...patch, when: '' }] })
 
+        expect(page()).toContain('Add a condition, or choose every release.')
+        await tab('Expression')
         expect(page()).toContain('Write the condition, or true for every release.')
     })
 
