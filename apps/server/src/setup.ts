@@ -15,7 +15,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import type { ClientIp } from './client-ip.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { errorFields } from './error-text.ts'
 import { passHeaders } from './headers.ts'
 import { problem } from './problem.ts'
@@ -35,6 +35,9 @@ const TITLES: Record<SetupError['code'], string> = {
     'setup.slug_taken': 'URL name taken'
 }
 
+/** Setup finished: whose first organization it was, and who finished it. */
+export type SetupCompletedEvent = { userId: string; organizationId: string } & Caller
+
 export interface SetupRouteOptions {
     ports: SetupPorts & { ids: IdGenerator }
     auth: Pick<Auth, 'getSession' | 'passkeyCount' | 'setActiveOrganization'>
@@ -42,8 +45,8 @@ export interface SetupRouteOptions {
     passkey: boolean
     clientIp: ClientIp
     limit?: RateLimit
-    /** Where `setup.completed` goes until the audit log exists (D-12.24). */
-    onCompleted?: (event: { userId: string; organizationId: string }) => void
+    /** Where `setup.completed` goes for the audit log. */
+    onCompleted?: (event: SetupCompletedEvent) => void
     /** Setup completed, but the new organization could not be made the session's active one. */
     onActivationFailed?: (failure: ReturnType<typeof errorFields>) => void
 }
@@ -183,7 +186,11 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 return fail(c, result.error)
             }
 
-            options.onCompleted?.({ userId: session.user.id, organizationId: result.organizationId })
+            options.onCompleted?.({
+                userId: session.user.id,
+                organizationId: result.organizationId,
+                ...callerOf(c, options.clientIp)
+            })
 
             // Setup is done whatever happens here: the dashboard works without an active organization.
             try {

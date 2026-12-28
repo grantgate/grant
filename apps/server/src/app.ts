@@ -20,7 +20,7 @@ import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
 import { checkLimit } from './check-limit.ts'
-import type { ClientIp } from './client-ip.ts'
+import type { Caller, ClientIp } from './client-ip.ts'
 import { connectionLists } from './connection-lookups.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
@@ -83,7 +83,7 @@ export interface AppOptions {
         passkey: boolean
         clientIp?: ClientIp
         setupLimit?: RateLimit
-        onSetupCompleted?: (event: { userId: string; organizationId: string }) => void
+        onSetupCompleted?: (event: { userId: string; organizationId: string } & Caller) => void
         onActivationFailed?: (failure: ReturnType<typeof errorFields>) => void
         /** Projects and their configuration (09 §13.3). */
         projects?: {
@@ -321,6 +321,7 @@ export function createApp(options: AppOptions): Hono {
                     roles: store,
                     clock,
                     ids,
+                    clientIp,
                     onEvent: identity.projects.onProjectEvent
                 })
             )
@@ -334,6 +335,7 @@ export function createApp(options: AppOptions): Hono {
                     grantVersion: version,
                     connections,
                     checks,
+                    clientIp,
                     onEvent: identity.projects.onProjectEvent
                 })
             )
@@ -369,6 +371,7 @@ export function createApp(options: AppOptions): Hono {
                     ids,
                     connections,
                     checks,
+                    clientIp,
                     onEvent: identity.projects.onConfigEvent,
                     log
                 })

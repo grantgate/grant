@@ -15,6 +15,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import {
     forbidden,
     inProject,
@@ -27,6 +28,15 @@ import { cursorText, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import * as api from './projects.docs.ts'
 
+export type ProjectEvent = {
+    type: 'project.created' | 'project.renamed' | 'project.archived' | 'project.restored'
+    projectId: string
+    orgId: string
+    actor: string
+    /** Renamed: the name it now has. */
+    name?: string
+} & Caller
+
 export interface ProjectRouteOptions {
     auth: OrgAuth
     projects: Pick<
@@ -37,12 +47,9 @@ export interface ProjectRouteOptions {
     roles: ProjectRoles
     clock: Clock
     ids: IdGenerator
-    onEvent?: (event: {
-        type: 'project.created' | 'project.renamed' | 'project.archived' | 'project.restored'
-        projectId: string
-        orgId: string
-        actor: string
-    }) => void
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: ProjectEvent) => void
 }
 
 /** The slug and name a published document can later change (03 §5): the same rules apply here. */
@@ -60,7 +67,15 @@ const smallBody = (detail: string) =>
 const detailOf = ({ id, slug, name, archived, publishedRevisionId }: ProjectRow) =>
     ({ id, slug, name, archived, publishedRevisionId }) satisfies z.infer<typeof api.projectDetail>
 
-export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: ProjectRouteOptions): Hono {
+export function projectRoutes({
+    auth,
+    projects,
+    roles,
+    clock,
+    ids,
+    clientIp,
+    onEvent
+}: ProjectRouteOptions): Hono {
     const app = new Hono()
 
     /** The project of the caller's organization the path names, or the answer to send instead. */
@@ -157,7 +172,13 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
             throw error
         }
 
-        onEvent?.({ type: 'project.created', projectId: id, orgId, actor: `user:${session.user.id}` })
+        onEvent?.({
+            type: 'project.created',
+            projectId: id,
+            orgId,
+            actor: `user:${session.user.id}`,
+            ...callerOf(c, clientIp)
+        })
         const answer: z.infer<typeof api.project> = { id, ...body.value }
 
         return c.json(answer, 201)
@@ -219,7 +240,12 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
         if (!now.ok) return now.response
         const { access, project } = now
         const actor = `user:${access.session.user.id}`
-        const told = { projectId: project.id, orgId: access.orgId, actor }
+        const told = {
+            projectId: project.id,
+            orgId: access.orgId,
+            actor,
+            ...callerOf(c, clientIp)
+        }
 
         if ('archived' in body.value) {
             const { archived } = body.value
@@ -248,7 +274,7 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
             })
         }
 
-        onEvent?.({ type: 'project.renamed', ...told })
+        onEvent?.({ type: 'project.renamed', ...told, name: body.value.name })
 
         return c.json(detailOf({ ...project, name: body.value.name }))
     })

@@ -232,7 +232,9 @@ describe('setup over HTTP', () => {
         expect(response.status).toBe(201)
         expect(response.headers.get('x-session-refreshed')).toBe('1')
         const { organization } = (await response.json()) as { organization: { id: string } }
-        expect(completed).toEqual([{ userId: owner, organizationId: organization.id }])
+        expect(completed).toEqual([
+            { userId: owner, organizationId: organization.id, ip: '198.51.100.7', userAgent: null }
+        ])
         // The new organization is the session's active one, set by the server.
         expect(activated).toEqual([organization.id])
 
