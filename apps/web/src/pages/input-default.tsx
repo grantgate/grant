@@ -4,11 +4,13 @@
 import { Button, ErrorIcon } from '@grantgate/ui'
 import { useEffect, useState } from 'react'
 import { emptied } from '../action-facts.ts'
-import { member } from '../draft-document.ts'
+import { isObject, member } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { Choices } from './choices.tsx'
 import { ExpressionField } from './expression-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
+import { TypedBox } from './typed-box.tsx'
 
 interface DefaultForm {
     input: Record<string, unknown>
@@ -86,42 +88,33 @@ function DefaultField({ input, live, found, put }: DefaultForm) {
     )
 }
 
-/** As a box holds a default: a list one entry a line. */
-const shown = (value: unknown) => {
-    if (Array.isArray(value)) return value.join('\n')
-    return value === undefined || value === null ? '' : String(value)
-}
-
-/** What the box's text is written as for this type, or undefined for nothing; null where it is half typed. */
-function read(type: unknown, text: string): unknown {
-    if (type === 'multiselect') {
-        const entries = text.split('\n').filter((line) => line !== '')
-        return entries.length ? entries : undefined
-    }
-    if (text === '') return undefined
-    if (type !== 'number') return text
-    const number = Number(text)
-
-    return text.trim() !== '' && Number.isFinite(number) && !/[.eE+-]$/.test(text) ? number : null
-}
-
+/** The box for a value written as it is: by the type, and by the options where the input lists them. */
 function WrittenDefault({ input, live, found, put }: DefaultForm) {
     const type = input.type
-    const value = shown(input.default)
-    // What is typed is kept as typed: a new line, or a number's point, is not to vanish under the fingers.
-    const [typed, setTyped] = useState(value)
-    useEffect(() => {
-        setTyped((now) => (shown(read(type, now)) === value ? now : value))
-    }, [type, value])
-    const write = (next: string) => {
-        setTyped(next)
-        const out = read(type, next)
-        if (out !== null) put('default', out === undefined ? emptied(live, 'default') : out)
+    const written = input.default
+    const offered = member(input.options, 'static')
+    // Each value once, and none for the empty one, which is no answer: two boxes of a value would tick as one.
+    const options: { id: string; name: string }[] = []
+    for (const option of Array.isArray(offered) ? offered.filter(isObject) : []) {
+        const id = String(option.value ?? '')
+        if (id && !options.some((each) => each.id === id)) {
+            options.push({ id, name: String(option.label || id) })
+        }
     }
-    const problem =
-        read(type, typed) === null ? 'Write a number, such as 2 or 0.5, or leave it empty.' : undefined
+    const write = (value: unknown, kind?: 'typing' | 'choice') =>
+        put('default', value === undefined ? emptied(live, 'default') : value, kind)
 
-    if (type === 'boolean') {
+    if (type === 'boolean' || (type === 'select' && options.length)) {
+        const value = written === undefined || written === null ? '' : String(written)
+        const choices =
+            type === 'boolean'
+                ? [
+                      { id: 'true', name: 'Yes' },
+                      { id: 'false', name: 'No' }
+                  ]
+                : options
+        const lost = value !== '' && !choices.some((each) => each.id === value)
+
         return (
             <Labelled label="Default" found={found}>
                 {(tied) => (
@@ -131,45 +124,49 @@ function WrittenDefault({ input, live, found, put }: DefaultForm) {
                         value={value}
                         onChange={(event) => {
                             const chosen = event.target.value
-                            const next = chosen === '' ? emptied(live, 'default') : chosen === 'true'
-                            put('default', next, 'choice')
+                            if (chosen === '') write(undefined, 'choice')
+                            else write(type === 'boolean' ? chosen === 'true' : chosen, 'choice')
                         }}
                     >
                         <option value="">None</option>
-                        <option value="true">Yes</option>
-                        <option value="false">No</option>
+                        {choices.map((each) => (
+                            <option key={each.id} value={each.id}>
+                                {each.name}
+                            </option>
+                        ))}
+                        {lost && <option value={value}>missing: {value}</option>}
                     </select>
                 )}
             </Labelled>
         )
     }
+    if (type === 'multiselect' && options.length) {
+        // What is written is ticked even where it is no list of values, for it to be unticked.
+        const chosen = [written]
+            .flat()
+            .filter((each) => each !== undefined && each !== null && each !== '')
+            .map((each) => (typeof each === 'string' ? each : JSON.stringify(each)))
+
+        return (
+            <Choices
+                legend="Default"
+                options={options}
+                chosen={chosen}
+                onChoose={(next) => write(next.length ? next : undefined, 'choice')}
+                found={found}
+            />
+        )
+    }
 
     return (
-        <Labelled
+        <TypedBox
             label="Default"
+            kind={type === 'number' ? 'number' : type === 'multiselect' ? 'lines' : 'text'}
+            value={written}
+            rows={type === 'textarea' || type === 'multiselect' ? 3 : undefined}
             help={type === 'multiselect' ? 'One value a line.' : undefined}
-            error={problem}
             found={found}
-        >
-            {(tied) =>
-                type === 'textarea' || type === 'multiselect' ? (
-                    <textarea
-                        {...tied}
-                        className="input"
-                        rows={3}
-                        value={typed}
-                        onChange={(event) => write(event.target.value)}
-                    />
-                ) : (
-                    <input
-                        {...tied}
-                        className="input"
-                        inputMode={type === 'number' ? 'decimal' : undefined}
-                        value={typed}
-                        onChange={(event) => write(event.target.value)}
-                    />
-                )
-            }
-        </Labelled>
+            onWrite={write}
+        />
     )
 }

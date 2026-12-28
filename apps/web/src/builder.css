@@ -352,6 +352,22 @@
         text-decoration: underline;
     }
 
+    .optionrows {
+        display: grid;
+        gap: var(--s-3);
+    }
+
+    .optionrow {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: var(--s-2) var(--s-3);
+    }
+
+    .optionrow .control {
+        flex: 1 1 10rem;
+    }
+
     .inputs__add {
         display: flex;
         flex-wrap: wrap;
