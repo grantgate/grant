@@ -32,6 +32,7 @@ import { ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
+import { SetupChecklist, type SetupControls } from './setup-checklist.tsx'
 
 declare module '@tanstack/react-router' {
     interface HistoryState {
@@ -70,6 +71,15 @@ const STALE = [
 ]
 /** The longest reason the server keeps for sending a revision back (UTF-16 units, as `maxLength` counts). */
 const REASON_LIMIT = 2000
+
+/** This page's own controls, which the setup checklist moves focus to by id. */
+const CHECKLIST_CONTROLS = {
+    editor: 'configuration-editor',
+    opener: 'configuration-draft-opener',
+    publish: 'configuration-publish',
+    problems: 'configuration-problems',
+    check: 'configuration-check'
+} satisfies SetupControls
 
 /** Where the page stood when the server refused: it decides what the person can do about it. */
 type Standing = 'approving' | 'drafting' | 'starting'
@@ -355,6 +365,9 @@ function ConfigEditor({
         setDirty(false)
         setCheckFor(null)
         setAcknowledgedFor(null)
+        void queryClient.invalidateQueries({
+            queryKey: ['setup-checklist', organization.id, project, me.user.id]
+        })
     }
 
     // The first version fetched fills the editor. A later one never replaces it unasked, edits or not: an
@@ -635,6 +648,24 @@ function ConfigEditor({
                 besides={published.error ?? open.error}
             />
             <ErrorNote error={meta.error} />
+            {canConfigure && (
+                <SetupChecklist
+                    project={project}
+                    organization={organization}
+                    client={client}
+                    viewer={me.user.id}
+                    draft={base?.draft.document}
+                    published={published.data?.document}
+                    controls={CHECKLIST_CONTROLS}
+                    version={`${open.data?.etag ?? ''}|${published.data?.revisionId ?? ''}`}
+                    hasProblems={
+                        !(
+                            base?.draft.status === 'pending_approval' &&
+                            base.draft.editors.includes(me.user.id)
+                        )
+                    }
+                />
+            )}
             {published.data && (
                 <p className="lede">
                     Published revision {published.data.number}, {when(published.data.publishedAt)}.
@@ -676,6 +707,7 @@ function ConfigEditor({
                 may well exist, and one that went away is first replaced with "Load the latest". */}
             {canConfigure && !base && fetched === null && !open.isError && published.data !== undefined && (
                 <UiButton
+                    id={CHECKLIST_CONTROLS.opener}
                     variant={behind ? 'default' : 'main'}
                     // A first draft names the project as it is: wait until it is known.
                     disabled={held || (published.data === null && !(meta.data && found))}
@@ -740,6 +772,7 @@ function ConfigEditor({
 
             {canConfigure && base && draft?.status === 'draft' && (
                 <DraftForm
+                    controls={CHECKLIST_CONTROLS}
                     draft={draft}
                     text={text}
                     onText={(value) => {
@@ -807,6 +840,7 @@ function ConfigEditor({
 
             {canConfigure && base && draft?.status === 'pending_approval' && (
                 <Pending
+                    controls={CHECKLIST_CONTROLS}
                     project={project}
                     client={client}
                     loaded={base}
@@ -860,10 +894,10 @@ function ConfigEditor({
                 </p>
             )}
             {ofImport && (
-                <>
+                <div id={CHECKLIST_CONTROLS.problems} className="space-y-2">
                     <Issues title="To fix before publishing" issues={ofImport.errors} />
                     <Issues title="Warnings" tone="care" issues={ofImport.warnings} />
-                </>
+                </div>
             )}
             <ErrorNote
                 error={error}
@@ -944,6 +978,7 @@ function ConfigEditor({
 }
 
 function DraftForm(props: {
+    controls: SetupControls
     draft: Draft
     text: string
     onText: (text: string) => void
@@ -974,6 +1009,7 @@ function DraftForm(props: {
                 />
             )}
             <textarea
+                id={props.controls.editor}
                 aria-label="Configuration document"
                 className="input input--code h-96"
                 value={props.text}
@@ -991,10 +1027,11 @@ function DraftForm(props: {
                 >
                     Save
                 </UiButton>
-                <UiButton onClick={props.onCheck} disabled={busy}>
+                <UiButton id={props.controls.check} onClick={props.onCheck} disabled={busy}>
                     Check
                 </UiButton>
                 <UiButton
+                    id={props.controls.publish}
                     variant={dirty || behind || failing || props.asksPasskey ? 'default' : 'main'}
                     onClick={props.onPublish}
                     disabled={busy || dirty}
@@ -1015,8 +1052,12 @@ function DraftForm(props: {
                                 ' It can affect a protected environment, so publishing it waits for someone else to approve.'}
                         </p>
                     )}
-                    <Issues title="Errors" issues={check.errors} />
-                    <Issues title="Warnings" tone="care" issues={check.warnings} />
+                    {(check.errors.length > 0 || check.warnings.length > 0) && (
+                        <div id={props.controls.problems} className="space-y-2">
+                            <Issues title="Errors" issues={check.errors} />
+                            <Issues title="Warnings" tone="care" issues={check.warnings} />
+                        </div>
+                    )}
                     {check.warnings.length > 0 && (
                         <label className="check">
                             <input
@@ -1034,6 +1075,7 @@ function DraftForm(props: {
 }
 
 function Pending(props: {
+    controls: SetupControls
     project: string
     /** The API for the organization the page is for. */
     client: ReturnType<typeof apiFor>
@@ -1117,8 +1159,12 @@ function Pending(props: {
                                         Retry check
                                     </UiButton>
                                 ))}
-                            <Issues title="Errors" issues={errors} />
-                            <Issues title="Warnings" tone="care" issues={warnings} />
+                            {(errors.length > 0 || warnings.length > 0) && (
+                                <div id={props.controls.problems} className="space-y-2">
+                                    <Issues title="Errors" issues={errors} />
+                                    <Issues title="Warnings" tone="care" issues={warnings} />
+                                </div>
+                            )}
                             {warnings.length > 0 && (
                                 <label className="check">
                                     <input
@@ -1130,6 +1176,7 @@ function Pending(props: {
                                 </label>
                             )}
                             <UiButton
+                                id={props.controls.publish}
                                 variant={
                                     behind || check.isError || errors.length > 0 || props.asksPasskey
                                         ? 'default'
