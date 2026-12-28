@@ -5,9 +5,11 @@ format with `kind: grant.template`: `metadata`, `docs`, `placeholders`, the name
 `document`. The API lists them by `metadata.id` with `GET /api/v1/templates`; the dashboard does not yet. A
 project is made from one as it is from any export: checked, what it would run read, then created as a draft.
 
-| File                    | What it makes                                                        |
-| ----------------------- | -------------------------------------------------------------------- |
-| `manual-checklist.json` | A release done by hand: approved, then ticked off on the run's page. |
+| File                     | What it makes                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------- |
+| `container-web-app.json` | An image your CI builds: deployed to staging, then to production once approved. |
+| `static-site.json`       | A site a workflow publishes from a release, with one button.                    |
+| `manual-checklist.json`  | A release done by hand, ticked off on the run's page.                           |
 
 To add one:
 

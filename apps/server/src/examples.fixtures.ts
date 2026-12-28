@@ -35,7 +35,15 @@ const LEGACY_SECRET = 'correct-horse-battery-staple-correct-horse'
 const WORKFLOW = { inputs: ['release_tag', 'requested_by'] }
 const CHOSEN = { inputs: ['release_tag', 'requested_by', 'action'] }
 const REPOS = {
-    'acme/web': { installationId: 41, workflows: { 'ship.yml': WORKFLOW } },
+    'acme/web': {
+        installationId: 41,
+        workflows: {
+            'ship.yml': WORKFLOW,
+            // As the built-in templates name theirs.
+            'deploy.yml': { inputs: ['release_tag', 'image', 'target', 'requested_by', 'grant_context'] },
+            'publish-site.yml': { inputs: ['release_tag', 'requested_by', 'grant_context'] }
+        }
+    },
     'acme/app': { installationId: 42, workflows: { 'ship.yml': CHOSEN } },
     'acme/shop': {
         installationId: 43,
@@ -77,7 +85,12 @@ const reporting = () =>
  * workflow, as a team that moved on from `provider_status` sets it. `runners`: the addresses every action's
  * run list names instead of the example's roles.
  */
-export async function startServer({ runActions = false, reports = '', runners = [] as string[] } = {}) {
+export async function startServer({
+    runActions = false,
+    reports = '',
+    runners = [] as string[],
+    colleague = false
+} = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'grant-examples-'))
     const store = openSqlite(join(dir, 'grant.db'))
     const clock = { now: () => new Date() }
@@ -116,6 +129,34 @@ export async function startServer({ runActions = false, reports = '', runners = 
         expiresAt: new Date(signedInAt.getTime() + SESSION.idleSeconds * 1000),
         ...stamps
     })
+    /** The session of each person who is signed in, by who it is. */
+    const sessions = new Map([[owner, sessionId]])
+
+    // A second admin, for what one person may not both write and approve.
+    const second = ids.next()
+    if (colleague) {
+        const session = ids.next()
+        const email = 'colleague@acme.test'
+        people.set(second, { id: second, active: orgId, roles: { [orgId]: 'admin' }, signedInAt })
+        sessions.set(second, session)
+        insert('auth_user', { id: second, name: 'Colleague', email, emailVerified: true, ...stamps })
+        insert('auth_member', {
+            id: ids.next(),
+            organizationId: orgId,
+            userId: second,
+            role: 'admin',
+            createdAt: signedInAt
+        })
+        insert('auth_session', {
+            id: session,
+            userId: second,
+            token: session,
+            activeOrganizationId: orgId,
+            expiresAt: new Date(signedInAt.getTime() + SESSION.idleSeconds * 1000),
+            ...stamps
+        })
+    }
+
     const logs: { fields: object; message: string }[] = []
     const record = (fields: object, message: string) => logs.push({ fields, message })
     const chat = await fakeGoogleChat({ hookUrl: `${BASE}/hooks/c`, spaces: [SPACE], now: clock.now })
@@ -175,7 +216,7 @@ export async function startServer({ runActions = false, reports = '', runners = 
         async getSession(headers) {
             const read = await fake.getSession(headers)
 
-            if (read.session) read.session.session.id = sessionId
+            if (read.session) read.session.session.id = sessions.get(read.session.user.id) as string
             return read
         }
     }
@@ -237,18 +278,21 @@ export async function startServer({ runActions = false, reports = '', runners = 
     // As a server that has had run cards on from the start: what a run does from here on is news.
     await store.runCardsSince()
 
-    /** A request as the dashboard sends it, signed in as the owner. */
-    const asOwner = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
-        app.request(`${BASE}/api/v1${path}`, {
-            method,
-            headers: {
-                cookie: `__Host-grant_session=${owner}`,
-                origin: BASE,
-                'content-type': 'application/json',
-                ...headers
-            },
-            ...(body !== undefined && { body: JSON.stringify(body) })
-        })
+    /** Requests as the dashboard sends them, signed in as `person`. */
+    const as =
+        (person: string) =>
+        (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+            app.request(`${BASE}/api/v1${path}`, {
+                method,
+                headers: {
+                    cookie: `__Host-grant_session=${person}`,
+                    origin: BASE,
+                    'content-type': 'application/json',
+                    ...headers
+                },
+                ...(body !== undefined && { body: JSON.stringify(body) })
+            })
+    const asOwner = as(owner)
 
     /**
      * Imports an example under its own slug, publishes it, and makes the CI token its pipeline announces with.
@@ -462,7 +506,9 @@ export async function startServer({ runActions = false, reports = '', runners = 
     return {
         store,
         orgId,
+        connections,
         asOwner,
+        asColleague: as(second),
         pressInChat,
         confirm,
         logs,

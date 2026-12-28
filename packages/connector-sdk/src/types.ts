@@ -381,6 +381,8 @@ export interface SnippetInput {
     project: { slug: string }
     config: unknown
     mappingKeys: readonly string[]
+    /** The one of them that is given the release's tag as it is; absent where none is. */
+    tagKey?: string
     resultMode: ResultMode
 }
 

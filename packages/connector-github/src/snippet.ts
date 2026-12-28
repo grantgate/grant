@@ -47,6 +47,16 @@ const describe = (key: string) => {
     return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+/**
+ * Under the checkout step: the release itself in place of the branch the workflow is started on. Left off,
+ * as a workflow that deploys what was built before needs no checkout of the release.
+ */
+const atTag = (key: string) => [
+    '        # Turn on to build the release itself, not only to deploy what is already built for it:',
+    '        # with:',
+    `        #   ref: \${{ inputs.${key} }}`
+]
+
 export function snippet(input: SnippetInput): Snippet {
     const config = (input.config ?? {}) as { includeGrantContext?: boolean; workflow?: string }
     const withContext = config.includeGrantContext !== false
@@ -86,6 +96,7 @@ export function snippet(input: SnippetInput): Snippet {
         ...(env.length > 0 ? ['    env:', ...env.map((line) => `      ${line}`)] : []),
         '    steps:',
         `      - uses: ${CHECKOUT}`,
+        ...(input.tagKey ? atTag(input.tagKey) : []),
         '      - name: Deploy',
         '        run: ./scripts/deploy.sh # replace with your deploy command; read inputs from env',
         ...(callback ? [REPORT] : [])
