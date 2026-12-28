@@ -7,6 +7,7 @@ import { Button, ErrorIcon, Stamp, type StampProps } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     ApiError,
     type ConnectionFieldSpec,
@@ -15,6 +16,7 @@ import {
     type ConnectionWrite,
     type ConnectorKindView
 } from '../api.ts'
+import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
@@ -22,13 +24,13 @@ const MANAGE = 'org.connections.manage'
 /** Each character drawn as a dot, as a password field does (a text area has no `type=password`). */
 const MASKED = '[-webkit-text-security:disc]'
 
-const STATUS: Record<ConnectionView['status'], string> = {
-    pending: 'not checked yet',
-    ok: 'working',
-    degraded: 'working, with problems',
-    error: 'not working',
-    disabled: 'turned off'
-}
+const STATUS = {
+    pending: 'connections.healthPending',
+    ok: 'connections.healthOk',
+    degraded: 'connections.healthDegraded',
+    error: 'connections.healthError',
+    disabled: 'connections.healthDisabled'
+} as const satisfies Record<ConnectionView['status'], string>
 
 const HEALTH: Record<ConnectionView['status'], Pick<StampProps, 'tone' | 'glyph'>> = {
     pending: { tone: 'quiet', glyph: 'queue' },
@@ -38,9 +40,11 @@ const HEALTH: Record<ConnectionView['status'], Pick<StampProps, 'tone' | 'glyph'
     disabled: { tone: 'quiet', glyph: 'stop' }
 }
 
-const Health = ({ status }: { status: ConnectionView['status'] }) => (
-    <Stamp {...HEALTH[status]}>{STATUS[status]}</Stamp>
-)
+const Health = ({ status }: { status: ConnectionView['status'] }) => {
+    const { t } = useTranslation('operate')
+
+    return <Stamp {...HEALTH[status]}>{t(STATUS[status])}</Stamp>
+}
 
 /** What is wrong with a field, under it. */
 const Fault = ({ id, children }: { id?: string; children: ReactNode }) => (
@@ -115,8 +119,10 @@ function configOf(fields: ConnectionFieldSpec[], typed: Record<string, string>):
 }
 
 export function Connections() {
+    const { t } = useTranslation('operate')
+
     return (
-        <OrgGate title="Connections" wide>
+        <OrgGate title={t('connections.title')} wide>
             {(me, organization) => (
                 <ConnectionList organization={organization} manage={me.permissions.includes(MANAGE)} />
             )}
@@ -125,6 +131,7 @@ export function Connections() {
 }
 
 function ConnectionList({ organization, manage }: { organization: PinnedOrganization; manage: boolean }) {
+    const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
     const list = useQuery({
         queryKey: ['connections', org],
@@ -135,31 +142,28 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
     return (
         <div className="space-y-4">
             <div className="toolbar">
-                <p className="lede">
-                    What Grant reaches other services through: a GitHub App to start workflows, a Google Chat
-                    app to post cards. Projects choose among them.
-                </p>
+                <p className="lede">{t('connections.lede')}</p>
                 {manage && (
                     <Link to="/connections/new" className="btn btn--main">
-                        Add a connection
+                        {t('connections.addConnection')}
                     </Link>
                 )}
             </div>
-            {list.isPending && <p>Loading…</p>}
+            {list.isPending && <p>{t('connections.loading')}</p>}
             <ErrorNote error={list.error} />
             {list.data?.length === 0 && (
                 <p>
-                    This organization has no connections yet.
-                    {!manage && ' Ask an owner or admin of the organization to add one.'}
+                    {t('connections.noConnections')}
+                    {!manage && t('connections.askOwner')}
                 </p>
             )}
             {list.data && list.data.length > 0 && (
                 <table className="ledger">
                     <thead>
                         <tr>
-                            <th scope="col">Connection</th>
-                            <th scope="col">Health</th>
-                            <th scope="col">Secrets</th>
+                            <th scope="col">{t('connections.connectionColumn')}</th>
+                            <th scope="col">{t('connections.healthColumn')}</th>
+                            <th scope="col">{t('connections.secretsColumn')}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -175,7 +179,7 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
                                     </Link>
                                     <span className="ledger__under">{connection.kindName}</span>
                                 </th>
-                                <td data-label="Health">
+                                <td data-label={t('connections.healthColumn')}>
                                     <Health status={connection.status} />
                                     {connection.statusDetail && (
                                         <span className="ledger__under ledger__free">
@@ -183,9 +187,10 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
                                         </span>
                                     )}
                                 </td>
-                                <td data-label="Secrets">
+                                <td data-label={t('connections.secretsColumn')}>
                                     <span className="ledger__free">
-                                        {connection.secrets.map((secret) => secret.name).join(', ') || '—'}
+                                        {connection.secrets.map((secret) => secret.name).join(', ') ||
+                                            t('connections.none')}
                                     </span>
                                 </td>
                             </tr>
@@ -198,8 +203,10 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
 }
 
 export function NewConnection() {
+    const { t } = useTranslation('operate')
+
     return (
-        <OrgGate title="Add a connection" permission={MANAGE} wide>
+        <OrgGate title={t('connections.addTitle')} permission={MANAGE} wide>
             {(_me, organization) => <Creator organization={organization} />}
         </OrgGate>
     )
@@ -232,7 +239,16 @@ function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<str
     )
 }
 
-type RowProblem = { on: 'name' | 'value'; message: string }
+type RowProblem = {
+    on: 'name' | 'value'
+    key:
+        | 'connections.rowNameMissing'
+        | 'connections.rowValueMissing'
+        | 'connections.rowTaken'
+        | 'connections.rowDuplicate'
+    name?: string
+    row?: number
+}
 
 /**
  * What a row of other secrets lacks or clashes with: a value with no name would be dropped, a name with no
@@ -245,22 +261,24 @@ function rowProblems(others: Other[], taken: ReadonlySet<string>): Array<RowProb
     return others.map((other, index) => {
         const name = names[index] as string
 
-        const on = (field: RowProblem['on'], message: string) => ({ on: field, message })
-
         if (other.value !== '' && name === '') {
-            return on('name', 'Name it, such as RELEASE_HOOK_URL, or clear its value')
+            return { on: 'name' as const, key: 'connections.rowNameMissing' as const }
         }
 
         if (name !== '' && other.value === '') {
-            return on('value', 'Give it a value, or clear its name')
+            return { on: 'value' as const, key: 'connections.rowValueMissing' as const }
         }
 
         if (name !== '' && taken.has(name)) {
-            return on('name', `${name} has its own field above: type its value there`)
+            return { on: 'name' as const, key: 'connections.rowTaken' as const, name }
         }
 
         if (name !== '' && names.indexOf(name) !== index) {
-            return on('name', `Row ${names.indexOf(name) + 1} has this name too: keep one of them`)
+            return {
+                on: 'name' as const,
+                key: 'connections.rowDuplicate' as const,
+                row: names.indexOf(name) + 1
+            }
         }
 
         return undefined
@@ -275,6 +293,7 @@ function othersOf(others: Other[]): Record<string, string> {
 }
 
 function Creator({ organization }: { organization: PinnedOrganization }) {
+    const { t } = useTranslation('operate')
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
@@ -293,17 +312,22 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     const [rows, setRows] = useState<Array<RowProblem | undefined>>([])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [fault, setFault] = useState<'formRows' | null>(null)
 
     // A failed refetch keeps what was read, and so the form and what is typed in it.
     if (kinds.data === undefined) {
-        return kinds.isError ? <ErrorNote error={kinds.error} /> : <p>Loading…</p>
+        return kinds.isError ? <ErrorNote error={kinds.error} /> : <p>{t('connections.loading')}</p>
     }
 
     if (!kind?.connection) {
-        return <p>This server offers no connectors to set up.</p>
+        return <p>{t('connections.noConnectors')}</p>
     }
 
     const connection = kind.connection
+    const ownFault =
+        fault === 'formRows'
+            ? new ApiError(0, 'form', t('connections.formRows'), t('connections.fixRows'))
+            : null
 
     async function submit(event: FormEvent) {
         event.preventDefault()
@@ -313,14 +337,14 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
         setRows(problems)
 
         if (problems.some((problem) => problem !== undefined)) {
-            setError(
-                new ApiError(0, 'form', 'Some other secrets are not complete.', 'Fix the rows marked below.')
-            )
+            setFault('formRows')
+            setError(null)
             return
         }
 
         setBusy(true)
         setError(null)
+        setFault(null)
 
         try {
             const written: Record<string, string> = othersOf(others)
@@ -341,6 +365,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             await navigate({ to: '/connections/$connection', params: { connection: created.id } })
         } catch (caught) {
+            setFault(null)
             setError(caught)
         } finally {
             setBusy(false)
@@ -358,7 +383,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
         <form onSubmit={submit} className="form">
             {kinds.isError && <ErrorNote error={kinds.error} />}
             <SelectField
-                label="Kind"
+                label={t('connections.selectKind')}
                 value={kind.kind}
                 options={offered.map((each) => [each.kind, each.name])}
                 onValue={(value) => {
@@ -368,23 +393,24 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                     setOthers([])
                     setRows([])
                     setError(null)
+                    setFault(null)
                 }}
             />
             <TextField
-                label="Name"
-                help="How projects will see it, such as GitHub (acme)."
+                label={t('connections.name')}
+                help={t('connections.nameHelp')}
                 value={name}
                 onValue={setName}
                 problem={issueAt(error, '/name')}
             />
             <Settings fields={connection.fields} typed={typed} onTyped={setTyped} error={error} />
             <section className="space-y-4">
-                <h2 className="h">Secrets</h2>
-                <p className="help">Kept sealed: once saved, a value is never shown again.</p>
+                <h2 className="h">{t('connections.secrets')}</h2>
+                <p className="help">{t('connections.secretsHelp')}</p>
                 {connection.secrets.map((secret) => (
                     <SecretField
                         key={secret.name}
-                        label={`${secret.label}${secret.required ? '' : ' (optional)'}`}
+                        label={`${secret.label}${secret.required ? '' : t('connections.optional')}`}
                         help={secret.help}
                         multiline={secret.multiline}
                         value={secrets[secret.name] ?? ''}
@@ -404,23 +430,24 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                     />
                 )}
             </section>
-            <ErrorNote error={error} />
+            <ErrorNote error={ownFault ?? error} />
             <Unplaced error={error} claimed={claimed} />
             <Button type="submit" variant="main" disabled={busy || stopped || name.trim() === ''}>
-                Add the connection
+                {t('connections.addTheConnection')}
             </Button>
         </form>
     )
 }
 
 export function ConnectionPage() {
+    const { t } = useTranslation('operate')
     const { connection } = useParams({ strict: false }) as { connection: string }
 
     // The page is headed by the connection's name, which is its editor that reads it.
     const [name, setName] = useState<string>()
 
     return (
-        <OrgGate title={name ?? 'Connection'} wide>
+        <OrgGate title={name ?? t('connections.connection')} wide>
             {(me, organization) => (
                 <Editor
                     id={connection}
@@ -444,6 +471,7 @@ function Editor({
     manage: boolean
     onName: (name: string | undefined) => void
 }) {
+    const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
     const one = useQuery({
         queryKey: ['connection', org, id],
@@ -479,7 +507,7 @@ function Editor({
 
     // A failed refetch keeps what was read, and so the form and what is typed in it.
     if (one.data === undefined) {
-        return one.isError ? <ErrorNote error={one.error} /> : <p>Loading…</p>
+        return one.isError ? <ErrorNote error={one.error} /> : <p>{t('connections.loading')}</p>
     }
 
     const view = one.data
@@ -506,9 +534,17 @@ function Editor({
                         <ul className="list-disc pl-6 text-sm">
                             {view.secrets.map((secret) => (
                                 <li key={secret.name}>
-                                    Secret <code>{secret.name}</code>: version {secret.version}, fingerprint{' '}
-                                    <code>{secret.fingerprint}</code>, set{' '}
-                                    {new Date(secret.updatedAt).toLocaleString()}
+                                    <Trans
+                                        ns="operate"
+                                        i18nKey="connections.secretLine"
+                                        values={{
+                                            name: secret.name,
+                                            version: secret.version,
+                                            fingerprint: secret.fingerprint,
+                                            when: whenText(secret.updatedAt)
+                                        }}
+                                        components={{ code: <code /> }}
+                                    />
                                 </li>
                             ))}
                         </ul>
@@ -517,11 +553,11 @@ function Editor({
                         kinds.data === undefined &&
                         (kinds.isError ? (
                             <>
-                                <p className="text-sm">The form to change it could not be loaded.</p>
+                                <p className="text-sm">{t('connections.formCouldNotLoad')}</p>
                                 <ErrorNote error={kinds.error} />
                             </>
                         ) : (
-                            <p className="text-sm">Loading the form to change it…</p>
+                            <p className="text-sm">{t('connections.loadingForm')}</p>
                         ))}
                     {manage && kind?.connection && (
                         <Changes
@@ -533,11 +569,9 @@ function Editor({
                             onSaved={onSaved}
                         />
                     )}
-                    {saved && <p role="status">Saved.</p>}
+                    {saved && <p role="status">{t('connections.saved')}</p>}
                     {manage && kinds.data !== undefined && !kind?.connection && (
-                        <p className="text-sm">
-                            This server no longer offers {view.kindName} connections: it can only be deleted.
-                        </p>
+                        <p className="text-sm">{t('connections.kindUnavailable', { kind: view.kindName })}</p>
                     )}
                 </div>
                 {manage && (
@@ -555,21 +589,30 @@ function Editor({
             </div>
             <p>
                 <Link to="/connections" className="underline">
-                    All connections
+                    {t('connections.allConnections')}
                 </Link>
             </p>
         </div>
     )
 }
 
+const whenText = (iso: string) =>
+    new Intl.DateTimeFormat(currentLocale() === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+    }).format(new Date(iso))
+
 /** The address to give the service's app, on the page of a connection the service sends events to. */
 function Endpoint({ url, service, help }: { url: string; service: string; help?: string }) {
+    const { t } = useTranslation('operate')
     const id = useId()
     const [copied, setCopied] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [fault, setFault] = useState(false)
 
     async function copy() {
         setError(null)
+        setFault(false)
         setCopied(false)
 
         try {
@@ -577,20 +620,17 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
             await navigator.clipboard.writeText(url)
             setCopied(true)
         } catch {
-            setError(new Error('This page could not copy. Select the URL and copy it yourself.'))
+            setError(null)
+            setFault(true)
         }
     }
 
     return (
         <div className="space-y-1 text-sm">
             <label htmlFor={id} className="label">
-                Endpoint URL
+                {t('connections.endpointUrl')}
             </label>
-            <p className="help">
-                Give this to the {service} app as its endpoint URL: what people do there, such as a button
-                press, arrives here. It starts with GRANT_BASE_URL, which has to be an https address that{' '}
-                {service} can reach. {help}
-            </p>
+            <p className="help">{t('connections.endpointHelp', { service, help: help ?? '' })}</p>
             <div className="flex gap-2">
                 <input
                     id={id}
@@ -599,9 +639,9 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
                     value={url}
                     onFocus={(event) => event.target.select()}
                 />
-                <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
+                <Button onClick={copy}>{copied ? t('connections.copied') : t('connections.copy')}</Button>
             </div>
-            <ErrorNote error={error} />
+            <ErrorNote error={fault ? new Error(t('connections.copyFailed')) : error} />
         </div>
     )
 }
@@ -623,6 +663,7 @@ function Changes({
     cacheKey: readonly unknown[]
     onSaved: (saved: boolean) => void
 }) {
+    const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
     const connection = kind.connection as NonNullable<ConnectorKindView['connection']>
@@ -636,6 +677,7 @@ function Changes({
     const [rows, setRows] = useState<Array<RowProblem | undefined>>([])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [fault, setFault] = useState<'formRows' | null>(null)
     const held = new Set(view.secrets.map((secret) => secret.name))
     const declared = new Set(connection.secrets.map((secret) => secret.name))
     const extra = view.secrets.filter((secret) => !declared.has(secret.name))
@@ -643,6 +685,10 @@ function Changes({
     const unshown = new Set(
         connection.fields.filter((spec) => !fits(spec, view.config[spec.key])).map((spec) => spec.key)
     )
+    const ownFault =
+        fault === 'formRows'
+            ? new ApiError(0, 'form', t('connections.formRows'), t('connections.fixRows'))
+            : null
 
     async function submit(event: FormEvent) {
         event.preventDefault()
@@ -653,14 +699,14 @@ function Changes({
         setRows(problems)
 
         if (problems.some((problem) => problem !== undefined)) {
-            setError(
-                new ApiError(0, 'form', 'Some other secrets are not complete.', 'Fix the rows marked below.')
-            )
+            setFault('formRows')
+            setError(null)
             return
         }
 
         setBusy(true)
         setError(null)
+        setFault(null)
 
         try {
             const changes: Record<string, string | null> = othersOf(others)
@@ -707,6 +753,7 @@ function Changes({
             setRows([])
             onSaved(true)
         } catch (caught) {
+            setFault(null)
             setError(caught)
         } finally {
             setBusy(false)
@@ -721,7 +768,7 @@ function Changes({
     const removable = (secret: string) => (
         <label className="text-sm">
             <input type="checkbox" checked={removed.includes(secret)} onChange={() => toggle(secret)} />{' '}
-            Remove {secret}
+            {t('connections.removeSecret', { secret })}
         </label>
     )
     const claimed = new Set([
@@ -733,14 +780,18 @@ function Changes({
 
     return (
         <form onSubmit={submit} className="form">
-            <h2 className="h">Change it</h2>
+            <h2 className="h">{t('connections.changeIt')}</h2>
             {view.rowVersion !== base && (
                 <p role="status" className="text-sm">
-                    Someone else changed this connection since you opened it. What you typed is kept, but
-                    saving it is refused: reload the page to see their change.
+                    {t('connections.changedElsewhere')}
                 </p>
             )}
-            <TextField label="Name" value={name} onValue={setName} problem={issueAt(error, '/name')} />
+            <TextField
+                label={t('connections.name')}
+                value={name}
+                onValue={setName}
+                problem={issueAt(error, '/name')}
+            />
             <Settings
                 fields={connection.fields}
                 typed={typed}
@@ -749,8 +800,8 @@ function Changes({
                 unshown={unshown}
             />
             <section className="space-y-4">
-                <h3 className="label">Secrets</h3>
-                <p className="help">Leave a value empty to keep what is set.</p>
+                <h3 className="label">{t('connections.secrets')}</h3>
+                <p className="help">{t('connections.keepSecret')}</p>
                 {[
                     ...connection.secrets,
                     ...(connection.otherSecrets
@@ -759,7 +810,7 @@ function Changes({
                 ].map((secret) => (
                     <div key={secret.name}>
                         <SecretField
-                            label={`${secret.label}${held.has(secret.name) ? ' (set: type to replace)' : ''}`}
+                            label={`${secret.label}${held.has(secret.name) ? t('connections.setTypeReplace') : ''}`}
                             help={secret.help}
                             multiline={'multiline' in secret && secret.multiline}
                             value={secrets[secret.name] ?? ''}
@@ -777,7 +828,12 @@ function Changes({
                         // Kept from before: this connector takes no secret by that name, so it can only go.
                         <div key={secret.name} className="text-sm">
                             <p>
-                                Secret <code>{secret.name}</code> is not one {kind.name} connections keep.
+                                <Trans
+                                    ns="operate"
+                                    i18nKey="connections.extraSecret"
+                                    values={{ secret: secret.name, kind: kind.name }}
+                                    components={{ code: <code /> }}
+                                />
                             </p>
                             {removable(secret.name)}
                             {issueAt(error, `/secrets/${secret.name}`) && (
@@ -798,22 +854,22 @@ function Changes({
                 )}
             </section>
             {error instanceof ApiError && error.code === 'connection.changed' && (
-                <p className="text-sm">Reload the page to see the change, then make yours again.</p>
+                <p className="text-sm">{t('connections.reloadChange')}</p>
             )}
-            <ErrorNote error={error} />
+            <ErrorNote error={ownFault ?? error} />
             <Unplaced error={error} claimed={claimed} />
             <Button type="submit" variant="main" disabled={busy || stopped}>
-                Save
+                {t('connections.save')}
             </Button>
         </form>
     )
 }
 
-const CHECK: Record<ConnectionTest['checks'][number]['status'], string> = {
-    ok: 'OK',
-    warn: 'Warning',
-    fail: 'Failed'
-}
+const CHECK = {
+    ok: 'connections.checkOk',
+    warn: 'connections.checkWarn',
+    fail: 'connections.checkFail'
+} as const satisfies Record<ConnectionTest['checks'][number]['status'], string>
 
 /** Reaches the provider with what is stored and says what works; the connection's status follows. */
 function Tester({
@@ -862,33 +918,30 @@ function Tester({
         }
     }
 
+    const { t } = useTranslation('operate')
+
     return (
         <section className="space-y-2">
-            <h2 className="h">Test it</h2>
-            <p className="text-sm">Grant signs in with what is stored and says what works.</p>
+            <h2 className="h">{t('connections.testIt')}</h2>
+            <p className="text-sm">{t('connections.testIntro')}</p>
             <Button onClick={run} disabled={busy || stopped}>
-                {busy ? 'Testing…' : 'Test the connection'}
+                {busy ? t('connections.testing') : t('connections.testConnection')}
             </Button>
             <ErrorNote error={error} />
-            {result && !result.recorded && (
-                <p className="text-sm">
-                    The connection changed while it was tested, so this is not recorded as its status: test it
-                    again.
-                </p>
-            )}
+            {result && !result.recorded && <p className="text-sm">{t('connections.notRecorded')}</p>}
             {result && (
                 <div role="status" className="text-sm">
                     <p>
                         {result.status === 'ok'
-                            ? 'It works.'
+                            ? t('connections.works')
                             : result.status === 'degraded'
-                              ? 'It works, with problems:'
-                              : 'It does not work:'}
+                              ? t('connections.worksProblems')
+                              : t('connections.doesNotWork')}
                     </p>
                     <ul className="list-disc pl-6">
                         {result.checks.map((check) => (
                             <li key={check.id}>
-                                {CHECK[check.status]}: {check.message}
+                                {t(CHECK[check.status])}: {check.message}
                             </li>
                         ))}
                     </ul>
@@ -907,6 +960,7 @@ function Deleter({
     organization: PinnedOrganization
     cacheKey: readonly unknown[]
 }) {
+    const { t } = useTranslation('operate')
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
@@ -959,7 +1013,7 @@ function Deleter({
 
     return (
         <section className="space-y-2">
-            <h2 className="h">Delete it</h2>
+            <h2 className="h">{t('connections.deleteIt')}</h2>
             {asked ? (
                 // Cancel stands where "Delete…" was, so that a second press there cannot delete.
                 <div key="sure" className="stacked">
@@ -971,15 +1025,15 @@ function Deleter({
                             setError(null)
                         }}
                     >
-                        Cancel
+                        {t('connections.cancel')}
                     </Button>
                     <Button variant="danger-main" onClick={remove} disabled={busy || stopped}>
-                        Delete {view.name} and its secrets
+                        {t('connections.deleteName', { name: view.name })}
                     </Button>
                 </div>
             ) : (
                 <Button key="ask" ref={ask} variant="danger" onClick={() => setAsked(true)}>
-                    Delete…
+                    {t('connections.delete')}
                 </Button>
             )}
             <ErrorNote error={error} />
@@ -987,7 +1041,10 @@ function Deleter({
                 <ul className="list-disc pl-6 text-sm">
                     {usages.map((usage) => (
                         <li key={`${usage.projectId} ${usage.path}`}>
-                            <code>{usage.path}</code> in project {projectName(usage.projectId)}
+                            <code>{usage.path}</code>{' '}
+                            {t('connections.inProject', {
+                                project: projectName(usage.projectId)
+                            })}
                         </li>
                     ))}
                 </ul>
@@ -1010,15 +1067,17 @@ function Settings({
     /** Settings stored as something their field cannot show: kept as they are, not edited here. */
     unshown?: ReadonlySet<string>
 }) {
+    const { t } = useTranslation('operate')
+
     if (fields.length === 0) {
         return null
     }
 
     return (
         <section className="space-y-4">
-            <h2 className="h">Settings</h2>
+            <h2 className="h">{t('connections.settings')}</h2>
             {fields.map((spec) => {
-                const label = `${spec.label}${spec.required ? '' : ' (optional)'}`
+                const label = `${spec.label}${spec.required ? '' : t('connections.optional')}`
                 const value = typed[spec.key] ?? ''
                 const onValue = (next: string) => onTyped((all) => ({ ...all, [spec.key]: next }))
                 const problem = issueAt(error, `/config/${spec.key}`)
@@ -1027,10 +1086,7 @@ function Settings({
                     return (
                         <div key={spec.key} className="text-sm">
                             <p className="font-medium">{label}</p>
-                            <p>
-                                Stored as something this form cannot show, so it is kept as it is. Change it
-                                through the API.
-                            </p>
+                            <p>{t('connections.settingsUnshown')}</p>
                             {problem && <Fault>{problem}</Fault>}
                         </div>
                     )
@@ -1039,9 +1095,9 @@ function Settings({
                 // A stored value the connector no longer offers is shown as it is, so choosing another is seen.
                 const offered = spec.options ?? []
                 const options: Array<[string, string]> = [
-                    ['', 'Not set'],
+                    ['', t('connections.notSet')],
                     ...(value !== '' && !offered.includes(value)
-                        ? [[value, `${value} (not offered)`] as [string, string]]
+                        ? [[value, t('connections.notOffered', { value })] as [string, string]]
                         : []),
                     ...offered.map((option) => [option, option] as [string, string])
                 ]
@@ -1060,7 +1116,11 @@ function Settings({
                     <TextField
                         key={spec.key}
                         label={label}
-                        help={spec.type === 'list' ? `${spec.help} One per line.` : spec.help}
+                        help={
+                            spec.type === 'list'
+                                ? t('connections.onePerLine', { help: spec.help })
+                                : spec.help
+                        }
                         example={spec.example}
                         multiline={spec.type === 'list'}
                         value={value}
@@ -1092,6 +1152,7 @@ function OtherSecrets({
     taken: ReadonlySet<string>
     error: unknown
 }) {
+    const { t } = useTranslation('operate')
     const set = (index: number, change: Partial<Other>) =>
         onOthers(others.map((each, at) => (at === index ? { ...each, ...change } : each)))
     const remove = (index: number) => {
@@ -1101,36 +1162,47 @@ function OtherSecrets({
         onProblems(problems.filter((_, at) => at !== index).map((was, at) => (was ? now[at] : undefined)))
         onOthers(left)
     }
-    const said = (index: number, on: RowProblem['on']) =>
-        problems[index]?.on === on ? problems[index]?.message : undefined
+    const words = (problem: RowProblem | undefined) =>
+        problem
+            ? problem.key === 'connections.rowTaken'
+                ? t(problem.key, { name: problem.name })
+                : problem.key === 'connections.rowDuplicate'
+                  ? t(problem.key, { row: problem.row })
+                  : t(problem.key)
+            : undefined
+    const said = (index: number, on: RowProblem['on']) => {
+        const problem = problems[index]
+
+        return problem?.on === on ? words(problem) : undefined
+    }
 
     return (
         <div className="space-y-2 text-sm">
-            <p>Other secrets: {help}</p>
+            <p>{t('connections.otherSecrets', { help })}</p>
             {others.map((other, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: rows are added and removed only by their buttons
                 <div key={index} className="space-y-1">
                     <div className="grid grid-cols-2 gap-2">
                         <TextField
-                            label={`Name ${index + 1}`}
+                            label={t('connections.nameRow', { row: index + 1 })}
                             value={other.name}
                             onValue={(name) => set(index, { name })}
                             problem={said(index, 'name') ?? issueAt(error, `/secrets/${other.name.trim()}`)}
                         />
                         <SecretField
-                            label={`Value ${index + 1}`}
+                            label={t('connections.valueRow', { row: index + 1 })}
                             value={other.value}
                             onValue={(value) => set(index, { value })}
                             problem={said(index, 'value')}
                         />
                     </div>
                     <Button variant="quiet" size="s" onClick={() => remove(index)}>
-                        Remove row {index + 1}
+                        {t('connections.removeRow', { row: index + 1 })}
                     </Button>
                 </div>
             ))}
             <Button variant="quiet" size="s" onClick={() => onOthers([...others, { name: '', value: '' }])}>
-                Add another secret
+                {t('connections.addAnotherSecret')}
             </Button>
         </div>
     )
@@ -1230,6 +1302,7 @@ function SecretField({
     onValue: (value: string) => void
     problem?: string
 }) {
+    const { t } = useTranslation('operate')
     // A key pasted in is masked like a password until asked for, so it is not on screen or in a screenshot.
     const [visible, setVisible] = useState(false)
 
@@ -1252,7 +1325,9 @@ function SecretField({
                             className="justify-self-start underline"
                             onClick={() => setVisible((shown) => !shown)}
                         >
-                            {visible ? `Hide ${label}` : `Show ${label}`}
+                            {visible
+                                ? t('connections.hideSecret', { label })
+                                : t('connections.showSecret', { label })}
                         </button>
                     </>
                 ) : (

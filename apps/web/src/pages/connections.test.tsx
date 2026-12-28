@@ -4,8 +4,9 @@
 // each connector declares, and a secret typed in never comes back.
 
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectorKindView } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -22,6 +23,10 @@ import {
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
+
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
 
 const GITHUB: ConnectorKindView = {
     kind: 'github',
@@ -366,6 +371,43 @@ describe('connections', () => {
         expect(container.textContent).not.toContain('Name it')
     })
 
+    it('re-translates what a row lacks and the form error after a language switch', async () => {
+        await chooseLocale('en', false)
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [connectionAt({ kind: 'google_chat', kindName: 'Google Chat', secrets: [] })]
+        await render('/connections/new')
+        await press('Add another secret')
+        await type(field('Value 1') as HTMLInputElement, 'nameless')
+        await submit()
+
+        expect(wrong('Name 1')).toBe('Name it, such as RELEASE_HOOK_URL, or clear its value')
+        expect(alert()).toContain('Some other secrets are not complete.')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(wrong('ชื่อ 1')).toBe('ตั้งชื่อ เช่น RELEASE_HOOK_URL หรือล้างค่าของมัน')
+        expect(alert()).toContain('Secret อื่น ๆ ยังไม่ครบ')
+        expect(alert()).not.toContain('Some other secrets are not complete.')
+    })
+
+    it('re-translates the endpoint copy failure after a language switch', async () => {
+        await chooseLocale('en', false)
+        const url = 'https://grant.example.com/hooks/c-1'
+        server.connections = [connectionAt({ kind: 'google_chat', kindName: 'Google Chat', hookUrl: url })]
+        await render('/connections/c-1')
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await press('Copy')
+
+        expect(alert()).toBe('This page could not copy. Select the URL and copy it yourself.')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(alert()).toBe('หน้านี้คัดลอกไม่ได้ เลือก URL แล้วคัดลอกเอง')
+    })
+
     it('deletes one after asking, and says where one still in use is used', async () => {
         manage()
         server.connectorKinds = [GITHUB]
@@ -465,6 +507,16 @@ describe('connections', () => {
         await render('/connections/c-1')
 
         expect(container.textContent).toContain('Secret PRIVATE_KEY: version 1, fingerprint a1b2c3d4')
+        const line = container.querySelector('li')
+        expect([...(line?.querySelectorAll('code') ?? [])].map((each) => each.textContent)).toEqual([
+            'PRIVATE_KEY',
+            'a1b2c3d4'
+        ])
+        const moment = new Intl.DateTimeFormat('en-GB', {
+            dateStyle: 'medium',
+            timeStyle: 'short'
+        }).format(new Date('2026-12-11T09:00:00.000Z'))
+        expect(line?.textContent).toContain(`set ${moment}`)
         expect(button('Save')).toBeUndefined()
         expect(button('Delete…')).toBeUndefined()
     })
@@ -581,6 +633,9 @@ describe('connections', () => {
         await render('/connections/c-1')
 
         expect(container.textContent).toContain('Secret TOKEN is not one GitHub connections keep.')
+        expect([...container.querySelectorAll('code')].some((each) => each.textContent === 'TOKEN')).toBe(
+            true
+        )
         expect(field('TOKEN (set: type to replace)')).toBeNull()
 
         const tick = async (secret: string) =>
@@ -604,6 +659,21 @@ describe('connections', () => {
             WEBHOOK_SECRET: null,
             TOKEN: null
         })
+    })
+
+    it('drops the refusal of the rows with the rows, when another kind is chosen', async () => {
+        manage()
+        server.connectorKinds = [CHAT, GITHUB]
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'Chat')
+        await press('Add another secret')
+        await type(field('Value 1') as HTMLInputElement, 'nameless')
+        await submit()
+        expect(alert()).toContain('Some other secrets are not complete.')
+
+        await choose(field('Kind') as HTMLSelectElement, 'github')
+
+        expect(alert()).toBe('')
     })
 
     it('refuses another secret with a value but no name, rather than drop it', async () => {
@@ -975,5 +1045,19 @@ describe('connections', () => {
         expect(container.textContent).toContain('Renamed elsewhere')
         expect(container.textContent).toContain('The connection changed while it was tested')
         expect(container.textContent).toContain('It works.')
+    })
+})
+
+describe('connections in Thai', () => {
+    it('says the list and a failing health in Thai, with the server detail as it was', async () => {
+        await chooseLocale('th')
+        server.connections = [connectionAt({ status: 'error', statusDetail: 'Key refused.' })]
+
+        await render('/connections')
+
+        expect(container.querySelector('h1')?.textContent).toBe('Connections')
+        expect(container.textContent).toContain('ทำงานไม่ได้')
+        expect(container.textContent).toContain('Secret')
+        expect(container.textContent).toContain('Key refused.')
     })
 })
