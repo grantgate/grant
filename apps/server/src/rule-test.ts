@@ -115,8 +115,17 @@ function judgeRules(
             const reason = applied ? redactSecrets(applied.reason) : null
             const code = applied?.expressionError ?? applied?.reasonError ?? null
             const failed = applied?.expressionError ? 'when' : applied?.reasonError ? 'reason' : null
-            const key = JSON.stringify([result, reason, code])
-            const group = alike.get(key) ?? { result, environments: [], reason, code, failed }
+            // Of a condition that found no room: all of them together, or a value of the release, is why.
+            const limit = applied?.together ? 'together' : applied?.tooLarge && 'release'
+            const key = JSON.stringify([result, reason, code, limit])
+            const group = alike.get(key) ?? {
+                result,
+                environments: [],
+                reason,
+                code,
+                failed,
+                ...(limit && { limit })
+            }
             group.environments.push(environment?.id ?? null)
             alike.set(key, group)
         }

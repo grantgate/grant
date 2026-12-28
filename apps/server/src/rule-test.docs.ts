@@ -34,7 +34,13 @@ const judged = z.strictObject({
     failed: z
         .enum(['when', 'reason'])
         .nullable()
-        .describe('`reason`: the rule matched, but its reason could not be written, so other words stand.')
+        .describe('`reason`: the rule matched, but its reason could not be written, so other words stand.'),
+    limit: z
+        .enum(['together', 'release'])
+        .optional()
+        .describe(
+            'Of a condition that was not judged for want of room: `together`, the conditions together had taken what one release may, and this one may be fine; `release`, a value of the release is too large to be read. Neither: the condition by itself.'
+        )
 })
 
 const place = z.strictObject({
