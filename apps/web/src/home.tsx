@@ -2,6 +2,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Meta } from './api.ts'
 import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
 import { Overview } from './pages/overview.tsx'
@@ -12,6 +13,7 @@ import { Button, ErrorNote, Page } from './ui.tsx'
  * organization it serves. Anyone else is shown nothing, and told nothing.
  */
 function OlderReleaseRouteLink({ organization, viewer }: { organization: string; viewer: string }) {
+    const { t } = useTranslation('settings')
     const settings = useQuery({
         queryKey: legacyReleaseKey(organization, viewer),
         queryFn: () => apiFor(organization, viewer).legacyRelease()
@@ -28,19 +30,20 @@ function OlderReleaseRouteLink({ organization, viewer }: { organization: string;
     return (
         <p>
             <Link to="/older-release-route" className="underline">
-                Older release route
+                {t('organizations.olderReleaseLink')}
             </Link>{' '}
-            for pipelines that still send the older release bot’s payload.
+            {t('organizations.olderReleaseRest')}
         </p>
     )
 }
 
 function Opening({ title, overview }: { title: string; overview: boolean }) {
+    const { t } = useTranslation('settings')
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: meta.data?.setupRequired === false })
 
     if (meta.isPending) {
-        return <Page title={title}>Connecting to the server…</Page>
+        return <Page title={title}>{t('organizations.connecting')}</Page>
     }
 
     if (meta.isError && !meta.data) {
@@ -53,14 +56,14 @@ function Opening({ title, overview }: { title: string; overview: boolean }) {
 
     if (meta.data.setupRequired) {
         return (
-            <Page title="Grant is not set up yet">
-                <p>Open the setup link printed in the server log when Grant started.</p>
+            <Page title={t('organizations.setupNotReadyTitle')}>
+                <p>{t('organizations.setupNotReady')}</p>
             </Page>
         )
     }
 
     if (me.isPending) {
-        return <Page title={title}>Loading…</Page>
+        return <Page title={title}>{t('organizations.loading')}</Page>
     }
 
     if (me.isError && !me.data) {
@@ -89,14 +92,19 @@ function Opening({ title, overview }: { title: string; overview: boolean }) {
 
 /** The home page of someone not working in an organization, and the page to choose one or sign out from. */
 export function Home() {
-    return <Opening title="Grant" overview />
+    const { t } = useTranslation('settings')
+
+    return <Opening title={t('organizations.homeTitle')} overview />
 }
 
 export function Organizations() {
-    return <Opening title="Organizations" overview={false} />
+    const { t } = useTranslation('settings')
+
+    return <Opening title={t('organizations.title')} overview={false} />
 }
 
 function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
+    const { t } = useTranslation('settings')
     const queryClient = useQueryClient()
     const [actionError, setActionError] = useState<unknown>(null)
     const { user, organizations, workingOrganizationId: working, permissions } = me
@@ -118,29 +126,29 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             {working && (
                 <p>
                     <Link to="/" className="underline">
-                        Overview
+                        {t('organizations.overview')}
                     </Link>
                 </p>
             )}
-            <p>Signed in as {user.email}.</p>
+            <p>{t('organizations.signedInAs', { email: user.email })}</p>
             {organizations.length === 0 ? (
-                <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
+                <p>{t('organizations.notInOrganization')}</p>
             ) : (
                 <>
-                    {organizations.length > 1 && !working && <p>Choose the organization to work in.</p>}
+                    {organizations.length > 1 && !working && <p>{t('organizations.choose')}</p>}
                     <ul className="space-y-2">
                         {organizations.map((organization) => (
                             <li key={organization.id} className="flex items-center justify-between gap-3">
                                 <span>{organization.name}</span>
                                 {organization.id === working ? (
-                                    <span className="text-sm">working here</span>
+                                    <span className="text-sm">{t('organizations.workingHere')}</span>
                                 ) : (
                                     <button
                                         type="button"
                                         className="rounded-md border px-3 py-1 text-sm"
                                         onClick={() => act(() => api.setActiveOrganization(organization.id))}
                                     >
-                                        Work in {organization.name}
+                                        {t('organizations.workIn', { organization: organization.name })}
                                     </button>
                                 )}
                             </li>
@@ -151,26 +159,26 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             {working && (
                 <p>
                     <Link to="/projects" className="underline">
-                        Projects
+                        {t('organizations.projectsLink')}
                     </Link>{' '}
-                    and their configuration.
+                    {t('organizations.projectsRest')}
                 </p>
             )}
             {working && (
                 <p>
                     <Link to="/connections" className="underline">
-                        Connections
+                        {t('organizations.connectionsLink')}
                     </Link>{' '}
-                    to GitHub, Google Chat and the other services Grant works with.
+                    {t('organizations.connectionsRest')}
                 </p>
             )}
             {working && permissions.includes('org.manage') && (
                 <>
                     <p>
                         <Link to="/members" className="underline">
-                            Members
+                            {t('organizations.membersLink')}
                         </Link>{' '}
-                        of your organization, and invitations to join it.
+                        {t('organizations.membersRest')}
                     </p>
                     <OlderReleaseRouteLink organization={working} viewer={user.id} />
                 </>
@@ -178,23 +186,23 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             {working && permissions.includes('token.manage') && (
                 <p>
                     <Link to="/tokens" className="underline">
-                        API tokens
+                        {t('organizations.tokensLink')}
                     </Link>{' '}
-                    for your CI pipelines.
+                    {t('organizations.tokensRest')}
                 </p>
             )}
             {meta.auth?.passkey && (
                 <p>
                     <Link to="/account/passkeys" className="underline">
-                        Passkeys
+                        {t('organizations.passkeysLink')}
                     </Link>{' '}
-                    to sign in with, and to confirm changes that need it.
+                    {t('organizations.passkeysRest')}
                 </p>
             )}
             <p className="text-sm">
-                Server {meta.version} ({meta.edition}) · pre-alpha
+                {t('organizations.server', { version: meta.version, edition: meta.edition })}
             </p>
-            <Button onClick={() => act(() => api.signOut())}>Sign out</Button>
+            <Button onClick={() => act(() => api.signOut())}>{t('organizations.signOut')}</Button>
             <ErrorNote error={actionError} />
         </>
     )
