@@ -7,8 +7,10 @@ import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import { Button, Note, WarnIcon } from '@grantgate/ui'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
-import { StatusStamp } from '../status.tsx'
+import { i18n } from '../i18n.ts'
+import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
     blocking,
@@ -124,18 +126,18 @@ interface Holder {
 
 /** Another run has the lock: which, where the API says, and what to do about it. */
 function lockHeld(holder: Holder | undefined, label: string) {
-    const again = `then press Run ${label} again.`
+    const t = i18n.getFixedT(null, 'operate')
 
-    if (!holder) {
-        return `Another run holds the lock this action needs, so nothing was run. Wait until it ends, ${again}`
-    }
+    if (!holder) return t('press.lockHeld', { label })
 
-    const said = `Run #${holder.number} holds the lock this action needs and is ${holder.status.replaceAll('_', ' ')}, so nothing was run. Wait until it ends, ${again}`
+    const known = (RUN_STATUSES as readonly string[]).includes(holder.status)
+    const status = known
+        ? runStatusWord(holder.status as RunStatus).toLowerCase()
+        : holder.status.replaceAll('_', ' ')
+    const said = t('press.lockHeldRun', { number: holder.number, status, label })
 
     // A run that has started cannot be cancelled here or anywhere in Grant.
-    return holder.status === 'running'
-        ? said
-        : `${said} While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. That is done on the run’s own page.`
+    return holder.status === 'running' ? said : said + t('press.lockHeldHint')
 }
 
 /** What was asked for, as the page shows it. */
@@ -147,15 +149,18 @@ interface Asked {
 
 /** The run for which the action allows no other of this build, and what that leaves to do. */
 function noRerun({ number, status }: Holder, { label, tag, environment }: Asked) {
-    const build = `this build of ${tag}${environment ? ` on ${environment}` : ''}`
+    const t = i18n.getFixedT(null, 'operate')
+    const build = environment ? t('press.buildOn', { tag, place: environment }) : t('press.build', { tag })
 
     if (status === 'succeeded') {
-        return `Run #${number} of ${label} has already succeeded for ${build}, so nothing was run. Running it again takes a new build of ${tag}, or another release.`
+        return t('press.noRerunSucceeded', { number, action: label, build, tag })
     }
 
-    const state = status === 'awaiting_approval' ? 'is waiting for approval' : 'is still under way'
-
-    return `Run #${number} of ${label} for ${build} ${state}, so nothing was run. Wait for it, and press Run ${label} again if it does not succeed.`
+    return t(status === 'awaiting_approval' ? 'press.noRerunWaiting' : 'press.noRerunUnderway', {
+        number,
+        action: label,
+        build
+    })
 }
 
 /** What the refused press sent, and the words the field asks for now. */
@@ -165,12 +170,21 @@ interface Words {
     shown: string | undefined
 }
 
+/** A refusal in the page's own words, and whether it already says that nothing was run. */
+interface Worded {
+    message: string
+    code?: string
+    hint?: string | undefined
+    nothingRan?: boolean
+}
+
 /** What is said of a refusal: in the page's own words where the API's are written for a program. */
 function told(error: Error | null, words: Words, { label, tag, environment }: Asked) {
+    const t = i18n.getFixedT(null, 'operate')
     if (!(error instanceof ApiError)) return error
 
     if (error.code === 'run.lock_conflict') {
-        return { message: lockHeld(error.body.holder as Holder | undefined, label) }
+        return { message: lockHeld(error.body.holder as Holder | undefined, label), nothingRan: true }
     }
 
     // The API says what to ask for, and not that this is why nothing happened.
@@ -178,43 +192,40 @@ function told(error: Error | null, words: Words, { label, tag, environment }: As
         return {
             message:
                 error.body.teamsOnly === true
-                    ? `Nobody can run ${label} yet, so nothing was run: its run guard names only teams. Team-only guards are not supported yet. Ask a project admin to name roles or verified emails in it.`
-                    : `You are not allowed to run ${label}, so nothing was run. Ask a project admin to allow your role or verified email in the action’s run guard.`
+                    ? t('press.notInRunListTeams', { action: label })
+                    : t('press.notInRunListRole', { action: label }),
+            nothingRan: true
         }
     }
 
     const blocker = error.body.blockedBy as Holder | undefined
 
     if (error.code === 'run.rerun_not_allowed' && blocker) {
-        return { message: noRerun(blocker, { label, tag, environment }) }
+        return { message: noRerun(blocker, { label, tag, environment }), nothingRan: true }
     }
 
     // The button under the note confirms in place.
     if (error.code === 'auth.step_up_required') {
-        return {
-            message: 'This action needs a passkey confirmation from the last 5 minutes. Nothing was run.'
-        }
+        return { message: t('press.stepUp'), nothingRan: true }
     }
 
     if (error.code === 'auth.passkey_required') {
         return {
             // With the code, the note links to where one is added.
             code: error.code,
-            message: `This action needs a passkey confirmation, and you have no passkey yet. Nothing was run. Add one, then press Run ${label} again.`
+            message: t('press.passkeyRequired', { label }),
+            nothingRan: true
         }
     }
 
     if (error.code === 'auth.passkey_unavailable') {
-        return {
-            message:
-                'This action needs a passkey confirmation, and this server cannot take passkeys. Nothing was run. Ask whoever runs Grant to fix that.'
-        }
+        return { message: t('press.passkeyUnavailable'), nothingRan: true }
     }
 
     if (error.code !== 'run.confirm_required') return error
 
-    const changed = `The confirmation this action needs has changed. Press Run ${label} again.`
-    const lost = `Grant did not get the confirmation. Press Run ${label} again. If this repeats, ask your administrator whether a proxy in front of Grant removes the X-Grant-Confirm header.`
+    const changed = t('press.confirmChanged', { label })
+    const lost = t('press.confirmLost', { label })
 
     if (!asksForWords(error)) return { message: words.header === 'yes' ? lost : changed }
 
@@ -226,7 +237,7 @@ function told(error: Error | null, words: Words, { label, tag, environment }: As
     if (words.typed === undefined) return null
 
     return {
-        message: `The words to type have changed. Type the ones shown above, then press Run ${label} again.`
+        message: t('press.confirmWordsChanged', { label })
     }
 }
 
@@ -242,13 +253,16 @@ function shownError(error: Error | null, words: Words, asked: Asked, titled: boo
 }
 
 /** What is said of the refusal of a check: first that nothing was run, where its own words do not say so. */
-function nothingRun(said: { message: string; code?: string; hint?: string | undefined } | null) {
-    if (said && /nothing was run/i.test(said.message)) return said
+function nothingRun(said: Error | Worded | null): Worded {
+    const t = i18n.getFixedT(null, 'operate')
+    const worded = said && !(said instanceof Error) ? said : null
+    if (worded?.nothingRan) return worded
 
     return {
-        code: said?.code,
-        hint: said?.hint,
-        message: said ? `Nothing was run. ${said.message}` : 'Nothing was run.'
+        code: worded?.code ?? (said instanceof ApiError ? said.code : undefined),
+        hint: worded?.hint,
+        nothingRan: true,
+        message: said ? `${t('press.nothingRun')} ${said.message}` : t('press.nothingRun')
     }
 }
 
@@ -257,30 +271,23 @@ function nothingRun(said: { message: string; code?: string; hint?: string | unde
  * a program, or would take the person from the one page that can check. Null where the server's will do.
  */
 function notTold(error: Error | null, account: string) {
+    const t = i18n.getFixedT(null, 'operate')
     if (!error) return null
-    const then = 'then check again.'
-    if (!(error instanceof ApiError)) {
-        return { message: `Grant could not be reached. Check your connection, ${then}` }
-    }
-    if (error.status >= 500) return { message: 'Grant could not say yet. Check again in a moment.' }
+    if (!(error instanceof ApiError)) return { message: t('press.notToldUnreachable') }
+    if (error.status >= 500) return { message: t('press.notToldServer') }
     if (error.status === 429) {
-        return { message: `Too many requests. Wait ${error.retryAfter ?? 60} seconds, ${then}` }
+        return { message: t('press.notToldRate', { seconds: error.retryAfter ?? 60 }) }
     }
-    const stay = `in another tab, keep this page open, ${then}`
     // Signing in again would start a session in no organization.
     if (error.code === 'auth.organization_changed') {
-        return {
-            message: `Choose the organization this press was made for on the Organizations page again, ${stay}`
-        }
+        return { message: t('press.notToldOrganization') }
     }
     // Someone else is signed in, or this person's session is another than before.
     if (error.code === 'auth.session_changed') {
-        return {
-            message: `This press was made as ${account}. Make sure that you are signed in as ${account} ${stay}`
-        }
+        return { message: t('press.notToldSession', { account }) }
     }
 
-    return error.status === 401 ? { message: `Sign in again ${stay}` } : null
+    return error.status === 401 ? { message: t('press.notToldSignIn') } : null
 }
 
 /** A press as it was sent: sent again, it is this and not what the form holds by then. */
@@ -355,6 +362,7 @@ export function RunForm({
     /** Said by the button. */
     note?: ReactNode
 }) {
+    const { t } = useTranslation('operate')
     // What the server asked for in answer to a press: words to type, or a plain yes. It stands while the page
     // passes the same confirmation as at that press: what the page reads later is newer than the answer.
     const passes = JSON.stringify([asking.confirm, asking.words, asking.warnings, asking.reasonRequired])
@@ -454,11 +462,9 @@ export function RunForm({
     const outdated = readSince && (PASSING_STATE.includes(refused.code) || (byRules && (inPlace || replaced)))
     // The person still has to know that nothing is on its way. Why it is not is left to the page, where the
     // page says that.
-    const notRun = shows
-        ? 'Nothing was run.'
-        : `Nothing was run. What stood in the way has passed: press Run ${label} again.`
+    const notRun = shows ? t('press.nothingRun') : t('press.nothingRunPassed', { label })
     const worded = outdated
-        ? { message: notRun }
+        ? { message: notRun, nothingRan: true }
         : shownError(
               run.error,
               { header: run.variables?.confirm, typed: run.variables?.typed, shown: typed?.expected },
@@ -531,13 +537,14 @@ export function RunForm({
                         )}
                         <p role="status">
                             {run.variables.check
-                                ? `Your press started run #${run.data.run.number}.`
-                                : `Run #${run.data.run.number} was created.`}
+                                ? t('press.pressStarted', { number: run.data.run.number })
+                                : t('press.runCreated', { number: run.data.run.number })}
                             {status
-                                ? ` Status: ${status.replaceAll('_', ' ')}.`
+                                ? t('press.status', {
+                                      status: runStatusWord(status as RunStatus).toLowerCase()
+                                  })
                                 : // Of how it was made, which stays so, not of how it stands.
-                                  run.data.run.status === 'awaiting_approval' &&
-                                  ' It needed an approval before it could run.'}
+                                  run.data.run.status === 'awaiting_approval' && t('press.neededApproval')}
                         </p>
                     </>
                 ) : gone ? (
@@ -551,7 +558,7 @@ export function RunForm({
                             {warnings.map(([key, warning]) => (
                                 <p key={key} className="note note--care">
                                     <WarnIcon />
-                                    <span>Warning: {warning.reason}</span>
+                                    <span>{t('press.warning', { reason: warning.reason })}</span>
                                 </p>
                             ))}
                             <InputFields
@@ -563,8 +570,17 @@ export function RunForm({
                             {typed && (
                                 <label className="control">
                                     <span className="label">
-                                        Type <strong className="whitespace-pre-wrap">{typed.expected}</strong>{' '}
-                                        to confirm
+                                        <Trans
+                                            ns="operate"
+                                            i18nKey="press.typeToConfirm"
+                                            values={{
+                                                words: (
+                                                    <strong className="whitespace-pre-wrap">
+                                                        {typed.expected}
+                                                    </strong>
+                                                )
+                                            }}
+                                        />
                                     </span>
                                     <input
                                         name="confirm"
@@ -578,8 +594,8 @@ export function RunForm({
                             <label className="control">
                                 <span className="label">
                                     {asking.reasonRequired
-                                        ? `Reason (required: at least ${REASON_MIN} characters)`
-                                        : 'Reason (some actions require one)'}
+                                        ? t('press.reasonRequired', { count: REASON_MIN })
+                                        : t('press.reasonOptional')}
                                 </span>
                                 <textarea
                                     name="reason"
@@ -593,9 +609,9 @@ export function RunForm({
                                 <p role="alert" className="note note--care">
                                     <WarnIcon />
                                     <span>
-                                        This action cannot be run yet: Grant cannot take{' '}
-                                        {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project
-                                        builder to change the action.
+                                        {t('press.cannotTake', {
+                                            fields: blocked.map((field) => `“${field.label}”`).join(', ')
+                                        })}
                                     </span>
                                 </p>
                             )}
@@ -612,12 +628,10 @@ export function RunForm({
                     <div className="space-y-2">
                         <ErrorNote
                             error={{
-                                message: 'The run may have started: Grant could not confirm the press.'
+                                message: t('press.mayHaveStarted')
                             }}
                         />
-                        <p className="text-sm">
-                            If it did not arrive, this sends it now. Keep this page open until you know.
-                        </p>
+                        <p className="text-sm">{t('press.ifNotArrived')}</p>
                     </div>
                 )}
 
@@ -637,7 +651,7 @@ export function RunForm({
                                     rel="noopener"
                                     className="underline"
                                 >
-                                    Open run #{holder.number}
+                                    {t('press.openRun', { number: holder.number })}
                                 </a>
                             </p>
                         )}
@@ -648,11 +662,7 @@ export function RunForm({
                         <code>{issue.pointer}</code> {issue.message}
                     </p>
                 ))}
-                {confirming && (
-                    <Note title="Confirm it is you">
-                        Your device is asking for your passkey. Nothing has been sent.
-                    </Note>
-                )}
+                {confirming && <Note title={t('press.confirmYou')}>{t('press.deviceAsking')}</Note>}
                 {/* Sent as refused, under the form's own idempotency key, so it cannot run twice. Not
                     offered, nor sent, once the page shows something else. */}
                 {confirmable && (
@@ -681,7 +691,7 @@ export function RunForm({
                             disabled={run.isPending}
                             onClick={() => run.mutate({ ...lost, check: true })}
                         >
-                            Check what became of it
+                            {t('press.checkWhat')}
                         </PressButton>
                     )}
                     {!run.data && !gone && !lost && (
@@ -699,12 +709,12 @@ export function RunForm({
                                 (typed !== null && words.trim() !== typed.expected)
                             }
                         >
-                            Run {label}
+                            {t('press.runAction', { label })}
                         </PressButton>
                     )}
                     {onClose && (
                         <Button variant="quiet" disabled={run.isPending || confirming} onClick={onClose}>
-                            Close
+                            {t('press.close')}
                         </Button>
                     )}
                     {!run.data && !gone && !lost && note && <p className="text-s text-ink-soft">{note}</p>}
@@ -761,27 +771,30 @@ export function AskedFor({
     project: { name: string }
     requester: { name: string; email: string }
 }) {
+    const { t } = useTranslation('operate')
     const facts = !headed && (
         <>
-            <Fact label="Action">{action ?? 'Not available'}</Fact>
+            <Fact label={t('press.action')}>{action ?? t('press.notAvailable')}</Fact>
             {environment && (
-                <Fact label="Environment">
+                <Fact label={t('press.environment')}>
                     {environment.name}
-                    {environment.protected && ' (protected)'}
+                    {environment.protected && t('press.protected')}
                 </Fact>
             )}
-            <Fact label="Release">
-                {release.tag} (version {release.version})
+            <Fact label={t('press.release')}>
+                {t('press.releaseVersion', { tag: release.tag, version: release.version })}
             </Fact>
-            <Fact label="Project">{project.name}</Fact>
+            <Fact label={t('press.project')}>{project.name}</Fact>
         </>
     )
 
     return (
         <dl className="space-y-1 text-sm">
             {facts}
-            <Fact label="Requested by">
-                {requester.name ? `${requester.name} (${requester.email})` : requester.email}
+            <Fact label={t('press.requestedBy')}>
+                {requester.name
+                    ? t('press.requester', { name: requester.name, email: requester.email })
+                    : requester.email}
             </Fact>
         </dl>
     )
