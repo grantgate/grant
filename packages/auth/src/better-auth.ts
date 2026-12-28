@@ -14,6 +14,7 @@ import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
 import { passkeyRules } from './passkey-rules.ts'
 import { passkeyProofOf, passkeySessions } from './passkey-session.ts'
+import { roleStepUp } from './role-step-up.ts'
 import { safeLogLine } from './safe-log.ts'
 
 /** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
@@ -296,6 +297,7 @@ export function createAuth(config: AuthConfig): Auth {
         config.passkey === false
             ? 'passkeys are turned off (GRANT_AUTH_PASSKEY=false)'
             : config.passkeyProblem
+    const roles = roleStepUp({ clock, log, proofSeconds: SESSION.freshSeconds, unavailable: noPasskeys })
 
     const auth = betterAuth({
         appName: 'Grant',
@@ -386,6 +388,7 @@ export function createAuth(config: AuthConfig): Auth {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)
                 }
+                await roles.before(ctx)
                 return rules.before(ctx)
             }),
             after: createAuthMiddleware(async (ctx) => {
