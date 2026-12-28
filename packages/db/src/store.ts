@@ -38,6 +38,7 @@ import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
 import type { LegacyShimStore } from './legacy-shim-store.ts'
+import type { MemberWrites } from './member-writes.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
 import type { EvaluatedCallbackResult } from './run-callback-result.ts'
@@ -690,6 +691,11 @@ export interface AuthDatabase {
     db: unknown
     provider: 'sqlite' | 'pg'
     schema: Record<string, unknown>
+    /**
+     * Removing a member and changing a role, which never leave an organization with no owner. `on` is `db`,
+     * or a transaction opened on it, for the writes to be part of.
+     */
+    memberWrites(on: unknown): MemberWrites
 }
 
 /** Every repository of one database, sharing its connection. */

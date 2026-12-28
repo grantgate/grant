@@ -43,13 +43,30 @@ describe('project roles over HTTP', () => {
     let people: Map<string, Person>
     let events: ProjectAccessEvent[]
     let meanwhile: (() => Promise<void>) | undefined
+    const memberRows = new Map<string, string>()
     const org = ids.next()
     const other = ids.next()
+
+    const insert = (name: string, values: object) => {
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+        const db = store.authDatabase.db as any
+        db.insert(store.authDatabase.schema[name] as never)
+            .values(values)
+            .onConflictDoNothing()
+            .run()
+    }
 
     const person = (role: string, orgId = org): Who => {
         const id = ids.next()
 
         people.set(id, { id, active: orgId, roles: { [orgId]: role } })
+        // Roles are written only for a member the database knows.
+        const stamps = { createdAt: now, updatedAt: now }
+        insert('auth_organization', { id: orgId, name: 'Acme', slug: orgId, createdAt: now })
+        insert('auth_user', { id, name: role, email: `${id}@acme.test`, ...stamps })
+        const memberId = ids.next()
+        memberRows.set(id, memberId)
+        insert('auth_member', { id: memberId, organizationId: orgId, userId: id, role, createdAt: now })
         return { id, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
     }
 
@@ -302,6 +319,27 @@ describe('project roles over HTTP', () => {
 
         expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([409, 'access.changed'])
         expect(await mine(member)).toMatchObject({ roles: [] })
+    })
+
+    it('gives nothing to a person removed while the request ran, and says why', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        meanwhile = async () => {
+            await store.authDatabase
+                .memberWrites(store.authDatabase.db)
+                .remove(memberRows.get(member.id) ?? '')
+            ;(people.get(member.id) as Person).roles = {}
+        }
+
+        const late = await grant(owner, member.id, { roles: ['deployer'] })
+
+        expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([
+            422,
+            'access.not_a_member'
+        ])
+        const listed = (await (await call(owner, 'GET', '/web/access')).json()) as { items: object[] }
+        expect(listed.items).not.toContainEqual(expect.objectContaining({ userId: member.id }))
     })
 
     it('takes away a row stored with capitals as it is listed, and leaves the person’s own', async () => {

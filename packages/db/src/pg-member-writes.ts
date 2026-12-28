@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+// MemberWrites on Postgres: the organization's row is locked first, so one of its members is changed at a time
+// and the count of owners sees what the change before it left. `db` may be a transaction the caller holds
+// open, which has to be read committed: each statement must see what was written before the locks were held.
+
+import { and, type Column, eq, exists, ne, not, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
+import { holdsOwner, type MemberRow, type MemberWrites } from './member-writes.ts'
+import type { PgDb, Tx } from './pg-store.ts'
+import { roleBinding } from './schema/pg.ts'
+import { pgAuthSchema } from './schema/pg-auth.ts'
+
+const isOwner = (role: Column) => sql`',' || replace(${role}, ' ', '') || ',' LIKE '%,owner,%'`
+
+export function createPgMemberWrites(db: PgDb): MemberWrites {
+    const member = pgAuthSchema.auth_member
+    const organization = pgAuthSchema.auth_organization
+    const other = alias(member, 'other_member')
+    /** The row is no owner's, or its organization has another. */
+    const leavesAnOwner = (tx: Tx) =>
+        or(
+            not(isOwner(member.role)),
+            exists(
+                tx
+                    .select({ one: sql`1` })
+                    .from(other)
+                    .where(
+                        and(
+                            eq(other.organizationId, member.organizationId),
+                            ne(other.id, member.id),
+                            isOwner(other.role)
+                        )
+                    )
+            )
+        )
+    const change = (id: string, write: (tx: Tx) => Promise<MemberRow[]>) =>
+        // Read committed, whatever the database's default: the count must be read after the lock is held.
+        db.transaction(
+            async (tx) => {
+                const byId = eq(member.id, id)
+                const [found] = await tx.select({ of: member.organizationId }).from(member).where(byId)
+                if (!found) return null
+
+                // No key update: rows that refer to the organization can still be added meanwhile.
+                await tx
+                    .select({ id: organization.id })
+                    .from(organization)
+                    .where(eq(organization.id, found.of))
+                    .for('no key update')
+                const [written] = await write(tx)
+                if (written) return written
+
+                const [there] = await tx.select({ id: member.id }).from(member).where(byId)
+
+                return there ? ('last_owner' as const) : null
+            },
+            { isolationLevel: 'read committed' }
+        )
+
+    return {
+        async remove(id) {
+            const removed = await change(id, async (tx) => {
+                const gone = await tx
+                    .delete(member)
+                    .where(and(eq(member.id, id), leavesAnOwner(tx)))
+                    .returning()
+                for (const { organizationId, userId } of gone) {
+                    // A grant holds the member row while it writes, so this statement, made once the row is
+                    // ours, sees what such a grant wrote.
+                    await tx
+                        .delete(roleBinding)
+                        .where(
+                            and(
+                                eq(roleBinding.orgId, organizationId),
+                                eq(roleBinding.subjectType, 'user'),
+                                eq(roleBinding.subjectId, userId)
+                            )
+                        )
+                }
+                return gone
+            })
+
+            return removed && removed !== 'last_owner' ? 'removed' : removed
+        },
+        setRole: (id, role) =>
+            change(id, (tx) =>
+                tx
+                    .update(member)
+                    .set({ role })
+                    // A role that holds owner takes no owner away.
+                    .where(and(eq(member.id, id), holdsOwner(role) ? undefined : leavesAnOwner(tx)))
+                    .returning()
+            )
+    }
+}
