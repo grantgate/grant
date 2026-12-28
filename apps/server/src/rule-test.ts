@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // The rule tester: what each rule of a draft says of the latest releases of a project, and of one typed by
 // hand, in each environment, and what each release would then recommend. It judges with what release pages
-// and cards judge with (releasePlaces, releaseRecommendations), so it cannot say otherwise. Nothing is written.
+// judge with (releasePlaces, releaseRecommendations) and says what they show; a card may still name an action
+// that a page left out for want of room. Nothing is written.
 
 import { type ProjectConfig, parseConfig, ruleApplies } from '@grantgate/config-model'
 import {
     checkRules,
     matchingPatternsIssue,
     newWorkBudget,
+    placeActions,
+    type ReleasePlaces,
     type ReleaseRecord,
     redactSecrets,
     releasePlaces
@@ -23,6 +26,7 @@ import { NO_ID, sampleRelease } from './dry-run-sample.ts'
 import { problem } from './problem.ts'
 import { CONFIG_BODY_LIMIT } from './project-config.ts'
 import { rateLimit } from './rate-limit.ts'
+import { starved } from './release-offers.ts'
 import { releaseRecommendations } from './release-recommendations.ts'
 import * as api from './rule-test.docs.ts'
 import { pause } from './tag-test.ts'
@@ -48,6 +52,45 @@ function fitting({ rules, releaseTypes }: ProjectConfig) {
     const every = rules.length === 0 || rules.some(({ appliesTo }) => appliesTo.releaseTypes.length === 0)
 
     return releaseTypes.map(({ id }) => id).filter((id) => every || named.has(id))
+}
+
+type Passed = NonNullable<api.TestedRelease['places']>[number]['passed']
+type Listed = ReturnType<typeof placeActions>
+
+/** The recommendations of matched rules that came to nothing in one place, each with what stood in its way. */
+function passedOver({ rules }: ReleasePlaces[number], listed: Listed): Passed {
+    const { recommendedActionId: winner, recommendedBy, silencedBy, applied } = rules
+    const found = listed.find(({ action }) => action.id === winner)
+    /** Why the winner has no button to run it with, if it has none. */
+    const lost = (): Omit<Passed[number], 'ruleId'> | undefined => {
+        if (!found) return { reason: 'not_offered', by: null }
+        const { action, effects, unevaluable } = found
+        // A rule that was judged and holds it back does so, whatever else found no room.
+        const holds = effects.reasons.find(
+            ({ together, outcomes: { disable, hide } }) =>
+                !together && [...disable, ...hide].includes(action.id)
+        )
+        if (holds) return { reason: 'held', by: holds.ruleId }
+        if (starved(found)) {
+            // None where the action's own condition found no room left, which others may have spent.
+            const short = effects.reasons.find(({ together }) => together)
+
+            return { reason: 'too_much', by: short?.ruleId ?? null }
+        }
+
+        return unevaluable ? { reason: 'not_judged', by: null } : undefined
+    }
+    const nothing = winner === null ? undefined : lost()
+
+    return applied.flatMap(({ ruleId, outcomes }): Passed => {
+        const wanted = outcomes.recommend
+        if (!wanted) return []
+        // No rule has its way only where an earlier one that would have found no room to be judged.
+        if (winner === null) return [{ ruleId, reason: 'too_much', by: silencedBy ?? null }]
+        if (wanted !== winner) return [{ ruleId, reason: 'outranked', by: recommendedBy ?? null }]
+        // It asks for what the winner asks for, and comes to what that comes to.
+        return nothing ? [{ ruleId, ...nothing }] : []
+    })
 }
 
 /** What the rules say of one release, in every place its pages and cards judge. */
@@ -80,7 +123,35 @@ function judgeRules(
 
         return { ruleId: rule.id, judged: [...alike.values()] }
     })
-    const said = project.archived ? [] : releaseRecommendations({ release, config, project, now, places })
+    // Asked as a release's page asks, of every action of every place, before the recommendations.
+    const pages = places.map((place) => {
+        // An archived project's pages have no buttons: nothing is asked, or paid for, of its actions.
+        const listed = project.archived ? [] : placeActions(config.actions, place)
+        const offered = new Set(
+            listed.flatMap((each) => (each.unevaluable || starved(each) ? [] : [each.action.id]))
+        )
+
+        return { environment: place.environment?.id ?? null, place, listed, offered }
+    })
+    // Only what has a button there: a page leaves out an action that found no room, though a card names it.
+    const said = project.archived
+        ? []
+        : releaseRecommendations({ release, config, project, now, places }).filter(
+              ({ environmentId, actionId }) =>
+                  pages.some((each) => each.environment === environmentId && each.offered.has(actionId))
+          )
+    const judgedIn = pages.map(({ environment, place, listed, offered }) => {
+        // The pages of an archived project have no buttons.
+        if (project.archived) return { environment, offered: [], recommendedBy: null, passed: [] }
+        const shown = said.some((each) => each.environmentId === environment)
+
+        return {
+            environment,
+            offered: [...offered],
+            recommendedBy: shown ? (place.rules.recommendedBy ?? null) : null,
+            passed: passedOver(place, listed)
+        }
+    })
     const recommended = said.map(({ environmentId, actionId, reason }) => ({
         environment: environmentId,
         actionId,
@@ -89,7 +160,7 @@ function judgeRules(
     const read = new Set(places.map(({ environment }) => environment?.id))
     const unreadable = config.environments.flatMap(({ id }) => (read.has(id) ? [] : [id]))
 
-    return { tested: { rules, recommended, unreadable }, took: had - work.left }
+    return { tested: { rules, recommended, unreadable, places: judgedIn }, took: had - work.left }
 }
 
 export function ruleTestRoutes(ports: RuleTestOptions): Hono {
