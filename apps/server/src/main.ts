@@ -181,6 +181,20 @@ async function webApp() {
         database: store.authDatabase,
         baseURL: config.GRANT_BASE_URL,
         secret: deriveSubkey(config.GRANT_MASTER_KEY, 'auth'),
+        onRolesTaken: ({ organizationId, userId, projectId, actor }) =>
+            log.info(
+                {
+                    event: 'project.role.changed',
+                    type: 'project.role.changed',
+                    orgId: organizationId,
+                    projectId,
+                    userId,
+                    roles: [],
+                    expiresAt: null,
+                    actor: actor ? `user:${actor}` : 'system'
+                },
+                'project.role.changed'
+            ),
         ...login.auth,
         passkeyProblem: passkeyIssue,
         // Instance admins create organizations; everyone else is invited (12 §3.2).

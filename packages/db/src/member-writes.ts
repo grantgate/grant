@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The writes to a member that could leave an organization with no owner (.plan/12 §11.1). The count of owners
-// and the write are one step, so that of two which would leave none between them, one is refused. A member
-// who goes with their user or organization is removed by the database itself, and is not held back here.
+// The writes to a member (.plan/12 §11.1). An organization keeps an owner: the count of owners and the write
+// are one step, so that of two which would leave none between them, one is refused. A member's project roles
+// begin and end with them. A member who goes with their user or organization is removed by the database
+// itself, and is not held back here.
 
 export interface MemberRow {
     id: string
@@ -11,15 +12,24 @@ export interface MemberRow {
     createdAt: Date
 }
 
+/** Whose project roles a write took away, and in which projects they were in force. */
+export interface MemberRoles {
+    organizationId: string
+    userId: string
+    projectIds: string[]
+}
+
 /** 'last_owner' where the member is left as they were; null where there is no such member. */
-export type MemberRemoval = Promise<'removed' | 'last_owner' | null>
+export type MemberRemoval = Promise<MemberRoles | 'last_owner' | null>
 
 /** The row as written, and otherwise as for a removal. */
 export type MemberWrite = Promise<MemberRow | 'last_owner' | null>
 
 export interface MemberWrites {
+    /** A new member holds no project role: what an earlier membership left behind goes in the same step. */
+    add(member: MemberRow, now: Date): Promise<MemberRoles>
     /** Their roles in the organization's projects go in the same step, so that none waits for them. */
-    remove(memberId: string): MemberRemoval
+    remove(memberId: string, now: Date): MemberRemoval
     setRole(memberId: string, role: string): MemberWrite
 }
 

@@ -19,6 +19,8 @@ export interface NewProject {
     slug: string
     name: string
     now: Date
+    /** Who creates it: it is made only while they are a member of the organization. */
+    createdBy?: string
     /**
      * Its first draft (an import, 03 §21.3), written with the project in one atomic group: a project is never
      * left behind without the draft it was created for.
@@ -390,7 +392,11 @@ export interface ProjectEnvironmentRow {
 }
 
 export interface ConfigStore {
-    createProject(project: NewProject): Promise<void>
+    /**
+     * False, with nothing written, where `createdBy` or `admin` is no member of the organization as it would
+     * be written.
+     */
+    createProject(project: NewProject): Promise<boolean>
     getProject(id: string): Promise<ProjectRow | undefined>
     /**
      * The organization's projects by slug, at most `limit`, after the slug `after`. Slugs compare byte by

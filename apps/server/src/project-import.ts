@@ -28,7 +28,7 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { tooManyChecks } from './check-limit.ts'
 import type { OrgConnections } from './connectors.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess, removedMeanwhile } from './org-access.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
 import * as api from './project-import.docs.ts'
@@ -380,11 +380,12 @@ export function importRoutes(options: ImportRouteOptions) {
 
         // The project and its draft in one atomic write: never a project left without the draft it came for.
         try {
-            await store.createProject({
+            const made = await store.createProject({
                 id: projectId,
                 orgId,
                 ...body.value.project,
                 now,
+                createdBy: session.user.id,
                 draft: {
                     id: draftId,
                     document,
@@ -392,6 +393,8 @@ export function importRoutes(options: ImportRouteOptions) {
                     authorId: session.user.id
                 }
             })
+            // Their body may have arrived long after they were checked.
+            if (!made) return removedMeanwhile(c)
         } catch (error) {
             if (isSlugClash(error)) {
                 return problem(c, {

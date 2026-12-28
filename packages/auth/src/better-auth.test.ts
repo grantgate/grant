@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { openPg, openSqlite, type Store } from '@grantgate/db'
 import { Client, type Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clock as fixed, ids as sequential } from '../../db/src/time.fixtures.ts'
 import { createAuthenticator, type SoftwareAuthenticator } from './authenticator.fixtures.ts'
 import { type Auth, CLIENT_IP_HEADER, createAuth, isFresh } from './better-auth.ts'
 import { Browser } from './browser.fixtures.ts'
@@ -83,6 +84,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
     let allowOrganizations = true
     const logged: Array<[string, string]> = []
     const askedToCreate: Array<{ id: string; isInstanceAdmin: boolean }> = []
+    const rolesTaken: Array<{ userId: string; projectId: string; actor: string | null }> = []
 
     const json = (body: unknown): RequestInit => ({
         method: 'POST',
@@ -181,7 +183,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             // Flows sign in many times a second from one address; the limit itself is tested below.
             rateLimit: false,
             // Several tests fail on purpose; keep their expected errors out of the output.
-            log: (level, message) => logged.push([level, message])
+            log: (level, message) => logged.push([level, message]),
+            onRolesTaken: ({ userId, projectId, actor }) => rolesTaken.push({ userId, projectId, actor })
         })
     })
 
@@ -1703,8 +1706,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         }
         /** A member written straight to the database: nobody signs in as them. */
         async function seated(organizationId: string, role: string) {
-            const [userId, id] = [crypto.randomUUID(), crypto.randomUUID()]
-            const now = new Date()
+            const [userId, id] = [sequential.next(), sequential.next()]
+            const now = fixed.now()
             const email = `${userId}@acme.test`
             await insert('auth_user', { id: userId, name: 'Seated', email, createdAt: now, updatedAt: now })
             await insert('auth_member', { id, organizationId, userId, role, createdAt: now })
@@ -1719,15 +1722,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const second = await joined(first, organizationId, 'member')
             await store.authDatabase.memberWrites(store.authDatabase.db).setRole(second.memberId, 'owner')
             const firstId = (await sessionOf(first))?.user.id as string
-            const members = async () =>
-                (
-                    await answer<{ members: Array<{ id: string; userId: string; role: string }> }>(
-                        first.fetch(
-                            `${APP}/api/auth/organization/list-members?organizationId=${organizationId}&limit=200`
-                        )
-                    )
-                ).members
-            const firstMemberId = (await members()).find((member) => member.userId === firstId)?.id as string
+            const members = await rowsOf(organizationId)
+            const firstMemberId = members.find((member) => member.userId === firstId)?.id as string
 
             return {
                 organizationId,
@@ -1736,15 +1732,20 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             }
         }
 
-        const owners = async (organizationId: string) => {
+        const rowsOf = async (organizationId: string) => {
             const { db, schema, provider } = store.authDatabase as any
             const { eq } = await import('drizzle-orm')
             const table = schema.auth_member
             const query = db.select().from(table).where(eq(table.organizationId, organizationId))
-            const members = (await (provider === 'pg' ? query : query.all())) as Array<{ role: string }>
 
-            return members.filter((member) => member.role.split(',').includes('owner')).length
+            return (await (provider === 'pg' ? query : query.all())) as Array<{
+                id: string
+                userId: string
+                role: string
+            }>
         }
+        const owners = async (organizationId: string) =>
+            (await rowsOf(organizationId)).filter((member) => member.role.split(',').includes('owner')).length
 
         /**
          * Both requests at once. On Postgres the organization is held until each has passed the library's
@@ -1818,9 +1819,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const b = browser()
             await signIn(b, person())
             const organizationId = await newOrganization(b)
-            const projectId = crypto.randomUUID()
+            const projectId = sequential.next()
             const rolesOf = (userId: string) =>
-                store.projectRolesOf({ orgId: organizationId }, projectId, userId, new Date())
+                store.projectRolesOf({ orgId: organizationId }, projectId, userId, fixed.now())
             const admin = async () => {
                 const them = await joined(b, organizationId, 'member')
                 await store.setProjectRoles(
@@ -1830,9 +1831,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                         userId: them.userId,
                         roles: ['project_admin'],
                         expiresAt: null,
-                        ids: [crypto.randomUUID()],
+                        ids: [sequential.next()],
                         by: them.userId,
-                        now: new Date(),
+                        now: fixed.now(),
                         onlyMember: true
                     }
                 )
@@ -1847,6 +1848,119 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
 
             expect(await rolesOf(removed.userId)).toEqual([])
             expect(await rolesOf(leaving.userId)).toEqual([])
+            const owner = (await sessionOf(b))?.user.id
+            expect(rolesTaken.filter((taken) => taken.projectId === projectId)).toEqual([
+                { userId: removed.userId, projectId, actor: owner },
+                { userId: leaving.userId, projectId, actor: leaving.userId }
+            ])
+        })
+
+        it('gives a person who accepts an invitation none of the roles left from before', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const [who, theirs, projectId] = [person(), browser(), sequential.next()]
+            await signIn(theirs, who)
+            const userId = (await sessionOf(theirs))?.user.id as string
+            // A binding as a removal made before roles went with the member left it.
+            await store.setProjectRoles(
+                { orgId: organizationId },
+                {
+                    projectId,
+                    userId,
+                    roles: ['project_admin'],
+                    expiresAt: null,
+                    ids: [sequential.next()],
+                    by: userId,
+                    now: fixed.now()
+                }
+            )
+
+            const sent = to(b, 'invite-member', { organizationId, email: who.email, role: 'member' })
+            const { id: invitationId } = await answer<{ id: string }>(sent)
+            expect((await to(theirs, 'accept-invitation', { invitationId })).status).toBe(200)
+
+            expect(await auth.memberRole(userId, organizationId)).toBe('member')
+            const scope = { orgId: organizationId }
+            expect(await store.projectRolesOf(scope, projectId, userId, fixed.now())).toEqual([])
+            expect(rolesTaken).toContainEqual({ userId, projectId, actor: null })
+        })
+
+        it('closes the library’s route that answers with the whole organization', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const url = `${APP}/api/auth/organization/get-full-organization?organizationId=${organizationId}`
+
+            expect((await b.fetch(url)).status).toBe(404)
+        })
+
+        it('lists members and invitations for owners and admins of the organization only', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const slug = `powers-${sequence}`
+            const member = await joined(b, organizationId, 'member')
+            const stranger = browser()
+            await signIn(stranger, person())
+            const admin = await joined(b, organizationId, 'member')
+            await store.authDatabase.memberWrites(store.authDatabase.db).setRole(admin.memberId, 'admin')
+            const status = async (who: Browser, path: string) =>
+                (await who.fetch(`${APP}/api/auth/organization/${path}`)).status
+
+            for (const path of [
+                `list-members?organizationId=${organizationId}`,
+                `list-members?organizationSlug=${slug}`,
+                `list-invitations?organizationId=${organizationId}`
+            ]) {
+                expect([path, await status(b, path), await status(admin.b, path)]).toEqual([path, 200, 200])
+                expect([path, await status(member.b, path), await status(stranger, path)]).toEqual([
+                    path,
+                    403,
+                    403
+                ])
+                expect(await status(browser(), path)).toBe(401)
+            }
+            // An organization of one's own opens no other's list, named by its slug or its id.
+            const theirs = await newOrganization(stranger)
+            const bySlug = `list-members?organizationId=${theirs}&organizationSlug=${slug}`
+            expect(await status(stranger, bySlug)).toBe(403)
+        })
+
+        it('leaves a list it cannot place to the library, which refuses it and lists nothing', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const slug = `powers-${sequence}`
+            const member = await joined(b, organizationId, 'member')
+            const list = async (who: Browser, query: string, path: string) => {
+                const response = await who.fetch(`${APP}/api/auth/organization/${path}?${query}`)
+
+                return { status: response.status, text: await response.text() }
+            }
+            const paths = ['list-members', 'list-invitations']
+            // A key given twice reaches the hooks as a list.
+            const twice = [`organizationId=${organizationId}`, `organizationSlug=${slug}`].map(
+                (one) => `${one}&${one}`
+            )
+
+            for (const who of [b, member.b]) {
+                expect((await list(who, twice[0] as string, 'list-members')).status).toBe(400)
+                expect((await list(who, twice[1] as string, 'list-members')).status).toBe(400)
+                expect((await list(who, twice[0] as string, 'list-invitations')).status).toBe(400)
+            }
+            // That list takes no slug, so one given to it, twice or not, changes nothing.
+            expect((await list(member.b, twice[1] as string, 'list-invitations')).status).toBe(403)
+            expect((await list(b, twice[1] as string, 'list-invitations')).status).toBe(200)
+
+            // None named and none active: an owner is told that, not that the list is not theirs.
+            expect((await to(b, 'set-active', { organizationId: null })).status).toBe(200)
+            for (const path of paths) {
+                const { status, text } = await list(b, '', path)
+
+                expect([path, status]).toEqual([path, 400])
+                expect(text).not.toContain('@acme.test')
+            }
         })
 
         it('counts an owner beyond the first hundred members, which the library reads unless told', async () => {
@@ -1874,13 +1988,13 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             })
             for (let index = 0; index < 101; index++) {
                 await insert('auth_invitation', {
-                    id: crypto.randomUUID(),
+                    id: sequential.next(),
                     organizationId,
                     email: `${index}-${organizationId}@acme.test`,
                     role: 'member',
                     status: 'pending',
-                    expiresAt: new Date(Date.now() + 60_000),
-                    createdAt: new Date(),
+                    expiresAt: new Date('2999-01-01'),
+                    createdAt: fixed.now(),
                     inviterId
                 })
             }

@@ -1,43 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Test harness shared by the repository contract tests: the same scenarios run on SQLite, D1 and Postgres.
 // Postgres runs when GRANT_TEST_PG_URL points at a server where the user may create databases. Time and
-// ids come from a fixed Clock and a sequential IdGenerator, so failures replay exactly.
+// ids come from time.fixtures.ts.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Clock, IdGenerator } from '@grantgate/core'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
 import { expect, it } from 'vitest'
 import { openD1 } from './d1.ts'
 import { migrationsFolder, openPg, openSqlite } from './open.ts'
 import type { Store } from './store.ts'
+import { clock, ids } from './time.fixtures.ts'
 
-export const ids: IdGenerator = (() => {
-    let next = 0
-
-    // Sequential, and different in the leading digits as UUIDv7 ids are (their timestamp and sequence come
-    // first), so ids derived from a seed's prefix do not collide.
-    return {
-        next: () => {
-            const hex = (++next).toString(16)
-
-            return `${hex.padStart(8, '0')}-0000-7000-8000-${hex.padStart(12, '0')}`
-        }
-    }
-})()
-
-export const clock = (() => {
-    let at = Date.parse('2026-12-07T00:00:00.000Z')
-
-    return {
-        now: () => new Date(at),
-        advance: (ms: number) => {
-            at += ms
-        }
-    } satisfies Clock & { advance(ms: number): void }
-})()
+export { clock, ids }
 
 export interface Harness {
     open(): Promise<Store>

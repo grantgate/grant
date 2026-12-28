@@ -11,7 +11,7 @@ import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { CHECK_CONTEXT, type ConfigEvent } from './project-config.ts'
 
@@ -149,10 +149,15 @@ describe('projects and their configuration over HTTP', () => {
             ...(body !== undefined && { body: JSON.stringify(body) })
         })
 
-    const create = (who: { headers: Record<string, string> }, slug = 'web') =>
-        call(who, 'POST', '', { slug, name: 'Web' })
+    /** Creating a project takes a membership in the database, not only in the session. */
+    const create = (who: { id?: string; headers: Record<string, string> }, slug = 'web') => {
+        const role = who.id && people.get(who.id)?.roles[org]
 
-    type Who = { headers: Record<string, string> }
+        if (who.id && role) seatMember(store, { id: ids.next(), userId: who.id, organizationId: org, role })
+        return call(who, 'POST', '', { slug, name: 'Web' })
+    }
+
+    type Who = { id?: string; headers: Record<string, string> }
 
     /** Writes the draft over the ETag given, or opens one on the published revision named (none by default). */
     const write = (

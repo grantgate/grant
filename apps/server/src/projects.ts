@@ -15,7 +15,14 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
+import {
+    forbidden,
+    inProject,
+    type OrgAuth,
+    orgAccess,
+    type ProjectRoles,
+    removedMeanwhile
+} from './org-access.ts'
 import { cursorText, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import * as api from './projects.docs.ts'
@@ -127,13 +134,16 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
             : { bindingId: ids.next(), userId: session.user.id }
 
         try {
-            await projects.createProject({
+            const made = await projects.createProject({
                 id,
                 orgId,
                 ...body.value,
                 now: clock.now(),
+                createdBy: session.user.id,
                 ...(admin && { admin })
             })
+            // Their body may have arrived long after they were checked.
+            if (!made) return removedMeanwhile(c)
         } catch (error) {
             if (isSlugClash(error)) {
                 return problem(c, {

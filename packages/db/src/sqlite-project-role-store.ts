@@ -13,6 +13,7 @@ import {
 } from './project-role-store.ts'
 import { project, roleBinding } from './schema/sqlite.ts'
 import { authMember, authUser } from './schema/sqlite-auth.ts'
+import { sqliteIsMember } from './sqlite-member-writes.ts'
 import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 import { iso, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 
@@ -127,10 +128,7 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                     ? sql`1 = 1`
                     : sql`EXISTS (SELECT 1 FROM role_binding WHERE ${theirs} AND ${judged})`
             const onlyMember = write.onlyMember === true && write.roles.length > 0
-            const member = onlyMember
-                ? sql`EXISTS (SELECT 1 FROM auth_member
-                    WHERE organization_id = ${orgId} AND user_id = ${write.userId})`
-                : sql`1 = 1`
+            const member = onlyMember ? sqliteIsMember(orgId, write.userId) : sql`1 = 1`
             const held = sql`${asJudged} AND ${member}`
             const others = until === undefined ? held : sql`role <> 'project_admin' AND ${held}`
             const insert = (role: string, index: number) => (tx: SqliteDb) =>
