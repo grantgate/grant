@@ -14,3 +14,15 @@ export function signInErrorText(code: string): string {
             return i18n.t('errors:signIn.notFinished', { code })
     }
 }
+
+/** Reads a provider's `?error=` once and takes it out of the address bar. */
+export function takeSignInError(): Error | null {
+    const code = new URLSearchParams(window.location.search).get('error')
+
+    if (!code) return null
+    const url = new URL(window.location.href)
+
+    url.searchParams.delete('error')
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+    return new Error(signInErrorText(code))
+}

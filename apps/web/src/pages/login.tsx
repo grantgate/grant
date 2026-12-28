@@ -10,7 +10,7 @@ import { api } from '../api.ts'
 import { Door } from '../door.tsx'
 import { LocaleSwitch } from '../locale-switch.tsx'
 import { signInWithPasskey } from '../passkey.ts'
-import { signInErrorText } from '../sign-in-errors.ts'
+import { takeSignInError } from '../sign-in-errors.ts'
 import { ErrorNote, ProviderButtons } from '../ui.tsx'
 
 const RETURNS =
@@ -32,17 +32,24 @@ export function readLoginSearch(search: Record<string, unknown>): { next?: strin
     }
 }
 
-export function Login() {
+/** The sign-in choices of the login page, for another page that needs them in place. */
+export function SignInChoices({
+    next,
+    errorTo,
+    onPasskeySignedIn
+}: {
+    /** Where a passkey sign-in goes, and the provider's callback address; a path, never a secret. */
+    next: string
+    /** Where a provider's refusal returns; the login page by default. */
+    errorTo?: string
+    /** Instead of going to `next` after a passkey sign-in, stay and let the page ask again. */
+    onPasskeySignedIn?: () => void
+}) {
     const { t } = useTranslation()
     const router = useRouter()
-    const next = returnPath((useSearch({ strict: false }) as { next?: unknown }).next)
     const queryClient = useQueryClient()
     const [busy, setBusy] = useState(false)
-    const [error, setError] = useState<unknown>(() => {
-        const code = new URLSearchParams(window.location.search).get('error')
-
-        return code ? new Error(signInErrorText(code)) : null
-    })
+    const [error, setError] = useState<unknown>(takeSignInError)
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
 
     async function run(step: () => Promise<void>) {
@@ -62,7 +69,7 @@ export function Login() {
     const passkey = meta.data?.auth?.passkey === true
 
     return (
-        <Door title={t('signIn.title')} footer={<LocaleSwitch compact />}>
+        <>
             {meta.isError && <ErrorNote error={meta.error} />}
             <ErrorNote error={error} />
             {meta.data && (
@@ -79,7 +86,8 @@ export function Login() {
                                     // Forget everything cached before: the "nobody" Home saw before it sent us
                                     // here (or it sends us back), and anything of whoever used this tab before.
                                     await queryClient.resetQueries()
-                                    router.history.push(next)
+                                    if (onPasskeySignedIn) onPasskeySignedIn()
+                                    else router.history.push(next)
                                 })
                             }
                         >
@@ -96,7 +104,8 @@ export function Login() {
                             onPick={(provider) =>
                                 run(async () => {
                                     const failed =
-                                        next === '/' ? undefined : `/login?next=${encodeURIComponent(next)}`
+                                        errorTo ??
+                                        (next === '/' ? undefined : `/login?next=${encodeURIComponent(next)}`)
 
                                     window.location.assign(await api.signInUrl(provider, next, failed))
                                 })
@@ -105,6 +114,17 @@ export function Login() {
                     )}
                 </>
             )}
+        </>
+    )
+}
+
+export function Login() {
+    const { t } = useTranslation()
+    const next = returnPath((useSearch({ strict: false }) as { next?: unknown }).next)
+
+    return (
+        <Door title={t('signIn.title')} footer={<LocaleSwitch compact />}>
+            <SignInChoices next={next} />
         </Door>
     )
 }

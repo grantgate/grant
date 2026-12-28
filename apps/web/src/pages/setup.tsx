@@ -10,8 +10,8 @@ import { api } from '../api.ts'
 import { Door } from '../door.tsx'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from '../setup-step.ts'
-import { forgetSetupToken, slugify, takeSetupToken } from '../setup-token.ts'
-import { signInErrorText } from '../sign-in-errors.ts'
+import { forgetSetupToken, slugify, useSetupToken } from '../setup-token.ts'
+import { takeSignInError } from '../sign-in-errors.ts'
 import { Button, ErrorNote, ProviderButtons } from '../ui.tsx'
 
 /** Where setup is. The link has been opened on any of these, and a server without passkeys asks for none. */
@@ -41,11 +41,8 @@ function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: b
 }
 
 export function Setup() {
-    const [token] = useState(() =>
-        takeSetupToken(window.location, window.sessionStorage, (url) =>
-            window.history.replaceState(null, '', url)
-        )
-    )
+    const taken = useSetupToken()
+    const token = taken.token
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const [busy, setBusy] = useState(false)
@@ -54,11 +51,7 @@ export function Setup() {
     const [slug, setSlug] = useState('')
     const [slugEdited, setSlugEdited] = useState(false)
     // A provider that refused sign-in sends the browser back here with `?error=` (12 §4.3).
-    const [signInError] = useState(() => {
-        const code = new URLSearchParams(window.location.search).get('error')
-
-        return code ? new Error(signInErrorText(code)) : null
-    })
+    const [signInError] = useState(takeSignInError)
 
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const check = useQuery({
@@ -100,6 +93,15 @@ export function Setup() {
         />
     )
 
+    const blockedStorage = !taken.kept ? (
+        <ErrorNote
+            error={
+                new Error(
+                    'This browser blocked keeping the setup link for a provider sign-in. Open the whole setup link again after signing in.'
+                )
+            }
+        />
+    ) : null
     const steps = (at: 'sign-in' | 'passkey' | 'name') => (
         <Steps at={at} passkey={meta.data?.auth?.passkey === true} />
     )
@@ -128,6 +130,8 @@ export function Setup() {
                         Open the setup link the server printed when it started. It looks like{' '}
                         <code>/setup#token=grant_setup_…</code>.
                     </p>
+                    {blockedStorage}
+                    <ErrorNote error={signInError} />
                 </Door>
             )
         case 'token-error':
@@ -141,6 +145,7 @@ export function Setup() {
         case 'sign-in':
             return (
                 <Door title="Set up Grant" steps={steps('sign-in')}>
+                    {blockedStorage}
                     <p>
                         Sign in. The account you use becomes the instance admin and owner of the first
                         organization.
@@ -202,6 +207,7 @@ export function Setup() {
                                     )
                                 }
                             />
+                            {blockedStorage}
                             {signIn}
                         </>
                     ) : (
@@ -219,7 +225,7 @@ export function Setup() {
             // The organization step shows only with a token (setupStep). The server also makes the new
             // organization the active one, so once this answers, setup is done.
             await api.finishSetup(token as string, { name, slug })
-            forgetSetupToken(window.sessionStorage)
+            forgetSetupToken(() => window.sessionStorage)
             // Not the token check: it is done, and the server limits how often it is asked. Refetching
             // never throws, so nothing here can leave the form up for a second, refused, try.
             queryClient.removeQueries({ queryKey: ['setup'] })
