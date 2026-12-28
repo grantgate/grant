@@ -365,13 +365,18 @@ describe('where and when an action is there', () => {
 })
 
 describe('the list of actions', () => {
-    it('says what opening one edits', async () => {
+    it('says what the forms show and what is changed in the JSON', async () => {
         server.draft = draftAt(1, { ...base, actions: [deploy] })
         await render('/projects/web/configure/actions')
         await settle()
 
-        expect(document.body.textContent).toContain(
-            'its lock, its result and whom it notifies, and lists the rules that name it. The rest'
+        const paragraph = [...document.querySelectorAll('p.soft')].find((each) =>
+            each.textContent?.includes('The guards forms show')
         )
+        expect(paragraph?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+            'The guards forms show named people and groups and let them be removed; adding one is done in the JSON of the configuration. An action’s icon, an input’s section, its filter or choices loaded from a URL, and executor settings its connector does not describe are changed there too.'
+        )
+        expect(paragraph?.querySelector('a')?.getAttribute('href')).toBe('/projects/web')
+        expect(paragraph?.querySelector('a')?.textContent).toBe('in the JSON of the configuration')
     })
 })

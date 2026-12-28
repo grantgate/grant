@@ -322,6 +322,35 @@ describe('what its card says of the end', () => {
         expect(said()).not.toContain('reports itself')
     })
 
+    it('shows what a check finds in a title or note at its box', async () => {
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                {
+                    code: 'CFG-717',
+                    severity: 'warning',
+                    path: 'actions[deploy].result.titles.succeeded',
+                    pointer: ['actions', 0, 'result', 'titles', 'succeeded'],
+                    message: 'There is no `release.tga` in a result text.'
+                },
+                {
+                    code: 'CFG-717',
+                    severity: 'warning',
+                    path: 'actions[deploy].result.note',
+                    pointer: ['actions', 0, 'result', 'note'],
+                    message: 'A result text cannot read `inputs.ticket`.'
+                }
+            ]
+        }
+        await open()
+        const press = [...document.querySelectorAll('button')].find((each) => each.textContent === 'Check')
+        await click(press as HTMLElement)
+
+        expect(about('Title when it succeeds')).toContain('There is no release.tga in a result text.')
+        expect(about('Note on its card')).toContain('A result text cannot read inputs.ticket.')
+    })
+
     it('has a box of one line for each title, and more for the note', async () => {
         await open()
 

@@ -105,13 +105,12 @@ export function ProjectActions() {
             <p className="lede">The buttons on a release, in the order people see them.</p>
             {canEdit && (
                 <p className="soft">
-                    Opening an action edits its basics, where it shows, its inputs, what it runs, what it
-                    sends, its guards, its lock, its result and whom it notifies, and lists the rules that
-                    name it. The rest is changed{' '}
+                    The guards forms show named people and groups and let them be removed; adding one is done{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         in the JSON of the configuration
                     </Link>
-                    .
+                    . An action’s icon, an input’s section, its filter or choices loaded from a URL, and
+                    executor settings its connector does not describe are changed there too.
                 </p>
             )}
             {canEdit && (

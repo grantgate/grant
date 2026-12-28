@@ -199,6 +199,27 @@ describe('a run’s card', () => {
         )
     })
 
+    it('shows the list or map Grant does not record yet, whatever a default says', () => {
+        const note = (name: string, filter = " | default('none')") => {
+            const config = configOf((document) => {
+                document.actions[0].result = { note: `{{ ${name}${filter} }}` }
+            })
+
+            return cardOf({ run: finished(), config }).input.context.result as { note: string | null }
+        }
+
+        for (const filter of ['', " | default('none')"]) {
+            expect(note('release.changedPaths', filter).note).toBe('[]')
+            expect(note('release.pullRequests', filter).note).toBe('[]')
+            expect(note('release.succeededEnvironments', filter).note).toBe('[]')
+            expect(note('actor.roles', filter).note).toBe('[]')
+            expect(note('actor.groups', filter).note).toBe('[]')
+            expect(note('release.deployments', filter).note).toBe(
+                '{"production":{"finishedAt":null,"runNumber":null,"status":null}}'
+            )
+        }
+    })
+
     it('keeps a title one line, however its text is written and whatever it reads', () => {
         const config = configOf((document) => {
             document.actions[0].result = {
