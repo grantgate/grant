@@ -4,13 +4,14 @@
 
 import { Button, ErrorIcon, Note } from '@grantgate/ui'
 import { useId, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { declaredFieldsOf } from '../release-fields.ts'
 import { type Form, shownAsRows, textOfForm } from '../rows-form.ts'
 import { Conditions, type Made } from './conditions.tsx'
 import { useUnfinished } from './configure.tsx'
 import { ExpressionField } from './expression-field.tsx'
 import { useFocusNext } from './order-buttons.tsx'
-import { coded, type Found, messageIds, Problems } from './problems.tsx'
+import { type Found, messageIds, Problems } from './problems.tsx'
 
 /** The shape of a configuration allows no condition at all, and the server's words for it say little. */
 const none = (message: string): Found[] => [{ code: 'condition.empty', severity: 'error', message }]
@@ -43,6 +44,7 @@ export function When({
     disabled: boolean
     onWrite: (when: string, made: Made) => void
 }) {
+    const { t } = useTranslation('build')
     const tabs = useId()
     const part = useRef<HTMLFieldSetElement>(null)
     const focusNext = useFocusNext()
@@ -91,20 +93,16 @@ export function When({
     const blank = !when.trim()
     const found = !blank
         ? problems
-        : none(
-              asRows
-                  ? 'Add a condition, or choose every release.'
-                  : 'Write the condition, or `true` for every release.'
-          )
+        : none(t(asRows ? 'conditions.addCondition' : 'conditions.writeCondition'))
     // Of rows, the places in the expression are not shown. Over an unfinished one, the line below says enough.
     const ofRows = moved || (blank && unsaved) ? [] : found.map(({ range, ...problem }) => problem)
 
     return (
         <>
             <div className="ruleform__head">
-                <h2 className="h">When</h2>
+                <h2 className="h">{t('conditions.when')}</h2>
                 <fieldset>
-                    <legend className="sr-only">How to write the condition</legend>
+                    <legend className="sr-only">{t('conditions.howWrite')}</legend>
                     <div className="seg">
                         {[true, false].map((rows) => (
                             <label key={String(rows)}>
@@ -116,7 +114,7 @@ export function When({
                                     aria-describedby={rows && !form ? `${tabs}-why` : undefined}
                                     onChange={() => setAsRows(rows)}
                                 />
-                                {rows ? 'Conditions' : 'Expression'}
+                                {t(rows ? 'conditions.asConditions' : 'conditions.asExpression')}
                             </label>
                         ))}
                     </div>
@@ -126,7 +124,7 @@ export function When({
                 {moved && form && (
                     <Note
                         tone="care"
-                        title="This condition was changed elsewhere since"
+                        title={t('conditions.movedTitle')}
                         actions={
                             <>
                                 <Button
@@ -136,7 +134,7 @@ export function When({
                                         apply({ ...form, text: when }, 'choice', when)
                                     }}
                                 >
-                                    Keep these rows
+                                    {t('conditions.keepRows')}
                                 </Button>
                                 <Button
                                     size="s"
@@ -146,21 +144,23 @@ export function When({
                                         setHeld(read(when, document))
                                     }}
                                 >
-                                    Take the other condition
+                                    {t('conditions.takeOther')}
                                 </Button>
                             </>
                         }
                     >
-                        The other is <code>{when || 'empty'}</code>
+                        <Trans
+                            ns="build"
+                            i18nKey="conditions.otherIs"
+                            values={{ code: <code>{when || t('conditions.empty')}</code> }}
+                        />
                     </Note>
                 )}
                 {asRows && form ? (
                     <>
                         {form.rows.length === 0 && (
                             <p className="soft">
-                                {blank
-                                    ? 'No condition yet.'
-                                    : 'Every release: the rule holds for all of them.'}
+                                {t(blank ? 'conditions.noCondition' : 'conditions.everyRelease')}
                             </p>
                         )}
                         <Conditions
@@ -177,8 +177,8 @@ export function When({
                                 <ErrorIcon />
                                 <span>
                                     {unsaved.why === 'long'
-                                        ? 'Not saved: it is too long. Remove a condition.'
-                                        : `Not saved: finish condition ${unsaved.at + 1} first.`}
+                                        ? t('conditions.unsavedLong')
+                                        : t('conditions.unsavedAt', { at: unsaved.at + 1 })}
                                 </span>
                             </p>
                         )}
@@ -186,11 +186,11 @@ export function When({
                     </>
                 ) : (
                     <ExpressionField
-                        label="Expression"
+                        label={t('conditions.expression')}
                         context="rule.when"
                         value={when}
                         problems={found}
-                        help="Such as release.version.patch == 0. Write true for every release."
+                        help={t('conditions.expressionHelp')}
                         onChange={(value) => {
                             // Typed by the person: it may take the place of rows they had not finished.
                             setHeld(read(value, document))
@@ -201,13 +201,15 @@ export function When({
                 {!asRows && unsaved && (
                     <p className="fault" role="status">
                         <ErrorIcon />
-                        <span>Not saved: what was changed under Conditions is not finished.</span>
+                        <span>{t('conditions.unsavedUnder')}</span>
                     </p>
                 )}
                 {/* Under the box: it comes and goes as the expression is typed. */}
                 {'refused' in shown && (
                     <p className="help" id={`${tabs}-why`}>
-                        Not shown as conditions. {coded(shown.refused)}
+                        {t('conditions.notRows', {
+                            why: t(shown.refused, { name: shown.name ?? '' })
+                        })}
                     </p>
                 )}
             </fieldset>

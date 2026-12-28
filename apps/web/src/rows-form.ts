@@ -37,19 +37,30 @@ export interface Form {
 }
 
 /** Why a condition is not shown as rows: it stays an expression. */
-const REFUSALS: Record<Exclude<Refused['refused'], 'field'> | 'group', string> = {
-    mistake: 'It has a mistake: mend it as an expression.',
-    long: 'It is too long for rows.',
-    comment: 'It has a comment, which rows would drop.',
-    brackets: 'It has brackets that rows would not keep.',
-    deeper: 'It has brackets inside brackets.',
-    shape: 'It asks something no row can, such as a function or a calculation.',
-    written: 'It is written in a way rows would change.',
-    group: 'It has rows in brackets, which are edited as an expression for now.'
-}
-const UNHELD = 'It compares with a value a box here cannot hold, such as an empty text.'
+export type RefusalKey =
+    | 'conditions.mistake'
+    | 'conditions.long'
+    | 'conditions.comment'
+    | 'conditions.brackets'
+    | 'conditions.deeper'
+    | 'conditions.shape'
+    | 'conditions.written'
+    | 'conditions.group'
+    | 'conditions.unheld'
+    | 'conditions.refusedField'
 
-export type Shown = { form: Form } | { refused: string }
+const REFUSAL_KEYS: Record<Exclude<Refused['refused'], 'field'> | 'group', RefusalKey> = {
+    mistake: 'conditions.mistake',
+    long: 'conditions.long',
+    comment: 'conditions.comment',
+    brackets: 'conditions.brackets',
+    deeper: 'conditions.deeper',
+    shape: 'conditions.shape',
+    written: 'conditions.written',
+    group: 'conditions.group'
+}
+
+export type Shown = { form: Form } | { refused: RefusalKey; name?: string }
 
 let keys = 0
 export const newKey = () => ++keys
@@ -78,18 +89,15 @@ export function shownAsRows(text: string, declared: DeclaredFields = {}): Shown 
     const read = readRows(text, declared)
 
     if (!('rows' in read)) {
-        return {
-            refused:
-                read.refused === 'field'
-                    ? `It reads \`${read.name}\`, which no row can ask about.`
-                    : REFUSALS[read.refused]
-        }
+        return read.refused === 'field'
+            ? { refused: 'conditions.refusedField', name: read.name }
+            : { refused: REFUSAL_KEYS[read.refused] }
     }
 
     const { join, items } = read.rows
     const rows = items.flatMap((item) => ('group' in item ? [] : [item]))
 
-    if (rows.length < items.length) return { refused: REFUSALS.group }
+    if (rows.length < items.length) return { refused: REFUSAL_KEYS.group }
 
     const form = { text, join, rows: rows.map((row) => formRow(row, declared)) }
     // Shown only where the boxes, untouched, say the same: they trim, have no line breaks and nothing empty.
@@ -102,7 +110,7 @@ export function shownAsRows(text: string, declared: DeclaredFields = {}): Shown 
             said.text === was.source &&
             !rows.some(({ value }) => [value].flat().some((each) => /[\r\n]/.test(String(each)))))
 
-    return held ? { form } : { refused: UNHELD }
+    return held ? { form } : { refused: 'conditions.unheld' }
 }
 
 const lines = (typed: string) =>

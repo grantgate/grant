@@ -48,7 +48,7 @@ describe('the rows of a form', () => {
         'release.commit.branch in [" main"]',
         'release.commit.branch == "a\\nb"'
     ])('does not show %s, which its boxes cannot hold', (text) => {
-        expect(shownAsRows(text)).toEqual({ refused: expect.stringContaining('a box here cannot hold') })
+        expect(shownAsRows(text)).toEqual({ refused: 'conditions.unheld' })
     })
 
     it('has no condition for no row, and keeps the one for every release', () => {
