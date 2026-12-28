@@ -11,7 +11,6 @@ import { issuesAt } from '../draft-issues.ts'
 import { failingNote, isTextsOrAbsent, OUTCOMES, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
-import { ExpressionField } from './expression-field.tsx'
 import { readAt, useFollowed } from './follow.ts'
 import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
@@ -19,16 +18,10 @@ import { Problems } from './problems.tsx'
 import { useRuleCheck } from './rule-check.ts'
 import { Said, UnreadableRules } from './said.tsx'
 import { TemplateField } from './template-field.tsx'
+import { When } from './when.tsx'
 
 const ROUTE = '/projects/$project/configure/rules/$rule'
 const ID = /^[a-z][a-z0-9-]{0,39}$/
-/** The shape of a configuration allows it, and the server's words for it say little. */
-const NO_CONDITION = {
-    code: 'condition.empty',
-    severity: 'error' as const,
-    message: 'Write the condition, or `true` for every release.'
-}
-
 type Rule = Record<string, unknown>
 
 /** What a rule can do to any number of actions, each under the words the sentences use for it. */
@@ -97,7 +90,7 @@ const Unwritable = ({ what }: { what: string }) => (
 
 function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolean }) {
     const builder = useBuilder()
-    const { project, document: draft, published, canEdit, issues, edit } = builder
+    const { project, document: draft, published, canEdit, issues, edit, drops } = builder
     const [refused, setRefused] = useState<string>()
     const key = keyOf(rule) as string
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
@@ -244,20 +237,21 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                         write={(typed) => put(['id'], typed, 'choice')}
                     />
                 </fieldset>
-                <h2 className="h">When</h2>
                 {rule.when === undefined || typeof rule.when === 'string' ? (
-                    <fieldset className="ruleform__part" disabled={!canEdit}>
-                        <ExpressionField
-                            label="Expression"
-                            context="rule.when"
-                            value={when}
-                            problems={when.trim() ? conditionFound : [NO_CONDITION]}
-                            help="Such as release.version.patch == 0. Write true for every release."
-                            onChange={(value) => put(['when'], value)}
-                        />
-                    </fieldset>
+                    <When
+                        key={drops}
+                        project={project}
+                        when={when}
+                        document={draft}
+                        problems={conditionFound}
+                        disabled={!canEdit}
+                        onWrite={(value, made) => put(['when'], value, made)}
+                    />
                 ) : (
-                    <Unwritable what="The condition" />
+                    <>
+                        <h2 className="h">When</h2>
+                        <Unwritable what="The condition" />
+                    </>
                 )}
                 <fieldset className="ruleform__part" disabled={!canEdit}>
                     {isObject(rule.appliesTo ?? {}) &&
