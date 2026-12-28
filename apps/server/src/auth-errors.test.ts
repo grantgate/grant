@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, type MockInstanc
 import { Browser } from '../../../packages/auth/src/browser.fixtures.ts'
 import { createFakeIdp, type FakeIdp } from '../../../packages/auth/src/fake-idp.fixtures.ts'
 import { betterAuthLog } from './auth-log.ts'
+import { createInvitationTokens } from './invitation-token.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
@@ -118,7 +119,8 @@ function appWith(config: Partial<AuthConfig> = {}, clientIp = '198.51.100.7', { 
             passkey: true,
             clientIp: () => clientIp,
             onActivationFailed: (error) => activationFailures.push(error),
-            projects: { store: store as never, clock, ids }
+            projects: { store: store as never, clock, ids },
+            invitations: { tokens: createInvitationTokens([Buffer.alloc(32, 7).toString('base64')]), clock }
         }
     })
 }
@@ -275,18 +277,17 @@ describe('an unexpected failure under /api/auth/', () => {
 
     it('answers the problem when an invitation cannot be saved', async () => {
         const b = await signedIn()
-        const created = await b.fetch(`${AUTH}/organization/create`, json({ name: 'Acme', slug: 'invites' }))
-        const { id } = (await created.json()) as { id: string }
+        await b.fetch(`${AUTH}/organization/create`, json({ name: 'Acme', slug: 'invites' }))
         fail(/insert into "auth_invitation"/)
 
         await expectProblem(
             await b.fetch(
-                `${AUTH}/organization/invite-member`,
-                json({ email: 'invitee@acme.test', role: 'member', organizationId: id })
+                `${BASE}/api/v1/org/invitations`,
+                json({ email: 'invitee@acme.test', role: 'member' })
             )
         )
         expect(bound).toContain('invitee@acme.test')
-        expect(lines).toEqual([unhandled('/api/auth/*', driver(), 'POST')])
+        expect(lines).toEqual([unhandled('/api/v1/org/invitations', driver(), 'POST')])
     })
 
     it('answers the problem when the session age cannot be checked', async () => {
