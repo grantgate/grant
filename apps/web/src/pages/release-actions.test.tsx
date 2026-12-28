@@ -306,6 +306,21 @@ describe('the places of a release', () => {
         )
     })
 
+    it('shows the names of an action and a person as they are, also where they look like markup', async () => {
+        api.actions = offered([place(production)])
+        api.runs = runsAre(
+            listed(9, 'failed', {
+                action: { id: 'ship', label: 'Ship <b>now</b>' },
+                requester: { id: 'u-1', name: 'Alice <Ops>' }
+            })
+        )
+        await open()
+
+        const state = section('Production').querySelector('.place__state')?.textContent
+        expect(state).toContain('Run #9 Ship <b>now</b>')
+        expect(state).toContain('Alice <Ops>')
+    })
+
     it('says nothing of a place where the list of runs is not all there is', async () => {
         api.actions = offered(line(0, 1))
         api.runs = ok({ items: [listed(9, 'failed')], nextCursor: 'more' })

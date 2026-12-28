@@ -148,10 +148,10 @@ function Latest({ run, build, now }: { run: ListedRun; build?: number; now?: num
                     i18nKey={past !== undefined ? 'releases.latestOtherBuild' : 'releases.latest'}
                     values={{
                         number: run.number,
-                        action: run.action.label,
+                        action: <>{run.action.label}</>,
                         ...(past !== undefined && { build: past }),
                         age: <time dateTime={run.createdAt}>{ageText(run.createdAt, now)}</time>,
-                        who: run.requester.name ?? run.requester.id
+                        who: <>{run.requester.name ?? run.requester.id}</>
                     }}
                 />
             </span>
