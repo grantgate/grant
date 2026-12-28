@@ -4,7 +4,7 @@
 
 import { Button } from '@grantgate/ui'
 import { useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { RunDetail } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
 import { Outcome, Refusal, recorded, STOPPED, usePress } from './run-actions.tsx'
@@ -82,6 +82,15 @@ function Step({ item, run, organization, canTick, needed, whyId, readAt, onSaid 
     const unread = press.isPending || (press.isSuccess && answeredAt === readAt)
     const checked = unread && sent?.kind === 'checklist' ? sent.checked : ticked !== null
     const shut = !canTick || organization.stopped
+    const stateId = useId()
+    // Beside the label, not in it: a browser may keep what the box was called while its tick was on its way.
+    const state = press.isPending ? (
+        'Sending…'
+    ) : checked && ticked ? (
+        <>
+            <Named who={ticked.by} />, {timeText(ticked.at)}
+        </>
+    ) : null
 
     return (
         <li>
@@ -90,7 +99,9 @@ function Step({ item, run, organization, canTick, needed, whyId, readAt, onSaid 
                     type="checkbox"
                     checked={checked}
                     disabled={shut}
-                    aria-describedby={shut ? whyId : undefined}
+                    aria-describedby={
+                        [state && stateId, shut && whyId].filter(Boolean).join(' ') || undefined
+                    }
                     onChange={(event) => {
                         onSaid('')
                         press.mutate({
@@ -101,18 +112,14 @@ function Step({ item, run, organization, canTick, needed, whyId, readAt, onSaid 
                 <span>
                     {text}
                     {needed && <span className="text-ink-soft"> (required)</span>}
-                    {press.isPending ? (
-                        <span className="block text-ink-soft">Sending…</span>
-                    ) : (
-                        checked &&
-                        ticked && (
-                            <span className="block text-ink-soft">
-                                <Named who={ticked.by} />, {timeText(ticked.at)}
-                            </span>
-                        )
-                    )}
                 </span>
             </label>
+            {state && (
+                // Under the words of the step, past the box.
+                <p id={stateId} className="ps-6 text-ink-soft">
+                    {state}
+                </p>
+            )}
             <Refusal press={press} organization={organization} />
         </li>
     )
