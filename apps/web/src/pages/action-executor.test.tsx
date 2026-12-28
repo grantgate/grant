@@ -262,13 +262,20 @@ describe('what an action runs', () => {
         expect(options('What it runs')).toEqual(['A checklist', 'CI workflow, as you had it'])
     })
 
-    it('writes a choice and a number, and neither once left to the default', async () => {
+    it('writes a choice and a number', async () => {
         await open({ executor: { connection: HOOKS, kind: request.kind, config: {} } })
         expect(options('Method')).toEqual(['Left at POST', 'GET', 'POST'])
 
         await choose('Method', 'GET')
         await write('Timeout', '500')
+
         expect(saved()?.executor.config).toEqual({ method: 'GET', timeoutMs: 500 })
+    })
+
+    it('writes neither a choice nor a number once they are left to the default', async () => {
+        const config = { method: 'GET', timeoutMs: 500 }
+        await open({ executor: { connection: HOOKS, kind: request.kind, config } })
+
         await choose('Method', '')
         await write('Timeout', '')
 
@@ -467,13 +474,22 @@ describe('what an action runs', () => {
         await later()
         expect(sent('PUT', '/draft')).toEqual([])
         await put(all('Name')[0], 'X-Source')
+        await later()
+        expect(saved()?.executor.config).toEqual({ headers: { 'X-Source': 'grant' } })
+
+        await press('Remove X-Source from Headers')
+        expect(saved()?.executor.config).toEqual({})
+    })
+
+    it('keeps to itself a second row of one name until it has a name of its own', async () => {
+        await openHooked({ headers: { 'X-Source': 'grant' } })
 
         await press('Add to Headers')
         await put(all('Value')[1], 'again')
         await put(all('Name')[1], 'X-Source')
         expect(section().textContent).toContain('Another row has this name, so this one is not kept.')
         await later()
-        expect(saved()?.executor.config).toEqual({ headers: { 'X-Source': 'grant' } })
+        expect(sent('PUT', '/draft')).toEqual([])
         await put(all('Name')[1], 'X-Other')
         await later()
         expect(saved()?.executor.config).toEqual({ headers: { 'X-Source': 'grant', 'X-Other': 'again' } })

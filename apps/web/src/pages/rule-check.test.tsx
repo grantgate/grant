@@ -31,7 +31,8 @@ const mistake = {
     pointer: ['rules', 0, 'when'],
     range: { start: 16, end: 20 }
 }
-const found = () => answer(200, { rules: [{ ruleId: 'patch', problems: [mistake] }] })
+const found = () =>
+    answer(200, { rules: [{ ruleId: 'patch', problems: [mistake] }], releases: [], warnings: [] })
 const wrong = { ...document_, rules: [{ ...patch, when: 'release.version.pach == 0' }] }
 
 describe('the check of a rule', () => {
@@ -40,7 +41,8 @@ describe('the check of a rule', () => {
         await open(wrong)
         await checked()
 
-        expect(sent('POST', '/rules/test').at(-1)?.body).toMatchObject({ releaseTypes: [] })
+        // Nothing is being typed as the page opens: the releases are asked about with the rest.
+        expect(sent('POST', '/rules/test').at(-1)?.body).toMatchObject({ releaseTypes: ['release'] })
         expect(page()).toContain('There is no pach on a version.')
         expect(page()).toContain('Show in the text')
         // Said on a narrow screen too, where there is no box to mark it in.

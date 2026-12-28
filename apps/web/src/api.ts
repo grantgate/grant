@@ -1179,10 +1179,10 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         checkStoredDraft: (project: string, etag: string) =>
             post<ConfigCheck>(configPath(project, '/validate'), {}, { 'if-match': etag }),
         /** Tries the rules of a document. With no release type, only what is wrong with them is said. */
-        testRules: (project: string, document: unknown) =>
+        testRules: (project: string, document: unknown, releaseTypes: readonly string[]) =>
             post<RuleTest>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/rules/test`, {
                 document,
-                releaseTypes: []
+                releaseTypes
             }),
         publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
             post<PublishOutcome>(

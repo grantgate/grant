@@ -9,7 +9,7 @@ import { Conditions, type Made } from './conditions.tsx'
 import { useUnfinished } from './configure.tsx'
 import { ExpressionField } from './expression-field.tsx'
 import { useFocusNext } from './order-buttons.tsx'
-import { type Found, messageIds, Problems } from './problems.tsx'
+import { coded, type Found, messageIds, Problems } from './problems.tsx'
 
 /** The shape of a configuration allows no condition at all, and the server's words for it say little. */
 const none = (message: string): Found[] => [{ code: 'condition.empty', severity: 'error', message }]
@@ -190,7 +190,7 @@ export function When({
                 {/* Under the box: it comes and goes as the expression is typed. */}
                 {'refused' in shown && (
                     <p className="help" id={`${tabs}-why`}>
-                        Not shown as conditions. {shown.refused}
+                        Not shown as conditions. {coded(shown.refused)}
                     </p>
                 )}
             </fieldset>

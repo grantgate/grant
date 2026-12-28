@@ -4,7 +4,7 @@
 
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from '../action-facts.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
@@ -16,6 +16,7 @@ import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 import { useRuleCheck } from './rule-check.ts'
+import { RuleTester } from './rule-tester.tsx'
 import { Said, UnreadableRules } from './said.tsx'
 import { TemplateField } from './template-field.tsx'
 import { When } from './when.tsx'
@@ -80,6 +81,10 @@ export function ProjectRule() {
     return <Page key={keyOf(item)} rule={item} alike={alike} first={first} />
 }
 
+/** Whether what has the focus is written in a word at a time. */
+const isTextBox = (field: Element) =>
+    field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type === 'text')
+
 /** Said in place of a field whose value is of another kind than the field writes. */
 const Unwritable = ({ what }: { what: string }) => (
     <p className="fault">
@@ -96,7 +101,16 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
     const when = text(rule.when)
     const reason = text(rule.reason)
-    const { answer, unasked, paused, again } = useRuleCheck(builder, key, when, reason)
+    // Releases are not tried in the middle of a word: a box is left first.
+    const [typing, setTyping] = useState(false)
+    const check = useRuleCheck(builder, key, when, reason, typing)
+    const { answer, unasked, paused, again } = check
+    const form = useRef<HTMLDivElement>(null)
+    // A box that is taken away, or disabled, under the focus says nothing of having been left.
+    useEffect(() => {
+        const held = document.activeElement
+        if (typing && !(canEdit && held && form.current?.contains(held) && isTextBox(held))) setTyping(false)
+    })
 
     const put = (path: Path, value: unknown, kind: 'typing' | 'choice' = 'typing') =>
         setRefused(edit(['rules', { key }, ...path], value, kind))
@@ -104,8 +118,9 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     /** What the server said of this text, and what else is wrong with the field. */
     const told = (field: 'when' | 'reason', now: string) => {
         const own = found(field)
-        // Of an earlier text, with no check of this one to say otherwise, they are not said any more.
-        if (!answer || (unasked && answer[field] !== now)) return own
+        // Of an earlier text, with no check of this one to say otherwise, they are not said any more; a
+        // server that is asked again by itself has not said otherwise yet.
+        if (!answer || (unasked && !paused && answer[field] !== now)) return own
         const said = answer.problems
             .filter((problem) => problem.pointer[2] === field)
             // Of an earlier text the places are not the places any more.
@@ -165,7 +180,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 rulepage">
             <div className="toolbar">
                 <h1 className="title">{ruleName(rule)}</h1>
             </div>
@@ -202,7 +217,13 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     ].map(({ code, severity, message }) => ({ code, severity, message }))}
                 />
             </div>
-            <div className="ruleform edits">
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: hears which of its fields has the focus */}
+            <div
+                ref={form}
+                className="ruleform edits"
+                onFocus={({ target }) => setTyping(isTextBox(target))}
+                onBlur={() => setTyping(false)}
+            >
                 <fieldset className="ruleform__part" disabled={!canEdit}>
                     {writable(rule.name) ? (
                         <Labelled label="Name" found={found('name')}>
@@ -353,6 +374,15 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     )}
                 </fieldset>
             </div>
+            {(canEdit || check.tried) && (
+                <RuleTester
+                    project={project}
+                    ruleKey={key}
+                    check={check}
+                    held={canEdit ? (typing ? 'typing' : undefined) : 'locked'}
+                    unready={!when.trim() || conditionFound.some((each) => each.severity === 'error')}
+                />
+            )}
             {/* Outside the form: it is said on a narrow screen too, where what was checked is. */}
             {unasked && (
                 <div role="status">

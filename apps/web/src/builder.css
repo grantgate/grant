@@ -522,6 +522,74 @@
         font-weight: 400;
     }
 
+    /* A rule beside what it does to the releases, where there is room for both. */
+    .tester {
+        display: grid;
+        align-content: start;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    .tester__tag {
+        display: block;
+        overflow-wrap: anywhere;
+    }
+
+    .tester__cell {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+    }
+
+    .outcome {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+        font-size: var(--size-s);
+    }
+
+    .outcome svg {
+        flex: none;
+        width: 0.875rem;
+        height: 0.875rem;
+    }
+
+    /* With many buttons the table is wider than the column: it scrolls here, and the page does not. */
+    .tester__scroll {
+        overflow-x: auto;
+    }
+
+    .outcome--good {
+        font-weight: var(--weight-strong);
+    }
+
+    .outcome--care {
+        color: var(--care);
+        font-weight: var(--weight-name);
+    }
+
+    @media (min-width: 90rem) {
+        .rulepage {
+            display: grid;
+            grid-template-columns: minmax(0, 40rem) minmax(0, 1fr);
+            column-gap: var(--s-8);
+            align-items: start;
+        }
+
+        .rulepage > * {
+            grid-column: 1 / -1;
+        }
+
+        .rulepage > .ruleform {
+            grid-column: 1;
+        }
+
+        .rulepage > .tester {
+            grid-column: 2;
+        }
+    }
+
     /* The two ways to write a condition, and its rows: a word that joins, three choices and a way out. */
     .ruleform__head .h {
         border: 0;

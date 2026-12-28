@@ -19,7 +19,7 @@ export interface Found {
 export const messageIds = (id: string, found: readonly Found[]) => found.map((_, at) => `${id}-${at}`)
 
 // Only a pair with something between it is code: a message may quote a backtick that was typed.
-const coded = (message: string) =>
+export const coded = (message: string) =>
     message.split(/`([^`]+)`/).map((part, at) =>
         // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence, in their order
         at % 2 ? <code key={at}>{part}</code> : part
