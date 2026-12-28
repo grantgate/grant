@@ -1,0 +1,129 @@
+{
+    "kind": "grant.template",
+    "exportVersion": 1,
+    "grantVersion": "0.1.0",
+    "metadata": {
+        "id": "mobile-expo",
+        "name": "Mobile app (Expo)",
+        "version": "1.0.0",
+        "description": "Two buttons on a release, an over-the-air update or a native build, and rules that say which.",
+        "tags": ["mobile", "expo", "eas", "github-actions"],
+        "icon": "smartphone",
+        "author": "Grant maintainers",
+        "license": "Apache-2.0",
+        "requires": { "connectors": ["github"], "executorKinds": ["github.workflow_dispatch"] }
+    },
+    "docs": {
+        "summary": "Publish an OTA update or build and submit natively, each approved, the right one recommended.",
+        "readme": "## What you get\n\n- One environment, Production. Every run on it needs someone else's approval.\n- **Publish OTA update** and **Build native and submit** on each ready release. One run at a time on Production: while one waits for approval or runs, no other starts, whatever its release.\n- A newer release takes no buttons from an older one, which can still be built. Publishing an older release's update after a newer one's takes the phones on that runtime back to the older code.\n- A patch of 0 (`v1.4.0`) recommends the native build and warns of an OTA update, as a new runtime reaches no installed app. Any other patch recommends the OTA update. Both rules hold only where your app's runtime version changes with a patch of 0 and at no other time. Expo's `appVersion` policy breaks that, as every version is then a new runtime: change the rules if yours works so.\n\n## The workflow\n\nBoth buttons start `.github/workflows/deploy-prod.yml`. It takes these `workflow_dispatch` inputs: `release_tag`, `requested_by`, `action` (`ota` or `native`) and `grant_context`. Grant writes the file for you once the project is published: `GET /api/v1/projects/{project}/actions/ota/snippet?config=published`.\n\nTurn on the `ref` that the file holds, commented out, under its checkout step. Without it the workflow builds the branch it starts on, not the release. The tag has to exist in the repository.\n\nA run ends when the workflow ends. Where the workflow only hands the work to EAS, watch EAS for the build and the submission. Each button can be pressed again after a success, for a build that fails there.\n\n## After creating the project\n\n1. Check the workflow file name and the tag pattern `v*.*.*`, then publish the draft. Production is protected, so someone else who can publish approves it first.\n2. Add the workflow to the repository, with that `ref` on. Its deploy step is a placeholder, `./scripts/deploy.sh`: replace it with your own EAS commands, which read `GRANT_INPUT_ACTION` to tell an update from a build. The workflow also needs the EAS CLI, and an `EXPO_TOKEN` repository secret given to that step.\n3. Give people roles: deployers start runs, approvers approve them.\n4. Let your CI announce each release with its `runtime_version`, or create one by hand."
+    },
+    "placeholders": {
+        "CONNECTION_GITHUB": {
+            "type": "connection",
+            "capability": "executor",
+            "connectorKind": "github",
+            "description": "GitHub App that may run the workflows of the repository"
+        },
+        "REPO": {
+            "type": "value",
+            "description": "Repository that holds the app and its workflow, as owner/name",
+            "example": "acme/app"
+        }
+    },
+    "secrets": [],
+    "document": {
+        "schemaVersion": 1,
+        "project": { "slug": "mobile-app", "name": "Mobile app", "icon": "smartphone", "color": "violet" },
+        "sources": [
+            { "id": "repo", "connection": "${CONNECTION_GITHUB}", "kind": "github", "repo": "${REPO}" }
+        ],
+        "environments": [{ "id": "production", "name": "Production", "color": "orange", "protected": true }],
+        "releaseTypes": [
+            {
+                "id": "mobile",
+                "name": "Mobile release",
+                "detection": { "sources": [{ "kind": "api" }, { "kind": "manual" }] },
+                "matching": { "tagPattern": { "value": "v*.*.*" } },
+                "lifecycle": { "supersede": false },
+                "fields": [
+                    { "key": "runtime_version", "label": "Runtime version", "type": "text", "required": true }
+                ]
+            }
+        ],
+        "actions": [
+            {
+                "id": "ota",
+                "label": "Publish OTA update",
+                "icon": "cloud-upload",
+                "style": "primary",
+                "availability": { "releaseTypes": ["mobile"], "environments": ["production"] },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": { "repo": "${REPO}", "workflow": "deploy-prod.yml" }
+                },
+                "mapping": {
+                    "release_tag": "{{ release.tag }}",
+                    "requested_by": "{{ actor.email }}",
+                    "action": "ota"
+                },
+                "guards": {
+                    "run": { "roles": ["deployer", "project_admin"] },
+                    "approve": { "roles": ["approver", "project_admin"] },
+                    "approvals": { "required": 1, "preventSelfApproval": true, "expiresAfter": "24h" },
+                    "confirm": "dialog"
+                },
+                "lock": { "scope": "environment", "group": "ship" },
+                "rerun": "always",
+                "result": {
+                    "mode": "provider_status",
+                    "titles": { "succeeded": "OTA update sent", "failed": "OTA update failed" }
+                }
+            },
+            {
+                "id": "native",
+                "label": "Build native and submit",
+                "icon": "package",
+                "availability": { "releaseTypes": ["mobile"], "environments": ["production"] },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": { "repo": "${REPO}", "workflow": "deploy-prod.yml" }
+                },
+                "mapping": {
+                    "release_tag": "{{ release.tag }}",
+                    "requested_by": "{{ actor.email }}",
+                    "action": "native"
+                },
+                "guards": {
+                    "run": { "roles": ["deployer", "project_admin"] },
+                    "approve": { "roles": ["approver", "project_admin"] },
+                    "approvals": { "required": 1, "preventSelfApproval": true, "expiresAfter": "24h" },
+                    "confirm": "dialog"
+                },
+                "lock": { "scope": "environment", "group": "ship" },
+                "rerun": "always",
+                "result": {
+                    "mode": "provider_status",
+                    "titles": { "succeeded": "Native build sent", "failed": "Native build failed" }
+                }
+            }
+        ],
+        "rules": [
+            {
+                "id": "new-runtime",
+                "name": "A new runtime needs a native build",
+                "when": "release.version.patch == 0",
+                "then": { "recommend": "native", "warn": ["ota"] },
+                "reason": "A patch of 0 opens a new runtime version, which no installed app can take an OTA update for."
+            },
+            {
+                "id": "same-runtime",
+                "name": "Otherwise an OTA update",
+                "when": "release.version.patch != 0",
+                "then": { "recommend": "ota" },
+                "reason": "The runtime is the same, so an OTA update reaches users now."
+            }
+        ]
+    }
+}

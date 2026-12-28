@@ -41,7 +41,8 @@ const REPOS = {
             'ship.yml': WORKFLOW,
             // As the built-in templates name theirs.
             'deploy.yml': { inputs: ['release_tag', 'image', 'target', 'requested_by', 'grant_context'] },
-            'publish-site.yml': { inputs: ['release_tag', 'requested_by', 'grant_context'] }
+            'publish-site.yml': { inputs: ['release_tag', 'requested_by', 'grant_context'] },
+            'deploy-prod.yml': { inputs: ['release_tag', 'requested_by', 'action', 'grant_context'] }
         }
     },
     'acme/app': { installationId: 42, workflows: { 'ship.yml': CHOSEN } },
@@ -261,6 +262,7 @@ export async function startServer({
             passkey: false,
             projects: { store, clock, ids, releases: store },
             setupChecklist: { store, roles: store, clock },
+            releaseActions: { store, clock, log: runLog },
             tokens: {
                 ports: { apiTokens: store, tokens: createApiTokens(), clock, ids },
                 projects: store,

@@ -21,11 +21,12 @@ const byId = (id: string) => all.find(({ metadata }) => metadata.id === id) as T
 const LEFT: Record<string, string[]> = {
     'container-web-app': ['channels', 'first_release'],
     'static-site': ['channels', 'first_release'],
+    'mobile-expo': ['channels', 'first_release'],
     'manual-checklist': ['source', 'channels', 'first_release']
 }
 
 /** A template with a protected environment takes two people: one to publish, and another to approve. */
-const PROTECTED = 'container-web-app'
+const PROTECTED = ['container-web-app', 'mobile-expo']
 
 /** What a person is asked for to make a project from a template, by template. */
 const asked = (id: string): Record<string, string> =>
@@ -37,7 +38,7 @@ let server: ExampleServer
 
 /** One person alone, unless the template takes two. */
 async function serve(template?: string) {
-    server = await startServer({ colleague: template === PROTECTED })
+    server = await startServer({ colleague: PROTECTED.includes(template ?? '') })
 }
 
 /**
@@ -66,8 +67,8 @@ async function made(id: string, bindings = asked(id)) {
 
     let answered = await json(published)
 
-    expect(answered.status).toBe(id === PROTECTED ? 'pending_approval' : 'published')
-    if (id === PROTECTED) {
+    expect(answered.status).toBe(PROTECTED.includes(id) ? 'pending_approval' : 'published')
+    if (PROTECTED.includes(id)) {
         const draft = await server.asColleague('GET', `/projects/${id}/config/draft`)
         const approved = await server.asColleague(
             'POST',
@@ -162,7 +163,9 @@ describe('the built-in templates', () => {
             { 'idempotency-key': randomUUID(), 'x-grant-confirm': 'yes' }
         )
 
-        return { http: answered.status, run: (await json(answered)).run }
+        const { run, code } = await json(answered)
+
+        return { http: answered.status, run, code }
     }
 
     /** What the workflow was started with the `count`th time, once the run jobs have run. */
@@ -257,6 +260,73 @@ describe('the built-in templates', () => {
         await release('static-site', 'site-v1.0.1')
         expect(await press(projectId, first, 'publish', 'production')).toMatchObject({ http: 201 })
         expect((await sent(2))[1]).toMatchObject({ release_tag: 'site-v1.0.0' })
+    })
+
+    it('recommends the native build for a new runtime and an OTA update otherwise, and runs what is picked', async () => {
+        await serve('mobile-expo')
+        const projectId = await made('mobile-expo')
+        const runtime = { runtime_version: '1.4' }
+        /** What the release's page says of each button. */
+        const offered = async (id: string) => {
+            const { places } = await json(await server.asOwner('GET', `/releases/${id}/actions`))
+
+            return places[0].actions.map(
+                (offer: { id: string; recommended: boolean; warnings: unknown[] }) => [
+                    offer.id,
+                    offer.recommended,
+                    offer.warnings.length
+                ]
+            )
+        }
+        const opens = await release('mobile-expo', 'v1.4.0', runtime)
+
+        // The recommended one comes first.
+        expect(await offered(opens.id)).toEqual([
+            ['native', true, 0],
+            ['ota', false, 1]
+        ])
+        const patches = await release('mobile-expo', 'v1.4.1', runtime)
+
+        // A newer release takes no buttons from the older one: its native build can still be started.
+        expect(await offered(opens.id)).toEqual([
+            ['native', true, 0],
+            ['ota', false, 1]
+        ])
+        expect(await offered(patches.id)).toEqual([
+            ['ota', true, 0],
+            ['native', false, 0]
+        ])
+        const pressed = await press(projectId, patches, 'ota', 'production')
+        expect(pressed.run).toMatchObject({ status: 'awaiting_approval' })
+        // One at a time on Production: not the other button, nor a button of another release.
+        for (const other of [patches, opens]) {
+            const refused = await press(projectId, other, 'native', 'production')
+            expect([refused.http, refused.code]).toEqual([409, 'run.lock_conflict'])
+        }
+        const approve = async (id: string) =>
+            expect((await server.asColleague('POST', `/runs/${id}/approve`, {})).status).toBe(200)
+
+        await approve(pressed.run.id)
+        const sentBy = { requested_by: OWNER_EMAIL, grant_context: expect.any(String) }
+        const [workflow, inputs] = await sent(1)
+        expect([workflow, inputs]).toEqual([
+            'deploy-prod.yml',
+            { ...sentBy, release_tag: 'v1.4.1', action: 'ota' }
+        ])
+        const file = await named('mobile-expo', inputs)
+        // What the readme has the deploy step read.
+        expect(file).toContain('GRANT_INPUT_ACTION: ${{ inputs.action }}')
+        await succeeds()
+
+        const built = await press(projectId, opens, 'native', 'production')
+        await approve(built.run.id)
+        expect(await sent(2)).toEqual([
+            'deploy-prod.yml',
+            { ...sentBy, release_tag: 'v1.4.0', action: 'native' }
+        ])
+        await succeeds()
+        // Again after a success, for a build that failed at EAS.
+        expect(await press(projectId, opens, 'native', 'production')).toMatchObject({ http: 201 })
     })
 
     it('makes a project whose connection is still to be chosen, and says that is what is missing', async () => {
