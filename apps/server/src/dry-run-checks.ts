@@ -6,6 +6,7 @@ import { isRunApproverEligible } from '@grantgate/auth'
 import {
     type Action,
     type ConfigIssue,
+    confirmationAsked,
     type Environment,
     EXECUTOR_CAPABILITIES,
     needsStepUp,
@@ -276,21 +277,17 @@ export async function judge(
         )
     }
 
-    const protectedEnvironment = environment?.protected === true
-    const typed =
-        effects.visibility === 'warned' ||
-        action.guards.confirm === 'typed' ||
-        (protectedEnvironment && action.style === 'danger')
+    const { confirm, reasonRequired } = confirmationAsked(action, environment, effects, release.tag)
 
-    if (typed) {
-        say('confirmation', 'asks', `Type ${(environment?.name ?? release.tag).trim()} to confirm.`)
-    } else if (protectedEnvironment || action.guards.confirm === 'dialog') {
+    if (confirm?.kind === 'typed') {
+        say('confirmation', 'asks', `Type ${confirm.expected} to confirm.`)
+    } else if (confirm) {
         say('confirmation', 'asks', 'Confirm the action.')
     } else {
         say('confirmation', 'passes', 'No confirmation is asked.')
     }
 
-    if (!typed && !action.guards.reasonRequired) {
+    if (!reasonRequired) {
         say('reason', 'passes', 'No reason is asked.')
     } else if ([...(asked.reason ?? '')].length < MIN_REASON) {
         say('reason', 'asks', `A reason of at least ${MIN_REASON} characters is asked for.`)

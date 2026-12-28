@@ -268,3 +268,7 @@ export function arrange(first: readonly string[], second: readonly string[], has
 
     return out
 }
+
+/** The texts of what should be a list of them. */
+export const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []

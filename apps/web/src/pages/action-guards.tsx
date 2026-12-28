@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// Guards (04 §10.7): who can run an action, who can approve a run of it (12 §13.3) and how many have to. Where
-// something is not set here, what holds is said for each of the action's environments, by the rules the server
-// judges a run by.
+// Guards (04 §10.7): who can run an action, who can approve a run of it (12 §13.3) and how many have to, and how
+// a press is confirmed. Where something is not set here, what holds is said for each of the action's
+// environments, by the rules the server judges a run by.
 
 import {
+    CONFIRM_LEVELS,
+    confirmationAsked,
     type Environment,
+    GUARD_FREEZE,
+    type GuardFreeze,
     MAX_RUN_APPROVALS,
+    needsStepUp,
     PROJECT_ROLES,
     preventsSelfApproval,
     ruleApplies,
@@ -15,7 +20,7 @@ import {
 import { Button } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useId, useRef, useState } from 'react'
-import { actionsOf, listed, strings } from '../action-facts.ts'
+import { actionsOf, environmentsOf, listed, strings } from '../action-facts.ts'
 import { ROLES } from '../action-sentence.ts'
 import { isItemList, isObject, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
@@ -37,7 +42,7 @@ type Item = Record<string, unknown>
 type Write = (part: string, value: unknown, kind?: 'typing' | 'choice') => void
 
 /** The fields here that say what is wrong with them, each with all that is in it. */
-const SAYS = ['run', 'approve', 'approvals']
+const SAYS = ['run', 'approve', 'approvals', 'confirm', 'stepUp', 'reasonRequired', 'freeze']
 
 export function saidByGuards(path: readonly Step[]) {
     return path[0] === 'guards' && SAYS.includes(String(path[1]))
@@ -61,8 +66,10 @@ export function GuardsSection({ action, document, published, canEdit, found, put
         const empty = !Object.keys(next).length && !(isObject(was) && !Object.keys(was).length)
         put(empty ? ['guards'] : ['guards', part], empty ? undefined : value, kind)
     }
-    const places = guardedPlaces(action, document)
-    const at = { action, written: written ?? {}, was, write, found, places }
+    const places = guardedPlaces(action, environmentsOf(document))
+    // By what the action says: one whose environments are gone from the draft does not run without one.
+    const nowhere = !strings(member(action.availability, 'environments')).length
+    const at = { action, written: written ?? {}, was, write, found, places, nowhere }
 
     return (
         <>
@@ -70,10 +77,11 @@ export function GuardsSection({ action, document, published, canEdit, found, put
                 <Runners {...at} />
                 <Approvers {...at} />
                 <Approvals {...at} document={document} />
+                <Confirming {...at} document={document} />
             </fieldset>
             {canEdit && (
                 <p className="soft">
-                    Adding a person, confirmation, a passkey, a reason and what a freeze does are changed in{' '}
+                    A person is added in{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         the JSON of the configuration
                     </Link>
@@ -92,6 +100,8 @@ interface Part {
     write: Write
     found: SectionForm['found']
     places: ReadonlyArray<Environment | null>
+    /** Whether a run of the action has no environment. */
+    nowhere: boolean
 }
 
 const PARTS = ['roles', 'users', 'groups']
@@ -165,7 +175,7 @@ const MODES = [
     ['these', 'Only these']
 ] as const
 
-function Approvers({ action, written, was, write, found, places }: Part) {
+function Approvers({ action, written, was, write, found, places, nowhere }: Part) {
     const id = useId()
     // "Only these" is chosen before anyone is: nothing is written of it until then.
     const [picking, setPicking] = useState(false)
@@ -213,7 +223,7 @@ function Approvers({ action, written, was, write, found, places }: Part) {
                 {MODES.map(([value, words]) => (
                     <label key={value} className="check">
                         <input type="radio" name={id} checked={mode === value} onChange={() => pick(value)} />
-                        {value === 'environment' && !environments.length ? 'Not set here' : words}
+                        {value === 'environment' && nowhere ? 'Not set here' : words}
                     </label>
                 ))}
             </div>
@@ -226,10 +236,8 @@ function Approvers({ action, written, was, write, found, places }: Part) {
                     <Holds lines={environments.map((each) => `${each.name}: ${whoIn(each)}.`)} />
                 ) : (
                     <p className="help">
-                        {environments.length
-                            ? 'No environment has a list of its own, so anyone'
-                            : 'So anyone'}{' '}
-                        who can approve in the project can.
+                        {nowhere ? 'So anyone' : 'No environment has a list of its own, so anyone'} who can
+                        approve in the project can.
                     </p>
                 ))}
             {mode !== 'environment' && theirs && (mode === 'anyone' || !nobody(list)) && (
@@ -406,11 +414,16 @@ function Chosen({
     )
 }
 
-/** The places of `among` where a rule of the draft may ask for an approval of the action. */
-function ruledIn(document: unknown, action: Item, among: ReadonlyArray<Environment | null>) {
+/** The places of `among` where a rule of the draft may do `outcome` to the action. */
+function ruledIn(
+    document: unknown,
+    action: Item,
+    outcome: 'warn' | 'requireApproval',
+    among: ReadonlyArray<Environment | null>
+) {
     const rules = member(document, 'rules')
     const asking = (isItemList(rules) ? rules : []).filter((rule) =>
-        strings(member(rule.then, 'requireApproval')).includes(String(action.id))
+        strings(member(rule.then, outcome)).includes(String(action.id))
     )
     // With no kind of release chosen yet, only a rule for every kind is known to reach it.
     const types = strings(member(action.availability, 'releaseTypes'))
@@ -429,7 +442,16 @@ function ruledIn(document: unknown, action: Item, among: ReadonlyArray<Environme
     )
 }
 
-function Approvals({ action, written, was, write, found, places, document }: Part & { document: unknown }) {
+const whereIs = (place: Environment | null) => place?.name ?? 'Without an environment'
+/** " on A and B", or nothing for a run without an environment. */
+const among = (places: ReadonlyArray<Environment | null>) => {
+    const names = places.flatMap((place) => (place ? [place.name] : []))
+
+    return names.length ? ` on ${listed(names)}` : ''
+}
+
+function Approvals(part: Part & { document: unknown }) {
+    const { action, written, was, write, found, places, nowhere, document } = part
     const approvals = written.approvals
     if (approvals !== undefined && !isObject(approvals)) {
         return <Unreadable what="The approvals are" found={found(['guards', 'approvals'])} />
@@ -446,8 +468,7 @@ function Approvals({ action, written, was, write, found, places, document }: Par
     const own = member(approvals, 'required')
     const self = member(approvals, 'preventSelfApproval')
     const counts = member(approvals, 'expiresAfter')
-    const unset = environments.length ? 'As the environment says' : 'Not set here'
-    const whereIs = (place: Environment | null) => place?.name ?? 'Without an environment'
+    const unset = nowhere ? 'Not set here' : 'As the environment says'
 
     const numbers = places.flatMap((each) => {
         const { required } = needed(each)
@@ -465,15 +486,11 @@ function Approvals({ action, written, was, write, found, places, document }: Par
             `${whereIs(each)}: ${required || 'none'}${why}${hours ? ', and 1 outside business hours' : ''}.`
         ]
     })
-    const ruled = ruledIn(
-        document,
-        action,
-        places.filter((place) => needed(place).required === 0)
-    )
+    const none = places.filter((place) => needed(place).required === 0)
+    const ruled = ruledIn(document, action, 'requireApproval', none)
     if (ruled.length) {
-        const names = ruled.flatMap((place) => (place ? [place.name] : []))
-        const where = names.length ? ` on ${listed(names)}, where` : ' where'
-        numbers.push(`A rule may ask for an approval${where} none is needed.`)
+        const where = among(ruled)
+        numbers.push(`A rule may ask for an approval${where && `${where},`} where none is needed.`)
     }
 
     const selves = environments.flatMap((each) => {
@@ -488,7 +505,7 @@ function Approvals({ action, written, was, write, found, places, document }: Par
 
         return [`${each.name}: they ${kept ? `${still}cannot, ${why}` : 'can'}.`]
     })
-    if (!environments.length && places.length && self !== true) {
+    if (nowhere && self !== true) {
         const can = preventsSelfApproval(guarded, null) ? 'cannot' : 'can'
         selves.push(`Whoever asked for a run ${can} approve it.`)
     }
@@ -554,6 +571,140 @@ function Approvals({ action, written, was, write, found, places, document }: Par
                         // What is no text is shown as it is written; typing over it writes a text.
                         value={typeof counts === 'string' ? counts : (JSON.stringify(counts) ?? '')}
                         onChange={(event) => set('expiresAfter', event.target.value || undefined, 'typing')}
+                    />
+                )}
+            </Held>
+        </>
+    )
+}
+
+const CONFIRMS: Record<(typeof CONFIRM_LEVELS)[number], string> = {
+    none: 'None',
+    dialog: 'A dialog',
+    typed: 'Typing the environment’s name'
+}
+const FREEZES: Record<GuardFreeze, string> = {
+    block: 'Held back until it ends',
+    break_glass: 'Break glass'
+}
+
+/** How a press is confirmed: by a dialog or by typing, with a passkey, with a reason; and in a freeze. */
+function Confirming(part: Part & { document: unknown }) {
+    const { action, written, was, write, found, places, nowhere, document } = part
+    const reason = useId()
+    const guarded = guardedAction(action)
+    const unset = nowhere ? 'Not set here' : 'As the environment says'
+    // What a rule that warns adds is said apart, as it goes by the release.
+    const asked = (place: Environment | null) =>
+        confirmationAsked(guarded, place, { visibility: 'available' }, '')
+    // Left out where that says the same, unless the published action has it written.
+    const keep = (part: string, value: unknown, byDefault: unknown) =>
+        write(part, value === byDefault && member(was, part) === undefined ? undefined : value)
+    const at = (part: string) => found(['guards', part])
+
+    const confirms = places.flatMap((each) => {
+        const kind = asked(each).confirm?.kind
+        // What is chosen here is said by the list itself.
+        if (written.confirm !== undefined && (kind ?? 'none') === written.confirm) return []
+        const typed = each ? `typing “${each.name}”` : 'typing the release’s tag'
+        const words = kind === 'typed' ? typed : kind ? 'a dialog' : 'no confirm'
+        const danger = kind === 'typed' && action.style === 'danger'
+        const why = each?.protected
+            ? `, as it is protected${danger ? ' and the button is a danger one' : ''}`
+            : ''
+
+        return [`${whereIs(each)}: ${words}${why}.`]
+    })
+    const untyped = places.filter((place) => asked(place).confirm?.kind !== 'typed')
+    const warned = ruledIn(document, action, 'warn', untyped)
+    if (warned.length) confirms.push(`A rule that warns may ask for typing and a reason${among(warned)}.`)
+
+    const passkeys = places.flatMap((each) => {
+        const needs = needsStepUp(guarded, each)
+        if (written.stepUp === true || (written.stepUp === false && !needs)) return []
+        if (!needs) return [`${whereIs(each)}: not asked.`]
+        const why = each?.protected ? 'as it is protected' : 'as the environment says'
+
+        return [`${whereIs(each)}: ${written.stepUp === false ? 'still ' : ''}asked, ${why}.`]
+    })
+
+    const odd = written.reasonRequired !== undefined && typeof written.reasonRequired !== 'boolean'
+    const reasons = [
+        ...(odd
+            ? [`Written as ${JSON.stringify(written.reasonRequired)}, which is neither on nor off.`]
+            : []),
+        ...(guarded.guards.reasonRequired
+            ? []
+            : places
+                  .filter((each) => asked(each).reasonRequired)
+                  .map((each) => `${whereIs(each)}: asked for anyway, as a typed confirm takes one.`))
+    ]
+
+    const problems = at('reasonRequired')
+    const tied = [...(reasons.length ? [reason] : []), ...messageIds(`${reason}-found`, problems)]
+
+    return (
+        <>
+            <Held label="Confirmation" found={at('confirm')} lines={confirms}>
+                {(tied) => (
+                    <Chosen
+                        tied={tied}
+                        value={written.confirm}
+                        options={[
+                            [undefined, unset],
+                            ...CONFIRM_LEVELS.map((level) => {
+                                const words =
+                                    level === 'typed' && nowhere
+                                        ? 'Typing the release’s tag'
+                                        : CONFIRMS[level]
+
+                                return [level, words] as const
+                            })
+                        ]}
+                        onChoose={(value) => write('confirm', value)}
+                    />
+                )}
+            </Held>
+            <Held label="Confirming with a passkey" found={at('stepUp')} lines={passkeys}>
+                {(tied) => (
+                    <Chosen
+                        tied={tied}
+                        value={written.stepUp}
+                        options={[
+                            [undefined, unset],
+                            [true, 'Yes'],
+                            [false, nowhere ? 'No' : 'No, unless an environment asks']
+                        ]}
+                        onChoose={(value) => write('stepUp', value)}
+                    />
+                )}
+            </Held>
+            <div className="control">
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={guarded.guards.reasonRequired}
+                        aria-invalid={problems.some(({ severity }) => severity === 'error') || undefined}
+                        aria-describedby={tied.join(' ') || undefined}
+                        onChange={(event) => keep('reasonRequired', event.target.checked, false)}
+                    />
+                    A reason is needed
+                </label>
+                <Holds id={reason} lines={reasons} />
+                {problems.length > 0 && <Problems id={`${reason}-found`} found={problems} />}
+            </div>
+            <Held
+                label="During a freeze"
+                help="Break glass is not in this version yet: for now both hold a run back."
+                found={at('freeze')}
+                lines={[]}
+            >
+                {(tied) => (
+                    <Chosen
+                        tied={tied}
+                        value={written.freeze === undefined ? 'block' : written.freeze}
+                        options={GUARD_FREEZE.map((freeze) => [freeze, FREEZES[freeze]] as const)}
+                        onChoose={(value) => keep('freeze', value, 'block')}
                     />
                 )}
             </Held>

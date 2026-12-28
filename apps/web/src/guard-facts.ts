@@ -10,8 +10,8 @@ import {
     type ProjectRole,
     projectConfigSchema
 } from '@grantgate/config-model'
-import { environmentsOf, type Place, strings } from './action-facts.ts'
-import { isObject, member } from './draft-document.ts'
+import type { Place } from './action-facts.ts'
+import { isObject, member, strings } from './draft-document.ts'
 
 export const GUARD_DEFAULTS = projectConfigSchema.shape.actions.unwrap().element.shape.guards.parse(undefined)
 const POLICIES = projectConfigSchema.shape.environments.element.shape.policies.parse(undefined)
@@ -47,6 +47,8 @@ function approvalsOf(value: unknown) {
 
 export function guardedAction(action: Record<string, unknown>): Pick<Action, 'guards' | 'style'> {
     const written = member(action, 'guards')
+    const confirm = member(written, 'confirm')
+    const stepUp = member(written, 'stepUp')
 
     return {
         style: action.style as Action['style'],
@@ -54,12 +56,15 @@ export function guardedAction(action: Record<string, unknown>): Pick<Action, 'gu
             ...GUARD_DEFAULTS,
             run: principalsOf(member(written, 'run')) ?? GUARD_DEFAULTS.run,
             approve: principalsOf(member(written, 'approve')),
-            approvals: approvalsOf(member(written, 'approvals'))
+            approvals: approvalsOf(member(written, 'approvals')),
+            ...(typeof confirm === 'string' && { confirm: confirm as Action['guards']['confirm'] }),
+            ...(typeof stepUp === 'boolean' && { stepUp }),
+            reasonRequired: member(written, 'reasonRequired') === true
         }
     }
 }
 
-function environmentOf(place: Place) {
+export function environmentOf(place: Place) {
     const approvals = member(place.policies, 'approvals')
 
     return {
@@ -80,8 +85,8 @@ function environmentOf(place: Place) {
 }
 
 /** Where the action is run: in its environments, or without one (null) where it names none. */
-export const guardedPlaces = (action: Record<string, unknown>, document: unknown) =>
+export const guardedPlaces = (action: Record<string, unknown>, places: readonly Place[]) =>
     actionPlaces(
-        { environments: environmentsOf(document).map(environmentOf) },
+        { environments: places.map(environmentOf) },
         { availability: { environments: strings(member(action.availability, 'environments')) } as never }
     )
