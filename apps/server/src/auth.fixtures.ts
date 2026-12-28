@@ -91,8 +91,9 @@ export function fakeAuth(
             person.active = organizationId
             return new Headers({ 'x-active-set': organizationId })
         },
-        // The invitation routes run against the real library (invitations.test.ts).
+        // The invitation and member routes run against the real library (invitations.test.ts).
         invitations: {} as Auth['invitations'],
+        members: async () => [],
         // The real one takes an id in any case.
         memberRole: async (userId, organizationId) =>
             (people.get(userId) ?? people.get(userId.toLowerCase()))?.roles[organizationId.toLowerCase()] ??

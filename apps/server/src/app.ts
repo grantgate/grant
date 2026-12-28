@@ -38,6 +38,7 @@ import {
 import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
+import { memberRoutes } from './members.ts'
 import { openapiDocument } from './openapi.ts'
 import { type OverviewOptions, overviewRoutes } from './overview.ts'
 import { problem } from './problem.ts'
@@ -456,6 +457,8 @@ export function createApp(options: AppOptions): Hono {
             }
             app.route('/api/v1/runs', runWorkRoutes(routes))
         }
+
+        app.route('/api/v1/org/members', memberRoutes({ auth: identity.auth }))
 
         if (identity.invitations) {
             const routes = { auth: identity.auth, baseUrl, clientIp, ...identity.invitations }

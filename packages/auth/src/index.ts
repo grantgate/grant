@@ -35,6 +35,7 @@ export {
     mayGive,
     type PendingInvitation
 } from './invitations.ts'
+export type { OrgMember } from './members.ts'
 export {
     ORG_ROLES,
     type OrgRole,

@@ -410,6 +410,55 @@ describe('an invitation', () => {
         })
     })
 
+    it('lists who is a member for owners and admins of their own organization, and nobody else', async () => {
+        const owner = await founder()
+        vi.setSystemTime(START.getTime() + 1_000)
+        const admin = await joined(owner, 'admin')
+        vi.setSystemTime(START.getTime() + 2_000)
+        const member = await joined(owner, 'member')
+        const stranger = await signIn('stranger@acme.test')
+        vi.setSystemTime(START.getTime() + 3_000)
+        const otherOwner = await founder('other')
+        vi.setSystemTime(START.getTime() + 4_000)
+        const otherMember = await joined(otherOwner, 'member')
+        const members = (who: Person) => who.b.fetch(`${API}/org/members`)
+        const row = ({ id, name, email }: Person, role: string) => ({
+            id: expect.any(String),
+            userId: id,
+            name,
+            email,
+            role
+        })
+
+        for (const who of [owner, admin]) {
+            const response = await members(who)
+            expect([response.status, await response.json()]).toEqual([
+                200,
+                { items: [row(owner, 'owner'), row(admin, 'admin'), row(member, 'member')] }
+            ])
+        }
+
+        const aboutThem = [owner, admin, member].flatMap(({ id, name, email }) => [id, name, email])
+        const refused = async (who: Person) => {
+            const response = await members(who)
+            const text = await response.text()
+            for (const value of aboutThem) expect(text).not.toContain(value)
+            return [response.status, (JSON.parse(text) as { code?: string }).code]
+        }
+        expect(await refused(member)).toEqual([403, 'auth.forbidden'])
+        expect(await refused(stranger)).toEqual([403, 'auth.no_organization'])
+        expect(await refused({ ...owner, b: browser() })).toEqual([401, 'auth.unauthenticated'])
+        expect(await refused(otherMember)).toEqual([403, 'auth.forbidden'])
+
+        const theirs = await members(otherOwner)
+        const text = await theirs.text()
+        for (const value of aboutThem) expect(text).not.toContain(value)
+        expect([theirs.status, JSON.parse(text)]).toEqual([
+            200,
+            { items: [row(otherOwner, 'owner'), row(otherMember, 'member')] }
+        ])
+    })
+
     it('takes a passkey confirmation to invite an owner or admin', async () => {
         const owner = await founder()
 
