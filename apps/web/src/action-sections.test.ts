@@ -58,7 +58,7 @@ describe('the sections of an action', () => {
             inputs: [{ key: 'a' }, { key: 'b' }],
             executor: { kind: 'test.run', config: { workflow: 'deploy.yml' } },
             mapping: { tag: '{{ release.tag }}' },
-            lock: { scope: 'environment', group: 'ship' },
+            lock: { scope: 'release', group: 'ship' },
             result: { mode: 'callback', timeout: '30m' },
             notify: [
                 { events: ['run.finished'], channels: ['ship', 'ops'] },
@@ -74,7 +74,7 @@ describe('the sections of an action', () => {
             executor: 'Test run, deploy.yml',
             mapping: '1 value mapped',
             guards: 'A typed confirm, a passkey and 1 approval on Production',
-            lock: 'ship, one at a time per environment',
+            lock: 'ship, one at a time per release',
             rules: '1 rule names it',
             result: 'Reported back by a callback, up to 30m',
             notify: 'Also to 2 channels'
@@ -110,6 +110,13 @@ describe('the sections of an action', () => {
         expect(lines({ availability }, { rules }).guards).toBe(
             'A confirm, a passkey and 1 approval; a rule may ask for more'
         )
+    })
+
+    it.each([
+        ['environment', 'One at a time per environment'],
+        ['none', 'No lock']
+    ])('names no group for a lock of scope %s, which uses none', (scope, said) => {
+        expect(lines({ lock: { scope, group: 'ship' } }).lock).toBe(said)
     })
 
     it('says no time for a result that is not followed', () => {

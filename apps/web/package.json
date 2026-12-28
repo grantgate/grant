@@ -13,6 +13,7 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
+        "@grantgate/card-model": "workspace:*",
         "@grantgate/config-model": "workspace:*",
         "@grantgate/expression": "workspace:*",
         "@grantgate/sdk": "workspace:*",

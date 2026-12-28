@@ -157,19 +157,19 @@ describe('the page of an action', () => {
     })
 
     it('says where a section not built yet is changed, to who may change it', async () => {
-        await open('/projects/web/configure/actions/deploy?section=lock')
+        await open('/projects/web/configure/actions/deploy?section=notify')
 
-        expect(fold('lock').textContent).toContain(
+        expect(fold('notify').textContent).toContain(
             'For now this is changed in the JSON of the configuration.'
         )
-        expect(fold('lock').querySelector('a')?.getAttribute('href')).toBe('/projects/web')
+        expect(fold('notify').querySelector('a')?.getAttribute('href')).toBe('/projects/web')
     })
 
     it('says nothing of changing to someone who may only look', async () => {
         server.permissions = []
         published({ ...guarded, actions: [deploy] })
         server.localExecutors = kinds
-        await render('/projects/web/configure/actions/deploy?section=lock')
+        await render('/projects/web/configure/actions/deploy?section=notify')
         await settle()
 
         expect(document.querySelector('h1')?.textContent).toBe('Deploy')

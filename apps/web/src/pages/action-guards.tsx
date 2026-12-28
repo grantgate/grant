@@ -713,7 +713,7 @@ function Confirming(part: Part & { document: unknown }) {
 }
 
 /** A part the draft holds as something this cannot show: it is left, and named. */
-function Unreadable({ what, found = [] }: { what: string; found?: readonly Located[] }) {
+export function Unreadable({ what, found = [] }: { what: string; found?: readonly Located[] }) {
     return (
         <div>
             <p className="soft">

@@ -284,6 +284,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@grantgate/card-model':
+        specifier: workspace:*
+        version: link:../../packages/card-model
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../../packages/config-model

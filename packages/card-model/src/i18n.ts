@@ -209,6 +209,10 @@ const CATALOGS: Record<Locale, Catalog> = {
 
 export const strings = (locale: Locale): Catalog => CATALOGS[locale]
 
+/** 03 §8.8: a run's title where no other is given, in the channel's language: "Deploy succeeded". */
+export const defaultRunTitle = (label: string, status: RunStatus, locale: Locale) =>
+    `${label} ${strings(locale).status[status].toLocaleLowerCase(locale)}`
+
 /** Google Chat material icon and Slack emoji per status (08 §4.3). Decoration only: the word is always shown. */
 export const STATUS_ICONS: Record<RunStatus, { material: string; emoji: string }> = {
     created: { material: 'schedule', emoji: ':clock3:' },
