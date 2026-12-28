@@ -10,8 +10,9 @@ import { ProjectActions } from './pages/actions.tsx'
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
+import { readAt } from './pages/follow.ts'
 import { ImportProject } from './pages/import.tsx'
-import { RulesPage } from './pages/lazy-page.tsx'
+import { RulePage, RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
 import { OlderReleaseRoute } from './pages/older-release-route.tsx'
@@ -107,6 +108,12 @@ const rulesRoute = createRoute({
     path: 'rules',
     component: RulesPage
 })
+const ruleRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'rules/$rule',
+    validateSearch: readAt,
+    component: RulePage
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -163,7 +170,7 @@ const router = createRouter({
         projectsRoute,
         importRoute,
         projectRoute,
-        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute, rulesRoute]),
+        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute, rulesRoute, ruleRoute]),
         releasesRoute,
         createReleaseRoute,
         releaseRoute,

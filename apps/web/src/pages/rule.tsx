@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: Apache-2.0
+// One rule (04 §11.2): what it says as a sentence, then what it is made of.
+
+import { ErrorIcon } from '@grantgate/ui'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { useState } from 'react'
+import { actionsOf, environmentsOf, releaseTypesOf } from '../action-facts.ts'
+import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
+import { issuesAt } from '../draft-issues.ts'
+import { failingNote, outcomeParts, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+import { Choices } from './choices.tsx'
+import { useBuilder } from './configure.tsx'
+import { ExpressionField } from './expression-field.tsx'
+import { readAt, useFollowed } from './follow.ts'
+import { IdField } from './id-field.tsx'
+import { Labelled } from './labelled.tsx'
+import { Problems } from './problems.tsx'
+import { Said, UnreadableRules } from './said.tsx'
+import { TemplateField } from './template-field.tsx'
+
+const ROUTE = '/projects/$project/configure/rules/$rule'
+const ID = /^[a-z][a-z0-9-]{0,39}$/
+/** The shape of a configuration allows it, and the server's words for it say little. */
+const NO_CONDITION = {
+    code: 'condition.empty',
+    severity: 'error' as const,
+    message: 'Write the condition, or `true` for every release.'
+}
+
+type Rule = Record<string, unknown>
+
+export function ProjectRule() {
+    const { project, document: draft, canEdit } = useBuilder()
+    const { rule: id } = useParams({ from: ROUTE })
+    const { at } = readAt(useSearch({ from: ROUTE }))
+    const navigate = useNavigate({ from: ROUTE })
+    const { item, alike, first, gone } = useFollowed(rulesOf(draft), id, at, (now, key) => {
+        void navigate({
+            params: { project, rule: now },
+            search: readAt({ at: key }),
+            replace: true,
+            resetScroll: false
+        })
+    })
+
+    const written = member(draft, 'rules')
+    if (written !== undefined && !isItemList(written)) {
+        return (
+            <div className="space-y-4">
+                <h1 className="title">Rule</h1>
+                <UnreadableRules />
+            </div>
+        )
+    }
+
+    if (!item) {
+        return (
+            <div className="space-y-4">
+                <h1 className="title">No such rule</h1>
+                <p role={gone ? 'alert' : undefined}>
+                    {gone
+                        ? 'This rule is not in the draft any more: someone removed it, or gave it another id.'
+                        : `This rule is not in the ${canEdit ? 'draft' : 'configuration'}.`}
+                </p>
+                <Link to="/projects/$project/configure/rules" params={{ project }} className="underline">
+                    Back to the rules
+                </Link>
+            </div>
+        )
+    }
+
+    // Its own for each rule: nothing of one that was shown goes on to the next.
+    return <Page key={keyOf(item)} rule={item} alike={alike} first={first} />
+}
+
+/** Said in place of a field whose value is of another kind than the field writes. */
+const Unwritable = ({ what }: { what: string }) => (
+    <p className="fault">
+        <ErrorIcon />
+        <span>{what} cannot be changed here. Correct it in the JSON of the configuration.</span>
+    </p>
+)
+
+function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolean }) {
+    const builder = useBuilder()
+    const { project, document: draft, published, canEdit, issues, edit } = builder
+    const [refused, setRefused] = useState<string>()
+    const key = keyOf(rule) as string
+    const text = (value: unknown) => (typeof value === 'string' ? value : '')
+    const when = text(rule.when)
+    const reason = text(rule.reason)
+
+    const put = (path: Path, value: unknown, kind: 'typing' | 'choice' = 'typing') =>
+        setRefused(edit(['rules', { key }, ...path], value, kind))
+    const found = (...path: string[]) => issuesAt(issues, ['rules', { key }, ...path])
+    const live = rulesOf(published).find((each) => each.id === rule.id)
+    const scope = isObject(rule.appliesTo) ? rule.appliesTo : {}
+    const chosen = (list: string) => [member(scope, list) ?? []].flat().map(String)
+    const applies = (list: 'releaseTypes' | 'environments', ids: string[]) => {
+        const next: Record<string, unknown> = { ...scope, [list]: ids }
+        // Nothing chosen is what leaving it out means, which is how it is written unless published otherwise.
+        if (!ids.length && member(member(live, 'appliesTo'), list) === undefined) delete next[list]
+        const gone = !Object.keys(next).length && member(live, 'appliesTo') === undefined
+        put(['appliesTo'], gone ? undefined : next, 'choice')
+    }
+
+    const then = rule.then ?? {}
+    const recommended = text(member(then, 'recommend'))
+    const actions = actionsOf(draft).map((action) => ({
+        id: String(action.id),
+        name: String(action.label || action.id)
+    }))
+    if (recommended && !actions.some((each) => each.id === recommended)) {
+        actions.push({ id: recommended, name: `missing: ${recommended}` })
+    }
+    const recommend = (id: string) => {
+        // Nothing is a key left out: written there as undefined, it would still be taken for one.
+        if (rule.then === undefined) put(['then'], id ? { recommend: id } : {}, 'choice')
+        else put(['then', 'recommend'], id || undefined, 'choice')
+    }
+    const writable = (value: unknown) => value === undefined || typeof value === 'string'
+    const conditionFound = found('when')
+    const reasonFound = found('reason')
+    /** The fields that say what is wrong with them; anything else wrong with the rule is listed above. */
+    const fields = [
+        'id',
+        'appliesTo',
+        'then',
+        ...['name', 'when', 'reason'].filter((each) => writable(rule[each]))
+    ]
+    const listed = found().filter((issue) => !fields.includes(String(issue.at[2])))
+    const others = isObject(then) ? { ...then, recommend: undefined } : {}
+    const also = Object.values(others).some((each) => [each ?? []].flat().length > 0)
+    const note = failingNote(rule)
+    const twin = rulesOf(draft).some((each) => keyOf(each) !== key && each.id === rule.id)
+    const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
+
+    return (
+        <div className="space-y-4">
+            <div className="toolbar">
+                <h1 className="title">{ruleName(rule)}</h1>
+            </div>
+            {refused && (
+                <p role="alert" className="fault">
+                    <ErrorIcon />
+                    <span>{refused}</span>
+                </p>
+            )}
+            {canEdit && <p className="soft phone-only">To change it, open this on a wider screen.</p>}
+            {alike > 1 && (
+                <p role="status" className="soft">
+                    {alike} rules have this id.{' '}
+                    {first
+                        ? 'This is the first of them: open another from the list.'
+                        : 'Check that this is the one you meant: the list opens each.'}
+                </p>
+            )}
+            <p className="sentence">
+                <Said parts={ruleSentence(draft, rule)} />
+            </p>
+            {note && <p className="soft">{note}</p>}
+            {listed.length > 0 && <Problems found={listed} />}
+            {/* The form is left out on a narrow screen, and what its fields say is wrong with it. */}
+            <div className="phone-only">
+                <Problems
+                    found={[
+                        ...found('name'),
+                        ...found('id'),
+                        ...conditionFound,
+                        ...found('appliesTo'),
+                        ...found('then'),
+                        ...reasonFound
+                    ].map(({ code, severity, message }) => ({ code, severity, message }))}
+                />
+            </div>
+            <fieldset className="ruleform edits" disabled={!canEdit}>
+                {writable(rule.name) ? (
+                    <Labelled label="Name" found={found('name')}>
+                        {(tied) => (
+                            <input
+                                {...tied}
+                                className="input"
+                                value={text(rule.name)}
+                                maxLength={60}
+                                onChange={(event) => put(['name'], event.target.value)}
+                            />
+                        )}
+                    </Labelled>
+                ) : (
+                    <Unwritable what="The name" />
+                )}
+                <IdField
+                    id={text(rule.id)}
+                    held={stays ? 'It stays once published.' : undefined}
+                    help="Made from the name. It can change until the rule is published."
+                    found={found('id')}
+                    problemOf={(typed) => {
+                        if (!ID.test(typed)) {
+                            return 'Use lower-case letters, digits and hyphens, starting with a letter; at most 40.'
+                        }
+                        const taken = (each: Rule) => each.id === typed && keyOf(each) !== key
+                        if (rulesOf(draft).some(taken)) return 'Another rule has this id.'
+                        return rulesOf(published).some(taken)
+                            ? 'The published configuration has a rule with this id. Choose another.'
+                            : undefined
+                    }}
+                    write={(typed) => put(['id'], typed, 'choice')}
+                />
+
+                <h2 className="h">When</h2>
+                {rule.when === undefined || typeof rule.when === 'string' ? (
+                    <ExpressionField
+                        label="Expression"
+                        context="rule.when"
+                        value={when}
+                        problems={when.trim() ? conditionFound : [NO_CONDITION]}
+                        help="Such as release.version.patch == 0. Write true for every release."
+                        onChange={(value) => put(['when'], value)}
+                    />
+                ) : (
+                    <Unwritable what="The condition" />
+                )}
+                {isObject(rule.appliesTo ?? {}) ? (
+                    <>
+                        <Choices
+                            legend="Only these kinds of release"
+                            options={releaseTypesOf(draft)}
+                            chosen={chosen('releaseTypes')}
+                            onChoose={(ids) => applies('releaseTypes', ids)}
+                        >
+                            <p className="help">With none ticked, every kind.</p>
+                        </Choices>
+                        <Choices
+                            legend="Only in these environments"
+                            options={environmentsOf(draft)}
+                            chosen={chosen('environments')}
+                            onChoose={(ids) => applies('environments', ids)}
+                        >
+                            <p className="help">With none ticked, everywhere.</p>
+                        </Choices>
+                    </>
+                ) : (
+                    <Unwritable what="Where it applies" />
+                )}
+                <Problems found={found('appliesTo')} />
+
+                <h2 className="h">Then</h2>
+                {isObject(then) ? (
+                    <Labelled label="Recommend">
+                        {(tied) => (
+                            <select
+                                {...tied}
+                                className="input"
+                                value={recommended}
+                                onChange={(event) => recommend(event.target.value)}
+                            >
+                                <option value="">Nothing</option>
+                                {actions.map((action) => (
+                                    <option key={action.id} value={action.id}>
+                                        {action.name}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                    </Labelled>
+                ) : (
+                    <Unwritable what="What it does" />
+                )}
+                <p className="soft">
+                    {also && (
+                        <>
+                            This rule can also <Said parts={outcomeParts(draft, others)} />.{' '}
+                        </>
+                    )}
+                    Warn on, hold back, hide and require approval are set in{' '}
+                    <Link to="/projects/$project" params={{ project }} className="underline">
+                        the JSON of the configuration
+                    </Link>
+                    .
+                </p>
+                <Problems found={found('then')} />
+
+                {writable(rule.reason) ? (
+                    <TemplateField
+                        label="Reason, as people read it"
+                        context="rule.reason"
+                        value={reason}
+                        problems={reasonFound}
+                        help="It stands under the button, and in the question before a warned one runs."
+                        onChange={(value) => put(['reason'], value)}
+                    />
+                ) : (
+                    <Unwritable what="The reason" />
+                )}
+            </fieldset>
+        </div>
+    )
+}

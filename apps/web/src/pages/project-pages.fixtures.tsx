@@ -35,12 +35,14 @@ import { ProjectActions } from './actions.tsx'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
+import { readAt } from './follow.ts'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
 import { CreateRelease } from './release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
+import { ProjectRule } from './rule.tsx'
 import { ProjectRules } from './rules.tsx'
 import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
@@ -1044,7 +1046,13 @@ export async function render(path: string, framed = false) {
                     validateSearch: readActionSearch,
                     component: ProjectAction
                 }),
-                createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules })
+                createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'rules/$rule',
+                    validateSearch: readAt,
+                    component: ProjectRule
+                })
             ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })

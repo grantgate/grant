@@ -50,6 +50,15 @@ export const OUTCOMES = [
     ['requireApproval', 'require approval for']
 ] as const
 
+export const rulesOf = (document: unknown): Record<string, unknown>[] => {
+    const rules = member(document, 'rules')
+
+    return isItemList(rules) ? rules : []
+}
+
+export const ruleName = (rule: unknown) =>
+    String(member(rule, 'name') || member(rule, 'id') || 'Without a name')
+
 /** `a`, `a and b`, `a, b and c`. */
 const listed = (words: readonly string[], last = 'and') =>
     words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} ${last} ${words.at(-1)}`
@@ -155,7 +164,7 @@ const chained = (pieces: readonly Part[][]): Part[] =>
         ...piece
     ])
 
-function outcomeParts(document: unknown, then: unknown): Part[] {
+export function outcomeParts(document: unknown, then: unknown): Part[] {
     const actions = namesOf(document, 'actions', 'label')
     const clauses = OUTCOMES.flatMap(([outcome, words]) => {
         const ids = [member(then, outcome) ?? []].flat().filter((id) => typeof id === 'string' && id)

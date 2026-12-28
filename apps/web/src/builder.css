@@ -198,6 +198,11 @@
         font-size: var(--text-s);
     }
 
+    /* A name leads to the page of its rule. */
+    .rulerow__name a:hover {
+        text-decoration: underline;
+    }
+
     .rulerow__says {
         font-size: var(--size-l);
         line-height: var(--lead-body);
@@ -283,13 +288,16 @@
     }
 
     .newaction,
-    .newaction fieldset {
+    .newaction fieldset,
+    .newrule,
+    .newrule fieldset {
         display: grid;
         gap: var(--s-4);
         min-width: 0;
     }
 
-    .newaction fieldset {
+    .newaction fieldset,
+    .newrule fieldset {
         gap: var(--s-2);
     }
 
@@ -409,6 +417,25 @@
 
     .inputs__add .input {
         width: auto;
+    }
+
+    /* The fields of a rule, one under another and no wider than they read; a heading over each part. */
+    .ruleform {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+        max-width: 40rem;
+    }
+
+    .ruleform fieldset {
+        display: grid;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
+    .ruleform > .h {
+        border-top: 1px solid var(--line);
+        padding-top: var(--s-4);
     }
 
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */

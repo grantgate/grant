@@ -17,6 +17,7 @@ import { ExecutorSection, saidByExecutor } from './action-executor.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
+import { useFollowed } from './follow.ts'
 import { Problems } from './problems.tsx'
 
 const ROUTE = '/projects/$project/configure/actions/$action'
@@ -41,29 +42,15 @@ export function ProjectAction() {
     const { action: id } = useParams({ from: ROUTE })
     const { at } = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
-    // The one shown is followed by its key, so that a change of its id, made here or by someone else, does
-    // not lose it.
-    const held = useRef<{ id: string; key: string } | null>(null)
     const written = member(draft, 'actions')
-    const all = actionsOf(draft)
-    const alike = all.filter((each) => each.id === id)
-    const pressed = alike.find((each) => keyOf(each) === at)
-    const followed =
-        held.current?.id === id ? all.find((each) => keyOf(each) === held.current?.key) : undefined
-    const action = pressed ?? followed ?? alike[0]
-    if (action) held.current = { id, key: keyOf(action) as string }
-
-    // The address takes the id the action has now.
-    const now = typeof action?.id === 'string' && action.id !== '' ? action.id : id
-    const twin = all.filter((each) => each.id === now).length > 1
-    useEffect(() => {
-        if (now === id) return
+    const {
+        item: action,
+        alike,
+        first
+    } = useFollowed(actionsOf(draft), id, at, (now, key) => {
         void navigate({
             params: { project, action: now },
-            search: (before) => ({
-                ...readActionSearch(before),
-                at: twin ? (held.current?.key as string) : undefined
-            }),
+            search: (before) => ({ ...readActionSearch(before), at: key }),
             replace: true,
             resetScroll: false
         })
@@ -92,14 +79,7 @@ export function ProjectAction() {
     }
 
     // Its own for each action: nothing of one that was shown, such as what was open, goes on to the next.
-    return (
-        <Page
-            key={keyOf(action)}
-            action={action}
-            alike={alike.length}
-            first={pressed === undefined && action === alike[0]}
-        />
-    )
+    return <Page key={keyOf(action)} action={action} alike={alike} first={first} />
 }
 
 /** One action's page. `alike`: how many have its id; `first`: shown as the first of them, none named. */

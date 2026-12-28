@@ -2,11 +2,12 @@
 // Basics (04 §10.2): what the button says and how it looks, and the id it is known by.
 
 import { ACTION_STYLES } from '@grantgate/config-model'
-import { useEffect, useId, useState } from 'react'
+import { useId } from 'react'
 import { actionsOf } from '../action-facts.ts'
 import { idHeld, idProblem } from '../action-id.ts'
 import { member, type Path, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 
 type Action = Record<string, unknown>
@@ -63,7 +64,14 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
                     />
                 )}
             </Labelled>
-            <IdField action={action} document={document} published={published} found={found} put={put} />
+            <IdField
+                id={String(action.id ?? '')}
+                held={idHeld(action, document, published)}
+                help="Runs and rules refer to it, and it stays once published."
+                found={found(['id'])}
+                problemOf={(typed) => idProblem(typed, action, document, published)}
+                write={(typed) => put(['id'], typed, 'choice')}
+            />
             <Labelled label="Description" help="More about what it does." found={found(['description'])}>
                 {(tied) => (
                     <textarea
@@ -99,41 +107,5 @@ export function Basics({ action, document, published, canEdit, found, put }: Sec
                 <p className="help">A rule that recommends the action shows it as the main button.</p>
             </fieldset>
         </fieldset>
-    )
-}
-
-/** Written when it is left, as what is half typed is no id to know the action by. */
-function IdField({ action, document, published, found, put }: Omit<SectionForm, 'canEdit'>) {
-    const id = String(action.id ?? '')
-    const [typed, setTyped] = useState(id)
-    useEffect(() => setTyped(id), [id])
-    const held = idHeld(action, document, published)
-    // Something may come to name it while another is half typed: the field says what the action has.
-    if (held && typed !== id) setTyped(id)
-    const problem = typed === id ? undefined : idProblem(typed, action, document, published)
-    const write = () => {
-        if (typed !== id && !problem && !held) put(['id'], typed, 'choice')
-    }
-
-    return (
-        <Labelled
-            label="ID"
-            help={held ?? 'Runs and rules refer to it, and it stays once published.'}
-            error={problem}
-            found={found(['id'])}
-        >
-            {(tied) => (
-                <input
-                    {...tied}
-                    className="input"
-                    value={typed}
-                    readOnly={held !== undefined}
-                    spellCheck={false}
-                    onChange={(event) => setTyped(event.target.value)}
-                    onBlur={write}
-                    onKeyDown={(event) => event.key === 'Enter' && write()}
-                />
-            )}
-        </Labelled>
     )
 }

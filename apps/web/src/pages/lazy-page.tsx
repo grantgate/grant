@@ -70,3 +70,6 @@ export function Chunk({ of }: { of: ReturnType<typeof chunkOf> }) {
 export const rulesChunk = chunkOf(() => import('./rules.tsx').then((module) => module.ProjectRules))
 
 export const RulesPage = () => <Chunk of={rulesChunk} />
+export const ruleChunk = chunkOf(() => import('./rule.tsx').then((module) => module.ProjectRule))
+
+export const RulePage = () => <Chunk of={ruleChunk} />

@@ -3,25 +3,19 @@
 // sentence, with what is wrong with it, and the way to reorder and delete them.
 
 import { canonicalJson } from '@grantgate/config-model'
-import { Button, ErrorIcon, RulesIcon, WarnIcon } from '@grantgate/ui'
-import { Link } from '@tanstack/react-router'
-import { Fragment, useRef, useState } from 'react'
+import { Button, ErrorIcon, PlusIcon, RulesIcon, WarnIcon } from '@grantgate/ui'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
-import { failingNote, ruleSentence } from '../rule-words.ts'
+import { failingNote, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
+import { NewRule } from './rule-new.tsx'
+import { Said, UnreadableRules } from './said.tsx'
 
 type Rule = Record<string, unknown>
-
-const rulesOf = (document: unknown): Rule[] => {
-    const rules = member(document, 'rules')
-
-    return isItemList(rules) ? rules : []
-}
-
-const nameOf = (rule: Rule) => String(member(rule, 'name') || member(rule, 'id') || 'Without a name')
 
 export function ProjectRules() {
     const builder = useBuilder()
@@ -35,6 +29,8 @@ export function ProjectRules() {
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const order = useOrder(list)
+    const navigate = useNavigate()
+    const [adding, setAdding] = useState(false)
 
     /** Whether the draft took it. */
     const change = (path: Path, value: unknown) => {
@@ -48,7 +44,7 @@ export function ProjectRules() {
         const [rule, other] = [next[at] as Rule, next[at + way] as Rule]
         next[at] = other
         next[at + way] = rule
-        if (change(['rules'], next)) order.moved(keyOf(rule) as string, way, nameOf(rule), at + way + 1)
+        if (change(['rules'], next)) order.moved(keyOf(rule) as string, way, ruleName(rule), at + way + 1)
     }
     const remove = (key: string) => {
         const at = rules.findIndex((rule) => keyOf(rule) === key)
@@ -60,6 +56,12 @@ export function ProjectRules() {
         change(['rules', { key }], undefined)
     }
     const doomed = rules.find((rule) => keyOf(rule) === removing)
+    const add = canEdit && !unreadable && (
+        <Button variant="main" className="edits" onClick={() => setAdding(true)}>
+            <PlusIcon />
+            New rule
+        </Button>
+    )
 
     return (
         <div className="space-y-4">
@@ -67,21 +69,13 @@ export function ProjectRules() {
                 <h1 className="title" ref={heading} tabIndex={-1}>
                     Rules
                 </h1>
+                {add}
             </div>
             <p className="lede">What Grant says about a button before anyone presses it.</p>
             <p className="soft">
                 Read from the top: the first rule that matches and recommends decides, for each environment.
                 Where its action cannot be run there, nothing is recommended.
             </p>
-            {canEdit && (
-                <p className="soft">
-                    A rule is written{' '}
-                    <Link to="/projects/$project" params={{ project }} className="underline">
-                        in the JSON of the configuration
-                    </Link>
-                    .
-                </p>
-            )}
             {canEdit && <p className="soft phone-only">To change the rules, open this on a wider screen.</p>}
             {refused && (
                 <p role="alert" className="fault">
@@ -90,13 +84,7 @@ export function ProjectRules() {
                 </p>
             )}
             {unreadable ? (
-                <p role="alert" className="fault">
-                    <ErrorIcon />
-                    <span>
-                        The rules in the draft are not a list the builder can show. Correct them in the JSON
-                        of the configuration.
-                    </span>
-                </p>
+                <UnreadableRules />
             ) : rules.length === 0 ? (
                 <div className="empty">
                     <span className="empty__line" aria-hidden="true">
@@ -107,6 +95,7 @@ export function ProjectRules() {
                         Without rules every button is offered the same way. A rule can say which one to press
                         for this release, warn about one, or hold one back.
                     </p>
+                    {add}
                 </div>
             ) : (
                 <ol className="rulerows" ref={list}>
@@ -117,20 +106,24 @@ export function ProjectRules() {
                             <li key={key} data-key={key} className="rulerow">
                                 {canEdit && (
                                     <OrderButtons
-                                        name={nameOf(rule)}
+                                        name={ruleName(rule)}
                                         first={at === 0}
                                         last={at === rules.length - 1}
                                         onMove={(way) => move(at, way)}
                                     />
                                 )}
-                                <What builder={builder} rule={rule} />
+                                <What
+                                    builder={builder}
+                                    rule={rule}
+                                    twin={rules.some((each) => keyOf(each) !== key && each.id === rule.id)}
+                                />
                                 {canEdit && (
                                     <span className="rulerow__do edits">
                                         <Button
                                             variant="quiet"
                                             size="s"
                                             data-delete
-                                            aria-label={`Delete ${nameOf(rule)}`}
+                                            aria-label={`Delete ${ruleName(rule)}`}
                                             onClick={() => setRemoving(key)}
                                         >
                                             Delete
@@ -143,9 +136,23 @@ export function ProjectRules() {
                 </ol>
             )}
             {order.status}
+            {adding && !unreadable && (
+                <NewRule
+                    builder={builder}
+                    onClose={() => setAdding(false)}
+                    onMade={(id) => {
+                        // Closed first, so that a second press of Create has nothing to land on.
+                        setAdding(false)
+                        void navigate({
+                            to: '/projects/$project/configure/rules/$rule',
+                            params: { project, rule: id }
+                        })
+                    }}
+                />
+            )}
             {doomed && (
                 <Dialog
-                    title={`Delete “${nameOf(doomed)}”?`}
+                    title={`Delete “${ruleName(doomed)}”?`}
                     onClose={() => setRemoving(null)}
                     actions={
                         <>
@@ -181,7 +188,7 @@ function changeOf(rule: Rule, published: unknown) {
 }
 
 /** Its name, what differs or is wrong, what it says, and the reason people are given. */
-function What({ builder, rule }: { builder: Builder; rule: Rule }) {
+function What({ builder, rule, twin }: { builder: Builder; rule: Rule; twin: boolean }) {
     const found = issuesAt(builder.issues, ['rules', { key: keyOf(rule) as string }])
     const errors = found.filter((issue) => issue.severity === 'error').length
     const warnings = found.length - errors
@@ -192,7 +199,20 @@ function What({ builder, rule }: { builder: Builder; rule: Rule }) {
     return (
         <div className="rulerow__what">
             <div className="rulerow__name">
-                <h2 className="h">{nameOf(rule)}</h2>
+                <h2 className="h">
+                    {typeof rule.id === 'string' && rule.id !== '' ? (
+                        <Link
+                            to="/projects/$project/configure/rules/$rule"
+                            params={{ project: builder.project, rule: rule.id }}
+                            // Two of one id, as a merge may leave: the key says which was pressed.
+                            search={twin ? { at: keyOf(rule) } : {}}
+                        >
+                            {ruleName(rule)}
+                        </Link>
+                    ) : (
+                        ruleName(rule)
+                    )}
+                </h2>
                 {change && <span className="chip chip--off">{change}</span>}
                 {errors > 0 && (
                     <span className="fault">
@@ -208,18 +228,7 @@ function What({ builder, rule }: { builder: Builder; rule: Rule }) {
                 )}
             </div>
             <p className="rulerow__says">
-                {ruleSentence(builder.document, rule).map((part, at) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence, in their order
-                    <Fragment key={at}>
-                        {typeof part === 'string' ? (
-                            part
-                        ) : 'name' in part ? (
-                            <b>{part.name}</b>
-                        ) : (
-                            <code>{part.code}</code>
-                        )}
-                    </Fragment>
-                ))}
+                <Said parts={ruleSentence(builder.document, rule)} />
             </p>
             {also && <p className="rulerow__also">{also}</p>}
             {typeof reason === 'string' && reason !== '' && <p className="rulerow__reason">“{reason}”</p>}

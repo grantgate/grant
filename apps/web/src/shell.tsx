@@ -151,7 +151,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                     {entry('/projects/$project/runs', <RunsIcon />, 'Runs', false)}
                     {entry('/projects/$project', <ConfigureIcon />, 'Configuration')}
                     {entry('/projects/$project/configure/actions', <ActionsIcon />, 'Actions', false)}
-                    {entry('/projects/$project/configure/rules', <RulesIcon />, 'Rules')}
+                    {entry('/projects/$project/configure/rules', <RulesIcon />, 'Rules', false)}
                     {entry('/projects/$project/export', <ExportIcon />, 'Export')}
                 </nav>
             )}
@@ -190,6 +190,11 @@ const TRAILS: Record<string, Crumb[]> = {
         ['Action']
     ],
     '/projects/$project/configure/rules': [['Configuration', '/projects/$project'], ['Rules']],
+    '/projects/$project/configure/rules/$rule': [
+        ['Configuration', '/projects/$project'],
+        ['Rules', '/projects/$project/configure/rules'],
+        ['Rule']
+    ],
     '/projects/$project/export': [['Export']],
     '/projects/$project/releases': [['Releases']],
     '/projects/$project/runs': [['Runs']],
