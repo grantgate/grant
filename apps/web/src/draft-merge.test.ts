@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { keyed, keyOf, withValue } from './draft-document.ts'
+import { keyed, keyOf, withKey, withValue } from './draft-document.ts'
 import { merge3 } from './draft-merge.ts'
+import { withTick } from './notify-entries.ts'
 
 type Item = Record<string, unknown>
 type Doc = Record<string, unknown> & { actions: Item[] }
@@ -142,6 +143,73 @@ describe('putting ours on a newer document', () => {
             { id: 'qa' }
         ])
         expect(told(out.conflicts)).toEqual(['changed actions[ship].id', 'they-removed actions[qa]'])
+    })
+
+    it('takes an action’s notify whole, in doubt as otherwise', () => {
+        const telling = (...channels: string[]) => ({
+            notify: [{ events: ['run.started'], channels }]
+        })
+        const fresh = counter()
+        const was = keyed(set('ota', telling('a'))(plain(original)), fresh) as Doc
+        const sent = keyed(set('ota', telling('a', 'b'))(was), fresh) as Doc
+        const mine = keyed(set('ota', telling('a', 'b', 'c'))(sent), fresh, sent) as Doc
+        // Our save arrived or theirs holds the same: what we ticked since stands, without a word.
+        const out = merge3(sent, mine, plain(sent), fresh, { was, sent })
+
+        expect(plain(out.mine as Doc).actions[0]?.notify).toEqual(telling('a', 'b', 'c').notify)
+        expect(out.conflicts).toEqual([])
+    })
+
+    it('reads a notify ticked and unticked again as no change of ours, after another edit', () => {
+        const telling = (...channels: string[]) => ({
+            notify: [{ events: ['run.started'], channels }]
+        })
+        const fresh = counter()
+        const base = keyed(set('ota', telling('a'))(plain(original)), fresh) as Doc
+        let mine = set('ota', { label: 'Ship' })(base)
+        const put = (value: unknown[]) => {
+            const action = mine.actions.find((each) => each.id === 'ota') as Item
+            mine = keyed(
+                withValue(mine, ['actions', { key: keyOf(action) as string }, 'notify'], value),
+                fresh,
+                mine
+            ) as Doc
+        }
+        const notify = () => (mine.actions.find((each) => each.id === 'ota') as Item).notify as unknown[]
+        put(withTick(notify(), 'run.started', 'b', true))
+        put(withTick(notify(), 'run.started', 'b', false))
+        const out = merge3(base, mine, set('ota', telling('a', 'b'))(plain(original)), fresh)
+
+        expect(plain(out.mine as Doc).actions[0]).toMatchObject({
+            label: 'Ship',
+            notify: telling('a', 'b').notify
+        })
+        expect(out.conflicts).toEqual([])
+    })
+
+    it('reads a re-keyed notify as no change of ours, also in doubt', () => {
+        const telling = (...channels: string[]) => ({
+            notify: [{ events: ['run.started'], channels }]
+        })
+        const fresh = counter()
+        const was = keyed(set('ota', telling('a'))(plain(original)), fresh) as Doc
+        const sent = keyed(set('ota', telling('a', 'b'))(was), fresh, was) as Doc
+        const mine = {
+            ...sent,
+            actions: sent.actions.map((each) =>
+                each.id === 'ota'
+                    ? {
+                          ...each,
+                          notify: (each.notify as object[]).map((entry) => withKey(entry, fresh()))
+                      }
+                    : each
+            )
+        } as Doc
+        const latest = set('ota', telling('a', 'b', 'c'))(plain(sent))
+        const out = merge3(sent, mine, latest, fresh, { was, sent })
+
+        expect(plain(out.mine as Doc).actions[0]?.notify).toEqual(telling('a', 'b', 'c').notify)
+        expect(out.conflicts).toEqual([])
     })
 
     it('knows an item both renamed alike for one', () => {

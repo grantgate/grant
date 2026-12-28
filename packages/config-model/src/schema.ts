@@ -65,6 +65,8 @@ export const LIMITS = {
     /** Characters of a result's title and note once rendered (03 §8.8): a card cuts what is longer. */
     resultTitle: 150,
     resultNote: 500,
+    /** Entries of an action's `notify`. */
+    notifyEntries: 10,
     rules: 100,
     channels: 20,
     routing: 50,
@@ -450,7 +452,7 @@ const action = z.strictObject({
                 channels: z.array(slug).min(1)
             })
         )
-        .max(10)
+        .max(LIMITS.notifyEntries)
         .default([])
 })
 
