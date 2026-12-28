@@ -9,6 +9,7 @@ import { migrate as migrateSqlite } from 'drizzle-orm/better-sqlite3/migrator'
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { createPgApiTokenStore } from './pg-api-token-store.ts'
+import { createPgAuditStore } from './pg-audit-store.ts'
 import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgConnectionStore } from './pg-connection-store.ts'
@@ -28,6 +29,7 @@ import type { RunWorkStore } from './run-work.ts'
 import { pgAuthSchema } from './schema/pg-auth.ts'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
+import { createSqliteAuditStore } from './sqlite-audit-store.ts'
 import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
@@ -129,6 +131,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
             ...createSqliteConfigStore(driver),
             ...createSqliteSetupStore(driver),
             ...createSqliteApiTokenStore(driver),
+            ...createSqliteAuditStore(driver),
             ...createSqliteConnectionStore(driver),
             ...createSqliteCardMessageStore(driver),
             ...createSqliteRunCardStore(driver),
@@ -184,6 +187,7 @@ export async function openPg(
             ...createPgConfigStore(db),
             ...createPgSetupStore(db),
             ...createPgApiTokenStore(db),
+            ...createPgAuditStore(db),
             ...createPgConnectionStore(db),
             ...createPgCardMessageStore(db),
             ...createPgRunCardStore(db),

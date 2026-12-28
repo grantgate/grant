@@ -34,6 +34,7 @@ import type {
     RunTransition,
     SetupRepository
 } from '@grantgate/core'
+import type { AuditStore } from './audit-store.ts'
 import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
@@ -705,6 +706,7 @@ export type Store = RunStore &
     ConfigStore &
     SetupRepository &
     ApiTokenRepository &
+    AuditStore &
     ConnectionStore &
     CardMessageStore &
     RunCardScanStore &

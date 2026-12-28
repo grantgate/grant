@@ -3,6 +3,12 @@
 // the Workers edition imports `@grantgate/db/d1`.
 
 export type {
+    AuditEventQuery,
+    AuditEventRow,
+    AuditStore,
+    NewAuditEvent
+} from './audit-store.ts'
+export type {
     CardLease,
     CardMessageRow,
     CardMessageStore,
