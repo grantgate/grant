@@ -3,7 +3,7 @@
 // recommendation shows and why another came to nothing is the server's to say; this puts it in words.
 
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from './action-facts.ts'
-import type { Judged, TestedPlace, TestedRelease } from './api.ts'
+import type { Judged, TestedPlace, TestedRelease, TriedTag } from './api.ts'
 import { isObject, keyOf, member } from './draft-document.ts'
 import { ruleName, rulesOf } from './rule-words.ts'
 
@@ -12,6 +12,9 @@ export interface Tried {
     releases: TestedRelease[]
     warnings: string[]
     document: unknown
+    /** The tag typed by hand that was asked about, and why it is no release. */
+    sample?: TriedTag | undefined
+    refused?: string | undefined
 }
 
 export type Mark = 'recommended' | 'passed' | 'warn' | 'disable' | 'hide' | 'approval'
@@ -26,6 +29,8 @@ export interface Cell {
 
 export interface TriedRow {
     tag: string
+    /** The one typed by hand. */
+    sample: boolean
     /** The kind of release, where releases of several are shown. */
     type?: string | undefined
     /** Why the rule says nothing of it, or not all it could. */
@@ -123,6 +128,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
         if (!release.rules || !places) {
             return {
                 tag: release.tag,
+                sample: release.id === null,
                 type,
                 why: ['Not tried: the releases before it took all that one test may.'],
                 elsewhere: [],
@@ -225,7 +231,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
             return ids.length === everywhere.length ? line : `${line} in ${placed(ids)}`
         })
 
-        return { tag: release.tag, type, why: said, elsewhere, cells }
+        return { tag: release.tag, sample: release.id === null, type, why: said, elsewhere, cells }
     })
 
     return { actions, rows, clash }

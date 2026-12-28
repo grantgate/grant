@@ -118,9 +118,8 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     /** What the server said of this text, and what else is wrong with the field. */
     const told = (field: 'when' | 'reason', now: string) => {
         const own = found(field)
-        // Of an earlier text, with no check of this one to say otherwise, they are not said any more; a
-        // server that is asked again by itself has not said otherwise yet.
-        if (!answer || (unasked && !paused && answer[field] !== now)) return own
+        // Each field keeps the problems of its own text while that text is unchanged.
+        if (!answer || answer[field] !== now) return own
         const said = answer.problems
             .filter((problem) => problem.pointer[2] === field)
             // Of an earlier text the places are not the places any more.
@@ -390,7 +389,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                         <WarnIcon />
                         <span>{unasked}</span>
                     </p>
-                    {!paused && (
+                    {canEdit && !paused && (
                         <Button size="s" onClick={again}>
                             Check again
                         </Button>

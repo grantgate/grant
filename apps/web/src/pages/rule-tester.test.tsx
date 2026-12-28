@@ -140,7 +140,7 @@ describe('a rule tried on the releases', () => {
         expect(tester()?.querySelector('a')?.getAttribute('href')).toBe('/projects/web/configure/rules')
     })
 
-    it('keeps the problems it had while the server takes no more tests', async () => {
+    it('keeps the pause and the last releases, without the earlier text’s problems', async () => {
         const wrong = {
             code: 'CEL-101',
             severity: 'error',
@@ -158,8 +158,8 @@ describe('a rule tried on the releases', () => {
         await checked()
 
         expect(page()).toContain('Checking is paused')
-        expect(page()).toContain('There is no pach on a version.')
-        expect(tester()?.textContent).toContain('Nothing to show until the condition reads.')
+        expect(page()).not.toContain('There is no pach on a version.')
+        expect(tester()?.textContent).toContain('As last tried, before the latest changes.')
     })
 
     const failing = (status: number, after = {}) =>
