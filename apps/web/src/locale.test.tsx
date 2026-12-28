@@ -11,6 +11,7 @@ import {
     chooseLocale,
     currentLocale,
     i18n,
+    localeLoader,
     localeOf,
     startI18n,
     THAI_FROM_BROWSER
@@ -47,16 +48,20 @@ afterEach(async () => {
 })
 
 describe('the language of the page', () => {
-    it('takes a picked language, else the first browser language Grant has once enabled', () => {
+    it('takes a picked language, else Thai from a Thai-preferring browser, else English', () => {
         expect(localeOf('en', ['th-TH'])).toBe('en')
         expect(localeOf('th', ['en-US'])).toBe('th')
-        expect(localeOf(undefined, ['fr-FR', 'th-TH'])).toBe(THAI_FROM_BROWSER ? 'th' : 'en')
-        expect(localeOf(undefined, ['fr-FR'])).toBe('en')
+        expect(localeOf(undefined, ['fr-FR', 'th-TH'])).toBe('th')
+        expect(localeOf(undefined, ['th-TH', 'en-US'])).toBe('th')
+        expect(localeOf(undefined, ['en-US', 'th-TH'])).toBe('en')
+        expect(localeOf(undefined, ['fr-FR', 'de-DE'])).toBe('en')
 
         expect(browserLocale(['en-US', 'th-TH'], true)).toBe('en')
         expect(browserLocale(['th-TH', 'en-US'], true)).toBe('th')
         expect(browserLocale(['thx'], true)).toBe('en')
-        expect(browserLocale(['th-TH'])).toBe(THAI_FROM_BROWSER ? 'th' : 'en')
+        expect(browserLocale(['th-TH'])).toBe('th')
+        expect(browserLocale(['th-TH'], false)).toBe('en')
+        expect(THAI_FROM_BROWSER).toBe(true)
     })
 
     it('loads Thai only once someone chooses it', async () => {
@@ -70,7 +75,7 @@ describe('the language of the page', () => {
         await act(async () => {
             container.querySelector<HTMLInputElement>('input[value="th"]')?.click()
         })
-        await vi.waitFor(() => expect(document.documentElement.lang).toBe('th'))
+        await vi.waitFor(() => expect(i18n.language).toBe('th'))
 
         expect(i18n.hasResourceBundle('th', 'common')).toBe(true)
         expect(container.querySelector('legend')?.textContent).toBe('ภาษา')
@@ -105,7 +110,7 @@ describe('the language of the page', () => {
         await act(async () => {
             container.querySelector<HTMLInputElement>('input[value="en"]')?.click()
         })
-        await vi.waitFor(() => expect(document.documentElement.lang).toBe('en'))
+        await vi.waitFor(() => expect(i18n.language).toBe('en'))
 
         expect(i18n.language).toBe('en')
         expect(window.localStorage.getItem('grant-locale')).toBe('en')
@@ -134,10 +139,44 @@ describe('the language of the page', () => {
         await act(async () => {
             container.querySelector<HTMLInputElement>('input[value="th"]')?.click()
         })
-        await vi.waitFor(() => expect(document.documentElement.lang).toBe('th'))
+        await vi.waitFor(() => expect(i18n.language).toBe('th'))
 
         expect(i18n.language).toBe('th')
         expect(window.localStorage.getItem('grant-locale')).toBeNull()
         write.mockRestore()
+    })
+
+    it('starts in Thai for a browser that prefers Thai', async () => {
+        vi.stubGlobal('navigator', { language: 'th-TH', languages: ['th-TH'] })
+        await startI18n()
+
+        expect(i18n.language).toBe('th')
+        expect(document.documentElement.lang).toBe('th')
+    })
+
+    it('lets a choice made by hand win over the browser', async () => {
+        vi.stubGlobal('navigator', { language: 'th-TH', languages: ['th-TH'] })
+        window.localStorage.setItem('grant-locale', 'en')
+        await startI18n()
+
+        expect(i18n.language).toBe('en')
+        expect(document.documentElement.lang).toBe('en')
+
+        vi.stubGlobal('navigator', { language: 'en-US', languages: ['en-US'] })
+        window.localStorage.setItem('grant-locale', 'th')
+        await startI18n()
+
+        expect(i18n.language).toBe('th')
+        expect(document.documentElement.lang).toBe('th')
+    })
+
+    it('gives every other browser English without reading the Thai chunk', async () => {
+        vi.stubGlobal('navigator', { language: 'fr-FR', languages: ['fr-FR', 'de-DE'] })
+        const thai = vi.spyOn(localeLoader, 'thai')
+        await startI18n()
+
+        expect(i18n.language).toBe('en')
+        expect(document.documentElement.lang).toBe('en')
+        expect(thai).not.toHaveBeenCalled()
     })
 })

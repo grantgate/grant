@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The dashboard's languages (D-14): English is the fallback and is in the entry; Thai is its own chunk, read
-// once someone chooses it. The choice is kept in this browser, and the browser's languages decide until then.
+// once someone chooses it or a Thai-preferring browser starts. The choice is kept in this browser, and the
+// browser's languages decide until then.
 
 import i18n from 'i18next'
 import ICU from 'i18next-icu'
@@ -18,8 +19,8 @@ let thai: Promise<void> | undefined
 let wanted = 0
 let requested: Locale = 'en'
 
-/** Whether the browser may choose Thai by itself. Off until every page is translated. */
-export const THAI_FROM_BROWSER = false
+/** Whether the browser may choose Thai by itself. Every page is translated. */
+export const THAI_FROM_BROWSER = true
 
 /** Loaded separately so a test can hold or refuse the chunk. */
 export const localeLoader = {
@@ -75,8 +76,8 @@ const spoken = () =>
     typeof navigator === 'undefined' ? [] : [navigator.language, ...(navigator.languages ?? [])]
 
 /**
- * The first of the browser's languages that Grant has, by primary subtag. Thai is skipped while
- * `THAI_FROM_BROWSER` is off, so a Thai browser still reads English until the pages are translated.
+ * The first of the browser's languages that Grant has, by primary subtag. Thai is taken only while
+ * `THAI_FROM_BROWSER` is on; every other browser gets English.
  */
 export const browserLocale = (languages: readonly string[], allowThai = THAI_FROM_BROWSER): Locale => {
     for (const language of languages) {
@@ -121,6 +122,8 @@ const loadThai = async () => {
 export async function chooseLocale(locale: Locale, persist = true): Promise<boolean> {
     const turn = ++wanted
     requested = locale
+    // Before first paint the page already says which language it is waiting for.
+    document.documentElement.lang = locale
     for (const listener of listeners) listener()
 
     if (locale === 'th') {
@@ -129,6 +132,7 @@ export async function chooseLocale(locale: Locale, persist = true): Promise<bool
         } catch (error) {
             if (turn === wanted) {
                 requested = active
+                document.documentElement.lang = active
                 for (const listener of listeners) listener()
                 throw error
             }

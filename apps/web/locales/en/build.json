@@ -156,7 +156,6 @@
             "nobody": "someone",
             "whoNamedOne": "1 named person",
             "whoNamedMany": "one of {count} named people",
-            "joinPeople": " or ",
             "release": "{article}{kinds} release",
             "releaseNone": "a release of no kind yet",
             "places": " in {places}",
@@ -254,9 +253,6 @@
         "changedChip": "Changed",
         "toFix": "{count} to fix",
         "missing": "missing: {id}",
-        "ruleNames": "The rule",
-        "cardNames": "The card for",
-        "routeNames": "The notification route",
         "stillNamesTitle": "Something still names this action",
         "mayNameTitle": "Something may name this action",
         "namedNothing": "Change or delete that first.",
@@ -690,7 +686,6 @@
             "anyone": "Anyone who can approve in the project",
             "these": "Only these",
             "notSet": "Not set here",
-            "unset": "As the environment says",
             "help": "Approving takes the approver or project admin role, or being an organization owner or admin: a list narrows who of them can.",
             "anyoneCan": "No environment has a list of its own, so anyone who can approve in the project can.",
             "soAnyone": "So anyone who can approve in the project can.",
@@ -701,7 +696,6 @@
             "stuck": "Nobody can approve it{where}. Tick a role, or remove the groups.",
             "stuckWhere": ", so a run on {places} cannot go ahead",
             "stuckNowhere": ", so a run cannot go ahead",
-            "groups": "Groups do not count yet.",
             "anyoneWho": "anyone who can approve in the project",
             "nobodyGroups": "nobody, as its list names groups alone and groups do not count yet"
         },
@@ -748,7 +742,6 @@
             "yes": "Yes: they cannot approve it",
             "no": "No: they can approve it",
             "cannotWhy": "{where}: they cannot, {why}.",
-            "cannot": "{where}: they cannot.",
             "can": "{where}: they can.",
             "stillCannotWhy": "{where}: they still cannot, {why}.",
             "protected": "as it is protected",
@@ -774,8 +767,7 @@
             "dialogWord": "a dialog",
             "protected": ", as it is protected",
             "danger": " and the button is a danger one",
-            "rule": "A rule that warns may ask for typing and a reason{where}.",
-            "ruleWhere": " on {places}"
+            "rule": "A rule that warns may ask for typing and a reason{where}."
         },
         "passkey": {
             "label": "Confirming with a passkey",
@@ -843,8 +835,7 @@
         "mappingOf": "the mapping of {keys}",
         "mappingWritten": "the mapping as written",
         "resultMode": "the result mode {mode}",
-        "clearedJoin": "; ",
-        "listAnd": " and "
+        "clearedJoin": "; "
     },
     "mapping": {
         "notShown": "What it sends is not written as the builder can show it. Correct it in the JSON.",
@@ -879,7 +870,6 @@
         "rowSame": "Another row has this name, so this one is not kept.",
         "rowDraft": "It is not in the draft: change it here to write it.",
         "name": "Name",
-        "addTo": "Add to {label}",
         "removeFrom": "Remove {row} from {label}",
         "jsonFault": "Write JSON, such as \"a text\", 2, true or '{\"a\": 1}', or leave it empty.",
         "jsonLarge": "A number this large is not kept as typed: put it in quotes.",
@@ -1043,7 +1033,6 @@
         "checkAfterHelp": "A length of time from now: 0s allows nothing in the past.",
         "checkBefore": "Not after",
         "checkBeforeHelp": "A length of time from now, such as 7d for seven days ahead.",
-        "option": "Option {number}",
         "yes": "Yes",
         "no": "No",
         "typeLabel": "Type"

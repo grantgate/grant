@@ -45,6 +45,7 @@ describe('the theme script', () => {
         expect(head).toContain('<script src="/theme.js"></script>')
         expect([...page.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1])).toEqual([
             '',
+            '',
             ''
         ])
     })
