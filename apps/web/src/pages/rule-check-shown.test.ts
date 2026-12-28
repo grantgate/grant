@@ -9,7 +9,8 @@ import {
     type CheckView,
     type RequestRecord,
     shownOf,
-    type TriedAnswer
+    type TriedAnswer,
+    type Unsaid
 } from './rule-check.ts'
 
 const asked = (over: Partial<Asked> = {}): Asked => ({
@@ -34,14 +35,23 @@ const answered = (over: Partial<Asked> = {}): Answered => ({
 })
 const tried = (over: Partial<Asked> = {}): TriedAnswer => ({
     asked: asked(over),
-    tried: { releases: [], warnings: [], document: {}, sample: undefined, refused: undefined }
+    tried: {
+        releases: [],
+        warnings: [],
+        document: {},
+        sample: undefined,
+        refusedCode: undefined,
+        refusedMessage: undefined
+    }
 })
 const request = (outcome: RequestRecord['outcome'], over: Partial<Asked> = {}): RequestRecord => ({
     asked: asked(over),
     outcome
 })
-const failure = (message = 'It broke.', over: Partial<Asked> = {}): RequestRecord =>
-    request({ kind: 'failure', message, refused: false }, over)
+const broke: Unsaid = { kind: 'checkFailed', detail: 'It broke.' }
+const paused: Unsaid = { kind: 'paused' }
+const failure = (unsaid: Unsaid = broke, over: Partial<Asked> = {}): RequestRecord =>
+    request({ kind: 'failure', refused: false, unsaid }, over)
 const done = (over: Partial<Asked> = {}): RequestRecord => request({ kind: 'answer' }, over)
 const now = (over: Partial<Asked> = {}): Asked => asked(over)
 const options = { canEdit: true, typing: false, at: 10 }
@@ -60,7 +70,7 @@ const cases: Case[] = [
         state: { answer: answered(), request: done(), tried: tried() },
         expect: {
             answer: answered().answer,
-            unasked: undefined,
+            unsaid: undefined,
             behind: false,
             waiting: false,
             tagCurrent: true
@@ -69,47 +79,47 @@ const cases: Case[] = [
     {
         name: 'hides the problems of an earlier text',
         state: { answer: answered({ when: 'old' }), request: done({ when: 'old' }), tried: tried() },
-        expect: { answer: undefined, unasked: undefined }
+        expect: { answer: undefined, unsaid: undefined }
     },
     {
         name: 'says a failure across an edit until another request replaces it',
         state: {
-            request: failure('It broke.'),
+            request: failure(),
             answer: answered({ when: 'old' }),
             tried: tried({ when: 'old' })
         },
         asks: now({ document: 'D2', when: 'new' }),
-        expect: { answer: undefined, unasked: 'It broke.', behind: true, waiting: true }
+        expect: { answer: undefined, unsaid: broke, behind: true, waiting: true }
     },
     {
         name: 'says a failure while paused, whatever is edited',
         state: {
-            request: failure('Paused.', { document: 'D1' }),
+            request: failure(paused, { document: 'D1' }),
             pausedUntil: 100
         },
         asks: now({ document: 'D2' }),
         options: { ...options, at: 99 },
-        expect: { unasked: 'Paused.', paused: true, waiting: false }
+        expect: { unsaid: paused, paused: true, waiting: false }
     },
     {
         name: 'lets the pause end and asks again',
-        state: { request: failure('Paused.'), pausedUntil: 100 },
+        state: { request: failure(paused), pausedUntil: 100 },
         options: { ...options, at: 100 },
-        expect: { unasked: 'Paused.', paused: false, waiting: true }
+        expect: { unsaid: paused, paused: false, waiting: true }
     },
     {
         name: 'keeps saying a failure until an answer replaces it, while another request asks',
-        state: { request: failure('It broke.'), asking: asked() },
-        expect: { unasked: 'It broke.', waiting: true }
+        state: { request: failure(), asking: asked() },
+        expect: { unsaid: broke, waiting: true }
     },
     {
         name: 'hides the failure of another text once what was tried is written again',
         state: {
-            request: failure('It broke.', { document: 'D2' }),
+            request: failure(broke, { document: 'D2' }),
             tried: tried({ document: 'D1' }),
             answer: answered({ document: 'D1' })
         },
-        expect: { unasked: undefined, behind: false, waiting: false }
+        expect: { unsaid: undefined, behind: false, waiting: false }
     },
     {
         name: 'is behind only while the document or tag differs from the last answer',
@@ -131,20 +141,20 @@ const cases: Case[] = [
     {
         name: 'calls a tag not current after a failed check of that tag',
         state: {
-            request: failure('It broke.', { sample: '"v1"' }),
+            request: failure(broke, { sample: '"v1"' }),
             tried: tried({ sample: '"v1"' })
         },
         asks: now({ sample: '"v1"' }),
-        expect: { tagCurrent: false, unasked: 'It broke.' }
+        expect: { tagCurrent: false, unsaid: broke }
     },
     {
         name: 'keeps a tag current through a failure that carried no tag',
         state: {
-            request: failure('It broke.', { sample: null, typing: true }),
+            request: failure(broke, { sample: null, typing: true }),
             tried: tried({ sample: '"v1"' })
         },
         asks: now({ sample: '"v1"' }),
-        expect: { tagCurrent: true, unasked: 'It broke.' }
+        expect: { tagCurrent: true, unsaid: broke }
     },
     {
         name: 'calls a tag not current while its check is on its way',
@@ -166,26 +176,26 @@ const cases: Case[] = [
             tried: tried({ rest: 'R1' })
         },
         asks: now({ rest: 'R2' }),
-        expect: { answer: answered().answer, unasked: undefined, waiting: true }
+        expect: { answer: answered().answer, unsaid: undefined, waiting: true }
     },
     {
         name: 'takes away the old problems when the new check fails',
         state: {
             answer: answered({ rest: 'R1' }),
-            request: failure('It broke.', { rest: 'R2' }),
+            request: failure(broke, { rest: 'R2' }),
             tried: tried({ rest: 'R1' })
         },
         asks: now({ rest: 'R2' }),
-        expect: { answer: undefined, unasked: 'It broke.', waiting: false }
+        expect: { answer: undefined, unsaid: broke, waiting: false }
     },
     {
         name: 'does not say a typing failure over the answer of the text written now',
         state: {
-            request: failure('It broke.', { when: 'changed', typing: true }),
+            request: failure(broke, { when: 'changed', typing: true }),
             answer: answered({ when: 'true', typing: true }),
             tried: tried()
         },
-        expect: { answer: answered().answer, unasked: undefined }
+        expect: { answer: answered().answer, unsaid: undefined }
     },
     {
         name: 'is not waiting while a text is being typed',

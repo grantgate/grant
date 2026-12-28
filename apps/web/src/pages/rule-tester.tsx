@@ -4,33 +4,43 @@
 
 import { ApprovalsIcon, CloseIcon, ErrorIcon, LockIcon, Note, StarIcon, WarnIcon } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
-import { type ReactNode, useId, useMemo, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { TriedTag } from '../api.ts'
 import { type Mark, type Table, type Tried, type TriedRow, tableOf } from '../tried.ts'
 import type { CheckView } from './rule-check.ts'
 
-const MARKS: Record<Mark, { words: string; Icon: typeof StarIcon; tone?: 'good' | 'care' }> = {
-    recommended: { words: 'Recommended', Icon: StarIcon, tone: 'good' },
-    passed: { words: 'Not recommended', Icon: CloseIcon },
-    warn: { words: 'Warned', Icon: WarnIcon, tone: 'care' },
-    disable: { words: 'Held back', Icon: LockIcon, tone: 'care' },
-    hide: { words: 'Hidden', Icon: CloseIcon, tone: 'care' },
-    approval: { words: 'Needs approval', Icon: ApprovalsIcon }
-}
+const REFUSALS = {
+    'release.ambiguous_type': 'tester.refusalAmbiguousType',
+    'release.missing_fields': 'tester.refusalMissingFields'
+} as const
+
+const MARKS = {
+    recommended: { words: 'tester.recommended', Icon: StarIcon, tone: 'good' },
+    passed: { words: 'tester.passed', Icon: CloseIcon },
+    warn: { words: 'tester.warned', Icon: WarnIcon, tone: 'care' },
+    disable: { words: 'tester.heldBack', Icon: LockIcon, tone: 'care' },
+    hide: { words: 'tester.hidden', Icon: CloseIcon, tone: 'care' },
+    approval: { words: 'tester.needsApproval', Icon: ApprovalsIcon }
+} as const satisfies Record<Mark, { words: string; Icon: typeof StarIcon; tone?: 'good' | 'care' }>
 
 /** Why changes are not being tried: a box has the focus, or none can be made here. */
 export type Held = 'typing' | 'locked'
 
-const HELD: Record<Held, string> = {
-    typing: 'The changes are tried once you leave the box.',
+const HELD = {
+    typing: 'tester.typing',
     // Also for a moment, while a review is prepared or the draft is dropped: the words claim no more.
-    locked: 'The latest changes are not tried while the rule cannot be changed.'
-}
+    locked: 'tester.locked'
+} as const satisfies Record<Held, string>
 
 type Kind = { id: string; name: string }
 
 /** Of a button the rule cannot be said to do anything to. */
-const STATES = { absent: 'Not offered', untried: 'Not tried', unjudged: 'Not judged' }
+const STATES = {
+    absent: 'tester.notOffered',
+    untried: 'tester.notTried',
+    unjudged: 'tester.notJudged'
+} as const
 
 export function RuleTester({
     project,
@@ -56,9 +66,11 @@ export function RuleTester({
     /** Tries the tag that is there once more. */
     onAgain: () => void
 }) {
+    const { t } = useTranslation('build')
     const id = useId()
-    const { tried, behind, unasked, waiting = false, paused, tagCurrent } = check
-    const table = useMemo(() => tried && tableOf(tried, ruleKey), [tried, ruleKey])
+    const { tried, behind, waiting = false, paused, tagCurrent } = check
+    const failed = Boolean(check.unsaid)
+    const table = tried && tableOf(tried, ruleKey, t)
     const [tag, setTag] = useState(sample?.tag ?? '')
     const [chosen, setChosen] = useState(sample?.type ?? '')
     // A kind that was taken out of the draft is not asked for any more.
@@ -72,23 +84,19 @@ export function RuleTester({
     return (
         <section className="tester" aria-labelledby={id}>
             <h2 className="h" id={id}>
-                Tried on your releases
+                {t('tester.title')}
             </h2>
             {unready ? (
-                <p className="soft">Nothing to show until the condition reads.</p>
+                <p className="soft">{t('tester.nothing')}</p>
             ) : !table ? (
                 <p className="soft">
-                    {unasked ? 'The releases could not be tried.' : held ? HELD[held] : 'Trying…'}
+                    {failed ? t('tester.couldNotTry') : held ? t(HELD[held]) : t('tester.trying')}
                 </p>
             ) : (
                 <>
                     {behind && (
                         <p className="soft" role="status">
-                            {unasked
-                                ? 'As last tried, before the latest changes.'
-                                : held
-                                  ? HELD[held]
-                                  : 'Trying the changes…'}
+                            {failed ? t('tester.asLast') : held ? t(HELD[held]) : t('tester.tryingChanges')}
                         </p>
                     )}
                     {sampleMatches &&
@@ -136,6 +144,7 @@ function Releases({
     /** The row for a tag typed by hand, after those of the releases. */
     children: ReactNode
 }) {
+    const { t } = useTranslation('build')
     const released = rows.filter((row) => !row.sample)
 
     return (
@@ -143,32 +152,34 @@ function Releases({
             {clash && showClash && (
                 <Note
                     tone="care"
-                    title={`Two rules recommend something for ${clash.tag}`}
+                    title={t('tester.clashTitle', { tag: clash.tag })}
                     actions={
                         <Link
                             to="/projects/$project/configure/rules"
                             params={{ project }}
                             className="underline"
                         >
-                            Change their order
+                            {t('tester.changeOrder')}
                         </Link>
                     }
                 >
-                    This one says {clash.mine}. “{clash.rule}” says {clash.theirs}. The higher one wins, and
-                    that is {clash.mineWins ? 'this one' : `“${clash.rule}”`}.
+                    {t('tester.clashBody', {
+                        mine: clash.mine,
+                        rule: clash.rule,
+                        theirs: clash.theirs,
+                        winner: clash.mineWins
+                            ? t('tester.thisOne')
+                            : t('tester.quotedRule', { rule: clash.rule })
+                    })}
                 </Note>
             )}
-            {released.length === 0 && (
-                <p className="soft">There is no release of the kinds this rule looks at yet.</p>
-            )}
-            {actions.length === 0 && (
-                <p className="soft">This rule does nothing to a button yet: choose it under Then.</p>
-            )}
+            {released.length === 0 && <p className="soft">{t('tester.noRelease')}</p>}
+            {actions.length === 0 && <p className="soft">{t('tester.doesNothing')}</p>}
             <div className="tester__scroll">
                 <table className="ledger">
                     <thead>
                         <tr>
-                            <th scope="col">Release</th>
+                            <th scope="col">{t('tester.release')}</th>
                             {actions.map((action) => (
                                 <th key={action.id} scope="col">
                                     {action.name}
@@ -191,10 +202,7 @@ function Releases({
                     </tbody>
                 </table>
             </div>
-            <p className="help">
-                Decided by the code the server uses, so what you see here is what happens there. “As usual”
-                leaves the button to the other rules.
-            </p>
+            <p className="help">{t('tester.help')}</p>
         </>
     )
 }
@@ -211,17 +219,20 @@ const Lines = ({ row }: { row: TriedRow }) =>
     )
 
 /** What the rule does to each button of a release; nothing where there is no release to say it of. */
-const Cells = ({ actions, row }: { actions: Table['actions']; row: TriedRow | undefined }) =>
-    actions.map((action, column) => (
+const Cells = ({ actions, row }: { actions: Table['actions']; row: TriedRow | undefined }) => {
+    const { t } = useTranslation('build')
+
+    return actions.map((action, column) => (
         <td key={action.id} data-label={row && action.name}>
             {row?.cells[column]?.map(({ marks, state, places }) => (
                 <span key={places ?? ''} className="tester__cell">
-                    {state ? <span className="soft">{STATES[state]}</span> : <Marks marks={marks} />}
-                    {places && <span className="soft">in {places}</span>}
+                    {state ? <span className="soft">{t(STATES[state])}</span> : <Marks marks={marks} />}
+                    {places && <span className="soft">{t('tester.inPlaces', { places })}</span>}
                 </span>
             ))}
         </td>
     ))
+}
 
 /** A tag typed by hand, tried once its box is left or Enter is pressed. */
 function TryRow({
@@ -261,9 +272,14 @@ function TryRow({
     /** A request for this tag is due or on its way. */
     waiting: boolean
 }) {
+    const { t } = useTranslation('build')
     const id = useId()
     const current = !edited && settled
-    const refused = current ? tried?.refused : undefined
+    const refused = current
+        ? tried?.refusedCode && REFUSALS[tried.refusedCode as keyof typeof REFUSALS]
+            ? t(REFUSALS[tried.refusedCode as keyof typeof REFUSALS])
+            : tried?.refusedMessage
+        : undefined
     const give = (nextKind: string) => {
         const next = tag.trim() ? { tag: tag.trim(), ...(nextKind && { type: nextKind }) } : undefined
         if (next?.tag !== sample?.tag || next?.type !== sample?.type) onTry(next)
@@ -276,10 +292,10 @@ function TryRow({
                 <div className="tester__try">
                     <input
                         className="input"
-                        aria-label="Try a tag"
+                        aria-label={t('tester.tryTag')}
                         aria-describedby={refused ? id : undefined}
                         aria-invalid={refused ? true : undefined}
-                        placeholder="Try a tag"
+                        placeholder={t('tester.tryTag')}
                         spellCheck={false}
                         maxLength={1024}
                         disabled={disabled}
@@ -291,7 +307,7 @@ function TryRow({
                     {kinds.length > 1 && (
                         <select
                             className="input"
-                            aria-label="Kind of release to try"
+                            aria-label={t('tester.kindToTry')}
                             disabled={disabled}
                             value={kind}
                             onChange={(event) => {
@@ -299,7 +315,7 @@ function TryRow({
                                 give(event.target.value)
                             }}
                         >
-                            <option value="">Kind told by the tag</option>
+                            <option value="">{t('tester.kindByTag')}</option>
                             {kinds.map((kind) => (
                                 <option key={kind.id} value={kind.id}>
                                     {kind.name}
@@ -309,7 +325,9 @@ function TryRow({
                     )}
                 </div>
                 {sample && !current && !edited && (
-                    <span className="ledger__under">{waiting ? 'Trying…' : 'Not tried.'}</span>
+                    <span className="ledger__under">
+                        {waiting ? t('tester.trying') : t('tester.notTriedDot')}
+                    </span>
                 )}
                 {refused && (
                     <span className="fault" id={id} role="status">
@@ -325,15 +343,17 @@ function TryRow({
 }
 
 function Marks({ marks }: { marks: Mark[] }) {
-    if (!marks.length) return <span className="soft">As usual</span>
+    const { t } = useTranslation('build')
+    if (!marks.length) return <span className="soft">{t('tester.asUsual')}</span>
 
     return marks.map((mark) => {
-        const { words, Icon, tone } = MARKS[mark]
+        const spec = MARKS[mark]
+        const tone = 'tone' in spec ? spec.tone : undefined
 
         return (
             <span key={mark} className={tone ? `outcome outcome--${tone}` : 'outcome'}>
-                <Icon />
-                {words}
+                <spec.Icon />
+                {t(spec.words)}
             </span>
         )
     })
