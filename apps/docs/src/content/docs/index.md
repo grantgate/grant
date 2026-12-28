@@ -14,9 +14,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   a project edits, publishes and exports its configuration in the dashboard, whatever their role in the
   organization.
 - Start from a template that ships with Grant, over the API: `GET /api/v1/templates` lists them and
-  `GET /api/v1/templates/{id}` gives one as an export, to check and import as any other. The first is a manual
-  release checklist, which needs no connection. Both ask for what importing does: the permissions to create a
-  project and to configure it.
+  `GET /api/v1/templates/{id}` gives one as an export, to check and import as any other. They are a container
+  web app and a static site, which start GitHub workflows, and a manual release checklist, which needs no
+  connection. Both routes ask for what importing does: the permissions to create a project and to configure it.
 - Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
   to rename one that has published nothing: it needs the permission to configure the project, and the slug
   stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.

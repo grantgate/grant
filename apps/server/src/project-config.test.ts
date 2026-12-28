@@ -1146,6 +1146,22 @@ describe('projects and their configuration over HTTP', () => {
             expect(JSON.stringify(answer)).not.toMatch(/STORE_KEY|a value of the mapping|acme\/app/)
         })
 
+        it.each([
+            ['{{release.tag}}', true],
+            ['v{{ release.tag }}', false],
+            ['{{ release.id }}', false]
+        ])(
+            'offers to check out the tag only for an input that is the tag alone (%s)',
+            async (value, offered) => {
+                const owner = person('owner')
+                await drafted(owner, {}, { release_tag: value })
+
+                const { content } = (await (await snippet(owner)).json()) as { content: string }
+
+                expect(content.includes('#   ref: ${{ inputs.release_tag }}')).toBe(offered)
+            }
+        )
+
         it('writes none while a name of the mapping would not be the YAML it looks like', async () => {
             const owner = person('owner')
             await drafted(owner, {}, { 'x: 1\n  run': 'y' })

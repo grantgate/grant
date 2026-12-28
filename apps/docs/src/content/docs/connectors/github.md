@@ -135,6 +135,10 @@ The workflow Grant writes for an action gives each input to its steps as `GRANT_
 capitals, with `-` as `_`. The prefix keeps an input such as `path` or `home` from replacing the variable the
 shell and the runner read.
 
+It checks out the branch it is started on, not the release. Where an input is `{{ release.tag }}` and nothing
+else, the file holds a `ref` for it under the checkout step, commented out: turn it on for a job that builds
+the release itself. The tag then has to exist in the repository.
+
 ```yaml
 on:
     workflow_dispatch:

@@ -1,0 +1,73 @@
+{
+    "kind": "grant.template",
+    "exportVersion": 1,
+    "grantVersion": "0.1.0",
+    "metadata": {
+        "id": "static-site",
+        "name": "Static site",
+        "version": "1.0.0",
+        "description": "A site your workflow builds and publishes from a tag, with one button.",
+        "tags": ["static", "web", "github-actions"],
+        "icon": "globe",
+        "author": "Grant maintainers",
+        "license": "Apache-2.0",
+        "requires": { "connectors": ["github"], "executorKinds": ["github.workflow_dispatch"] }
+    },
+    "docs": {
+        "summary": "Publish a tagged release of a site, and go back by publishing an earlier one again.",
+        "readme": "## What you get\n\n- One environment, Production.\n- **Publish site** on each ready release. To go back, open the release you want and publish it again.\n- Once a newer release is ready, an older one that was never published is superseded and has no publish button.\n\n## The workflow\n\nThe button starts `.github/workflows/publish-site.yml`. It takes these `workflow_dispatch` inputs: `release_tag`, `requested_by` and `grant_context`. Grant writes the file for you once the project is published: `GET /api/v1/projects/{project}/actions/publish/snippet?config=published`.\n\nTurn on the `ref` that the file holds, commented out, under its checkout step. Without it the workflow builds the branch it starts on, not the release, and publishing an earlier release again publishes today's code under its name. The tag has to exist in the repository.\n\n## After creating the project\n\n1. Check the workflow file name and the tag pattern `site-v*.*.*`, then publish the draft.\n2. Add the workflow to the repository, with that `ref` on. Its deploy step is a placeholder, `./scripts/deploy.sh`: replace it with your own command.\n3. Give the people who publish the deployer role.\n4. Let your CI announce each tag, or create releases by hand: Grant does not detect releases from git tags yet."
+    },
+    "placeholders": {
+        "CONNECTION_GITHUB": {
+            "type": "connection",
+            "capability": "executor",
+            "connectorKind": "github",
+            "description": "GitHub App that may run the workflows of the repository"
+        },
+        "REPO": {
+            "type": "value",
+            "description": "Repository that holds the site and its workflow, as owner/name",
+            "example": "acme/site"
+        }
+    },
+    "secrets": [],
+    "document": {
+        "schemaVersion": 1,
+        "project": { "slug": "docs-site", "name": "Docs site", "icon": "globe", "color": "teal" },
+        "sources": [
+            { "id": "repo", "connection": "${CONNECTION_GITHUB}", "kind": "github", "repo": "${REPO}" }
+        ],
+        "environments": [{ "id": "production", "name": "Production", "color": "orange" }],
+        "releaseTypes": [
+            {
+                "id": "site",
+                "name": "Site release",
+                "detection": { "sources": [{ "kind": "api" }, { "kind": "manual" }] },
+                "matching": { "tagPattern": { "value": "site-v*.*.*" } },
+                "fields": [{ "key": "preview_url", "label": "Preview", "type": "url" }]
+            }
+        ],
+        "actions": [
+            {
+                "id": "publish",
+                "label": "Publish site",
+                "icon": "upload",
+                "style": "primary",
+                "availability": { "releaseTypes": ["site"], "environments": ["production"] },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": { "repo": "${REPO}", "workflow": "publish-site.yml" }
+                },
+                "mapping": { "release_tag": "{{ release.tag }}", "requested_by": "{{ actor.email }}" },
+                "guards": { "run": { "roles": ["deployer", "project_admin"] }, "confirm": "dialog" },
+                "lock": { "scope": "environment" },
+                "rerun": "always",
+                "result": {
+                    "mode": "provider_status",
+                    "titles": { "succeeded": "Site published", "failed": "Site publish failed" }
+                }
+            }
+        ]
+    }
+}

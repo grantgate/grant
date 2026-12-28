@@ -1,0 +1,121 @@
+{
+    "kind": "grant.template",
+    "exportVersion": 1,
+    "grantVersion": "0.1.0",
+    "metadata": {
+        "id": "container-web-app",
+        "name": "Container web app",
+        "version": "1.0.0",
+        "description": "An image your CI builds, deployed to staging and, once someone approves, to production.",
+        "tags": ["container", "web", "github-actions"],
+        "icon": "container",
+        "author": "Grant maintainers",
+        "license": "Apache-2.0",
+        "requires": { "connectors": ["github"], "executorKinds": ["github.workflow_dispatch"] }
+    },
+    "docs": {
+        "summary": "Deploy to staging, then to production with an approval, and go back by deploying an earlier release.",
+        "readme": "## What you get\n\n- Staging and Production. Every run on Production needs someone else's approval, a rollback too.\n- **Deploy to staging** and **Deploy to production** on each ready release. To roll back, open the release you want to return to and deploy it again.\n- Once a newer release is ready, an older one that was never deployed is superseded and has no deploy button.\n- Nothing warns you when a release goes to Production without Staging first: a rule cannot yet tell where a release has been.\n\n## The workflow\n\nBoth start `.github/workflows/deploy.yml`. It takes these `workflow_dispatch` inputs: `release_tag`, `image`, `target` (`staging` or `production`), `requested_by` and `grant_context`. Grant writes the file for you once the project is published: `GET /api/v1/projects/{project}/actions/deploy-staging/snippet?config=published`.\n\n## After creating the project\n\n1. Check the workflow file name and the tag pattern `v*.*.*`, then publish the draft. Production is protected, so someone else who can publish approves it first.\n2. Add the workflow to the repository. Its deploy step is a placeholder, `./scripts/deploy.sh`: replace it with your own command.\n3. Give people roles: deployers start runs, approvers approve them.\n4. Let your CI announce each release with its `image`, or create one by hand."
+    },
+    "placeholders": {
+        "CONNECTION_GITHUB": {
+            "type": "connection",
+            "capability": "executor",
+            "connectorKind": "github",
+            "description": "GitHub App that may run the workflows of the repository"
+        },
+        "REPO": {
+            "type": "value",
+            "description": "Repository that holds the deploy workflow, as owner/name",
+            "example": "acme/app"
+        }
+    },
+    "secrets": [],
+    "document": {
+        "schemaVersion": 1,
+        "project": { "slug": "web-app", "name": "Web app", "icon": "container", "color": "blue" },
+        "sources": [
+            { "id": "repo", "connection": "${CONNECTION_GITHUB}", "kind": "github", "repo": "${REPO}" }
+        ],
+        "environments": [
+            { "id": "staging", "name": "Staging", "color": "amber" },
+            { "id": "production", "name": "Production", "color": "orange", "protected": true }
+        ],
+        "releaseTypes": [
+            {
+                "id": "image",
+                "name": "Container image",
+                "detection": { "sources": [{ "kind": "api" }, { "kind": "manual" }] },
+                "matching": { "tagPattern": { "value": "v*.*.*" } },
+                "fields": [
+                    {
+                        "key": "image",
+                        "label": "Image",
+                        "type": "image_ref",
+                        "required": true,
+                        "showOnList": true
+                    }
+                ]
+            }
+        ],
+        "actions": [
+            {
+                "id": "deploy-staging",
+                "label": "Deploy to staging",
+                "icon": "rocket",
+                "availability": { "releaseTypes": ["image"], "environments": ["staging"] },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": { "repo": "${REPO}", "workflow": "deploy.yml" }
+                },
+                "mapping": {
+                    "release_tag": "{{ release.tag }}",
+                    "image": "{{ release.fields.image }}",
+                    "target": "staging",
+                    "requested_by": "{{ actor.email }}"
+                },
+                "guards": { "run": { "roles": ["deployer", "project_admin"] }, "confirm": "none" },
+                "lock": { "scope": "environment" },
+                "rerun": "always",
+                "result": {
+                    "mode": "provider_status",
+                    "titles": { "succeeded": "Staging deploy succeeded", "failed": "Staging deploy failed" }
+                }
+            },
+            {
+                "id": "deploy-production",
+                "label": "Deploy to production",
+                "icon": "rocket",
+                "style": "primary",
+                "availability": { "releaseTypes": ["image"], "environments": ["production"] },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": { "repo": "${REPO}", "workflow": "deploy.yml" }
+                },
+                "mapping": {
+                    "release_tag": "{{ release.tag }}",
+                    "image": "{{ release.fields.image }}",
+                    "target": "production",
+                    "requested_by": "{{ actor.email }}"
+                },
+                "guards": {
+                    "run": { "roles": ["deployer", "project_admin"] },
+                    "approve": { "roles": ["approver", "project_admin"] },
+                    "approvals": { "required": 1, "preventSelfApproval": true, "expiresAfter": "24h" },
+                    "confirm": "dialog"
+                },
+                "lock": { "scope": "environment" },
+                "rerun": "always",
+                "result": {
+                    "mode": "provider_status",
+                    "titles": {
+                        "succeeded": "Production deploy succeeded",
+                        "failed": "Production deploy failed"
+                    }
+                }
+            }
+        ]
+    }
+}

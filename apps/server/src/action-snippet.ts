@@ -20,6 +20,9 @@ import {
 import type { ExecutorSnippets } from './connectors.ts'
 import { problem } from './problem.ts'
 
+/** A mapped value that is the release's tag and nothing else. */
+const THE_TAG = /^\{\{\s*release\.tag\s*\}\}$/
+
 export interface SnippetRouteOptions extends ConfigToolPorts {
     snippets: ExecutorSnippets
     checks: ExecutorChecks
@@ -87,6 +90,9 @@ export function snippetRoutes(ports: SnippetRouteOptions): Hono {
             project: { slug: project.slug },
             config: action.executor.config,
             mappingKeys: Object.keys(action.mapping),
+            tagKey: Object.entries(action.mapping).find(
+                ([, value]) => typeof value === 'string' && THE_TAG.test(value)
+            )?.[0],
             // Every kind has a mode of its own, which the type of the table cannot say.
             resultMode: resultModeOf(action) as SnippetInput['resultMode']
         })

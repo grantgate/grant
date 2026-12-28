@@ -239,6 +239,25 @@ describe('snippet', () => {
         ).toEqual(mappingKeys.map((key) => `GRANT_INPUT_${key.toUpperCase()}: \${{ inputs.${key} }}`))
     })
 
+    it('offers the checkout of the release itself, turned off, under the input that carries its tag', () => {
+        const checkout = (tagKey?: string) => {
+            const { content } = snippet({ ...base, tagKey, resultMode: 'provider_status' })
+
+            return content
+                .split('    steps:\n')[1]
+                ?.split('      - name: Deploy')[0]
+                ?.split('\n')
+                .slice(1, -1)
+        }
+
+        expect(checkout('release_tag')).toEqual([
+            '        # Turn on to build the release itself, not only to deploy what is already built for it:',
+            '        # with:',
+            '        #   ref: ${{ inputs.release_tag }}'
+        ])
+        expect(checkout()).toEqual([])
+    })
+
     it('never interpolates inputs inside run: commands', () => {
         const { content } = snippet({ ...base, resultMode: 'callback' })
 
