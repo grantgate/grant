@@ -159,6 +159,27 @@ describe('a run done by hand', () => {
         ])
     })
 
+    it('keeps who ticked a step, and that a tick is on its way, out of what its box is called', async () => {
+        let answer = () => {}
+        api.wait = new Promise<void>((resolve) => {
+            answer = resolve
+        })
+        await open()
+        const named = (at: number) => boxes()[at]?.closest('label')?.textContent
+        const described = (at: number) =>
+            container.querySelector(`[id="${boxes()[at]?.getAttribute('aria-describedby')}"]`)?.textContent
+
+        expect(named(1)).toBe('Tell the team')
+        expect(described(1)).toMatch(/^Kim, /)
+        expect(boxes()[0]?.hasAttribute('aria-describedby')).toBe(false)
+
+        await tick(0)
+        expect(named(0)).toBe('Back up the database (required)')
+        expect(described(0)).toBe('Sending…')
+        await act(async () => answer())
+        await settle()
+    })
+
     it('ticks and unticks a step, and keeps the focus on its box', async () => {
         await open()
         boxes()[0]?.focus()
