@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { SetupItem } from './api.ts'
+import { i18n } from './i18n.ts'
 import {
     blocksCompletion,
     completeLine,
@@ -33,6 +34,7 @@ const document = {
 }
 
 const names = setupNamesOf(document)
+const t = i18n.getFixedT(null, 'settings')
 
 describe('the names facts use', () => {
     it('reads the label, name, repository and target of the document', () => {
@@ -96,7 +98,8 @@ describe('the counts and lines of a step', () => {
                     },
                     true
                 ),
-                names
+                names,
+                t
             )
         ).toEqual([
             '1 source.',
@@ -110,7 +113,8 @@ describe('the counts and lines of a step', () => {
                     unhealthy: [{ id: 'deploy', connection: null, status: 'missing' }],
                     refused: [{ id: 'deploy', codes: ['CFG-201'] }]
                 }),
-                names
+                names,
+                t
             )
         ).toEqual([
             '1 action.',
@@ -124,19 +128,21 @@ describe('the counts and lines of a step', () => {
                     unhealthy: [{ id: 'chat', connection: 'Google Chat', status: 'error' }],
                     refused: []
                 }),
-                names
+                names,
+                t
             )
         ).toEqual(['1 channel.', 'Acme releases uses Google Chat, which is error.'])
-        expect(itemLines(one('source', 'not_done', { count: 0, unhealthy: [], refused: [] }), names)).toEqual(
-            ['No source yet.']
-        )
+        expect(
+            itemLines(one('source', 'not_done', { count: 0, unhealthy: [], refused: [] }), names, t)
+        ).toEqual(['No source yet.'])
     })
 
     it('says what environments and release types hold, and which releases reach none', () => {
         expect(
             itemLines(
                 one('environments', 'done', { count: 2, names: ['Production', 'Staging'], refused: [] }),
-                names
+                names,
+                t
             )
         ).toEqual(['2 environments: Production, Staging.'])
         expect(
@@ -147,16 +153,17 @@ describe('the counts and lines of a step', () => {
                     withoutSource: ['image'],
                     refused: []
                 }),
-                names
+                names,
+                t
             )
         ).toEqual(['1 release type: Container image.', 'No release can reach: Container image.'])
     })
 
     it('says why a workflow is not known or does not fit, with names and inputs', () => {
-        expect(itemLines(one('workflow', 'not_done', { count: 0, problems: [] }), names)).toEqual([
+        expect(itemLines(one('workflow', 'not_done', { count: 0, problems: [] }), names, t)).toEqual([
             'No action starts a GitHub workflow.'
         ])
-        expect(itemLines(one('workflow', 'done', { count: 2, problems: [] }), names)).toEqual([
+        expect(itemLines(one('workflow', 'done', { count: 2, problems: [] }), names, t)).toEqual([
             '2 GitHub workflow actions take what they send.'
         ])
         expect(
@@ -168,7 +175,8 @@ describe('the counts and lines of a step', () => {
                         { action: 'deploy', reason: 'missing_inputs', missing: ['tag'] }
                     ]
                 }),
-                names
+                names,
+                t
             )
         ).toEqual([
             'Deploy to production: workflow files have not been checked yet.',
@@ -180,7 +188,8 @@ describe('the counts and lines of a step', () => {
                     count: 1,
                     problems: [{ action: 'build', reason: 'unsent_inputs', unsent: ['channel'] }]
                 }),
-                names
+                names,
+                t
             )
         ).toEqual(['Build: the workflow needs inputs the action does not send (channel).'])
     })
@@ -196,7 +205,8 @@ describe('the counts and lines of a step', () => {
                         { action: 'build', environment: null, required: 1, eligible: 1 }
                     ]
                 }),
-                names
+                names,
+                t
             )
         ).toEqual([
             'No one can run: Deploy to production.',
@@ -204,38 +214,40 @@ describe('the counts and lines of a step', () => {
             'Needs 1 eligible approver for Build in any environment (1 eligible).'
         ])
         expect(
-            itemLines(one('access', 'done', { count: 1, nobodyRuns: [], tooFewApprovers: [] }), names)
+            itemLines(one('access', 'done', { count: 1, nobodyRuns: [], tooFewApprovers: [] }), names, t)
         ).toEqual(['Every action has someone who can run it.'])
     })
 
     it('says what publishing found, and what is not settled without facts', () => {
-        expect(itemLines(one('publish', 'not_done', { revision: null, errors: 0 }), names)).toEqual([
+        expect(itemLines(one('publish', 'not_done', { revision: null, errors: 0 }), names, t)).toEqual([
             'Nothing is published yet.'
         ])
-        expect(itemLines(one('publish', 'not_known', { revision: 2, errors: null }), names)).toEqual([
+        expect(itemLines(one('publish', 'not_known', { revision: 2, errors: null }), names, t)).toEqual([
             'Published revision 2. Publishing was not checked.'
         ])
-        expect(itemLines(one('publish', 'not_done', { revision: 2, errors: 2 }), names)).toEqual([
+        expect(itemLines(one('publish', 'not_done', { revision: 2, errors: 2 }), names, t)).toEqual([
             'Publishing would refuse 2 things here.'
         ])
-        expect(itemLines(one('first_release', 'not_done', { tag: null }), names)).toEqual(['No release yet.'])
-        expect(itemLines(one('first_release', 'done', { tag: 'v1.2.0' }), names)).toEqual([
+        expect(itemLines(one('first_release', 'not_done', { tag: null }), names, t)).toEqual([
+            'No release yet.'
+        ])
+        expect(itemLines(one('first_release', 'done', { tag: 'v1.2.0' }), names, t)).toEqual([
             'Newest release: v1.2.0.'
         ])
-        expect(itemLines(one('environments', 'not_known', undefined), names)).toEqual([
+        expect(itemLines(one('environments', 'not_known', undefined), names, t)).toEqual([
             'The configuration could not be read, so this step is not settled.'
         ])
     })
 
     it('says what the configuration was read from, and whether checks are used up', () => {
-        expect(configurationLines({ from: 'draft', unreadable: [], checked: true })).toEqual([
+        expect(configurationLines({ from: 'draft', unreadable: [], checked: true }, t)).toEqual([
             'Read from the draft configuration.'
         ])
-        expect(configurationLines({ from: null, unreadable: [], checked: true })).toEqual([
+        expect(configurationLines({ from: null, unreadable: [], checked: true }, t)).toEqual([
             'Nothing is written yet.'
         ])
         expect(
-            configurationLines({ from: null, unreadable: ['draft', 'published'], checked: false })
+            configurationLines({ from: null, unreadable: ['draft', 'published'], checked: false }, t)
         ).toEqual([
             'Could not read the draft and published configuration.',
             'Your checks are used up for this minute, so what publishing would refuse is not known. Load the page again in a minute.'
@@ -266,13 +278,13 @@ describe('completion and marks', () => {
                 one('publish', 'done', {})
             ])
         ).toBe(2)
-        expect(completeLine(one('workflow', 'not_known', {}))).toBe(
+        expect(completeLine(one('workflow', 'not_known', {}), t)).toBe(
             'Setup complete. The workflow files were not checked.'
         )
-        expect(completeLine(one('access', 'not_known', {}))).toBe(
+        expect(completeLine(one('access', 'not_known', {}), t)).toBe(
             'Setup complete. Who can press and approve is not known.'
         )
-        expect(completeLine(undefined)).toBe('Setup complete.')
+        expect(completeLine(undefined, t)).toBe('Setup complete.')
     })
 
     it('says the server reason when a workflow could not be checked rather than that it was unchecked', () => {
@@ -281,38 +293,39 @@ describe('completion and marks', () => {
             count: 1,
             problems: [{ action: 'deploy-production', reason: 'rate_limited' }]
         })
-        expect(completeLine(item, names)).toBe(
+        expect(completeLine(item, t, names)).toBe(
             'Setup complete. Deploy to production: workflow files could not all be checked now.'
         )
-        expect(completeLine(item, names)).not.toContain('The workflow files were not checked.')
+        expect(completeLine(item, t, names)).not.toContain('The workflow files were not checked.')
         expect(
             completeLine(
                 one('workflow', 'not_known', {
                     count: 1,
                     problems: [{ action: 'deploy-production', reason: 'not_checked' }]
                 }),
+                t,
                 names
             )
         ).toBe('Setup complete. The workflow files were not checked.')
     })
 
     it('gives each state its mark: open for not done, locked only for what is held back', () => {
-        expect(markOf(one('environments', 'done', { count: 1 }))).toEqual({
+        expect(markOf(one('environments', 'done', { count: 1 }), t)).toEqual({
             tone: 'pass',
             glyph: 'pass',
             word: 'Done'
         })
-        expect(markOf(one('environments', 'not_done', { count: 0 }))).toEqual({
+        expect(markOf(one('environments', 'not_done', { count: 0 }), t)).toEqual({
             tone: 'wait',
             glyph: 'queue',
             word: 'Not done'
         })
-        expect(markOf(one('environments', 'not_known', undefined))).toEqual({
+        expect(markOf(one('environments', 'not_known', undefined), t)).toEqual({
             tone: 'quiet',
             glyph: 'wait',
             word: 'Not known'
         })
-        expect(markOf(one('source', 'not_done', { count: 0 }, true))).toEqual({
+        expect(markOf(one('source', 'not_done', { count: 0 }, true), t)).toEqual({
             tone: 'quiet',
             glyph: 'stop',
             word: 'Not set up'

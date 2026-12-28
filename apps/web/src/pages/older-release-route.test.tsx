@@ -16,6 +16,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LegacyReleaseSettings } from '../api.ts'
 import { Organizations } from '../home.tsx'
+import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
 import { OlderReleaseRoute } from './older-release-route.tsx'
 
@@ -972,5 +973,83 @@ describe('the link on the Organizations page', () => {
 
         expect(asked()).toEqual([])
         expect(link()).toBeNull()
+    })
+})
+
+describe('the older release route in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    const thaiSave = () =>
+        [...container.querySelectorAll('button')].find((each) => each.textContent === 'บันทึก Secret') as
+            | HTMLButtonElement
+            | undefined
+
+    it('says a secret nobody set in Thai', async () => {
+        server.settings = saved({ secret: null })
+        await chooseLocale('th')
+        await render()
+
+        expect(text()).toContain('เส้นทางรับ Release แบบเก่า')
+        expect(text()).toContain('ยังไม่ได้ตั้ง ทุกคำขอจะถูกปฏิเสธจนกว่าจะตั้ง')
+        expect(thaiSave()).toBeDefined()
+    })
+
+    it('keeps a typed secret when the language switches', async () => {
+        await chooseLocale('th')
+        await render()
+        expect(text()).toContain('Secret ที่ใช้ร่วมกัน')
+
+        await type(SECRET)
+        expect(secretField().value).toBe(SECRET)
+
+        await chooseLocale('en', false)
+        await settle()
+        expect(text()).toContain('Shared secret')
+        expect(secretField().value).toBe(SECRET)
+        expect(saveButton()).toBeDefined()
+    })
+
+    it('passes on the server words of a refused save', async () => {
+        server.secret = problem(400, 'legacy_shim.invalid', 'The secret is too short.')
+        await chooseLocale('th')
+        await render()
+        await type(SECRET)
+        await act(async () => thaiSave()?.click())
+        await settle()
+
+        expect(text()).toContain('The secret is too short.')
+        expect(thaiSave()).toBeDefined()
+    })
+
+    it('says the repositories form in Thai, and keeps a typed name when switching', async () => {
+        await chooseLocale('th')
+        await render()
+
+        expect(text()).toContain('repository ที่ไปป์ไลน์ส่ง')
+        expect(rows()[0]?.querySelector('legend')?.textContent).toBe('Repository 1')
+        const name = rows()[0]?.querySelector('input') as HTMLInputElement
+        await fill(name, 'acme/mine')
+        expect(name.value).toBe('acme/mine')
+
+        await chooseLocale('en', false)
+        await settle()
+        expect(text()).toContain('The repository a pipeline sends')
+        expect((rows()[0]?.querySelector('input') as HTMLInputElement | null)?.value).toBe('acme/mine')
+    })
+
+    it('passes on the server words of a refused repositories save', async () => {
+        server.put = problem(422, 'validation.failed', 'Fix what is listed and save again.')
+        await chooseLocale('th')
+        await render()
+        await act(async () =>
+            [...container.querySelectorAll('button')]
+                .find((each) => each.textContent === 'บันทึก Repositories')
+                ?.click()
+        )
+        await settle()
+
+        expect(text()).toContain('Fix what is listed and save again.')
     })
 })

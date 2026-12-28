@@ -3,6 +3,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { type Confirmation, ErrorNote } from '../ui.tsx'
@@ -110,4 +111,8 @@ export function Refused({
     )
 }
 
-export const Saved = ({ saved }: { saved?: boolean }) => (saved ? <p role="status">Saved.</p> : null)
+export const Saved = ({ saved }: { saved?: boolean }) => {
+    const { t } = useTranslation('settings')
+
+    return saved ? <p role="status">{t('olderRelease.saved')}</p> : null
+}

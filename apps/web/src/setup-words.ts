@@ -1,34 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-// The words of a project's setup checklist, pure: names for ids, the lines and counts of each step,
-// which steps block completion, and the mark a step carries. No React and no DOM.
+// The words of a project's setup checklist: names for ids, the lines and counts of each step, which steps
+// block completion, and the mark a step carries. The caller passes the translation function in, so this
+// module knows no language state, React or DOM.
 
+import type { TFunction } from 'i18next'
 import type { SetupChecklistAnswer, SetupItem, SetupRefused, WorkflowProblem } from './api.ts'
 
-export const STEP_LABELS: Record<SetupItem['key'], string> = {
-    source: 'Connect a source',
-    environments: 'Define environments',
-    release_types: 'Describe your releases',
-    first_action: 'Create your first action',
-    workflow: 'Set up the workflow',
-    channels: 'Choose where cards go',
-    access: 'Who can press and approve',
-    publish: 'Publish',
-    first_release: 'Receive your first release'
-}
+export type Translate = TFunction<'settings'>
 
-const WORKFLOW_REASONS: Record<WorkflowProblem['reason'], string> = {
-    not_configured: 'the workflow setup is incomplete',
-    not_found: 'the workflow file was not found',
-    not_startable: 'the workflow cannot be started',
-    missing_inputs: 'the workflow does not take every input the action sends',
-    unsent_inputs: 'the workflow needs inputs the action does not send',
-    not_checked: 'workflow files have not been checked yet',
-    templated: 'the repository or workflow is written as a placeholder',
-    no_connection: 'the GitHub connection is missing or off',
-    unreadable: 'the workflow file could not be read',
-    rate_limited: 'workflow files could not all be checked now',
-    not_answered: 'the workflow file did not answer in time'
-}
+const say = (t: Translate, key: string, values?: Record<string, unknown>) =>
+    String(t(key as never, values as never))
+
+const counted = (t: Translate, key: string, count: number) => say(t, key, { count })
+
+export const stepLabel = (key: SetupItem['key'], t: Translate) => say(t, `checklist.step.${key}`)
+
+const workflowReason = (reason: WorkflowProblem['reason'], t: Translate) =>
+    say(t, `checklist.workflowReason.${reason}`)
 
 /** The names the draft or published document gives for ids the server's facts use. */
 export interface SetupNames {
@@ -85,12 +73,13 @@ export function refusedCount(item: SetupItem): number {
     return refused?.reduce((count, each) => count + each.codes.length, 0) ?? 0
 }
 
-const refusedLine = (count: number) => `Publishing would refuse ${count} thing${count === 1 ? '' : 's'} here.`
+const refusedLine = (count: number, t: Translate) => counted(t, 'checklist.refusedCount', count)
 
 const connectionLines = (
     key: SetupItem['key'],
     held: Array<{ id: string; connection: string | null; status: string }>,
-    names: SetupNames
+    names: SetupNames,
+    t: Translate
 ) => {
     const label = (id: string) => {
         if (key === 'source') return nameOf(names.sources, id)
@@ -102,12 +91,16 @@ const connectionLines = (
 
     return held.map((each) =>
         each.connection === null
-            ? `${label(each.id)} has no connection.`
-            : `${label(each.id)} uses ${each.connection}, which is ${each.status}.`
+            ? say(t, 'checklist.noConnection', { name: label(each.id) })
+            : say(t, 'checklist.uses', {
+                  name: label(each.id),
+                  connection: each.connection,
+                  status: each.status
+              })
     )
 }
 
-const workflowLine = (problem: WorkflowProblem, names: SetupNames) => {
+const workflowLine = (problem: WorkflowProblem, names: SetupNames, t: Translate) => {
     const action = nameOf(names.actions, problem.action)
     const detail =
         problem.reason === 'missing_inputs' && problem.missing?.length
@@ -116,44 +109,56 @@ const workflowLine = (problem: WorkflowProblem, names: SetupNames) => {
               ? ` (${problem.unsent.join(', ')})`
               : ''
 
-    return `${action}: ${WORKFLOW_REASONS[problem.reason]}${detail}.`
+    return say(t, 'checklist.workflowLine', {
+        action,
+        reason: workflowReason(problem.reason, t),
+        detail
+    })
 }
 
 /** Why a step is as the server says, in words. Empty facts mean its configuration could not be read. */
-export function itemLines(item: SetupItem, names: SetupNames): string[] {
-    if (item.facts === undefined) return ['The configuration could not be read, so this step is not settled.']
+export function itemLines(item: SetupItem, names: SetupNames, t: Translate): string[] {
+    if (item.facts === undefined) return [say(t, 'checklist.couldNotRead')]
 
     const refused = refusedCount(item)
-    const refusedText = refused > 0 ? [refusedLine(refused)] : []
+    const refusedText = refused > 0 ? [refusedLine(refused, t)] : []
 
     switch (item.key) {
         case 'source': {
             const facts = item.facts
-            if (facts.count === 0) return ['No source yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noSource')]
             return [
-                `${facts.count} source${facts.count === 1 ? '' : 's'}.`,
-                ...connectionLines('source', facts.unhealthy, names),
+                counted(t, 'checklist.sourceCount', facts.count),
+                ...connectionLines('source', facts.unhealthy, names, t),
                 ...refusedText
             ]
         }
         case 'environments': {
             const facts = item.facts
-            if (facts.count === 0) return ['No environments yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noEnvironments')]
             return [
-                `${facts.count} environment${facts.count === 1 ? '' : 's'}: ${facts.names.join(', ')}.`,
+                say(t, 'checklist.environmentLine', {
+                    count: facts.count,
+                    names: facts.names.join(', ')
+                }),
                 ...refusedText
             ]
         }
         case 'release_types': {
             const facts = item.facts
-            if (facts.count === 0) return ['No release types yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noReleaseTypes')]
             return [
-                `${facts.count} release type${facts.count === 1 ? '' : 's'}: ${facts.names.join(', ')}.`,
+                say(t, 'checklist.releaseTypeLine', {
+                    count: facts.count,
+                    names: facts.names.join(', ')
+                }),
                 ...(facts.withoutSource.length > 0
                     ? [
-                          `No release can reach: ${facts.withoutSource
-                              .map((id) => nameOf(names.releaseTypes, id))
-                              .join(', ')}.`
+                          say(t, 'checklist.withoutSource', {
+                              names: facts.withoutSource
+                                  .map((id) => nameOf(names.releaseTypes, id))
+                                  .join(', ')
+                          })
                       ]
                     : []),
                 ...refusedText
@@ -161,78 +166,91 @@ export function itemLines(item: SetupItem, names: SetupNames): string[] {
         }
         case 'first_action': {
             const facts = item.facts
-            if (facts.count === 0) return ['No actions yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noActions')]
             return [
-                `${facts.count} action${facts.count === 1 ? '' : 's'}.`,
-                ...connectionLines('first_action', facts.unhealthy, names),
+                counted(t, 'checklist.actionCount', facts.count),
+                ...connectionLines('first_action', facts.unhealthy, names, t),
                 ...refusedText
             ]
         }
         case 'workflow': {
             const facts = item.facts
-            if (facts.count === 0) return ['No action starts a GitHub workflow.']
+            if (facts.count === 0) return [say(t, 'checklist.noWorkflowAction')]
             if (facts.problems.length === 0)
-                return [
-                    `${facts.count} GitHub workflow action${facts.count === 1 ? '' : 's'} ${facts.count === 1 ? 'takes' : 'take'} what they send.`
-                ]
-            return facts.problems.map((problem) => workflowLine(problem, names))
+                return [say(t, 'checklist.workflowActionCount', { count: facts.count })]
+            return facts.problems.map((problem) => workflowLine(problem, names, t))
         }
         case 'channels': {
             const facts = item.facts
-            if (facts.count === 0) return ['No channels yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noChannels')]
             return [
-                `${facts.count} channel${facts.count === 1 ? '' : 's'}.`,
-                ...connectionLines('channels', facts.unhealthy, names),
+                counted(t, 'checklist.channelCount', facts.count),
+                ...connectionLines('channels', facts.unhealthy, names, t),
                 ...refusedText
             ]
         }
         case 'access': {
             const facts = item.facts
-            if (facts.count === 0) return ['No actions yet.']
+            if (facts.count === 0) return [say(t, 'checklist.noActions')]
             if (facts.nobodyRuns.length === 0 && facts.tooFewApprovers.length === 0)
-                return ['Every action has someone who can run it.']
+                return [say(t, 'checklist.everyAction')]
             return [
                 ...(facts.nobodyRuns.length > 0
                     ? [
-                          `No one can run: ${facts.nobodyRuns
-                              .map((id) => nameOf(names.actions, id))
-                              .join(', ')}.`
+                          say(t, 'checklist.nobodyRuns', {
+                              names: facts.nobodyRuns.map((id) => nameOf(names.actions, id)).join(', ')
+                          })
                       ]
                     : []),
-                ...facts.tooFewApprovers.map(
-                    (each) =>
-                        `Needs ${each.required} eligible approver${each.required === 1 ? '' : 's'} for ${nameOf(names.actions, each.action)} in ${each.environment === null ? 'any environment' : nameOf(names.environments, each.environment)} (${each.eligible} eligible).`
+                ...facts.tooFewApprovers.map((each) =>
+                    say(t, 'checklist.needsApproversCount', {
+                        required: each.required,
+                        action: nameOf(names.actions, each.action),
+                        environment:
+                            each.environment === null
+                                ? say(t, 'checklist.anyEnvironment')
+                                : nameOf(names.environments, each.environment),
+                        eligible: each.eligible
+                    })
                 )
             ]
         }
         case 'publish': {
             const facts = item.facts
-            if (facts.revision === null) return ['Nothing is published yet.']
+            if (facts.revision === null) return [say(t, 'checklist.noPublish')]
             if (facts.errors === null)
-                return [`Published revision ${facts.revision}. Publishing was not checked.`]
-            return facts.errors > 0 ? [refusedLine(facts.errors)] : [`Published revision ${facts.revision}.`]
+                return [say(t, 'checklist.publishedUnchecked', { revision: facts.revision })]
+            return facts.errors > 0
+                ? [refusedLine(facts.errors, t)]
+                : [say(t, 'checklist.publishedRevision', { revision: facts.revision })]
         }
         case 'first_release': {
             const facts = item.facts
-            return facts.tag === null ? ['No release yet.'] : [`Newest release: ${facts.tag}.`]
+            return facts.tag === null
+                ? [say(t, 'checklist.noRelease')]
+                : [say(t, 'checklist.newestRelease', { tag: facts.tag })]
         }
     }
 }
 
-export function configurationLines(configuration: SetupChecklistAnswer['configuration']): string[] {
+export function configurationLines(
+    configuration: SetupChecklistAnswer['configuration'],
+    t: Translate
+): string[] {
     const lines: string[] = []
 
     if (configuration.unreadable.length > 0) {
-        lines.push(`Could not read the ${configuration.unreadable.join(' and ')} configuration.`)
+        const what = configuration.unreadable
+            .map((each) => say(t, `checklist.what${each === 'draft' ? 'Draft' : 'Published'}`))
+            .join(say(t, 'checklist.joinAnd'))
+        lines.push(say(t, 'checklist.configurationUnreadable', { what }))
     } else if (configuration.from === null) {
-        lines.push('Nothing is written yet.')
+        lines.push(say(t, 'checklist.nothingWritten'))
     } else {
-        lines.push(`Read from the ${configuration.from} configuration.`)
+        lines.push(say(t, `checklist.readFrom${configuration.from === 'draft' ? 'Draft' : 'Published'}`))
     }
     if (!configuration.checked) {
-        lines.push(
-            'Your checks are used up for this minute, so what publishing would refuse is not known. Load the page again in a minute.'
-        )
+        lines.push(say(t, 'checklist.checksUsed'))
     }
 
     return lines
@@ -265,31 +283,41 @@ export const workflowCheckable = (item: SetupItem | undefined): boolean => {
     return (item.facts?.problems ?? []).every((problem) => problem.reason === 'not_checked')
 }
 
-export const completeLine = (unknown: SetupItem | undefined, names?: SetupNames): string => {
+export const completeLine = (unknown: SetupItem | undefined, t: Translate, names?: SetupNames): string => {
     if (unknown?.key === 'workflow') {
         const problems = unknown.facts?.problems ?? []
         if (problems.length === 0 || problems.every((problem) => problem.reason === 'not_checked')) {
-            return 'Setup complete. The workflow files were not checked.'
+            return say(t, 'checklist.completeUnchecked')
         }
         const table = names ?? setupNamesOf(undefined)
 
-        return `Setup complete. ${problems.map((problem) => workflowLine(problem, table)).join(' ')}`
+        return `${say(t, 'checklist.complete')} ${problems.map((problem) => workflowLine(problem, table, t)).join(' ')}`
     }
-    if (unknown) return `Setup complete. ${STEP_LABELS[unknown.key]} is not known.`
+    if (unknown) {
+        return say(t, 'checklist.completeUnknown', { step: stepLabel(unknown.key, t) })
+    }
 
-    return 'Setup complete.'
+    return say(t, 'checklist.complete')
 }
 
-export const markOf = (item: SetupItem) => {
+export const markOf = (item: SetupItem, t: Translate) => {
     if (optionalNotBegun(item)) {
-        return { tone: 'quiet' as const, glyph: 'stop' as const, word: 'Not set up' }
+        return {
+            tone: 'quiet' as const,
+            glyph: 'stop' as const,
+            word: say(t, 'checklist.mark.notSetUp')
+        }
     }
     if (item.state === 'done') {
-        return { tone: 'pass' as const, glyph: 'pass' as const, word: 'Done' }
+        return { tone: 'pass' as const, glyph: 'pass' as const, word: say(t, 'checklist.mark.done') }
     }
     if (item.state === 'not_done') {
-        return { tone: 'wait' as const, glyph: 'queue' as const, word: 'Not done' }
+        return {
+            tone: 'wait' as const,
+            glyph: 'queue' as const,
+            word: say(t, 'checklist.mark.notDone')
+        }
     }
 
-    return { tone: 'quiet' as const, glyph: 'wait' as const, word: 'Not known' }
+    return { tone: 'quiet' as const, glyph: 'wait' as const, word: say(t, 'checklist.mark.notKnown') }
 }
