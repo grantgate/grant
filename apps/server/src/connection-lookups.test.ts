@@ -566,6 +566,22 @@ describe('a connection’s lists over HTTP', () => {
         })
     })
 
+    it('says that every input is named where only what is said of one is unclear, unless some are left out', async () => {
+        const content = () =>
+            'on:\n  workflow_dispatch:\n    inputs:\n      tag: { type: sometime }\n      note: {}'
+        await start({ 'acme/shop': repo({ workflows: { 'deploy.yml': { content } } }) })
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const of = async (more = '') =>
+            (await list(owner, id, `workflow_inputs?repo=acme/shop&workflow=deploy.yml${more}`)).json()
+
+        expect(await of()).toMatchObject({ incomplete: true, itemsWhole: true })
+        const narrowed = (await of('&q=ta')) as List
+        expect(narrowed.items.map((item) => item.value)).toEqual(['tag'])
+        expect(narrowed).toMatchObject({ incomplete: true })
+        expect(narrowed).not.toHaveProperty('itemsWhole')
+    })
+
     it.each<[string, number, string]>([
         ['secrets?repo=acme/shop', 404, 'lookup.unsupported'],
         ['workflow_inputs?repo=acme/shop', 422, 'validation.failed'],

@@ -2,10 +2,11 @@
 // @vitest-environment happy-dom
 // What an action sends, on its page: a key and its value a row, written into the draft.
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ExecutorKindView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import {
+    connectionAt,
     draftAt,
     refetchDraft,
     render,
@@ -151,6 +152,15 @@ describe('what an action sends', () => {
         await later()
 
         expect(saved()?.mapping).toEqual({ tag: 'x', ref: 'y' })
+    })
+
+    it('writes nothing for a row more, also beside an entry that has no name', async () => {
+        await open({ '': 'x', tag: 'y' }, request.kind)
+
+        await press('Add a key')
+        await later()
+
+        expect(sent('PUT', '/draft')).toEqual([])
     })
 
     it('leaves no mapping once the last row is removed', async () => {
@@ -399,5 +409,299 @@ describe('what an action sends', () => {
         await open(['tag'], request.kind)
 
         expect(section().textContent).toContain('is not written as the builder can show it')
+    })
+})
+
+describe('the keys a target takes', () => {
+    const starting: ExecutorKindView = {
+        ...workflow,
+        mapping: {
+            ...(workflow.mapping as NonNullable<ExecutorKindView['mapping']>),
+            maxKeys: 25,
+            lookup: {
+                resource: 'workflow_inputs',
+                params: { repo: 'repo', workflow: 'workflow', ref: 'ref' }
+            }
+        },
+        settings: [
+            { key: 'repo', label: 'Repository', help: 'h', type: 'text', required: true },
+            { key: 'workflow', label: 'Workflow', help: 'h', type: 'text', required: true },
+            { key: 'ref', label: 'Branch', help: 'h', type: 'text' },
+            ...(workflow.settings ?? [])
+        ]
+    }
+    const input = (value: string, more: Record<string, unknown> = {}) => ({
+        value,
+        label: value,
+        input: { type: 'text', required: false, ...more }
+    })
+    const takes = [
+        input('tag'),
+        { ...input('environment', { required: true, mustSend: true }), description: 'Where it goes' },
+        input('grant_context')
+    ]
+    const whole = (items: unknown[] = takes) => ({ workflow_inputs: { items, incomplete: false } })
+    const config = { repo: 'acme/web', workflow: 'deploy.yml' }
+    const offer = (kind: string, executors: ExecutorKindView[]) => ({
+        kind,
+        name: kind,
+        version: '0.0.0',
+        capabilities: ['executor'],
+        executorKinds: executors.map((each) => each.kind),
+        executors,
+        connection: null
+    })
+    const openOn = async (mapping: unknown, over: Record<string, unknown> = config, connection = 'c-1') => {
+        server.connections = [
+            connectionAt({ id: 'c-1', kind: 'github', name: 'Acme CI', status: 'ok' }),
+            connectionAt({ id: 'c-2', kind: 'http', name: 'Acme hooks', status: 'ok' })
+        ]
+        server.connectorKinds = [offer('github', [starting]), offer('http', [request])]
+        server.localExecutors = []
+        const action = {
+            id: 'deploy',
+            label: 'Deploy',
+            availability: { releaseTypes: ['release'], environments: [] },
+            lock: { scope: 'release' },
+            executor: { connection, kind: starting.kind, config: over },
+            ...(mapping !== undefined && { mapping })
+        }
+        server.draft = draftAt(1, { ...starter, actions: [action] })
+        await render('/projects/web/configure/actions/deploy?section=mapping')
+        await settle()
+    }
+    const lookups = () => server.requests.map((each) => each.url).filter((url) => url.includes('/lookup/'))
+    const reach = async (node: HTMLElement) => {
+        await act(async () => node.focus())
+        await settle()
+    }
+    const offered = (at = 0) =>
+        [...(field('Key', at).list?.options ?? [])].map((each) => [each.value, each.textContent])
+    const said = () => section().textContent ?? ''
+
+    it('asks nothing until the focus is in the mapping, and once for all of it', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x', environment: 'y' })
+        expect(lookups()).toEqual([])
+
+        await reach(field('Key'))
+        await reach(field('Value', 1))
+        await reach(field('Key', 1))
+
+        expect(lookups()).toEqual([
+            '/api/v1/connections/c-1/lookup/workflow_inputs?repo=acme%2Fweb&workflow=deploy.yml&project=web'
+        ])
+    })
+
+    it('suggests for a key what is taken and no other row sends', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x' })
+
+        await reach(field('Key'))
+
+        expect(offered()).toEqual([
+            ['tag', 'tag'],
+            ['environment', 'environment (Where it goes)']
+        ])
+    })
+
+    it('flags a key that is not taken, and what has to be sent and is not', async () => {
+        server.lookups = whole()
+        await openOn({ tagg: 'x' })
+
+        await reach(field('Key'))
+
+        expect(said()).toContain('It takes nothing of this name: rename the key, or remove the row.')
+        expect(said()).toContain('environment has to be sent')
+        expect(said()).not.toContain('tag has to be sent')
+    })
+
+    it('offers first what has to be sent, then what may have to be', async () => {
+        server.lookups = whole([
+            input('a'),
+            input('b', { mustSendUnknown: true }),
+            input('c', { mustSend: true })
+        ])
+        await openOn({})
+
+        await press('Add a key')
+
+        const adds = [...section().querySelectorAll('.maptakes button')].map((each) => each.textContent)
+        expect(adds).toEqual(['Add c', 'Add b', 'Add a'])
+        expect(said()).toContain('b may have to be sent')
+    })
+
+    it('adds a key from what is taken, and goes to its value', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x' })
+        await reach(field('Key'))
+
+        await press('Add environment')
+
+        expect(saved()?.mapping).toEqual({ tag: 'x', environment: '' })
+        expect(document.activeElement).toBe(field('Value', 1))
+        expect(said()).not.toContain('Add environment')
+        expect(said()).not.toContain('has to be sent')
+    })
+
+    it('says where what Grant adds is not taken', async () => {
+        server.lookups = whole([input('tag')])
+        await openOn({ tag: 'x' })
+
+        await reach(field('Key'))
+
+        expect(said()).toContain(
+            'It does not take grant_context: declare it there, or turn off “Send the context” under Executor.'
+        )
+    })
+
+    it('checks no key against a list that is not whole', async () => {
+        server.lookups = { workflow_inputs: { items: [input('tag')], incomplete: true } }
+        await openOn({ other: 'x' })
+
+        await reach(field('Key'))
+
+        expect(said()).not.toContain('It takes nothing of this name')
+        expect(said()).not.toContain('It does not take grant_context')
+        expect(said()).toContain('Not all it takes could be read, so keys are not checked.')
+        expect(said()).toContain('Add tag')
+    })
+
+    it.each([
+        [
+            { code: 'lookup.not_found', detail: 'No such file.' },
+            'What it takes could not be read. No such file.'
+        ],
+        [
+            { items: [], incomplete: false, unusable: 'deploy.yml has no workflow_dispatch.' },
+            'deploy.yml has no workflow_dispatch.'
+        ]
+    ])('says why what is taken is not known, and flags no key', async (answer, words) => {
+        server.lookups = { workflow_inputs: answer }
+        await openOn({ tag: 'x' })
+
+        await reach(field('Key'))
+
+        expect(said()).toContain(words)
+        expect(said()).not.toContain('It takes nothing of this name')
+        expect(said()).not.toContain('It does not take grant_context')
+    })
+
+    it.each([
+        { repo: 'acme/web' },
+        { ...config, workflow: '{{ project.vars.FILE }}' },
+        { ...config, ref: '{{ release.tag }}' }
+    ])('asks nothing where what is started is not known: %o', async (over) => {
+        await openOn({ tag: 'x' }, over)
+
+        await reach(field('Key'))
+
+        expect(lookups()).toEqual([])
+    })
+
+    it('reads nothing while the settings are typed, and drops what was said of another target', async () => {
+        server.lookups = whole([input('other')])
+        await openOn({ tag: 'x' })
+        await reach(field('Key'))
+        expect(said()).toContain('It takes nothing of this name')
+        const workflowBox = [...document.querySelectorAll<HTMLInputElement>('#section-executor input')].find(
+            (each) => each.value === 'deploy.yml'
+        ) as HTMLInputElement
+
+        await reach(workflowBox)
+        await type(workflowBox, 'release.yml')
+        await later()
+
+        expect(lookups()).toHaveLength(1)
+        expect(said()).not.toContain('It takes nothing of this name')
+        await reach(field('Key'))
+        expect(lookups()[1]).toContain('workflow=release.yml')
+    })
+
+    const off = { ...config, includeGrantContext: false }
+    const rowText = (at: number) => rows()[at]?.textContent ?? ''
+
+    it('offers no name that Grant keeps for itself, also where it adds none', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x' }, off)
+
+        await reach(field('Key'))
+
+        expect(offered().map(([value]) => value)).toEqual(['tag', 'environment'])
+        expect(said()).not.toContain('Add grant_context')
+        expect(said()).not.toContain('grant_context has')
+    })
+
+    it('says to turn the setting on where such a name has to be sent', async () => {
+        server.lookups = whole([input('tag'), input('grant_context', { required: true, mustSend: true })])
+        await openOn({ tag: 'x' }, off)
+
+        await reach(field('Key'))
+
+        expect(said()).toContain('grant_context has to be sent: turn “Send the context” on under Executor.')
+        expect(said()).not.toContain('Add grant_context')
+    })
+
+    it.each([
+        [off, ' To send it, turn “Send the context” on under Executor.'],
+        [config, '']
+    ])('says at a row of such a name to remove it: %o', async (over, more) => {
+        server.lookups = whole([input('tag')])
+        await openOn({ grant_context: 'x' }, over)
+
+        await reach(field('Key'))
+
+        expect(rowText(0)).toContain(`Grant keeps this name for what it adds itself: remove the row.${more}`)
+        expect(rowText(0)).not.toContain('It takes nothing of this name')
+    })
+
+    it('judges the names where every one was read, though not all that is said of them', async () => {
+        server.lookups = { workflow_inputs: { items: [input('tag')], incomplete: true, itemsWhole: true } }
+        await openOn({ other: 'x' })
+
+        await reach(field('Key'))
+
+        expect(said()).toContain('It takes nothing of this name')
+        expect(said()).not.toContain('keys are not checked')
+    })
+
+    it.each(['gone', 'c-2'])('asks nothing of a connection that does not offer the kind: %s', async (id) => {
+        await openOn({ tag: 'x' }, config, id)
+
+        await reach(field('Key'))
+
+        expect(lookups()).toEqual([])
+    })
+
+    it('reads nothing again for a window that was left and come back to', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x' })
+        await reach(field('Key'))
+        const then = Date.now() + 2 * 60_000
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => then)
+        const away = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+        onTestFinished(() => clock.mockRestore())
+
+        // Leaving the window blurs the box with nowhere it went; coming back focuses it again.
+        await act(async () => field('Key').blur())
+        away.mockRestore()
+        await reach(field('Key'))
+
+        expect(lookups()).toHaveLength(1)
+    })
+
+    it('does not flag a name while it is being typed towards one that is taken', async () => {
+        server.lookups = whole()
+        await openOn({ tag: 'x' })
+        await reach(field('Key'))
+
+        await type(field('Key'), 'envi')
+        expect(said()).not.toContain('It takes nothing of this name')
+        await type(field('Key'), 'envx')
+        expect(said()).toContain('It takes nothing of this name')
+        await type(field('Key'), 'envi')
+        await reach(field('Value'))
+
+        expect(said()).toContain('It takes nothing of this name')
     })
 })

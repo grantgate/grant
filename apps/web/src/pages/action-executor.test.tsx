@@ -793,6 +793,22 @@ describe('what an action runs', () => {
         expect(lookups().slice(before)).toEqual([])
     })
 
+    it('reads nothing again for a window that was left and come back to', async () => {
+        server.lookups = { workflows: listOf('deploy.yml') }
+        await open()
+        await reach('Workflow')
+        const before = lookups().length
+        whileLater()
+        const away = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+
+        // Leaving the window blurs the box with nowhere it went; coming back focuses it again.
+        await act(async () => field('Workflow').blur())
+        away.mockRestore()
+        await reach('Workflow')
+
+        expect(lookups().slice(before)).toEqual([])
+    })
+
     it('keeps an earlier list that could not be read again, and says so', async () => {
         server.lookups = { workflows: listOf('deploy.yml') }
         await open()

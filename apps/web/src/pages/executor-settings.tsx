@@ -51,7 +51,7 @@ interface Settings {
 }
 
 /** What the project's sources give a setting that is left out, as publishing reads them. */
-function given(
+export function given(
     setting: ExecutorSettingView,
     settings: readonly ExecutorSettingView[],
     config: unknown,
@@ -174,7 +174,7 @@ export function ExecutorSettings({
                         {...common}
                         live={live}
                         from={given(setting, settings, values, document)}
-                        ask={askOf(setting, settings, stands, connection)}
+                        ask={askOf(setting.lookup, settings, stands, connection)}
                         put={(value, kind) => write(setting.key, value, kind)}
                     />
                 )
