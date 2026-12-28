@@ -18,7 +18,7 @@ import {
     invitations,
     mayGive
 } from './invitations.ts'
-import { managersList } from './member-lists.ts'
+import { type OrgMember, orgMembers } from './members.ts'
 import { keepingAnOwner } from './owner-guard.ts'
 import { passkeyRules } from './passkey-rules.ts'
 import { passkeyProofOf, passkeySessions, signedIn } from './passkey-session.ts'
@@ -128,8 +128,8 @@ const invalidId = (key: string) =>
 
 /**
  * Ids are UUIDs: refuse anything else up front, so every dialect answers the same 400 instead of Postgres
- * failing on its uuid columns. Covers keys named `id` or `…Id` (also under `data`), `memberIdOrEmail` when
- * it is not an email, and `filterValue` when `filterField` names an id.
+ * failing on its uuid columns. Covers keys named `id` or `…Id` (also under `data`), and `memberIdOrEmail`
+ * when it is not an email.
  */
 function refuseNonUuidIds(input: unknown, depth = 0): void {
     if (depth > 8 || input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -142,10 +142,7 @@ function refuseNonUuidIds(input: unknown, depth = 0): void {
         const isId =
             key === 'id' ||
             /Id$/.test(key) ||
-            (key === 'memberIdOrEmail' && typeof value === 'string' && !value.includes('@')) ||
-            (key === 'filterValue' &&
-                typeof record.filterField === 'string' &&
-                /^(id|.+Id)$/.test(record.filterField))
+            (key === 'memberIdOrEmail' && typeof value === 'string' && !value.includes('@'))
 
         if (isId) {
             for (const item of [value].flat()) {
@@ -240,6 +237,8 @@ export interface Auth {
     setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
     /** The user's role in the organization as Better Auth stores it (`owner`, or `admin,member`), or null. */
     memberRole(userId: string, organizationId: string): Promise<string | null>
+    /** Everyone in the organization, the earliest first, with no check of who asks. */
+    members(organizationId: string): Promise<OrgMember[]>
     invitations: Invitations
     /**
      * What the user lacks for step-up (12 §6): a confirmation with their passkey, a passkey to confirm with,
@@ -412,10 +411,13 @@ export function createAuth(config: AuthConfig): Auth {
                 }
             }
         }),
-        // get-full-organization answers any member with every member and their address, as long as the library
-        // reads; list-members is kept to owners and admins (member-lists.ts) until Grant lists them itself.
-        // Its routes for invitations take nothing but an id, or list them to any member: Grant's stand in.
-        disabledPaths: ['/organization/get-full-organization', ...CLOSED_INVITATION_PATHS],
+        // The library's lists of members answer any member with everyone's address, and its routes for
+        // invitations take nothing but an id, or list them to any member. Closed over HTTP: Grant's own stand in.
+        disabledPaths: [
+            '/organization/get-full-organization',
+            '/organization/list-members',
+            ...CLOSED_INVITATION_PATHS
+        ],
         emailAndPassword: { enabled: false },
         // On in every environment (Better Auth enables it only in production). The memory store is per
         // replica or isolate; Grant's shared limiter for /api/auth/* (13) replaces it in Phase 2.
@@ -489,7 +491,6 @@ export function createAuth(config: AuthConfig): Auth {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)
                 }
-                await managersList(ctx, clock, memberRole)
                 await roles.before(ctx)
                 const request = asking.getStore()
                 if (request && /^\/organization\/(remove-member|leave)$/.test(ctx.path)) {
@@ -762,6 +763,8 @@ export function createAuth(config: AuthConfig): Auth {
         },
 
         memberRole,
+
+        members: async (organizationId) => orgMembers((await auth.$context).adapter, organizationId),
 
         invitations: invitations({
             context: () => auth.$context,

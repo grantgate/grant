@@ -784,16 +784,44 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(((await response.json()) as { code: string }).code).toBe('INVALID_ID')
         }
 
-        const listed = await b.fetch(
-            `${APP}/api/auth/organization/list-members?filterField=userId&filterValue=bob`
-        )
-        expect(listed.status).toBe(400)
         // An email is not an id: it goes through to Better Auth's own lookup.
         const byEmail = await b.fetch(
             `${APP}/api/auth/organization/remove-member`,
             json({ organizationId: '0193f2c4-0000-7000-8000-000000000001', memberIdOrEmail: 'bob@acme.test' })
         )
         expect(((await byEmail.json()) as { code?: string }).code).not.toBe('INVALID_ID')
+    })
+
+    it('lists the organization’s members with names and addresses, the earliest first', async () => {
+        const b = browser()
+        const owner = person()
+        await signIn(b, owner)
+        const organizationId = await newOrganization(b)
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+        const { db, schema, provider } = store.authDatabase as any
+        const insert = async (table: string, values: object) => {
+            const query = db.insert(schema[table]).values(values)
+            await (provider === 'pg' ? query : query.run())
+        }
+        const member = async (role: string, at: Date) => {
+            const [userId, id] = [sequential.next(), sequential.next()]
+            const email = `${userId}@acme.test`
+            const name = `${role} member`
+            await insert('auth_user', { id: userId, name, email, createdAt: at, updatedAt: at })
+            await insert('auth_member', { id, organizationId, userId, role, createdAt: at })
+            return { id, userId, name, email, role }
+        }
+        const first = await member('member', new Date(0))
+        const second = await member('admin', new Date(1_000))
+        const third = await member('owner', new Date(2_000))
+        const ownerId = (await sessionOf(b))?.user.id as string
+
+        expect(await auth.members(organizationId)).toEqual([
+            first,
+            second,
+            third,
+            { id: expect.any(String), userId: ownerId, name: owner.name, email: owner.email, role: 'owner' }
+        ])
     })
 
     it('keeps no provider tokens', async () => {
@@ -1907,12 +1935,13 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(rolesTaken).toContainEqual({ userId, projectId, actor: null })
         })
 
-        it('closes the library’s route that answers with the whole organization, and those for invitations', async () => {
+        it('closes the library’s lists of members and its routes for invitations', async () => {
             const b = browser()
             await signIn(b, person())
             const organizationId = await newOrganization(b)
             const reads = [
                 'get-full-organization',
+                'list-members',
                 'list-invitations',
                 'get-invitation',
                 'list-user-invitations'
@@ -1928,61 +1957,6 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 const response = await b.fetch(url, json({ organizationId, invitationId: organizationId }))
                 expect([path, response.status]).toEqual([path, 404])
             }
-        })
-
-        it('lists members for owners and admins of the organization only', async () => {
-            const b = browser()
-            await signIn(b, person())
-            const organizationId = await newOrganization(b)
-            const slug = `powers-${sequence}`
-            const member = await joined(b, organizationId, 'member')
-            const stranger = browser()
-            await signIn(stranger, person())
-            const admin = await joined(b, organizationId, 'member')
-            await store.authDatabase.memberWrites(store.authDatabase.db).setRole(admin.memberId, 'admin')
-            const status = async (who: Browser, path: string) =>
-                (await who.fetch(`${APP}/api/auth/organization/${path}`)).status
-
-            for (const path of [
-                `list-members?organizationId=${organizationId}`,
-                `list-members?organizationSlug=${slug}`
-            ]) {
-                expect([path, await status(b, path), await status(admin.b, path)]).toEqual([path, 200, 200])
-                expect([path, await status(member.b, path), await status(stranger, path)]).toEqual([
-                    path,
-                    403,
-                    403
-                ])
-                expect(await status(browser(), path)).toBe(401)
-            }
-            // An organization of one's own opens no other's list, named by its slug or its id.
-            const theirs = await newOrganization(stranger)
-            const bySlug = `list-members?organizationId=${theirs}&organizationSlug=${slug}`
-            expect(await status(stranger, bySlug)).toBe(403)
-        })
-
-        it('leaves a list it cannot place to the library, which refuses it and lists nothing', async () => {
-            const b = browser()
-            await signIn(b, person())
-            const organizationId = await newOrganization(b)
-            const slug = `powers-${sequence}`
-            const member = await joined(b, organizationId, 'member')
-            const list = async (who: Browser, query: string) => {
-                const response = await who.fetch(`${APP}/api/auth/organization/list-members?${query}`)
-
-                return { status: response.status, text: await response.text() }
-            }
-
-            // A key given twice reaches the hooks as a list.
-            for (const one of [`organizationId=${organizationId}`, `organizationSlug=${slug}`]) {
-                for (const who of [b, member.b]) expect((await list(who, `${one}&${one}`)).status).toBe(400)
-            }
-            // None named and none active: an owner is told that, not that the list is not theirs.
-            expect((await to(b, 'set-active', { organizationId: null })).status).toBe(200)
-            const { status, text } = await list(b, '')
-
-            expect(status).toBe(400)
-            expect(text).not.toContain('@acme.test')
         })
 
         it('counts an owner beyond the first hundred members, which the library reads unless told', async () => {
