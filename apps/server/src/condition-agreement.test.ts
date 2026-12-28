@@ -7,6 +7,8 @@ import {
     parseConfig,
     RELEASE_STATUSES,
     type ReleaseStatus,
+    RUN_NAMES,
+    type RunName,
     SCHEMA_VERSION
 } from '@grantgate/config-model'
 import {
@@ -16,8 +18,6 @@ import {
     evaluateActionRules,
     projectNamespace,
     type ReleaseRecord,
-    RUN_NAMES,
-    type RunName,
     releaseCardEvent,
     releaseEventNamespace,
     resolveFields,

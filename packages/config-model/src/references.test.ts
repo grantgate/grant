@@ -140,6 +140,20 @@ describe('validateReferences', () => {
         expect(check(minimal, edit)).toContain(expected)
     })
 
+    it.each([
+        ['sends grant_context', {}, 25, 'maps 25 plus grant_context'],
+        ['does not send it', { includeGrantContext: false }, 26, 'maps 26']
+    ])('counts what an action that %s sends to GitHub, and says so', (_, settings, mapped, said) => {
+        const doc = JSON.parse(JSON.stringify(minimal)) as Doc
+        Object.assign(doc.actions[0].executor.config, settings)
+        doc.actions[0].mapping = Object.fromEntries(Array.from({ length: mapped }, (_, i) => [`k${i}`, 'v']))
+        const { config } = parseConfig(doc)
+
+        const limit = config && validateReferences(config).find((issue) => issue.code === 'CFG-402')
+
+        expect(limit?.message.endsWith(said)).toBe(true)
+    })
+
     it('requires actions in one lock group to share a scope', () => {
         const issues = check(
             web,

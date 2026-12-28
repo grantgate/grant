@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The names conditions read, judged as a draft is. That the values agree is checked in apps/server.
 
-import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { SCHEMA_VERSION, UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import { factShapes } from './condition-names.ts'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
-import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
 const connections = new Map([

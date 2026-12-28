@@ -276,7 +276,6 @@ export {
     type RunInputValue,
     validateRunInputs
 } from './run-inputs.ts'
-export { RUN_INPUT_NAMES, RUN_NAMES, type RunName, UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 export {
     MAX_RUN_SNAPSHOT_CHARS,
     type RunReleaseSnapshot,

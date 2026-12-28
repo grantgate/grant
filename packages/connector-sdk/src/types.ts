@@ -92,8 +92,13 @@ export interface MappingSpec {
     target: 'inputs' | 'body' | 'parameters' | 'variables' | 'none'
     /** `string`: every rendered value is stringified (07). */
     valueType: 'string' | 'json'
-    /** Including `grant_context` where the executor adds it. */
+    /** Including the keys in `adds`. */
     maxKeys?: number
+    /**
+     * The keys Grant adds to the mapping by itself, so that a form can show them and count them against
+     * `maxKeys`. `setting` names the boolean setting of the executor that leaves the key out when `false`.
+     */
+    adds?: ReadonlyArray<{ key: string; setting: string }>
     secretsAllowed: 'none' | 'headers_auth'
     /**
      * The list of the connector's `lookups` that offers the keys the target takes, for a form to suggest them

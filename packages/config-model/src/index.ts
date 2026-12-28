@@ -112,6 +112,16 @@ export {
     validateReferences
 } from './references.ts'
 export {
+    FIELD_VALUE_TYPES,
+    NAMESPACE_TYPES,
+    RUN_INPUT_NAMES,
+    RUN_INPUT_TYPES,
+    RUN_NAMES,
+    type RunName,
+    UNRECORDED_RELEASE_FACTS,
+    type ValueType
+} from './run-names.ts'
+export {
     type Action,
     type Channel,
     type Environment,

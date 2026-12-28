@@ -3,6 +3,7 @@
 // has nothing that could be its guard (`bareUses`). Only warnings, beside what is said of names.
 
 import type { ProjectConfig } from '@grantgate/config-model'
+import { UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
 import {
     bareUses,
     type Held,
@@ -14,7 +15,6 @@ import {
 import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
 import { releaseEventNulls } from './release-card.ts'
 import { RUN_EVENT_NULLS } from './run-card.ts'
-import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 /** Whether a name holds null whatever happens, or only sometimes. */
 type Null = 'always' | 'sometimes'

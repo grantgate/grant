@@ -14,8 +14,11 @@ export interface InputIssue {
     message: string
 }
 
-/** The types this page has a control for. */
-const DRAWN = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
+/**
+ * The types this page has a control for. A list of its own: a type made runnable later is said not to be
+ * filled in here until it has a control, rather than given a plain box.
+ */
+export const DRAWN = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
 const CHOICES = new Set(['select', 'multiselect'])
 const BOX = 'input mt-1'
 

@@ -242,6 +242,7 @@ describe('connections over HTTP', () => {
                                 target: 'inputs',
                                 valueType: 'string',
                                 maxKeys: 25,
+                                adds: [{ key: 'grant_context', setting: 'includeGrantContext' }],
                                 secretsAllowed: 'none',
                                 lookup: {
                                     resource: 'workflow_inputs',

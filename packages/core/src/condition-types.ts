@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Comparisons in a CEL condition that cannot answer as written because the two sides are of different types:
 // `==` is never true, so a rule that disables an action silently never applies, `!=` is never false, and
-// `<` or `>` fails. Judged by the types of the names (`NAMESPACE_TYPES`, run-names.ts), of the project's own
+// `<` or `>` fails. Judged by the types of the names (`NAMESPACE_TYPES`, config-model), of the project's own
 // fields and inputs and of a few calls. A warning has to be certainly true: of a side whose type is not
 // certain nothing is said, and neither of null.
 
 import type { ProjectConfig } from '@grantgate/config-model'
+import { FIELD_VALUE_TYPES, NAMESPACE_TYPES, RUN_INPUT_TYPES, type ValueType } from '@grantgate/config-model'
 import { type Comparison, comparisonsOf, type Issue, type Operand, yesOrNoNames } from '@grantgate/expression'
 import { type ConditionPlace, code, whereOf } from './condition-names.ts'
 import { hasHiddenChars } from './release-type.ts'
-import { FIELD_VALUE_TYPES, NAMESPACE_TYPES, RUN_INPUT_TYPES, type ValueType } from './run-names.ts'
 import { MAX_NAME } from './template-names.ts'
 
 type Kind = 'string' | 'number' | 'bool' | 'timestamp' | 'duration' | 'list' | 'map' | 'null'

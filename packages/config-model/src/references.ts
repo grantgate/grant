@@ -398,7 +398,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-402',
                 at('mapping'),
-                `GitHub allows ${LIMITS.githubInputs} workflow inputs; \`${action.id}\` maps ${keys.length} plus grant_context`,
+                `GitHub allows ${LIMITS.githubInputs} workflow inputs; \`${action.id}\` maps ${keys.length}${withContext ? ' plus grant_context' : ''}`,
                 { action: action.id, n: keys.length }
             )
         }

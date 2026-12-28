@@ -48,8 +48,12 @@ const executor = z.strictObject({
         maxKeys: z
             .int()
             .optional()
+            .describe('The most keys sent, among them those of `adds` that the action does not turn off.'),
+        adds: z
+            .array(z.strictObject({ key: z.string(), setting: z.string() }))
+            .optional()
             .describe(
-                'The most keys sent, among them `grant_context`, which Grant adds to the mapping where the kind declares an `includeGrantContext` setting and the action does not turn it off.'
+                'The keys Grant adds to the mapping by itself, each unless the boolean `setting` of the executor is `false`.'
             ),
         secretsAllowed: z.enum(['none', 'headers_auth']),
         lookup: z

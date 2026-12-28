@@ -6,7 +6,8 @@ import {
     parseConfig,
     type Rule,
     readExport,
-    SCHEMA_VERSION
+    SCHEMA_VERSION,
+    UNRECORDED_RELEASE_FACTS
 } from '@grantgate/config-model'
 import { ROW_FIELDS } from '@grantgate/expression/rows'
 import { describe, expect, it } from 'vitest'
@@ -25,7 +26,6 @@ import { releaseNamespace } from './release-card.ts'
 import { matchReleaseType } from './release-type.ts'
 import { versionSortKey } from './release-version.ts'
 import { memoryReleases } from './releases.fixtures.ts'
-import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 const context: ActionRuleContext = {
     project: { slug: 'web', vars: { ON_CALL: 'yes' } },

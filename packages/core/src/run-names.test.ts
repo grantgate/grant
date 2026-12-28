@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The names a run's templates read. That they are the ones a run renders is checked in apps/server.
+// The list is config-model's: the test stands here, where the expression package it is held to is at hand.
 
+import { RUN_NAMES, UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
 import { CONTEXTS } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
-import { RUN_NAMES, UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 describe('RUN_NAMES', () => {
     it.each(['mapping', 'executor.config'] as const)('has the namespaces %s may read', (context) => {

@@ -495,6 +495,79 @@ describe('checkRules', () => {
         })
     })
 
+    it('warns about a name in a reason that nothing has, says which was probably meant and where', () => {
+        const reason =
+            "{{ release.tagg }} {{ release.fields.imag }} {{ project.vars.region }} {{ release.nope | default('x') }} {{ release.tagg }}"
+        const document = rules({ id: 'typo', when: 'true', reason })
+
+        const found = checked(document)
+        const published = checkConfig(document, context)
+
+        expect(found.map(({ severity, code, path }) => `${severity} ${code} ${path}`)).toEqual([
+            'warning TPL-110 rules[typo].reason',
+            'warning CFG-210 rules[typo].reason',
+            'warning TPL-110 rules[typo].reason',
+            'warning TPL-110 rules[typo].reason',
+            'warning TPL-110 rules[typo].reason'
+        ])
+        expect(found[0]?.message).toBe(
+            'There is no `release.tagg`, so nothing is written there. Correct the name. Did you mean `release.tag`?'
+        )
+        expect(found[1]?.message).toContain('Did you mean `release.fields.image`?')
+        expect(found[3]?.message).toContain('`release.nope`, so only its `default` is ever written there.')
+        // Each where it is written, a name written twice at both.
+        expect(found.map(({ range }) => range && reason.slice(range.start, range.end))).toEqual([
+            '{{ release.tagg }}',
+            '{{ release.fields.imag }}',
+            '{{ project.vars.region }}',
+            "{{ release.nope | default('x') }}",
+            '{{ release.tagg }}'
+        ])
+        // Advice only: nothing that was published stops publishing.
+        expect(published.errors).toEqual([])
+        expect(published.warnings.filter(({ path }) => path === 'rules[typo].reason')).toHaveLength(5)
+    })
+
+    it.each([
+        ['release.field.url', '`release.field`', '`release.fields`'],
+        ['release.comit.sha', '`release.comit`', '`release.commit`'],
+        ['release.versoin.tags', '`release.versoin`', '`release.version`'],
+        ['project.var.region', '`project.var`', '`project.vars`']
+    ])('says which part of %s is not there', (name, wrong, meant) => {
+        const found = checked(rules({ id: 'typo', when: 'true', reason: `{{ ${name} }}` }))
+
+        expect(found.map(({ message }) => message)).toEqual([
+            `There is no ${wrong}, so nothing is written there. Correct the name. Did you mean ${meant}?`
+        ])
+    })
+
+    it('says nothing of a name in a reason that is there, or that Grant is yet to record', () => {
+        const reason =
+            '{{ release.tag }} {{ release.fields.image }} {{ release.commit.message }} {{ release.changes }} {{ environment.name }} {{ environment }} {{ release.version.major }}'
+
+        expect(checked(rules({ id: 'fine', when: 'true', reason }))).toEqual([])
+    })
+
+    it('takes a `default` for what a rule with no environment never has, and warns of it without one', () => {
+        const written = (reason: string) => {
+            const document = rules({ id: 'anywhere', when: 'true', reason })
+            for (const action of document.actions) action.availability.environments = []
+
+            return checked(document).map(({ message }) => message)
+        }
+        const without =
+            'No action of this rule has an environment, so nothing is written there. Remove it, or give it a `default` filter.'
+
+        expect(written("{{ environment.name | default('all places') }}")).toEqual([])
+        expect(written("{{ environment | default('all places') }}")).toEqual([])
+        expect(written('{{ environment.name }}')).toEqual([without])
+        expect(written('{{ environment }}')).toEqual([without])
+        // A wrong name is one whether or not there is a `default`.
+        expect(written("{{ environment.nmae | default('all places') }}")).toEqual([
+            expect.stringContaining('`environment.nmae`, so only its `default` is ever written there.')
+        ])
+    })
+
     it('says nothing of what else is wrong with the document', () => {
         const document = rules({ id: 'fine', when: 'true' })
         document.actions[0].availability.visibleWhen = 'release.tag =='
