@@ -13,6 +13,7 @@ import {
     draftAt,
     editor,
     press,
+    queries,
     render,
     scriptedPages,
     sent,
@@ -350,6 +351,153 @@ describe('the setup checklist', () => {
         expect(button('Hide checklist')).toBeDefined()
     })
 
+    it('keeps the workflow check in the one-line form when another step is unknown first', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = {
+            ...completeWithUnknown(),
+            items: completeWithUnknown().items.map((item) =>
+                item.key === 'source' ? one('source', 'not_known', undefined, true) : item
+            )
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Setup complete. Connect a source is not known.')
+        expect(container.textContent).toContain('Read from the draft configuration.')
+        expect(button('Check workflow files')).toBeDefined()
+    })
+
+    it('says when the workflow check fails in the one-line form', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = completeWithUnknown()
+        await render('/projects/web')
+        server.setupChecklistProblem = {
+            status: 429,
+            body: { code: 'rate_limited', detail: 'Too many checklist reads. Wait a minute.' }
+        }
+        await press('Check workflow files')
+
+        expect(alert()).toContain('Too many checklist reads')
+        expect(button('Check workflow files')).toBeDefined()
+    })
+
+    it('keeps the full list and its caveats when the configuration was not checked or read', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = {
+            ...completeWithUnknown(),
+            configuration: { from: null, unreadable: ['draft'], checked: false }
+        }
+        window.localStorage.setItem('grant.setupChecklistHidden.o-1.web.u-owner', '1')
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Set up this project')
+        expect(container.textContent).toContain('Could not read the draft configuration.')
+        expect(container.textContent).toContain('Your checks are used up for this minute')
+        window.localStorage.clear()
+    })
+
+    it('says the explicit workflow answer is old when the checklist answer changed', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = completeWithUnknown()
+        server.setupChecklistWorkflow = {
+            ...completeWithUnknown(),
+            items: completeWithUnknown().items.map((item) =>
+                item.key === 'workflow'
+                    ? one('workflow', 'not_done', {
+                          count: 1,
+                          problems: [
+                              { action: 'deploy-production', reason: 'missing_inputs', missing: ['tag'] }
+                          ]
+                      })
+                    : item
+            )
+        }
+        await render('/projects/web')
+        await press('Check workflow files')
+        expect(container.textContent).toContain('(tag)')
+
+        server.setupChecklist = {
+            ...completeWithUnknown(),
+            configuration: { from: 'published', unreadable: [], checked: true }
+        }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['setup-checklist', 'o-1', 'web', 'u-owner'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain(
+            'The configuration changed since. Check the workflow files again.'
+        )
+        expect(container.textContent).not.toContain('(tag)')
+        expect(button('Check workflow files')).toBeDefined()
+    })
+
+    it('says so for another draft too, where the steps read the same', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = completeWithUnknown()
+        server.setupChecklistWorkflow = {
+            ...completeWithUnknown(),
+            items: completeWithUnknown().items.map((item) =>
+                item.key === 'workflow'
+                    ? one('workflow', 'not_done', {
+                          count: 1,
+                          problems: [{ action: 'deploy-production', reason: 'not_found' }]
+                      })
+                    : item
+            )
+        }
+        await render('/projects/web')
+        await press('Check workflow files')
+        expect(container.textContent).toContain('the workflow file was not found')
+
+        // A tab that is looked at again reads the same: the answer stays.
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['setup-checklist', 'o-1', 'web', 'u-owner'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('the workflow file was not found')
+
+        server.draft = draftAt(3, projectDocument)
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['draft', 'o-1', 'web'] })
+        })
+        await settle()
+        expect(container.textContent).not.toContain('the workflow file was not found')
+        expect(container.textContent).toContain(
+            'The configuration changed since. Check the workflow files again.'
+        )
+    })
+
+    it('does not stop at a disabled publish button but moves to the editor', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = mixed()
+        await render('/projects/web')
+        await type(editor(), '{"changed": true}')
+
+        expect((container.querySelector('#configuration-publish') as HTMLButtonElement).disabled).toBe(true)
+        await press('Publish')
+        expect(document.activeElement).toBe(editor())
+    })
+
+    it('takes the names from the published document when the draft cannot be read', async () => {
+        server.draft = draftAt(2, { not: 'a configuration' })
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-21T10:00:00.000Z',
+            document: projectDocument
+        }
+        server.setupChecklist = {
+            ...mixed(),
+            configuration: { from: 'published', unreadable: ['draft'], checked: true }
+        }
+        await render('/projects/web')
+
+        const access = row('Who can press and approve').textContent
+        expect(access).toContain('Deploy to production')
+        expect(access).toContain('Production')
+        expect(access).not.toContain('deploy-production')
+    })
+
     it('hides Setup complete for this browser, project and person', async () => {
         window.localStorage.clear()
         server.setupChecklist = allDone()
@@ -459,5 +607,91 @@ describe('the setup checklist', () => {
         server.setupChecklistProblem = null
         await press('Try again')
         expect(container.textContent).toContain('Setup complete.')
+    })
+
+    it('keeps the explicit workflow answer when a fresh read says the same', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = completeWithUnknown()
+        server.setupChecklistWorkflow = {
+            ...completeWithUnknown(),
+            items: completeWithUnknown().items.map((item) =>
+                item.key === 'workflow'
+                    ? one('workflow', 'not_done', {
+                          count: 1,
+                          problems: [
+                              { action: 'deploy-production', reason: 'missing_inputs', missing: ['tag'] }
+                          ]
+                      })
+                    : item
+            )
+        }
+        await render('/projects/web')
+        await press('Check workflow files')
+        expect(container.textContent).toContain('(tag)')
+        expect(sent('GET', '/setup-checklist?check=workflow')).toHaveLength(1)
+
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['setup-checklist', 'o-1', 'web', 'u-owner'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('(tag)')
+        expect(container.textContent).not.toContain(
+            'The configuration changed since. Check the workflow files again.'
+        )
+        expect(sent('GET', '/setup-checklist?check=workflow')).toHaveLength(1)
+    })
+
+    it('offers no Show the problems button in the author’s waiting view', async () => {
+        server.draft = {
+            ...draftAt(2, projectDocument),
+            status: 'pending_approval',
+            editors: ['u-owner']
+        }
+        server.setupChecklist = mixed()
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Withdraw to edit it')
+        expect(button('Show the problems')).toBeUndefined()
+    })
+
+    it('still offers Show the problems to an approver with refused items', async () => {
+        server.draft = {
+            ...draftAt(2, projectDocument),
+            status: 'pending_approval',
+            editors: ['u-author']
+        }
+        server.setupChecklist = mixed()
+        server.check = {
+            valid: false,
+            errors: [{ code: 'CFG-201', severity: 'error', path: '', pointer: [], message: 'No connection' }],
+            warnings: []
+        }
+        await render('/projects/web')
+
+        expect(container.querySelector('#configuration-problems')).not.toBeNull()
+        expect(button('Show the problems')).toBeDefined()
+    })
+
+    it('shows the server reason in the one-line form when the workflow could not be checked', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.setupChecklist = {
+            ...completeWithUnknown(),
+            items: completeWithUnknown().items.map((item) =>
+                item.key === 'workflow'
+                    ? one('workflow', 'not_known', {
+                          count: 1,
+                          problems: [{ action: 'deploy-production', reason: 'rate_limited' }]
+                      })
+                    : item
+            )
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain(
+            'Setup complete. Deploy to production: workflow files could not all be checked now.'
+        )
+        expect(container.textContent).not.toContain('Setup complete. The workflow files were not checked.')
+        expect(button('Check workflow files')).toBeUndefined()
     })
 })

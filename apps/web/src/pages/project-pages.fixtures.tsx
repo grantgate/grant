@@ -175,6 +175,8 @@ export const server = {
     createProblem: null as Problem | null,
     /** What checking an export answers. */
     importCheck: null as Record<string, unknown> | null,
+    /** What the next import checks wait for, one promise per request in order. */
+    holdImportChecks: [] as Promise<void>[],
     /** The built-in templates, and the export envelope of each. */
     templates: [] as TemplateSummary[],
     templateExports: {} as Record<string, TemplateExport>,
@@ -680,7 +682,9 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url === '/api/v1/projects/import/check' && method === 'POST') {
-        return json(200, server.importCheck)
+        const result = server.importCheck
+        const held = server.holdImportChecks.shift()
+        return held ? held.then(() => json(200, result)) : json(200, result)
     }
 
     if (url === '/api/v1/projects/import' && method === 'POST') {
@@ -1323,6 +1327,7 @@ export function scriptedPages() {
             approve: 'published',
             createProblem: null,
             importCheck: null,
+            holdImportChecks: [],
             templates: [],
             templateExports: {},
             templateListProblem: null,
