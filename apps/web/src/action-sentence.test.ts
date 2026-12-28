@@ -68,8 +68,16 @@ describe('an action as a sentence', () => {
             'When a Deployer or one of 2 named people'
         )
         expect(run({ users: ['a@acme.test'] })).toBe('When 1 named person')
-        expect(run({ groups: ['ops'] })).toBe('When a member of 1 group')
-        expect(run({ roles: [], users: [] })).toBe('When someone')
+        // Groups do not count yet: they are not named beside those who do.
+        expect(run({ roles: ['deployer'], groups: ['ops'] })).toBe('When a Deployer')
+        // Nobody named is as left out, as the server has it.
+        expect(run({ roles: [], users: [] })).toBe('When a Deployer or Project admin')
+    })
+
+    it('says that nobody can press a button whose list names groups alone', () => {
+        expect(said(sentence({ guards: { run: { groups: ['ops'] } } }))).toContain(
+            'Nobody can press it yet. When someone presses Deploy on a Release release in Production, Grant'
+        )
     })
 
     it('says a role as it is written where it is none, whatever every object has under it', () => {

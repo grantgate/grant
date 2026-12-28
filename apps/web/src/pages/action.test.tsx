@@ -74,7 +74,8 @@ describe('the page of an action', () => {
         expect(fold('guards').querySelector('summary')?.textContent).toBe(
             'GuardsA confirm, a passkey and 1 approval'
         )
-        expect(fold('guards').open).toBe(false)
+        // One with no form of its own starts folded.
+        expect(fold('notify').open).toBe(false)
     })
 
     it('opens the section a part of the sentence comes from, and takes the keyboard there', async () => {
@@ -134,11 +135,11 @@ describe('the page of an action', () => {
             await act(async () => router.navigate({ to: path, search } as never))
             await settle()
         }
-        await click(nav()[5])
+        await click(nav()[9])
 
         await to('/projects/web/configure/actions/rollback')
         expect(document.querySelector('h1')?.textContent).toBe('Roll back')
-        expect(fold('guards').open).toBe(false)
+        expect(fold('notify').open).toBe(false)
 
         await to('/projects/web/configure/actions/rollback', { section: 'lock' })
         expect(fold('lock').open).toBe(true)

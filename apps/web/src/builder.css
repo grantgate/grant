@@ -321,6 +321,27 @@
         min-width: 0;
     }
 
+    /* Who a list names besides its roles, and what a field comes to in each place. */
+    .named,
+    .holds {
+        display: grid;
+        gap: var(--s-1);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .named li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1) var(--s-3);
+    }
+
+    .holds {
+        color: var(--ink-soft);
+        font-size: var(--text-s);
+    }
+
     /* The inputs of an action, one a row: its name, then its fields when it is opened. */
     .inputs {
         display: grid;
