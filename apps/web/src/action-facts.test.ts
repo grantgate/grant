@@ -286,13 +286,16 @@ describe('what an action does, in a line', () => {
             { id: 'dev', name: 'Development', color: 'cyan', protected: false },
             { id: 'production', name: 'Production', color: 'orange', protected: true }
         ])
-        expect(said.runs).toEqual({ name: 'Test run', value: 'deploy.yml' })
+        expect(said.runs).toEqual({ name: 'Test run', kind: 'test.run', value: 'deploy.yml' })
     })
 
     it('shows the first setting that says something when the required one does not', () => {
         expect(on([], run({ note: 'long', path: '/deployments' })).runs.value).toBe('/deployments')
         expect(on([], run({ repo: 'acme/web' })).runs.value).toBeUndefined()
-        expect(on([], { executor: { kind: 'other.kind' } }).runs).toEqual({ name: 'other.kind' })
+        expect(on([], { executor: { kind: 'other.kind' } }).runs).toEqual({
+            name: 'other.kind',
+            kind: 'other.kind'
+        })
         expect(on([], { executor: undefined }).runs).toEqual({ name: 'nothing yet' })
     })
 

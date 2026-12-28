@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// The actions list and a new action in Thai, and a switch of language while they are shown.
+import { afterEach, describe, expect, it } from 'vitest'
+import { starterDocument } from '../draft-data.ts'
+import { chooseLocale } from '../i18n.ts'
+import { draftAt, press, render, scriptedPages, server, settle, type } from './project-pages.fixtures.tsx'
+
+scriptedPages()
+
+const starter = starterDocument(1, { slug: 'web', name: 'Web' })
+const guarded = { ...starter, environments: [{ ...starter.environments[0], protected: true }] }
+const kinds = [
+    {
+        kind: 'manual.checklist',
+        name: 'Test workflow',
+        settings: [{ key: 'workflow', label: 'Workflow', help: '', type: 'text' as const, required: true }]
+    }
+]
+const action = {
+    id: 'deploy',
+    label: 'Deploy',
+    availability: { releaseTypes: ['release'], environments: ['production'] },
+    executor: { kind: 'manual.checklist', config: { workflow: 'deploy.yml' } },
+    order: 0
+}
+const open = async (document: unknown = { ...guarded, actions: [action] }) => {
+    server.localExecutors = kinds
+    server.draft = draftAt(1, document)
+    return render('/projects/web/configure/actions')
+}
+const body = () => document.body.textContent ?? ''
+const field = () => document.querySelector('dialog input') as HTMLInputElement
+
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
+
+describe('the list of actions in Thai', () => {
+    it('says its rows in Thai, and switches while it is shown', async () => {
+        await chooseLocale('th')
+        await open()
+
+        expect(body()).toContain('สร้าง Action')
+        expect(body()).toContain(
+            'รัน Test workflow deploy.yml บน Production, protected หลังยืนยัน ใช้ Passkey และได้รับอนุมัติ 1 ครั้ง'
+        )
+
+        await chooseLocale('en', false)
+        await settle()
+        expect(body()).toContain(
+            'On Production, protected runs Test workflow deploy.yml, after a confirm, a passkey and 1 approval.'
+        )
+
+        await chooseLocale('th')
+        await settle()
+        expect(body()).toContain('หลังยืนยัน ใช้ Passkey')
+    })
+
+    it('keeps the name of a place as it was written, also where it looks like markup', async () => {
+        const [place] = guarded.environments
+        const environments = [
+            { ...place, name: 'EU <b>west</b>' },
+            { ...place, id: 'staging', name: 'Staging', protected: false }
+        ]
+        const availability = { ...action.availability, environments: ['production', 'staging'] }
+        await chooseLocale('th')
+        await open({ ...guarded, environments, actions: [{ ...action, availability }] })
+
+        expect(body()).toContain('ได้รับอนุมัติ 1 ครั้ง บน EU <b>west</b>')
+    })
+
+    it('says the empty list in Thai', async () => {
+        await chooseLocale('th')
+        await open(starter)
+
+        expect(body()).toContain('ยังไม่มีปุ่ม')
+    })
+})
+
+describe('a new action in Thai', () => {
+    it('says its fields and a missing label in Thai, and keeps what was typed across a switch', async () => {
+        await chooseLocale('th')
+        await open(guarded)
+        await press('สร้าง Action')
+
+        expect(body()).toContain('ข้อความบนปุ่ม')
+        expect(body()).toContain('ใช้กับ Release ชนิดใด')
+
+        await press('สร้าง')
+        expect(body()).toContain('ใส่ข้อความบนปุ่ม')
+
+        await type(field(), 'ดีพลอย')
+        await chooseLocale('en', false)
+        await settle()
+        expect(body()).toContain('What the button says')
+        expect(field().value).toBe('ดีพลอย')
+        await chooseLocale('th')
+        await settle()
+        expect(body()).toContain('ข้อความบนปุ่ม')
+        expect(field().value).toBe('ดีพลอย')
+    })
+})
