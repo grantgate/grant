@@ -152,7 +152,6 @@ function DraftRoom(props: RoomProps) {
                     (access.state === 'loading' || access.state === 'known') && <p>{t('builder.loading')}</p>
                 ) : canConfigure ? (
                     <p>
-                        This project is not in the organization's list, so a first draft cannot be named after
                         <Trans
                             i18nKey="builder.notInList"
                             ns="build"

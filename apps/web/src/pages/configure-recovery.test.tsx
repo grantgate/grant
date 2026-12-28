@@ -304,7 +304,11 @@ describe('the room', () => {
 
         await open()
 
-        expect(page()).toContain("This project is not in the organization's list")
+        // Once, and whole.
+        expect(page().split('This project is not in')).toHaveLength(2)
+        expect(page()).toContain(
+            "This project is not in the organization's list, so a first draft cannot be named after it. Open it from Projects."
+        )
         expect(field()).toBeNull()
     })
 })
