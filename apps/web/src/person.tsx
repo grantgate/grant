@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useId, useRef, useState } from 'react'
 import { api, type Me } from './api.ts'
+import { LocaleSwitch } from './locale-switch.tsx'
 import { chooseTheme, useTheme } from './theme.ts'
 import { ErrorNote } from './ui.tsx'
 
@@ -93,6 +94,7 @@ export function Person({ user }: { user: Me['user'] }) {
                         ))}
                     </div>
                 </fieldset>
+                <LocaleSwitch />
                 <Link to="/organizations" className="underline" onClick={() => menu.current?.hidePopover?.()}>
                     Organizations and account
                 </Link>

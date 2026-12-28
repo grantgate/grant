@@ -1,0 +1,8 @@
+{
+    "language": {
+        "label": "Language",
+        "english": "English",
+        "thai": "ไทย",
+        "loadFailed": "Thai could not be loaded. Try again."
+    }
+}

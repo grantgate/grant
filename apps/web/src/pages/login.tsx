@@ -7,6 +7,7 @@ import { useRouter, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api } from '../api.ts'
 import { Door } from '../door.tsx'
+import { LocaleSwitch } from '../locale-switch.tsx'
 import { signInWithPasskey } from '../passkey.ts'
 import { signInErrorText } from '../sign-in-errors.ts'
 import { ErrorNote, ProviderButtons } from '../ui.tsx'
@@ -59,7 +60,7 @@ export function Login() {
     const passkey = meta.data?.auth?.passkey === true
 
     return (
-        <Door title="Sign in to Grant">
+        <Door title="Sign in to Grant" steps={<LocaleSwitch />}>
             {meta.isError && <ErrorNote error={meta.error} />}
             <ErrorNote error={error} />
             {meta.data && (
