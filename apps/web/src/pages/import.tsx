@@ -19,6 +19,7 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { Markdown } from '../markdown.tsx'
+import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote, Issues } from '../ui.tsx'
 
@@ -301,20 +302,22 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 to: '/projects/$project',
                 params: { project: imported.project.slug },
                 state: {
-                    notice: [
-                        `Imported ${imported.project.name} as a draft.`,
-                        imported.unboundConnections.length > 0
-                            ? 'Publishing it reports the connections still to bind.'
-                            : '',
-                        imported.secrets.length > 0
-                            ? 'Grant cannot store the secrets it names yet, so actions that use them fail when run.'
-                            : '',
-                        imported.errors.length > 0
-                            ? 'Fix what publishing would refuse, then publish it.'
-                            : 'Review it, then publish it.'
-                    ]
-                        .filter((part) => part !== '')
-                        .join(' '),
+                    notice: {
+                        parts: [
+                            said('settings:import.importedNotice', {
+                                project: imported.project.name
+                            }),
+                            ...(imported.unboundConnections.length > 0
+                                ? [said('settings:import.publishingUnbound')]
+                                : []),
+                            ...(imported.secrets.length > 0 ? [said('settings:import.noSecrets')] : []),
+                            said(
+                                imported.errors.length > 0
+                                    ? 'settings:import.fixFindings'
+                                    : 'settings:import.reviewPublish'
+                            )
+                        ]
+                    },
                     ...(imported.errors.length + imported.warnings.length > 0 && {
                         findings: {
                             draftId: imported.draft.id,

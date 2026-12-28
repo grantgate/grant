@@ -8,6 +8,7 @@ import { Button, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
@@ -16,10 +17,11 @@ import { ErrorNote, Issues } from '../ui.tsx'
 import { ProjectNotes } from './releases.tsx'
 
 export function ExportProject() {
+    const { t } = useTranslation('settings')
     const { project } = useParams({ from: '/projects/$project/export' })
 
     return (
-        <OrgGate title={`Export ${project}`} wide>
+        <OrgGate title={t('export.title', { project })} wide>
             {(_me, organization) => (
                 <ForConfigurers key={project} project={project} organization={organization} />
             )}
@@ -32,6 +34,7 @@ export function ExportProject() {
  * gives is the configuration.
  */
 function ForConfigurers({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const { t } = useTranslation('settings')
     const access = useProjectPermissions(project, organization)
     const may = access.permissions?.includes('project.configure')
     // Once shown it stays, with what was chosen in it: the server refuses who no longer may.
@@ -43,18 +46,10 @@ function ForConfigurers({ project, organization }: { project: string; organizati
         <>
             {/* In one place whatever follows, so that the focus on it stays. */}
             <ProjectNotes project={project} organization={organization} saysAccess={false} />
-            <AccessNote access={access} unknown="So this page cannot say whether you may export it." />
+            <AccessNote access={access} unknown={t('export.unknownAccess')} />
             {may === false &&
-                (shown ? (
-                    <p role="alert">Your roles no longer allow exporting this project.</p>
-                ) : (
-                    <p>
-                        Your roles in this organization and in this project cannot see its configuration, so
-                        they cannot export it. A project admin, or an owner or admin of the organization, can
-                        give you the builder role.
-                    </p>
-                ))}
-            {!shown && access.state === 'loading' && <p>Loading…</p>}
+                (shown ? <p role="alert">{t('export.lostRole')}</p> : <p>{t('export.cannotSee')}</p>)}
+            {!shown && access.state === 'loading' && <p>{t('export.loading')}</p>}
             {shown && <Exporter project={project} organization={organization} />}
         </>
     )
@@ -88,6 +83,7 @@ function choicesOf(document: Record<string, unknown> | undefined) {
 }
 
 function Exporter({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const { t } = useTranslation('settings')
     const { id: org, client, stopped } = organization
     const askAgainWhenRefused = useAskAgainWhenRefused()
     const config = useQuery({
@@ -145,13 +141,15 @@ function Exporter({ project, organization }: { project: string; organization: Pi
         ? [
               ...variables
                   .filter((key) => !offered.variables.some((variable) => variable.key === key))
-                  .map((key) => `variable ${key}`),
-              ...repos.filter((id) => !offered.repos.includes(id)).map((id) => `source ${id}`)
+                  .map((key) => t('export.goneVariable', { key })),
+              ...repos
+                  .filter((id) => !offered.repos.includes(id))
+                  .map((id) => t('export.goneSource', { key: id }))
           ]
         : []
     const unfit = moved
         ? offered.variables.flatMap(({ key, problem }) =>
-              problem !== null && variables.includes(key) ? [`variable ${key} (its value ${problem})`] : []
+              problem !== null && variables.includes(key) ? [t('export.unfitVariable', { key, problem })] : []
           )
         : []
     const chooseAgain = () => {
@@ -256,38 +254,40 @@ function Exporter({ project, organization }: { project: string; organization: Pi
 
     return (
         <>
-            {config.isPending && <p>Loading the configuration…</p>}
+            {config.isPending && <p>{t('export.loadingConfig')}</p>}
             <ErrorNote error={config.error} />
-            {config.data === null && (
-                <p>
-                    This project has no published configuration yet. Publish it, then export what is
-                    published.
-                </p>
-            )}
+            {config.data === null && <p>{t('export.noPublished')}</p>}
             <div className="split split--half">
                 {config.data && (
                     <form onSubmit={run} className="sections">
-                        <p className="help">
-                            Exports revision {basis ?? config.data.number} as published. Every connection
-                            becomes a placeholder to choose when importing; secrets go by name only, never
-                            their values.
-                        </p>
+                        <p className="help">{t('export.intro', { revision: basis ?? config.data.number })}</p>
                         {moved && (
                             <div role="alert" className="caution">
                                 <p>
                                     <WarnIcon />
-                                    Revision {current} was published since you chose from revision {basis}: it
-                                    may hold values you were not offered to leave out
-                                    {gone.length > 0 &&
-                                        `, and no longer has the ${gone.join(', ')} you ticked`}
-                                    {unfit.length > 0 && `; you can no longer leave out ${unfit.join(', ')}`}.
-                                    Look at the choices again before exporting.
+                                    {t(
+                                        gone.length > 0 && unfit.length > 0
+                                            ? 'export.movedBoth'
+                                            : gone.length > 0
+                                              ? 'export.movedGone'
+                                              : unfit.length > 0
+                                                ? 'export.movedUnfit'
+                                                : 'export.movedNone',
+                                        {
+                                            current,
+                                            basis,
+                                            gone: gone.join(t('import.listJoin')),
+                                            unfit: unfit.join(t('import.listJoin'))
+                                        }
+                                    )}
                                 </p>
-                                <Button onClick={chooseAgain}>Choose from revision {current}</Button>
+                                <Button onClick={chooseAgain}>
+                                    {t('export.chooseRevision', { number: current })}
+                                </Button>
                             </div>
                         )}
                         <fieldset className="space-y-1">
-                            <legend className="label">Export as</legend>
+                            <legend className="label">{t('export.asLabel')}</legend>
                             <label className="check">
                                 <input
                                     type="radio"
@@ -295,7 +295,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     checked={!template}
                                     onChange={() => changing(setTemplate)(false)}
                                 />
-                                A project, to import into this or another Grant
+                                {t('export.asProject')}
                             </label>
                             <label className="check">
                                 <input
@@ -304,14 +304,11 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     checked={template}
                                     onChange={() => changing(setTemplate)(true)}
                                 />
-                                <span>
-                                    A template, for other teams to start from: no channel or email of yours
-                                    stays in it
-                                </span>
+                                <span>{t('export.asTemplate')}</span>
                             </label>
                         </fieldset>
                         <fieldset className="space-y-1">
-                            <legend className="label">Leave out, to be filled in when importing</legend>
+                            <legend className="label">{t('export.leaveOut')}</legend>
                             <label className="check">
                                 <input
                                     type="checkbox"
@@ -319,7 +316,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     disabled={template}
                                     onChange={(event) => changing(setChannelTargets)(event.target.checked)}
                                 />
-                                <span>Where each channel posts (a webhook’s names a secret and stays)</span>
+                                <span>{t('export.channelTargets')}</span>
                             </label>
                             <label className="check">
                                 <input
@@ -328,10 +325,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     disabled={template}
                                     onChange={(event) => changing(setUsers)(event.target.checked)}
                                 />
-                                <span>
-                                    The emails of people who may run or approve a button, or approve runs in
-                                    an environment
-                                </span>
+                                <span>{t('export.users')}</span>
                             </label>
                             {offered.variables.map(({ key, problem }) => (
                                 <label key={`variable-${key}`} className="check">
@@ -346,12 +340,15 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                         }
                                     />
                                     <span>
-                                        The value of variable <code>{key}</code>
+                                        <Trans
+                                            i18nKey="export.variableValue"
+                                            ns="settings"
+                                            values={{ key: <code>{key}</code> }}
+                                        />
                                         {problem && (
                                             <span className="help">
                                                 {' '}
-                                                (stays: it {problem}, and a placeholder takes one line of 1 to
-                                                1000 characters)
+                                                {t('export.variableStays', { problem })}
                                             </span>
                                         )}
                                     </span>
@@ -367,24 +364,24 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                         }
                                     />
                                     <span>
-                                        The repository of source <code>{id}</code>
+                                        <Trans
+                                            i18nKey="export.repository"
+                                            ns="settings"
+                                            values={{ id: <code>{id}</code> }}
+                                        />
                                     </span>
                                 </label>
                             ))}
                         </fieldset>
                         {template && (
                             <fieldset className="space-y-3 self-stretch">
-                                <legend className="label">About the template</legend>
+                                <legend className="label">{t('export.aboutTemplate')}</legend>
                                 {(
                                     [
-                                        [
-                                            'id',
-                                            'Id',
-                                            'Lowercase letters, digits and dashes, such as web-app.'
-                                        ],
-                                        ['name', 'Name', ''],
-                                        ['version', 'Version', 'Such as 1.0.0.'],
-                                        ['description', 'Description', 'One or two sentences.']
+                                        ['id', t('export.id'), t('export.idHint')],
+                                        ['name', t('export.name'), ''],
+                                        ['version', t('export.version'), t('export.versionHint')],
+                                        ['description', t('export.description'), t('export.descriptionHint')]
                                     ] as const
                                 ).map(([key, title, hint]) => (
                                     <label key={key} className="control">
@@ -403,7 +400,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     </label>
                                 ))}
                                 <label className="control">
-                                    <span className="label">Summary (optional)</span>
+                                    <span className="label">{t('export.summary')}</span>
                                     <input
                                         className="input"
                                         value={summary}
@@ -411,7 +408,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                     />
                                 </label>
                                 <label className="control">
-                                    <span className="label">Readme (optional, Markdown)</span>
+                                    <span className="label">{t('export.readme')}</span>
                                     <textarea
                                         className="input"
                                         rows={6}
@@ -427,12 +424,16 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                             variant={file ? 'default' : 'main'}
                             disabled={busy || stopped || moved}
                         >
-                            {busy ? 'Exporting…' : 'Export'}
+                            {busy ? t('export.exporting') : t('export.export')}
                         </Button>
                         {refused.length > 0 ? (
                             <>
                                 <ErrorNote error={error} />
-                                <Issues title="What to fix" issues={refused} whole="(the export)" />
+                                <Issues
+                                    title={t('export.whatToFix')}
+                                    issues={refused}
+                                    whole={t('export.exportWhole')}
+                                />
                             </>
                         ) : (
                             <ErrorNote error={error} />
@@ -440,30 +441,26 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                     </form>
                 )}
                 {file && (
-                    <section className="sections" aria-label="The export">
+                    <section className="sections" aria-label={t('export.theExport')}>
                         <h2 className="h">{file.name}</h2>
                         {file.revision !== null && (
-                            <p className="help">Made from revision {file.revision} of the configuration.</p>
+                            <p className="help">{t('export.madeFrom', { revision: file.revision })}</p>
                         )}
                         <textarea
                             className="input input--code"
                             rows={16}
                             readOnly
                             value={file.text}
-                            aria-label="Exported file"
+                            aria-label={t('export.exportedFile')}
                         />
                         <div className="actions">
                             <a className="btn btn--main" href={download ?? undefined} download={file.name}>
-                                Download
+                                {t('export.download')}
                             </a>
-                            <Button onClick={() => void copy()}>Copy</Button>
+                            <Button onClick={() => void copy()}>{t('export.copy')}</Button>
                         </div>
-                        {copied === 'yes' && <p role="status">Copied.</p>}
-                        {copied === 'failed' && (
-                            <p role="alert">
-                                The browser did not let the page copy: select the text above and copy it.
-                            </p>
-                        )}
+                        {copied === 'yes' && <p role="status">{t('export.copied')}</p>}
+                        {copied === 'failed' && <p role="alert">{t('export.copyFailed')}</p>}
                     </section>
                 )}
             </div>
