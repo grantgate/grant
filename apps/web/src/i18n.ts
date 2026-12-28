@@ -41,6 +41,11 @@ void i18n
         returnNull: false
     })
 
+// Before any page hears of the switch, so that one drawing on it writes its dates in the new language too.
+i18n.on('languageChanged', (language) => {
+    active = asLocale(language) ?? active
+})
+
 export { i18n }
 
 declare module 'i18next' {
@@ -89,7 +94,6 @@ export const localeOf = (choice: Locale | undefined, languages: readonly string[
     choice ?? browserLocale(languages)
 
 const shown = (locale: Locale) => {
-    active = locale
     document.documentElement.lang = locale
     for (const listener of listeners) listener()
 }

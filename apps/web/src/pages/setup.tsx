@@ -6,6 +6,7 @@ import { Field, Button as UiButton } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { api } from '../api.ts'
 import { Door } from '../door.tsx'
 import { useLocale } from '../i18n.ts'
@@ -17,16 +18,17 @@ import { Button, ErrorNote, ProviderButtons } from '../ui.tsx'
 
 /** Where setup is. The link has been opened on any of these, and a server without passkeys asks for none. */
 function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: boolean }) {
+    const { t } = useTranslation('operate')
     const steps = [
-        ['link', 'Open the setup link'],
-        ['sign-in', 'Sign in'],
-        ...(passkey ? [['passkey', 'Add a passkey']] : []),
-        ['name', 'Name your organization']
+        ['link', t('account.openSetupLink')],
+        ['sign-in', t('account.signIn')],
+        ...(passkey ? [['passkey', t('account.addPasskey')]] : []),
+        ['name', t('account.nameOrganization')]
     ]
     const current = steps.findIndex(([id]) => id === at)
 
     return (
-        <ol className="steps" aria-label="Setup steps">
+        <ol className="steps" aria-label={t('account.setupSteps')}>
             {steps.map(([id, label], index) => (
                 <li
                     key={id}
@@ -34,7 +36,7 @@ function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: b
                     aria-current={index === current ? 'step' : undefined}
                 >
                     {label}
-                    {index < current && <span className="sr">, done</span>}
+                    {index < current && <span className="sr">, {t('account.stepDone')}</span>}
                 </li>
             ))}
         </ol>
@@ -42,6 +44,7 @@ function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: b
 }
 
 export function Setup() {
+    const { t } = useTranslation('operate')
     const language = useLocale()
     const taken = useSetupToken()
     const token = taken.token
@@ -97,15 +100,7 @@ export function Setup() {
         />
     )
 
-    const blockedStorage = !taken.kept ? (
-        <ErrorNote
-            error={
-                new Error(
-                    'This browser blocked keeping the setup link for a provider sign-in. Open the whole setup link again after signing in.'
-                )
-            }
-        />
-    ) : null
+    const blockedStorage = !taken.kept ? <ErrorNote error={new Error(t('people.blockedSetupLink'))} /> : null
     const steps = (at: 'sign-in' | 'passkey' | 'name') => (
         <Steps at={at} passkey={meta.data?.auth?.passkey === true} />
     )
@@ -113,80 +108,79 @@ export function Setup() {
 
     switch (setupStep({ meta, token, check, me, passkeys })) {
         case 'connecting':
-            return <Door title="Set up Grant">Connecting to the server…</Door>
+            return <Door title={t('account.setUpGrant')}>{t('account.connecting')}</Door>
         case 'server-error':
             return (
-                <Door title="Set up Grant">
+                <Door title={t('account.setUpGrant')}>
                     <ErrorNote error={meta.error ?? me.error} />
                 </Door>
             )
         case 'already-set-up':
             return (
-                <Door title="Grant is set up">
-                    <p>This instance already has an admin.</p>
-                    <Button onClick={() => navigate({ to: '/login' })}>Sign in</Button>
+                <Door title={t('account.grantSetUp')}>
+                    <p>{t('account.alreadyAdmin')}</p>
+                    <Button onClick={() => navigate({ to: '/login' })}>{t('account.signIn')}</Button>
                 </Door>
             )
         case 'no-token':
             return (
-                <Door title="Set up Grant">
+                <Door title={t('account.setUpGrant')}>
                     <p>
-                        Open the setup link the server printed when it started. It looks like{' '}
-                        <code>/setup#token=grant_setup_…</code>.
+                        <Trans
+                            ns="operate"
+                            i18nKey="account.openSetupInstruction"
+                            values={{ sample: <code>/setup#token=grant_setup_…</code> }}
+                        />
                     </p>
                     {blockedStorage}
-                    <ErrorNote key={language} error={signInError} />
+                    <ErrorNote error={signInError} />
                 </Door>
             )
         case 'token-error':
             return (
-                <Door title="Set up Grant">
+                <Door title={t('account.setUpGrant')}>
                     <ErrorNote error={check.error} />
                 </Door>
             )
         case 'checking':
-            return <Door title="Set up Grant">Checking the setup link…</Door>
+            return <Door title={t('account.setUpGrant')}>{t('account.checkingSetupLink')}</Door>
         case 'sign-in':
             return (
-                <Door title="Set up Grant" steps={steps('sign-in')}>
+                <Door title={t('account.setUpGrant')} steps={steps('sign-in')}>
                     {blockedStorage}
-                    <p>
-                        Sign in. The account you use becomes the instance admin and owner of the first
-                        organization.
-                    </p>
+                    <p>{t('account.signInSetup')}</p>
                     {signIn}
                     <ErrorNote key={language} error={error ?? (dismissed ? null : signInError)} />
                 </Door>
             )
         case 'passkeys-loading':
             return (
-                <Door title="Set up Grant" steps={steps('passkey')}>
-                    Checking your passkeys…
+                <Door title={t('account.setUpGrant')} steps={steps('passkey')}>
+                    {t('account.checkingPasskeys')}
                 </Door>
             )
         case 'passkeys-error':
             return (
-                <Door title="Set up Grant" steps={steps('passkey')}>
+                <Door title={t('account.setUpGrant')} steps={steps('passkey')}>
                     <ErrorNote error={passkeys.error} />
                     <Button disabled={passkeys.isFetching} onClick={() => passkeys.refetch()}>
-                        Try again
+                        {t('account.tryAgain')}
                     </Button>
                 </Door>
             )
         case 'add-passkey':
             if (blocked) {
                 return (
-                    <Door title="Passkeys cannot work here" steps={steps('passkey')}>
+                    <Door title={t('account.passkeysCannotWork')} steps={steps('passkey')}>
                         <ErrorNote error={new Error(blocked)} />
                     </Door>
                 )
             }
 
             return (
-                <Door title="Add a passkey" steps={steps('passkey')}>
+                <Door title={t('account.addPasskey')} steps={steps('passkey')}>
                     <p>
-                        Signed in as {me.data?.user.email}. The instance admin needs a passkey too, so a lost
-                        provider account cannot lock everyone out.
+                        {t('account.signedInAs', { email: me.data?.user.email })} {t('account.adminPasskey')}
                     </p>
                     <UiButton
                         variant="main"
@@ -200,17 +194,11 @@ export function Setup() {
                             })
                         }
                     >
-                        Add a passkey on this device
+                        {t('account.addPasskeyDevice')}
                     </UiButton>
                     {needsFreshSignIn(error) ? (
                         <>
-                            <ErrorNote
-                                error={
-                                    new Error(
-                                        'You signed in more than 5 minutes ago, so a passkey cannot be added yet. Sign in again, then add it.'
-                                    )
-                                }
-                            />
+                            <ErrorNote error={new Error(t('account.freshSignIn'))} />
                             {blockedStorage}
                             {signIn}
                         </>
@@ -240,11 +228,11 @@ export function Setup() {
     }
 
     return (
-        <Door title="Name your organization" steps={steps('name')}>
-            <p>Signed in as {me.data?.user.email}.</p>
+        <Door title={t('account.nameOrganization')} steps={steps('name')}>
+            <p>{t('account.signedInAs', { email: me.data?.user.email })}</p>
             <form onSubmit={submit} className="space-y-4">
                 <Field
-                    label="Organization name"
+                    label={t('account.organizationName')}
                     value={name}
                     maxLength={100}
                     required
@@ -257,8 +245,8 @@ export function Setup() {
                     }}
                 />
                 <Field
-                    label="URL name"
-                    hint="Lowercase letters, digits and single hyphens, such as acme-platform."
+                    label={t('account.urlName')}
+                    hint={t('account.urlHint')}
                     className="font-mono"
                     value={slug}
                     maxLength={48}
@@ -270,7 +258,7 @@ export function Setup() {
                     }}
                 />
                 <Button type="submit" disabled={busy}>
-                    Finish setup
+                    {t('account.finishSetup')}
                 </Button>
                 <ErrorNote error={error} />
             </form>
