@@ -20,6 +20,10 @@ Take `deploy/docker/compose.yaml` from the repository. Beside it, in `.env`, set
 `GRANT_MASTER_KEY` (`openssl rand -base64 32` makes one) and one login provider. Keep a copy of the master key
 apart from the data: without it the stored secrets cannot be read.
 
+To change the master key, put the new one first and the old ones after it, comma separated. Stored secrets stay
+readable and links in chat keep working. Everyone signs in again, and open invitation links stop working:
+withdraw the open invitations and invite those people again.
+
 ```sh
 docker compose --profile sqlite up -d
 docker compose --profile sqlite logs   # holds the one-time setup link: open it, and share the log with nobody

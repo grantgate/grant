@@ -38,6 +38,7 @@ import { serveDashboard } from './dashboard.ts'
 import { refusedDatabase } from './database-access.ts'
 import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
+import { createInvitationTokens } from './invitation-token.ts'
 import { jobHandlers } from './job-handlers.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
@@ -266,6 +267,11 @@ async function webApp() {
                 onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 onAccessEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 releases: store
+            },
+            invitations: {
+                tokens: createInvitationTokens(config.GRANT_MASTER_KEY),
+                clock,
+                onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             connections: {
                 store,
