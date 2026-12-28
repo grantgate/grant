@@ -8,10 +8,11 @@ import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { api } from '../api.ts'
 import { Door } from '../door.tsx'
+import { useLocale } from '../i18n.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from '../setup-step.ts'
 import { forgetSetupToken, slugify, useSetupToken } from '../setup-token.ts'
-import { takeSignInError } from '../sign-in-errors.ts'
+import { useSignInError } from '../sign-in-errors.ts'
 import { Button, ErrorNote, ProviderButtons } from '../ui.tsx'
 
 /** Where setup is. The link has been opened on any of these, and a server without passkeys asks for none. */
@@ -41,6 +42,7 @@ function Steps({ at, passkey }: { at: 'sign-in' | 'passkey' | 'name'; passkey: b
 }
 
 export function Setup() {
+    const language = useLocale()
     const taken = useSetupToken()
     const token = taken.token
     const navigate = useNavigate()
@@ -51,7 +53,8 @@ export function Setup() {
     const [slug, setSlug] = useState('')
     const [slugEdited, setSlugEdited] = useState(false)
     // A provider that refused sign-in sends the browser back here with `?error=` (12 §4.3).
-    const [signInError] = useState(takeSignInError)
+    const signInError = useSignInError()
+    const [dismissed, setDismissed] = useState(false)
 
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const check = useQuery({
@@ -70,6 +73,7 @@ export function Setup() {
     async function run(step: () => Promise<void>) {
         setBusy(true)
         setError(null)
+        setDismissed(true)
 
         try {
             await step()
@@ -131,7 +135,7 @@ export function Setup() {
                         <code>/setup#token=grant_setup_…</code>.
                     </p>
                     {blockedStorage}
-                    <ErrorNote error={signInError} />
+                    <ErrorNote key={language} error={signInError} />
                 </Door>
             )
         case 'token-error':
@@ -151,7 +155,7 @@ export function Setup() {
                         organization.
                     </p>
                     {signIn}
-                    <ErrorNote error={error ?? signInError} />
+                    <ErrorNote key={language} error={error ?? (dismissed ? null : signInError)} />
                 </Door>
             )
         case 'passkeys-loading':

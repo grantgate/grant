@@ -446,9 +446,9 @@ function Took({ run, now }: { run: RunRow; now: number }) {
         const end = run.finishedAt ? Date.parse(run.finishedAt) : null
         const from = Date.parse(run.startedAt)
 
-        if (end !== null) return durationText(end - from)
+        if (end !== null) return durationText(end - from, true)
         // One that is going has run for a second at least, whatever the two clocks say.
-        return isOver(run.status) ? soft('Not known') : <>{durationText(Math.max(1000, now - from))}</>
+        return isOver(run.status) ? soft('Not known') : <>{durationText(Math.max(1000, now - from), true)}</>
     }
 
     if (run.unstarted === 'never') return soft('Never ran')

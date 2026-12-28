@@ -10,7 +10,7 @@ import { api } from '../api.ts'
 import { Door } from '../door.tsx'
 import { LocaleSwitch } from '../locale-switch.tsx'
 import { signInWithPasskey } from '../passkey.ts'
-import { takeSignInError } from '../sign-in-errors.ts'
+import { useSignInError } from '../sign-in-errors.ts'
 import { ErrorNote, ProviderButtons } from '../ui.tsx'
 
 const RETURNS =
@@ -49,12 +49,15 @@ export function SignInChoices({
     const router = useRouter()
     const queryClient = useQueryClient()
     const [busy, setBusy] = useState(false)
-    const [error, setError] = useState<unknown>(takeSignInError)
+    const [error, setError] = useState<unknown>(null)
+    const providerError = useSignInError()
+    const [dismissed, setDismissed] = useState(false)
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
 
     async function run(step: () => Promise<void>) {
         setBusy(true)
         setError(null)
+        setDismissed(true)
 
         try {
             await step()
@@ -71,7 +74,7 @@ export function SignInChoices({
     return (
         <>
             {meta.isError && <ErrorNote error={meta.error} />}
-            <ErrorNote error={error} />
+            <ErrorNote error={error ?? (dismissed ? null : providerError)} />
             {meta.data && (
                 <>
                     {passkey && (

@@ -112,10 +112,21 @@ export function clockText(at: string, timeZone?: string) {
     }).format(new Date(at))
 }
 
-/** `4s`, `2m 48s` or `2h 00m`. */
-export function durationText(milliseconds: number) {
+/**
+ * `4s`, `2m 48s` or `2h 00m`, and in Thai `4 วินาที`; `short` is for a table, where `2 นาที 48 วิ` fits.
+ */
+export function durationText(milliseconds: number, short = false) {
     const seconds = Math.max(0, Math.round(milliseconds / 1000))
     const two = (value: number) => String(value).padStart(2, '0')
+
+    if (currentLocale() === 'th') {
+        if (seconds < 60) return `${seconds} ${short ? 'วิ' : 'วินาที'}`
+        if (seconds < 3600) {
+            return `${Math.floor(seconds / 60)} นาที ${two(seconds % 60)} ${short ? 'วิ' : 'วินาที'}`
+        }
+
+        return `${Math.floor(seconds / 3600)} ${short ? 'ชม.' : 'ชั่วโมง'} ${two(Math.floor(seconds / 60) % 60)} นาที`
+    }
 
     if (seconds < 60) return `${seconds}s`
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${two(seconds % 60)}s`

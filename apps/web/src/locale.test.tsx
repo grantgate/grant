@@ -11,14 +11,6 @@ import { LocaleSwitch } from './locale-switch.tsx'
 let container: HTMLElement
 let root: Root
 
-const settle = async () => {
-    for (let round = 0; round < 30; round += 1) {
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 10))
-        })
-    }
-}
-
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     window.localStorage.clear()
@@ -33,6 +25,7 @@ afterEach(async () => {
     await chooseLocale('en', false)
     window.localStorage.clear()
     document.documentElement.lang = 'en'
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
 })
 
@@ -55,17 +48,16 @@ describe('the language of the page', () => {
         await act(async () => {
             root.render(<LocaleSwitch />)
         })
-        await settle()
+        await vi.waitFor(() => expect(container.querySelector('input[value="th"]')).not.toBeNull())
 
         await act(async () => {
             container.querySelector<HTMLInputElement>('input[value="th"]')?.click()
         })
-        await settle()
+        await vi.waitFor(() => expect(document.documentElement.lang).toBe('th'))
 
         expect(i18n.hasResourceBundle('th', 'common')).toBe(true)
         expect(container.querySelector('legend')?.textContent).toBe('ภาษา')
         expect(window.localStorage.getItem('grant-locale')).toBe('th')
-        expect(document.documentElement.lang).toBe('th')
     })
 
     it('starts in the language picked here, and keeps a change in this browser', async () => {
@@ -78,16 +70,44 @@ describe('the language of the page', () => {
         await act(async () => {
             root.render(<LocaleSwitch />)
         })
-        await settle()
-        expect(container.querySelector('legend')?.textContent).toBe('ภาษา')
+        await vi.waitFor(() => expect(container.querySelector('legend')?.textContent).toBe('ภาษา'))
 
         await act(async () => {
             container.querySelector<HTMLInputElement>('input[value="en"]')?.click()
         })
-        await settle()
+        await vi.waitFor(() => expect(document.documentElement.lang).toBe('en'))
 
         expect(i18n.language).toBe('en')
-        expect(document.documentElement.lang).toBe('en')
         expect(window.localStorage.getItem('grant-locale')).toBe('en')
+    })
+
+    it('starts in English where this browser keeps no language', async () => {
+        const read = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+            throw new DOMException('Storage is blocked.', 'SecurityError')
+        })
+
+        await expect(startI18n()).resolves.toBe(true)
+        expect(document.documentElement.lang).toBe('en')
+        read.mockRestore()
+    })
+
+    it('switches for this page where a choice cannot be kept', async () => {
+        const write = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+            throw new DOMException('Storage is blocked.', 'SecurityError')
+        })
+
+        await act(async () => {
+            root.render(<LocaleSwitch />)
+        })
+        await vi.waitFor(() => expect(container.querySelector('input[value="th"]')).not.toBeNull())
+
+        await act(async () => {
+            container.querySelector<HTMLInputElement>('input[value="th"]')?.click()
+        })
+        await vi.waitFor(() => expect(document.documentElement.lang).toBe('th'))
+
+        expect(i18n.language).toBe('th')
+        expect(window.localStorage.getItem('grant-locale')).toBeNull()
+        write.mockRestore()
     })
 })

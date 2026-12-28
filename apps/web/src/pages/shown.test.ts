@@ -41,13 +41,8 @@ describe('a moment of a run', () => {
 
 describe('a length of time', () => {
     it('is written by its two largest parts', () => {
-        expect([0, 4_400, 60_000, 168_000, 7_200_000, -5_000].map(durationText)).toEqual([
-            '0s',
-            '4s',
-            '1m 00s',
-            '2m 48s',
-            '2h 00m',
-            '0s'
-        ])
+        expect(
+            [0, 4_400, 60_000, 168_000, 7_200_000, -5_000].map((milliseconds) => durationText(milliseconds))
+        ).toEqual(['0s', '4s', '1m 00s', '2m 48s', '2h 00m', '0s'])
     })
 })

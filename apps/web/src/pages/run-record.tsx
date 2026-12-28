@@ -6,6 +6,7 @@ import { Stamp, type Step, Trail } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { memo, useMemo, useRef, useState } from 'react'
 import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
+import { useLocale } from '../i18n.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -198,6 +199,7 @@ type RowsProps = {
 }
 
 const Rows = memo(function Rows({ label, events, run, today, lost, blind, ended }: RowsProps) {
+    const language = useLocale()
     const steps = events.flatMap((event, at) => {
         // What was said of a doubtful send stands right after it: one row tells both.
         if (saidOfSend(event) && doubtful(events[at - 1])) return []
@@ -210,7 +212,7 @@ const Rows = memo(function Rows({ label, events, run, today, lost, blind, ended 
         return stepOf(event, run, today, { lost: after || unread, tried: tried || unread, ended }, said)
     })
 
-    return <Trail timed label={label} steps={steps} />
+    return <Trail key={language} timed label={label} steps={steps} />
 })
 
 /** The sentence with the end of an unnamed actor's id as `Who` shows it. */
