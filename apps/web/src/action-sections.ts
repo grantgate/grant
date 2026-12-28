@@ -2,12 +2,7 @@
 // The sections of an action's page (04 §10.1): their order, what each holds in one line, and which of them a
 // problem belongs to. A line is a key and the data the words put to it: the drawing side says them.
 
-import {
-    EXECUTOR_CAPABILITIES,
-    type LockScope,
-    projectConfigSchema,
-    type ResultMode
-} from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, projectConfigSchema } from '@grantgate/config-model'
 import { type Executor, releaseTypesOf, rulesOfAction, strings, summaryOf } from './action-facts.ts'
 import type { SectionName } from './action-sentence.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
@@ -59,23 +54,10 @@ export function sectionOf({ at }: Pick<Located, 'at'>): SectionName {
 
 type Capability = (typeof EXECUTOR_CAPABILITIES)[keyof typeof EXECUTOR_CAPABILITIES] | undefined
 
-export const LOCKS: Record<LockScope, string> = {
-    release: 'one at a time per release',
-    release_environment: 'one at a time per release and environment',
-    environment: 'one at a time per environment',
-    none: 'no lock'
-}
 /** What a result is where nothing of it is written. */
 export const RESULT_DEFAULTS = projectConfigSchema.shape.actions
     .unwrap()
     .element.shape.result.parse(undefined)
-
-export const RESULTS: Record<ResultMode, string> = {
-    provider_status: 'From the provider',
-    callback: 'Reported back by a callback',
-    manual: 'Said by a person',
-    fire_and_forget: 'Not followed'
-}
 
 /** What the draft holds, as a box shows it: what is no text as it is written. */
 export const asWritten = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))

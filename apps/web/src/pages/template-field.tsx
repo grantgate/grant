@@ -5,6 +5,7 @@
 import { interpolationAt } from '@grantgate/expression'
 import { Button } from '@grantgate/ui'
 import { useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { CheckedText, type CheckedTextProps } from './checked-text.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 
@@ -70,6 +71,8 @@ export function TemplateField({
         props.onChange(value.slice(0, start) + text + value.slice(end))
     }
 
+    const { t } = useTranslation('build')
+
     return (
         <div ref={field}>
             <CheckedText
@@ -92,7 +95,9 @@ export function TemplateField({
                         menu.current.querySelector('summary')?.focus()
                     }}
                 >
-                    <summary aria-label={into && `Insert a value into ${into}`}>Insert a value</summary>
+                    <summary aria-label={into && t('mapping.insertInto', { into })}>
+                        {t('mapping.insertValue')}
+                    </summary>
                     <div className="names__list">
                         {names.map((group) => (
                             <fieldset key={group.namespace}>

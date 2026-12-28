@@ -5,7 +5,9 @@
 import { offeredNames } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type {
     ConnectionView,
     ConnectorKindView,
@@ -25,7 +27,7 @@ import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
 import { type Names, TemplateField } from './template-field.tsx'
 import { printsBack, readJson, TypedBox } from './typed-box.tsx'
-import { type Row, useRows } from './use-rows.ts'
+import { type Row, type RowProblem, useRows } from './use-rows.ts'
 
 type Item = Record<string, unknown>
 
@@ -68,6 +70,7 @@ function askTaken(
 }
 
 export function MappingSection({ action, published, document, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { client, organization } = builder
     const { kinds, executors } = useExecutors(builder)
@@ -79,11 +82,7 @@ export function MappingSection({ action, published, document, canEdit, found, pu
     // `null` is something else too: only a mapping left out is one with no rows.
     const mapping = action.mapping === undefined ? {} : action.mapping
     if (!isObject(mapping)) {
-        return (
-            <p className="soft">
-                What it sends is not written as the builder can show it. Correct it in the JSON.
-            </p>
-        )
+        return <p className="soft">{t('mapping.notShown')}</p>
     }
     const live = (Array.isArray(member(published, 'actions')) ? (published as Item).actions : []) as Item[]
     const was = member(
@@ -129,7 +128,11 @@ interface RowsForm {
     onWrite: (value: Item, kind: 'typing' | 'choice') => void
 }
 
+const rowProblem = (problem: RowProblem | undefined, t: TFunction<'build'>) =>
+    problem ? t(`mapping.${problem}` as never) : undefined
+
 function Rows({ executor, config, names: offered, ask, value, canEdit, found, onWrite }: RowsForm) {
+    const { t } = useTranslation('build')
     // Read while the focus is here: not for a page that is only looked at, nor while the settings are typed.
     const [within, setWithin] = useState(false)
     const takes = useList(ask, within)
@@ -173,17 +176,18 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
     /** The row whose key has the focus: a name on its way to one that is taken is not flagged yet. */
     const [typing, setTyping] = useState<number>()
     const keyFault = (row: Row) => {
-        const why = problemOf(row)
+        const why = rowProblem(problemOf(row), t)
         if (why) return why
         const own = grantsOwn(row.name)
         if (own) {
-            const send = own.on ? '' : ` To send it, turn “${own.label}” on under Executor.`
-            return `Grant keeps this name for what it adds itself: remove the row.${send}`
+            return t('mapping.keepsName', {
+                send: own.on ? '' : t('mapping.sendIt', { label: own.label })
+            })
         }
         const begun = typing === row.id && [...names].some((name) => name.startsWith(row.name))
 
         return known && row.name !== '' && !names.has(row.name) && !begun
-            ? 'It takes nothing of this name: rename the key, or remove the row.'
+            ? t('mapping.takesNothing')
             : undefined
     }
     // A key Grant adds counts once, also where a row has its name.
@@ -239,7 +243,7 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
     if (none && !rows.length) {
         return (
             <>
-                <p className="soft">{silent} is sent nothing.</p>
+                <p className="soft">{t('mapping.sentNothing', { name: silent ?? '' })}</p>
                 {rest.length > 0 && <Problems found={rest} />}
             </>
         )
@@ -254,14 +258,14 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                 if (!event.currentTarget.contains(event.relatedTarget) && !windowLeft()) setWithin(false)
             }}
         >
-            {none && <p className="help">{silent} is sent nothing: remove what is mapped here.</p>}
+            {none && <p className="help">{t('mapping.removeMapped', { name: silent ?? '' })}</p>}
             <ul className="maprows" ref={list}>
                 {rows.map((row, place) => {
                     const own = isWritten(row) ? found.filter((issue) => issue.at[3] === row.name) : []
 
                     return (
                         <li key={row.id} data-row className="maprow">
-                            <Labelled label="Key" error={keyFault(row)}>
+                            <Labelled label={t('mapping.key')} error={keyFault(row)}>
                                 {(tied) => (
                                     <>
                                         <input
@@ -296,7 +300,7 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                             </Labelled>
                             {json(row) ? (
                                 <TypedBox
-                                    label="Value, as JSON"
+                                    label={t('mapping.valueJson')}
                                     kind="json"
                                     rows={3}
                                     value={row.value}
@@ -309,10 +313,10 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                                 />
                             ) : (
                                 <TemplateField
-                                    label="Value"
+                                    label={t('mapping.value')}
                                     context="mapping"
                                     names={offered}
-                                    into={row.name || 'the row without a name'}
+                                    into={row.name || t('mapping.rowWithoutName')}
                                     value={String(row.value)}
                                     problems={own}
                                     onChange={(next) => change(row, { value: next })}
@@ -329,7 +333,7 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                                             writeAsJson(row, target.checked, box?.value ?? '')
                                         }}
                                     />
-                                    Written as JSON
+                                    {t('mapping.writtenJson')}
                                 </label>
                             )}
                             <Button
@@ -337,10 +341,12 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                                 size="s"
                                 className="edits"
                                 data-remove
-                                aria-label={`Remove ${row.name || 'the row without a name'}`}
+                                aria-label={t('mapping.removeRow', {
+                                    name: row.name || t('mapping.rowWithoutName')
+                                })}
                                 onClick={() => drop(row, place)}
                             >
-                                Remove
+                                {t('mapping.remove')}
                             </Button>
                         </li>
                     )
@@ -352,14 +358,9 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
                                 <code>{key}</code>
                             </p>
                             {known && !names.has(key) ? (
-                                <p className="fault">
-                                    It does not take {key}: declare it there, or turn off “{label}” under
-                                    Executor.
-                                </p>
+                                <p className="fault">{t('mapping.doesNotTake', { key, label })}</p>
                             ) : (
-                                <p className="help">
-                                    Grant adds it: turn off “{label}” under Executor to leave it out.
-                                </p>
+                                <p className="help">{t('mapping.adds', { label })}</p>
                             )}
                         </li>
                     ))}
@@ -367,7 +368,7 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
             {!none && (
                 <div ref={more} className="edits">
                     <Button size="s" onClick={append}>
-                        Add a key
+                        {t('mapping.addKey')}
                     </Button>
                 </div>
             )}
@@ -395,18 +396,12 @@ function Rows({ executor, config, names: offered, ask, value, canEdit, found, on
 
 /** How many of the keys are used; `checked`: a check already says that they are too many. */
 function Count({ count, max, checked }: { count: number; max: number; checked: boolean }) {
-    if (count <= max) {
-        return (
-            <p className="help">
-                {count} of {max} keys at most.
-            </p>
-        )
-    }
+    const { t } = useTranslation('build')
+
+    if (count <= max) return <p className="help">{t('mapping.countMax', { count, max })}</p>
 
     return checked ? null : (
-        <p className="fault">
-            {count} keys, and {max} at most are sent: remove {count - max}.
-        </p>
+        <p className="fault">{t('mapping.countOver', { count, max, over: count - max })}</p>
     )
 }
 
@@ -427,38 +422,38 @@ function Taken({
     off: ReadonlyArray<{ key: string; label: string; must: string }>
     onAdd: (name: string) => void
 }) {
+    const { t } = useTranslation('build')
     const why = reasonOf(error)
     const need = ({ input }: LookupList['items'][number]) =>
         input?.mustSend ? 2 : input?.mustSendUnknown ? 1 : 0
 
     return (
         <>
-            {why && (
-                <p className="help">
-                    What it takes could not be read{list ? ' again' : ''}. {why}
-                </p>
-            )}
+            {why && <p className="help">{t(list ? 'mapping.notReadAgain' : 'mapping.notRead', { why })}</p>}
             {list?.unusable !== undefined && <p className="fault">{list.unusable}</p>}
-            {namesShort && <p className="help">Not all it takes could be read, so keys are not checked.</p>}
+            {namesShort && <p className="help">{t('mapping.notAll')}</p>}
             {off.map(({ key, label, must }) => (
                 <p key={key} className="fault">
-                    {key} {must} to be sent: turn “{label}” on under Executor.
+                    {t(must === 'has' ? 'mapping.must' : 'mapping.may', { key, label })}
                 </p>
             ))}
             {unsent.length > 0 && (
                 <div>
-                    <p className="help">It also takes:</p>
+                    <p className="help">{t('mapping.takesMore')}</p>
                     <ul className="maptakes">
                         {[...unsent]
                             .sort((a, b) => need(b) - need(a))
                             .map((item) => (
                                 <li key={item.value}>
                                     <Button size="s" className="edits" onClick={() => onAdd(item.value)}>
-                                        Add {item.value}
+                                        {t('mapping.addName', { name: item.value })}
                                     </Button>
                                     {need(item) > 0 && (
                                         <span className="fault">
-                                            {item.value} {need(item) === 2 ? 'has' : 'may have'} to be sent
+                                            {t(
+                                                need(item) === 2 ? 'mapping.unsentMust' : 'mapping.unsentMay',
+                                                { name: item.value }
+                                            )}
                                         </span>
                                     )}
                                 </li>

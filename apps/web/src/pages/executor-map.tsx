@@ -4,13 +4,17 @@
 
 import { Button } from '@grantgate/ui'
 import { useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { Located } from '../draft-issues.ts'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
-import { type Row, useRows } from './use-rows.ts'
+import { type Row, type RowProblem, useRows } from './use-rows.ts'
 
 type Texts = Record<string, string>
+
+const rowProblem = (problem: RowProblem | undefined, t: ReturnType<typeof useTranslation<'build'>>['t']) =>
+    problem ? t(`mapping.${problem}` as never) : undefined
 
 export function MapSetting({
     label,
@@ -26,6 +30,7 @@ export function MapSetting({
     /** Writes the names and texts; an empty object where there are none left. */
     onWrite: (value: Texts, kind: 'typing' | 'choice') => void
 }) {
+    const { t } = useTranslation('build')
     const {
         rows,
         problemOf,
@@ -59,8 +64,8 @@ export function MapSetting({
                         {(['name', 'value'] as const).map((part) => (
                             <Labelled
                                 key={part}
-                                label={part === 'name' ? 'Name' : 'Value'}
-                                error={part === 'name' ? problemOf(row) : undefined}
+                                label={part === 'name' ? t('mapping.name') : t('mapping.value')}
+                                error={part === 'name' ? rowProblem(problemOf(row), t) : undefined}
                             >
                                 {(tied) => (
                                     <input
@@ -78,17 +83,20 @@ export function MapSetting({
                             size="s"
                             className="edits"
                             data-remove
-                            aria-label={`Remove ${row.name || 'the row without a name'} from ${label}`}
+                            aria-label={t('mapping.removeFrom', {
+                                row: row.name || t('mapping.rowWithoutName'),
+                                label
+                            })}
                             onClick={() => drop(row, place)}
                         >
-                            Remove
+                            {t('mapping.remove')}
                         </Button>
                     </li>
                 ))}
             </ul>
             <div ref={add} className="edits">
-                <Button size="s" aria-label={`Add to ${label}`} onClick={append}>
-                    Add
+                <Button size="s" aria-label={t('executor.addTo', { label })} onClick={append}>
+                    {t('executor.add')}
                 </Button>
             </div>
             {found.length > 0 && <Problems found={found} />}

@@ -5,6 +5,7 @@
 import { canonicalJson } from '@grantgate/config-model'
 import { Link } from '@tanstack/react-router'
 import { useId, useRef } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { actionsOf } from '../action-facts.ts'
 import { isItemList, member, type Step } from '../draft-document.ts'
 import { isEntry, RUN_EVENTS, type RunEvent, toldBy, withTick } from '../notify-entries.ts'
@@ -14,9 +15,9 @@ import { useBuilder } from './configure.tsx'
 import { messageIds, Problems } from './problems.tsx'
 
 const WHEN: Record<RunEvent, string> = {
-    'run.awaiting_approval': 'Needs approval',
-    'run.started': 'Starts',
-    'run.finished': 'Ends'
+    'run.awaiting_approval': 'notify.needsApproval',
+    'run.started': 'notify.starts',
+    'run.finished': 'notify.ends'
 }
 
 export const saidByNotify = (path: readonly Step[]) => path[0] === 'notify'
@@ -33,6 +34,7 @@ const same = (one: readonly unknown[], other: readonly unknown[]) => {
 const content = (value: unknown) => (value === undefined ? undefined : canonicalJson(value))
 
 export function NotifySection({ action, document, published, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const { project, drops } = useBuilder()
     const tie = useId()
     const written = action.notify
@@ -46,11 +48,11 @@ export function NotifySection({ action, document, published, canEdit, found, put
     }
     const problems = found(['notify'])
     if (written !== undefined && !Array.isArray(written)) {
-        return <Unreadable what="What it notifies is" found={problems} />
+        return <Unreadable what={t('notify.unreadable')} found={problems} />
     }
     const channels = member(document, 'channels')
     if (channels !== undefined && !isItemList(channels)) {
-        return <Unreadable what="The project’s channels are" found={problems} />
+        return <Unreadable what={t('notify.unreadableChannels')} many found={problems} />
     }
 
     const notify: readonly unknown[] = written ?? []
@@ -70,7 +72,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
     // One the project has not is shown, to be unticked, and to be ticked again. By id, so that none moves.
     const named = notify.filter(isEntry).flatMap((each) => each.channels)
     for (const id of [...named, ...unticked.current].sort()) {
-        if (!rows.has(id)) rows.set(id, `missing: ${id}`)
+        if (!rows.has(id)) rows.set(id, t('actions.missing', { id }))
     }
     const tick = (event: RunEvent, channel: string, on: boolean) => {
         const next = withTick(notify, event, channel, on)
@@ -95,40 +97,36 @@ export function NotifySection({ action, document, published, canEdit, found, put
         >
             {rows.size === 0 ? (
                 <p className="soft">
-                    The project has no channel yet
-                    {canEdit && (
-                        <>
-                            : add one under <code>channels</code> in{' '}
-                            <Link to="/projects/$project" params={{ project }} className="underline">
-                                the JSON of the configuration
-                            </Link>
-                        </>
+                    {canEdit ? (
+                        <Trans
+                            i18nKey="notify.noChannelAdd"
+                            ns="build"
+                            values={{
+                                what: t('notify.noChannel'),
+                                channels: <code>channels</code>,
+                                link: (
+                                    <Link to="/projects/$project" params={{ project }} className="underline">
+                                        {t('guards.jsonLink')}
+                                    </Link>
+                                )
+                            }}
+                        />
+                    ) : (
+                        t('notify.noChannelOnly')
                     )}
-                    .
                 </p>
             ) : (
                 <>
-                    <p className="help">
-                        A tick adds a channel to where the project’s routing sends the news of a run, and
-                        takes nothing away. With none ticked, the routing alone decides.
-                    </p>
-                    <p className="help">
-                        A channel ticked under Starts sees how the run ends only where Grant can edit the card
-                        it posted. On a webhook channel, or where the card replies in a thread or posts anew,
-                        tick Ends too.
-                    </p>
-                    <p className="help">
-                        A run that ends before it is sent is told under Ends only if it needed no approval and
-                        could not be sent; one that asked for approval updates that card instead, where it can
-                        be edited.
-                    </p>
+                    <p className="help">{t('notify.helpAdd')}</p>
+                    <p className="help">{t('notify.helpStarts')}</p>
+                    <p className="help">{t('notify.helpEnds')}</p>
                     <table className="ledger">
                         <thead>
                             <tr>
-                                <th scope="col">Channel</th>
+                                <th scope="col">{t('notify.channel')}</th>
                                 {RUN_EVENTS.map((event) => (
                                     <th key={event} scope="col">
-                                        {WHEN[event]}
+                                        {t(WHEN[event] as never)}
                                     </th>
                                 ))}
                             </tr>
@@ -143,7 +141,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                                         <td key={event}>
                                             <input
                                                 type="checkbox"
-                                                aria-label={`${name}: ${WHEN[event]}`}
+                                                aria-label={`${name}: ${t(WHEN[event] as never)}`}
                                                 checked={told.has(`${event} ${id}`)}
                                                 onChange={({ target }) => tick(event, id, target.checked)}
                                             />
@@ -155,7 +153,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                     </table>
                 </>
             )}
-            {notify.some((each) => !isEntry(each)) && <Unreadable what="Part of what it notifies is" />}
+            {notify.some((each) => !isEntry(each)) && <Unreadable what={t('notify.unreadablePart')} />}
             {problems.length > 0 && <Problems id={tie} found={problems} />}
         </fieldset>
     )

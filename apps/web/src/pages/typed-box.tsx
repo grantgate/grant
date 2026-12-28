@@ -3,6 +3,7 @@
 // a new line at the end, is not to vanish under the fingers.
 
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { same } from '../draft-document.ts'
 import { Labelled } from './labelled.tsx'
 import type { Found } from './problems.tsx'
@@ -23,15 +24,15 @@ const lost = (value: unknown): boolean => {
 }
 
 /** What `text` says as JSON, or why it is not written. */
-export function readJson(text: string): { value: unknown } | { fault: string } {
+export function readJson(text: string): { value: unknown } | { fault: 'json' | 'jsonLarge' } {
     let value: unknown
     try {
         value = JSON.parse(text)
     } catch {
-        return { fault: 'Write JSON, such as "a text", 2, true or {"a": 1}, or leave it empty.' }
+        return { fault: 'json' }
     }
 
-    return lost(value) ? { fault: 'A number this large is not kept as typed: put it in quotes.' } : { value }
+    return lost(value) ? { fault: 'jsonLarge' } : { value }
 }
 
 /** Whether printing what `text` says gives it back, its spacing aside: as JSON, nothing of it is changed. */
@@ -89,6 +90,7 @@ export function TypedBox({
     /** More than one line, where the text may have them. */
     rows?: number
 }) {
+    const { t } = useTranslation('build')
     const held = shown(kind, value)
     const [typed, setTyped] = useState(held)
     // biome-ignore lint/correctness/useExhaustiveDependencies: `held` is `value` as it is shown
@@ -103,8 +105,10 @@ export function TypedBox({
     let problem: string | undefined
     if (read(kind, typed) === HALF) {
         const said = kind === 'json' ? readJson(typed) : undefined
-        const such = kind === 'whole' ? 'a whole number, such as 20' : 'a number, such as 2 or 0.5'
-        problem = said && 'fault' in said ? said.fault : `Write ${such}, or leave it empty.`
+        problem =
+            said && 'fault' in said
+                ? t(said.fault === 'json' ? 'mapping.jsonFault' : 'mapping.jsonLarge')
+                : t(kind === 'whole' ? 'mapping.wholeFault' : 'mapping.numberFault')
     }
 
     return (

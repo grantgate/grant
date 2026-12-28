@@ -5,6 +5,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { same } from '../draft-document.ts'
 
+/** Why a row is not written, as the words that say it need. */
+export type RowProblem = 'rowName' | 'rowValue' | 'rowSame' | 'rowDraft'
+
 export interface Row {
     id: number
     name: string
@@ -65,15 +68,12 @@ export function useRows(value: Named, onWrite: (value: Named, kind: 'typing' | '
         rows,
         isWritten: (row: Row) => written.includes(row),
         /** Why a row is not written, where that is to be said. */
-        problemOf(row: Row) {
+        problemOf(row: Row): RowProblem | undefined {
             if (written.includes(row)) return undefined
-            if (row.name === '') return row.value === '' ? undefined : 'Name it, or it is not kept.'
+            if (row.name === '') return row.value === '' ? undefined : 'rowName'
+            if (row.value === undefined) return 'rowValue'
 
-            if (row.value === undefined) return 'It has no value, so it is not kept.'
-
-            return written.some((other) => other.name === row.name)
-                ? 'Another row has this name, so this one is not kept.'
-                : 'It is not in the draft: change it here to write it.'
+            return written.some((other) => other.name === row.name) ? 'rowSame' : 'rowDraft'
         },
         change(row: Row, over: Partial<Row>, kind: 'typing' | 'choice' = 'typing') {
             const changed = { ...row, ...over, held: false }
