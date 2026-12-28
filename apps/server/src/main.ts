@@ -328,6 +328,7 @@ async function webApp() {
             },
             runDecisions: { store, clock, ids, log, onEvent: also },
             runWork: { store, clock, log, onEvent: also },
+            audit: { store, clock },
             tokens: {
                 ports: {
                     apiTokens: store,
