@@ -5,13 +5,15 @@
 import { canonicalJson } from '@grantgate/config-model'
 import { Button, ErrorIcon, PlusIcon, RulesIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { failingNote, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+import { countsOf, type RuleHits } from '../tried.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
+import { useRuleCheck } from './rule-check.ts'
 import { NewRule } from './rule-new.tsx'
 import { Said, UnreadableRules } from './said.tsx'
 
@@ -31,6 +33,13 @@ export function ProjectRules() {
     const order = useOrder(list)
     const navigate = useNavigate()
     const [adding, setAdding] = useState(false)
+    // One test of the whole list, not one for each rule; a person who may only look is not asked for it.
+    const check = useRuleCheck(builder, undefined, '', '', false, undefined, !unreadable && rules.length > 0)
+    const { tried, behind, unasked, paused, again } = check
+    const counts = useMemo(
+        () => (canEdit && tried && !behind ? countsOf(tried) : undefined),
+        [canEdit, tried, behind]
+    )
 
     /** Whether the draft took it. */
     const change = (path: Path, value: unknown) => {
@@ -83,6 +92,29 @@ export function ProjectRules() {
                     <span>{refused}</span>
                 </p>
             )}
+            {!unreadable && rules.length > 0 && (
+                <div className="rules__check">
+                    {unasked ? (
+                        <div className="rules__status" role="status">
+                            <p className="fault fault--care">
+                                <WarnIcon />
+                                <span>{unasked}</span>
+                            </p>
+                            {canEdit && !paused && (
+                                <Button size="s" onClick={again}>
+                                    Check again
+                                </Button>
+                            )}
+                        </div>
+                    ) : canEdit && behind ? (
+                        <p className="soft" role="status">
+                            Trying the latest changes…
+                        </p>
+                    ) : counts && tried && tried.releases.length === 0 ? (
+                        <p className="soft">No releases of the kinds these rules look at yet.</p>
+                    ) : null}
+                </div>
+            )}
             {unreadable ? (
                 <UnreadableRules />
             ) : rules.length === 0 ? (
@@ -101,6 +133,8 @@ export function ProjectRules() {
                 <ol className="rulerows" ref={list}>
                     {rules.map((rule, at) => {
                         const key = keyOf(rule) as string
+                        const hits = counts?.get(key)
+                        const words = hits && hits.total > 0 ? hitsWords(hits) : undefined
 
                         return (
                             <li key={key} data-key={key} className="rulerow">
@@ -117,6 +151,11 @@ export function ProjectRules() {
                                     rule={rule}
                                     twin={rules.some((each) => keyOf(each) !== key && each.id === rule.id)}
                                 />
+                                {canEdit && (
+                                    <p className="rulerow__hits soft" aria-hidden={words ? undefined : true}>
+                                        {words}
+                                    </p>
+                                )}
                                 {canEdit && (
                                     <span className="rulerow__do edits">
                                         <Button
@@ -135,6 +174,12 @@ export function ProjectRules() {
                     })}
                 </ol>
             )}
+            {counts &&
+                tried?.warnings.map((warning) => (
+                    <p key={warning} className="soft">
+                        {warning}
+                    </p>
+                ))}
             {order.status}
             {adding && !unreadable && (
                 <NewRule
@@ -175,6 +220,16 @@ export function ProjectRules() {
             )}
         </div>
     )
+}
+
+/** What its matches of the latest releases say, and where it could not be judged. */
+function hitsWords({ recommends, total, matched, recommended, notJudged }: RuleHits) {
+    const releases = total === 1 ? 'release' : 'releases'
+    const counted = recommends
+        ? `Recommends on ${recommended} of the last ${total} ${releases}${matched > recommended ? `; matches ${matched}` : ''}`
+        : `Matches ${matched} of the last ${total} ${releases}`
+
+    return notJudged > 0 ? `${counted}; not judged on ${notJudged}` : counted
 }
 
 /** New or changed beside what is published; nothing where nothing was published yet. */

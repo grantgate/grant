@@ -56,6 +56,20 @@ export interface Table {
     clash?: Clash | undefined
 }
 
+/** What one rule did on the releases of the last answer. */
+export interface RuleHits {
+    /** Whether it would recommend an action when it matches. */
+    recommends: boolean
+    /** How many releases were in the last answer. */
+    total: number
+    /** Releases its condition matched in at least one place. */
+    matched: number
+    /** Releases whose recommendation, in at least one place, is this rule's. */
+    recommended: number
+    /** Releases it could not be judged on, or that were not tried for room. */
+    notJudged: number
+}
+
 type Place = string | null
 type Rule = Record<string, unknown>
 
@@ -67,6 +81,32 @@ const HOLDING = [
 ] as const
 
 const listOf = (of: unknown, key: string) => [member(of, key) ?? []].flat().map(String)
+const recommendOf = (of: Rule | undefined) => String(member(member(of, 'then'), 'recommend') ?? '')
+
+/** What the server says is recommended in a place, and by which rule. */
+const shownIn = (release: TestedRelease, place: TestedPlace) => {
+    const shown = release.recommended.find((each) => each.environment === place.environment)
+
+    return shown ? { actionId: shown.actionId, ruleId: place.recommendedBy } : undefined
+}
+
+/** Whether a place has any of a rule's buttons; every place does for a rule that names none. */
+function concernsOf(document: unknown, rule: Rule) {
+    const items = inShownOrder(actionsOf(document))
+    const then = isObject(rule.then) ? rule.then : {}
+    const named = new Set(
+        [recommendOf(rule), ...HOLDING.flatMap(([outcome]) => listOf(then, outcome))].filter(Boolean)
+    )
+    const runsIn = (action: string, place: Place) => {
+        const found = items.find((each) => each.id === action)
+        if (!found) return true
+        const own = listOf(found.availability, 'environments')
+
+        return place === null ? own.length === 0 : own.includes(place)
+    }
+
+    return (place: Place) => !named.size || [...named].some((id) => runsIn(id, place))
+}
 
 export function tableOf({ releases, document }: Tried, key: string): Table | undefined {
     const rules = rulesOf(document)
@@ -75,7 +115,6 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
     if (!rule) return
 
     const then = isObject(rule.then) ? rule.then : {}
-    const recommendOf = (of: Rule | undefined) => String(member(member(of, 'then'), 'recommend') ?? '')
     const mine = recommendOf(rule)
     const byId = (id: string | null) => rules.find((each) => each.id === id)
     const called = (id: string | null) => ruleName(byId(id) ?? { id })
@@ -116,8 +155,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
 
         return release.unreadable.filter((id) => !within.length || within.includes(id))
     }
-    /** Whether a place has any of the rule's buttons; every place does for a rule that names none. */
-    const concerns = (place: Place) => !actions.length || actions.some(({ id }) => runsIn(id, place))
+    const concerns = concernsOf(document, rule)
     const readsEnvironment = /\benvironment\b/.test(String(rule.when))
 
     const rows = releases.map((release): TriedRow => {
@@ -156,7 +194,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
                 return { marks: [...new Set(held.map((mark) => (mark === 'hide' ? 'disable' : mark)))] }
             }
             if (action !== mine) return { marks: held }
-            const shown = release.recommended.find((each) => each.environment === place.environment)
+            const shown = shownIn(release, place)
 
             return { marks: [shown?.actionId === action ? 'recommended' : 'passed', ...held] }
         }
@@ -194,9 +232,9 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
             lines.set(line, found)
         }
         for (const place of places) {
-            const shown = release.recommended.find((each) => each.environment === place.environment)
-            if (shown && place.recommendedBy !== rule.id) {
-                const by = place.recommendedBy ? `, by “${called(place.recommendedBy)}”` : ''
+            const shown = shownIn(release, place)
+            if (shown && shown.ruleId !== rule.id) {
+                const by = shown.ruleId ? `, by “${called(shown.ruleId)}”` : ''
                 add(`Recommends ${actionNamed(shown.actionId)}${by}`, shown.actionId, place.environment)
             }
             for (const passed of place.passed) {
@@ -214,7 +252,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
                 }
                 if (passed.ruleId !== rule.id) continue
                 // Said already by the line of what that rule recommends.
-                if (passed.reason === 'outranked' && shown && place.recommendedBy === passed.by) continue
+                if (passed.reason === 'outranked' && shown && shown.ruleId === passed.by) continue
                 const by = passed.by === rule.id ? 'this rule' : `“${called(passed.by)}”`
                 const words = {
                     outranked: `${by} comes first`,
@@ -235,6 +273,56 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
     })
 
     return { actions, rows, clash }
+}
+
+/** For each rule of the document, how many of the last releases it matched, or could not be judged on. */
+export function countsOf({ releases, document }: Tried): Map<string, RuleHits> {
+    const rules = rulesOf(document)
+    const counts = new Map<string, RuleHits>()
+
+    rules.forEach((rule, at) => {
+        const key = keyOf(rule)
+        if (key === undefined) return
+        // A condition left out is filled in as `true` to check what is written, but is no count of a match.
+        if (typeof rule.when !== 'string' || !rule.when.trim()) return
+
+        const kinds = listOf(rule.appliesTo, 'releaseTypes')
+        const environments = listOf(rule.appliesTo, 'environments')
+        const concerns = concernsOf(document, rule)
+        let matched = 0
+        let recommended = 0
+        let notJudged = 0
+
+        for (const release of releases) {
+            if (kinds.length && !kinds.includes(release.type)) continue
+            if (!release.rules) {
+                notJudged += 1
+                continue
+            }
+            const judged = release.rules[at]?.judged ?? []
+            if (judged.some((each) => each.result === 'matched')) {
+                matched += 1
+            } else {
+                const blind = release.unreadable.some(
+                    (id) => concerns(id) && (!environments.length || environments.includes(id))
+                )
+                if (judged.some((each) => each.result === 'not_judged') || blind) notJudged += 1
+            }
+            if (release.places?.some((place) => shownIn(release, place)?.ruleId === rule.id)) {
+                recommended += 1
+            }
+        }
+
+        counts.set(key, {
+            recommends: recommendOf(rule) !== '',
+            total: releases.length,
+            matched,
+            recommended,
+            notJudged
+        })
+    })
+
+    return counts
 }
 
 /** What an error of a condition means to whoever wrote it. */

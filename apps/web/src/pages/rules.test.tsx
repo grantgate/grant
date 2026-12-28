@@ -4,11 +4,25 @@
 // The list of a project's rules (04 §11.1) against a scripted server.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import type { Judged, TestedRelease } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { DraftSaver } from '../draft-saver.ts'
-import { draftAt, render, scriptedPages, sent, server, settle } from './project-pages.fixtures.tsx'
+import { movedClock } from './conditions.fixtures.tsx'
+import {
+    draftAt,
+    refetchDraft,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    waitInAct
+} from './project-pages.fixtures.tsx'
+import { answer } from './rule.fixtures.tsx'
+import { CHECK_AFTER_MS } from './rule-check.ts'
 
 scriptedPages()
+movedClock()
 
 const starter = starterDocument(1, { slug: 'web', name: 'Web' })
 const actions = [
@@ -64,6 +78,60 @@ const saved = () =>
         .rules
 const said = () => window.document.querySelector('[role="status"].sr-only')?.textContent
 const page = () => window.document.querySelector('main')?.textContent ?? ''
+const checked = async () => {
+    await waitInAct(() => vi.advanceTimersByTimeAsync(CHECK_AFTER_MS + 100))
+    await settle()
+}
+const tests = () =>
+    sent('POST', '/rules/test').map(
+        (request) => request.body as { document: { rules: { id: string }[] }; releaseTypes: string[] }
+    )
+const judged = (result: Judged['result'], more: Partial<Judged> = {}): Judged => ({
+    result,
+    environments: ['production'],
+    code: null,
+    failed: null,
+    ...more
+})
+/** One release of the default document's three rules, in their order: patch, careful, last. */
+const release = (
+    tag: string,
+    results: Array<Judged['result'] | null> | null,
+    more: Partial<TestedRelease> = {}
+): TestedRelease => ({
+    id: tag,
+    tag,
+    type: 'release',
+    rules:
+        results === null
+            ? null
+            : ['patch', 'careful', 'last'].map((ruleId, at) => {
+                  const result = results[at] ?? null
+
+                  return { ruleId, judged: result === null ? [] : [judged(result)] }
+              }),
+    recommended: [],
+    unreadable: [],
+    ...more
+})
+const tested = (releases: TestedRelease[]) =>
+    answer(200, {
+        rules: [patch, careful, last].map((each) => ({ ruleId: each.id, problems: [] })),
+        releases,
+        warnings: []
+    })
+/** The release's recommendation in production is shown for this rule. */
+const showing = (by: string): Partial<TestedRelease> => ({
+    recommended: [{ environment: 'production', actionId: 'deploy' }],
+    places: [
+        {
+            environment: 'production',
+            offered: ['deploy'],
+            recommendedBy: by,
+            passed: []
+        }
+    ]
+})
 
 describe('the list of rules', () => {
     it('lists them in the order that decides, each as a sentence with its reason', async () => {
@@ -106,6 +174,13 @@ describe('the list of rules', () => {
         // At the top, the button that was pressed is off.
         expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Move Everything else down')
         expect(said()).toBe('Moved Everything else to position 1.')
+    })
+
+    it('shows an expression with an inherited name without throwing', async () => {
+        const held = { when: 'constructor == "x"', then: { disable: ['deploy'] } }
+        await open({ ...starter, actions, rules: [rule('held', 'Held', held)] })
+
+        expect(row('Held')).toContain('constructor == "x"')
     })
 
     it('says a second line where a missing value would hold a button back', async () => {
@@ -170,5 +245,279 @@ describe('the list of rules', () => {
 
         expect(page()).toContain('The rules in the draft are not a list the builder can show.')
         expect(page()).not.toContain('No rule yet')
+    })
+})
+
+describe('what each rule does on the latest releases', () => {
+    it('shows a count for each rule from one test of all of them', async () => {
+        server.ruleTest = () =>
+            tested([
+                release('v1', ['matched', 'matched', 'not_matched'], showing('patch')),
+                release('v2', ['matched', 'not_matched', 'not_matched'], showing('patch')),
+                release('v3', ['not_matched', 'matched', 'not_matched'])
+            ])
+        await open()
+        await checked()
+
+        expect(tests()).toHaveLength(1)
+        expect(tests()[0]?.releaseTypes).toEqual(['release'])
+        expect(tests()[0]?.document.rules.map(({ id }) => id)).toEqual(['patch', 'careful', 'last'])
+        expect(row('Patch releases')).toContain('Recommends on 2 of the last 3 releases')
+        expect(row('Careful at night')).toContain('Matches 2 of the last 3 releases')
+        expect(row('Everything else')).toContain('Recommends on 0 of the last 3 releases')
+    })
+
+    it('says how many it matched where another rule has the recommendation', async () => {
+        server.ruleTest = () =>
+            tested([
+                release('v1', ['matched', 'not_matched', 'not_matched'], showing('patch')),
+                release('v2', ['matched', 'not_matched', 'not_matched']),
+                release('v3', ['matched', 'not_matched', 'not_matched'])
+            ])
+        await open()
+        await checked()
+
+        expect(row('Patch releases')).toContain('Recommends on 1 of the last 3 releases; matches 3')
+    })
+
+    it('asks once more after edits settle, and never for focus', async () => {
+        server.ruleTest = () => tested([release('v1', ['matched', 'not_matched', 'not_matched'])])
+        await open()
+        await checked()
+        expect(tests()).toHaveLength(1)
+
+        await act(async () => {
+            ;(window.document.querySelector('.rulerow h2 a') as HTMLElement).focus()
+        })
+        await checked()
+        expect(tests()).toHaveLength(1)
+
+        await press(button('Move Everything else up'))
+        await press(button('Move Everything else up'))
+        await checked()
+
+        expect(tests()).toHaveLength(2)
+        expect(tests()[1]?.document.rules.map(({ id }) => id)).toEqual(['last', 'patch', 'careful'])
+    })
+
+    it('says where a rule was not judged instead of counting it as not matching', async () => {
+        server.ruleTest = () =>
+            tested([
+                release('v1', ['matched', 'not_judged', 'not_matched']),
+                release('v2', null),
+                release('v3', ['not_matched', 'matched', 'matched'])
+            ])
+        await open()
+        await checked()
+
+        expect(row('Patch releases')).toContain(
+            'Recommends on 0 of the last 3 releases; matches 1; not judged on 1'
+        )
+        expect(row('Careful at night')).toContain('Matches 1 of the last 3 releases; not judged on 2')
+        expect(row('Everything else')).toContain(
+            'Recommends on 0 of the last 3 releases; matches 1; not judged on 1'
+        )
+    })
+
+    it('asks again after the list loses and regains a rule during a short wait', async () => {
+        const one = { ...document_, rules: [patch] }
+        server.ruleTest = () =>
+            answer(429, { code: 'rate_limited', detail: 'Another test.' }, { 'retry-after': '1' })
+        await open(one)
+        await checked()
+        expect(tests()).toHaveLength(1)
+
+        server.draft = draftAt(2, { ...starter, actions, rules: [] })
+        await refetchDraft()
+        await waitInAct(() => vi.advanceTimersByTimeAsync(1200))
+        await settle()
+
+        server.ruleTest = () =>
+            answer(200, {
+                rules: [{ ruleId: 'patch', problems: [] }],
+                releases: [],
+                warnings: []
+            })
+        server.draft = draftAt(3, one)
+        await refetchDraft()
+        await checked()
+
+        expect(tests()).toHaveLength(2)
+        expect(page()).not.toContain('Trying the latest changes')
+    })
+
+    it('says one quiet line and no 0 of 0 where there is no release', async () => {
+        server.ruleTest = () => tested([])
+        await open()
+        await checked()
+
+        expect(page()).toContain('No releases of the kinds these rules look at yet.')
+        expect(page().split('No releases of the kinds these rules look at yet.')).toHaveLength(2)
+        expect(page()).not.toContain('0 of 0')
+        expect(
+            [...window.document.querySelectorAll('.rulerow__hits')].map((each) => each.textContent)
+        ).toEqual(['', '', ''])
+    })
+
+    it('does not show the counts of an older document while the next answer is on its way', async () => {
+        const older = [
+            release('v1', ['matched', 'not_matched', 'not_matched']),
+            release('v2', ['matched', 'not_matched', 'not_matched'])
+        ]
+        const newer = [
+            release('v1', ['matched', 'not_matched', 'not_matched']),
+            release('v2', ['not_matched', 'not_matched', 'not_matched'])
+        ]
+        let deliver: ((answer: Response) => void) | undefined
+        server.ruleTest = () => {
+            if (tests().length === 1) return tested(older)
+            return new Promise<Response>((resolve) => {
+                deliver = resolve
+            })
+        }
+        await open()
+        await checked()
+        expect(row('Patch releases')).toContain('Recommends on 0 of the last 2 releases; matches 2')
+
+        await press(button('Move Everything else up'))
+        expect(page()).not.toContain('Recommends on 0 of the last 2 releases; matches 2')
+        expect(page()).toContain('Trying the latest changes…')
+        // The place for each count stays, empty, while the answer is of the old document.
+        expect(
+            [...window.document.querySelectorAll('.rulerow__hits')].map((each) => each.textContent)
+        ).toEqual(['', '', ''])
+
+        await checked()
+        expect(tests()).toHaveLength(2)
+        expect(page()).not.toContain('Recommends on 0 of the last 2 releases; matches 2')
+        expect(page()).toContain('Trying the latest changes…')
+
+        await act(async () => {
+            deliver?.(tested(newer))
+        })
+        await settle()
+
+        expect(row('Patch releases')).toContain('Recommends on 0 of the last 2 releases; matches 1')
+        expect(page()).not.toContain('Trying the latest changes…')
+    })
+
+    it.each([
+        [
+            'the server takes no more tests a minute',
+            () => answer(429, { code: 'rate_limited', detail: 'Too many.' }, { 'retry-after': '60' }),
+            'Checking is paused',
+            false
+        ],
+        [
+            'the call fails',
+            () => answer(500, { code: 'internal', detail: 'It broke.' }),
+            'The rules could not be tried. It broke.',
+            true
+        ]
+    ])('says once that %s, and keeps the list usable', async (_, refusal, words, retry) => {
+        server.ruleTest = refusal
+        await open()
+        await checked()
+
+        expect(page().split(words)).toHaveLength(2)
+        expect(rows()).toHaveLength(3)
+        expect(rows().every((each) => !(each.textContent ?? '').includes(words))).toBe(true)
+        expect(
+            [...window.document.querySelectorAll('button')].some((each) => each.textContent === 'Check again')
+        ).toBe(retry)
+
+        await press(button('Move Everything else up'))
+        expect(names()).toEqual(['Patch releases', 'Everything else', 'Careful at night'])
+    })
+
+    it('does not queue another request from Check again while one is in flight', async () => {
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+        await open()
+        await checked()
+        const held: Array<(value: Response | PromiseLike<Response>) => void> = []
+        server.ruleTest = () => new Promise((resolve) => held.push(resolve))
+        const again = () =>
+            [...window.document.querySelectorAll('button')].find(
+                (each) => each.textContent === 'Check again'
+            ) as HTMLButtonElement
+        await press(again())
+        await press(again())
+        expect(held).toHaveLength(1)
+        held[0]?.(answer(200, { rules: [], releases: [], warnings: [] }))
+        await settle()
+        expect(held).toHaveLength(1)
+    })
+
+    it('says the configuration cannot be read when the whole list is refused, and asks again', async () => {
+        server.ruleTest = () =>
+            answer(422, {
+                code: 'config.invalid',
+                detail: 'Cannot be read.',
+                errors: [{ code: 'CFG-101', message: 'A release type has no pattern.' }]
+            })
+        await open()
+        await checked()
+
+        expect(page()).toContain('The configuration cannot be read.')
+        expect(page()).toContain('A release type has no pattern.')
+        expect(page()).toContain('Correct the errors under Configuration, then press Check again.')
+        const again = [...window.document.querySelectorAll('button')].find(
+            (each) => each.textContent === 'Check again'
+        )
+        expect(again).not.toBeUndefined()
+        server.ruleTest = () => tested([release('v1', ['matched', 'not_matched', 'not_matched'])])
+        await press(again)
+        await settle()
+
+        expect(tests()).toHaveLength(2)
+        expect(row('Patch releases')).toContain('Recommends on 0 of the last 1 release; matches 1')
+    })
+
+    it.each([
+        ['the union of the kinds two rules name', ['app', 'release'], ['release', 'app']],
+        ['only the kind a rule names', ['app'], ['app']],
+        ['all kinds when one rule names none', ['app', null], ['release', 'app']]
+    ])('asks for %s', async (_, named, want) => {
+        const first = document_.releaseTypes[0]
+        const types = [first, { ...first, id: 'app', name: 'App' }]
+        server.ruleTest = () => answer(200, { rules: [], releases: [], warnings: [] })
+        await open({
+            ...document_,
+            releaseTypes: types,
+            rules: named.map((id, at) => ({
+                ...patch,
+                id: `r${at}`,
+                name: `Rule ${at}`,
+                appliesTo: id === null ? {} : { releaseTypes: [id], environments: [] }
+            }))
+        })
+        await checked()
+
+        expect(tests()[0]?.releaseTypes).toEqual(want)
+    })
+
+    it.each([
+        ['there is no rule', starter],
+        ['the rules cannot be read', { ...starter, rules: { patch } }]
+    ])('asks nothing for the list where %s', async (_, doc) => {
+        server.ruleTest = () => tested([release('v1', ['matched', 'not_matched', 'not_matched'])])
+        await open(doc)
+        await checked()
+
+        expect(tests()).toEqual([])
+    })
+
+    it('asks nothing and shows no counts to someone who may only look', async () => {
+        server.permissions = []
+        server.ruleTest = () => answer(403, { code: 'auth.forbidden', detail: 'No.' })
+        published(document_)
+        await render('/projects/web/configure/rules')
+        await checked()
+
+        expect(names()).toHaveLength(3)
+        expect(sent('POST', '/rules/test')).toEqual([])
+        expect(window.document.querySelectorAll('.rulerow__hits')).toHaveLength(0)
+        expect(page()).not.toContain('Recommends on')
+        expect(page()).not.toContain('could not be tried')
     })
 })

@@ -223,6 +223,31 @@
         color: var(--ink-soft);
     }
 
+    /* The room for a check’s message, kept whether or not one is there, so the rows below never move. */
+    .rules__check {
+        display: flex;
+        align-items: center;
+        min-height: 3rem;
+    }
+
+    .rules__status {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-3);
+    }
+
+    /* How many of the latest releases it would recommend on or match, at the end of the row. */
+    .rulerow__hits {
+        flex: 0 0 14rem;
+        align-self: start;
+        min-height: 3.75rem;
+        padding-top: 0.35rem;
+        font-size: var(--text-s);
+        line-height: 1.5;
+        text-align: end;
+    }
+
     .rulerow__do {
         align-self: start;
     }
@@ -335,6 +360,24 @@
         flex-wrap: wrap;
         align-items: center;
         gap: var(--s-1) var(--s-3);
+    }
+
+    .personadd {
+        display: grid;
+        gap: var(--s-1);
+        min-width: 0;
+    }
+
+    .personadd__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .personadd__row .input {
+        flex: 1 1 12rem;
+        min-width: 0;
     }
 
     .holds {
@@ -836,6 +879,17 @@
 
         .phone-only {
             display: block;
+        }
+
+        .rulerow {
+            flex-wrap: wrap;
+        }
+
+        .rulerow__hits {
+            flex-basis: 100%;
+            min-height: 2.5rem;
+            padding-top: 0;
+            text-align: start;
         }
     }
 }
