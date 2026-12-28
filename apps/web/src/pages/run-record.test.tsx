@@ -305,6 +305,16 @@ describe('what an event of a run says', () => {
         ])
     })
 
+    it('writes the unfollowed detail in Thai', async () => {
+        await chooseLocale('th')
+        const unfollowed = { ...run, resultMode: 'fire_and_forget' } as RunDetail
+
+        expect(eventText(event(2, changed('queued', 'succeeded')), unfollowed, { lost: true })).toEqual([
+            'Grant พบที่ GitHub',
+            'Grant ไม่ติดตาม'
+        ])
+    })
+
     it('says of a run that is not followed, too, that Grant found it', () => {
         const unfollowed = { ...run, resultMode: 'fire_and_forget' } as RunDetail
 
@@ -423,15 +433,20 @@ describe('the record of a run', () => {
     })
 
     it('writes its times in the language shown now after a switch', async () => {
-        await render('/projects/web/runs/7')
-        const before = container.querySelector('.trail__time')?.textContent
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => Date.parse('2026-12-20T12:00:00.000Z'))
+        try {
+            await render('/projects/web/runs/7')
+            const before = container.querySelector('.trail__time')?.textContent
 
-        await chooseLocale('th')
-        await settle()
+            await chooseLocale('th')
+            await settle()
 
-        const after = container.querySelector('.trail__time')?.textContent
-        expect(after).not.toBe(before)
-        expect(after).toContain('ธ.ค.')
+            const after = container.querySelector('.trail__time')?.textContent
+            expect(after).not.toBe(before)
+            expect(after).toContain('ธ.ค.')
+        } finally {
+            clock.mockRestore()
+        }
     })
 
     it('gives the request the plain dot, and an approval its own mark', async () => {
@@ -758,5 +773,19 @@ describe('the record of a run', () => {
         await render('/projects/web/runs/7')
 
         expect(container.querySelector('.record__head')?.textContent).toBe(head)
+    })
+
+    it('says the record in Thai and keeps a refusal as it was', async () => {
+        await chooseLocale('th')
+        api.olderEvents = true
+        api.latest = [event(1)]
+        api.older = () => null
+        api.refused = 503
+
+        await render('/projects/web/runs/7')
+        await press('แสดงเหตุการณ์เก่ากว่า')
+
+        expect(container.textContent).toContain('จึงไม่แสดงบันทึกทั้งหมด')
+        expect(container.textContent).toContain('The record cannot be read now.')
     })
 })
