@@ -203,7 +203,7 @@ export function ResultSection({ action, document, published, canEdit, found, put
                     ))}
                 </fieldset>
             ) : (
-                <Unreadable what="The titles are" found={found(['result', 'titles'])} />
+                <Unreadable what="The titles are" many found={found(['result', 'titles'])} />
             )}
             <TemplateField
                 label="Note on its card"

@@ -4,9 +4,12 @@
 
 import { identityOf } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
+import type { TFunction } from 'i18next'
 import { useId, useRef } from 'react'
-import { emptied, listed } from '../action-facts.ts'
+import { useTranslation } from 'react-i18next'
+import { emptied } from '../action-facts.ts'
 import type { ExecutorSettingView } from '../api.ts'
+import { joinAnd } from '../builder-words.ts'
 import {
     isItemList,
     isObject,
@@ -122,10 +125,11 @@ export function ExecutorSettings({
     put,
     kept
 }: Settings) {
+    const { t } = useTranslation('build')
     if (config !== undefined && !isObject(config)) {
         return (
             <>
-                <p className="soft">Its settings are written as something else: change them in the JSON.</p>
+                <p className="soft">{t('executor.storedElsewhere')}</p>
                 <Problems found={found([])} />
             </>
         )
@@ -134,7 +138,7 @@ export function ExecutorSettings({
     if (!settings) {
         return (
             <>
-                <p className="help">Its settings are changed in the JSON of the configuration.</p>
+                <p className="help">{t('executor.settingsInJson')}</p>
                 <Problems found={found([])} />
             </>
         )
@@ -185,9 +189,11 @@ export function ExecutorSettings({
     )
 }
 
-const Others = ({ keys }: { keys: readonly string[] }) => (
-    <p className="help">It also writes {listed(keys)}: changed in the JSON of the configuration.</p>
-)
+function Others({ keys }: { keys: readonly string[] }) {
+    const { t } = useTranslation('build')
+
+    return <p className="help">{t('executor.alsoWrites', { keys: joinAnd(keys, t) })}</p>
+}
 
 /** A setting that no control here can show as it is written. */
 function Elsewhere({ words, found }: { words: string; found: readonly Located[] }) {
@@ -198,8 +204,7 @@ function Elsewhere({ words, found }: { words: string; found: readonly Located[] 
         </div>
     )
 }
-const otherwise = (label: string) =>
-    `${label} is written as something else: change it in the JSON of the configuration.`
+const otherwise = (label: string, t: TFunction<'build'>) => t('executor.otherwise', { label })
 
 interface Nested {
     setting: ExecutorSettingView
@@ -217,8 +222,11 @@ function Group({
     put,
     kept
 }: Nested & { found: Located[]; put: PutAt; kept: Kept }) {
+    const { t } = useTranslation('build')
     const { key, label, help, fields = [] } = setting
-    if (value !== undefined && !isObject(value)) return <Elsewhere words={otherwise(label)} found={found} />
+    if (value !== undefined && !isObject(value)) {
+        return <Elsewhere words={otherwise(label, t)} found={found} />
+    }
 
     const values = value ?? {}
     const write = (field: string, next: unknown, kind?: Kind) => {
@@ -300,16 +308,17 @@ function List({
     put,
     kept
 }: Nested & { found: (path: Path) => Located[]; put: PutAt; kept: Kept }) {
+    const { t } = useTranslation('build')
     const { key, label, help, fields = [] } = setting
     const list = useRef<HTMLOListElement>(null)
     const add = useRef<HTMLDivElement>(null)
     const order = useOrder(list)
     const own = found([key])
     if (value !== undefined && !isItemList(value)) {
-        return <Elsewhere words={otherwise(label)} found={own} />
+        return <Elsewhere words={otherwise(label, t)} found={own} />
     }
     const entries: readonly Item[] = value ?? []
-    const nameOf = (at: number) => `${label} entry ${at + 1}`
+    const nameOf = (at: number) => t('executor.entryName', { label, number: at + 1 })
     /** The published entry that is this one: of its name, or in its place where entries have none. */
     const published = (entry: Item, at: number) => {
         const all = Array.isArray(live) ? live : []
@@ -363,17 +372,17 @@ function List({
                                 <legend className="sr-only">{nameOf(at)}</legend>
                                 <div className="setlist__head">
                                     <span className="soft" aria-hidden="true">
-                                        Entry {at + 1}
+                                        {t('executor.entry', { number: at + 1 })}
                                     </span>
                                     <Button
                                         variant="quiet"
                                         size="s"
                                         className="edits"
                                         data-remove-entry
-                                        aria-label={`Remove ${nameOf(at)}`}
+                                        aria-label={t('executor.removeEntry', { name: nameOf(at) })}
                                         onClick={() => remove(at)}
                                     >
-                                        Remove
+                                        {t('executor.remove')}
                                     </Button>
                                 </div>
                                 <Entry
@@ -401,8 +410,8 @@ function List({
             </ol>
             {order.status}
             <div ref={add} className="edits">
-                <Button size="s" aria-label={`Add to ${label}`} onClick={append}>
-                    Add
+                <Button size="s" aria-label={t('executor.addTo', { label })} onClick={append}>
+                    {t('executor.add')}
                 </Button>
             </div>
             {rest.length > 0 && <Problems found={rest} />}
@@ -427,32 +436,39 @@ interface OneSetting {
 function helpOf(
     { type, help, required, default: unwritten }: ExecutorSettingView,
     value: unknown,
-    from?: string
+    from: string | undefined,
+    t: TFunction<'build'>
 ) {
     if (type === 'boolean') return help
-    if (from) return `${help} Left empty, it is ${from}, from the project’s sources.`
+    if (from) {
+        return t('executor.fromSource', { help: help ?? '', value: from })
+    }
     if (unwritten !== undefined) {
         const said = (type === 'text' && unwritten !== '') || type === 'number'
-        return said ? `${help} Left empty, it is ${String(unwritten)}.` : help
+
+        return said ? t('executor.fromDefault', { help: help ?? '', value: String(unwritten) }) : help
     }
     const empty = value === undefined || value === null || value === ''
 
     // A hint only: what a run cannot do without is for the server's check to say.
-    return required && empty ? `Still to be filled in. ${help}` : help
+    return required && empty ? t('executor.stillToFill', { help: help ?? '' }) : help
 }
 
 function Setting({ setting, value, live, from, ask, found, put }: OneSetting) {
+    const { t } = useTranslation('build')
     const { key, label, type } = setting
     const list = useId()
     const text = typeof value === 'string' ? value : ''
     const suggested = useSuggestions(type === 'text' && !setting.multiline ? ask : undefined, text)
-    const said = helpOf(setting, value, from)
+    const said = helpOf(setting, value, from, t)
     const help = suggested.note ? `${said} ${suggested.note}` : said
     const none = () => emptied(live, key)
 
     if (type === 'map') {
         const texts = isObject(value) && Object.values(value).every((each) => typeof each === 'string')
-        if (value !== undefined && !texts) return <Elsewhere words={otherwise(label)} found={found} />
+        if (value !== undefined && !texts) {
+            return <Elsewhere words={otherwise(label, t)} found={found} />
+        }
 
         return (
             <MapSetting
@@ -468,11 +484,11 @@ function Setting({ setting, value, live, from, ask, found, put }: OneSetting) {
         )
     }
     if (type !== 'text' && type !== 'number' && type !== 'boolean' && type !== 'choice') {
-        return <Elsewhere words={`${label}: changed in the JSON of the configuration.`} found={found} />
+        return <Elsewhere words={t('executor.changedInJson', { label })} found={found} />
     }
     const fits = type === 'number' ? 'number' : type === 'boolean' ? 'boolean' : 'string'
     if (value !== undefined && value !== null && typeof value !== fits) {
-        return <Elsewhere words={otherwise(label)} found={found} />
+        return <Elsewhere words={otherwise(label, t)} found={found} />
     }
 
     if (type === 'number') {
@@ -524,7 +540,9 @@ function Setting({ setting, value, live, from, ask, found, put }: OneSetting) {
                 if (type === 'choice') {
                     const options = setting.options ?? []
                     const unwritten =
-                        typeof setting.default === 'string' ? `Left at ${setting.default}` : 'Choose one'
+                        typeof setting.default === 'string'
+                            ? t('executor.leftAt', { value: setting.default })
+                            : t('executor.chooseOne')
 
                     return (
                         <select
@@ -537,7 +555,9 @@ function Setting({ setting, value, live, from, ask, found, put }: OneSetting) {
                             {options.map((option) => (
                                 <option key={option}>{option}</option>
                             ))}
-                            {text && !options.includes(text) && <option value={text}>missing: {text}</option>}
+                            {text && !options.includes(text) && (
+                                <option value={text}>{t('actions.missing', { id: text })}</option>
+                            )}
                         </select>
                     )
                 }

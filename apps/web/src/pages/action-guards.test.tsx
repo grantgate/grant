@@ -392,6 +392,24 @@ describe('who can approve an action', () => {
         )
     })
 
+    it('does not say a run cannot go ahead where no approval is needed', async () => {
+        await open({
+            ...starter,
+            environments: [{ id: 'dev', name: 'Development', color: 'cyan' }],
+            actions: [
+                action(
+                    { approve: { groups: ['ops'] } },
+                    { availability: { releaseTypes: ['release'], environments: ['dev'] } }
+                )
+            ]
+        })
+
+        expect(group(APPROVE).textContent).toContain(
+            'Nobody can approve it. Tick a role, or remove the groups.'
+        )
+        expect(group(APPROVE).textContent).not.toContain('so a run cannot go ahead')
+    })
+
     it('says that a run without an environment is stuck too', async () => {
         await open(nowhere({ approve: { groups: ['ops'] }, approvals: { required: 1 } }))
 
