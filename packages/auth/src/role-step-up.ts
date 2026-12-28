@@ -18,7 +18,7 @@ interface Member {
 }
 
 /** The most a role gives: `role` is one name or several, as Better Auth reads and stores them. */
-function powerOf(role: unknown) {
+export function powerOf(role: unknown) {
     const names = [role].flat().flatMap((each) => (typeof each === 'string' ? each.split(',') : []))
     const power = names.map((name) => (name.trim() === 'owner' ? 2 : name.trim() === 'admin' ? 1 : 0))
 

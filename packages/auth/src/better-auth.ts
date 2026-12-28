@@ -11,6 +11,7 @@ import { uuidv7Generator } from '@grantgate/core'
 import { betterAuth } from 'better-auth'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { INVITATION_SECONDS, type Invitations, invitations, mayGive } from './invitations.ts'
 import { managersList } from './member-lists.ts'
 import { keepingAnOwner } from './owner-guard.ts'
 import { passkeyRules } from './passkey-rules.ts'
@@ -233,6 +234,7 @@ export interface Auth {
     setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
     /** The user's role in the organization as Better Auth stores it (`owner`, or `admin,member`), or null. */
     memberRole(userId: string, organizationId: string): Promise<string | null>
+    invitations: Invitations
     /**
      * What the user lacks for step-up (12 §6): a confirmation with their passkey, a passkey to confirm with,
      * or a server that can take one (`unavailable` says why it cannot). `refused` when a request was turned
@@ -318,6 +320,8 @@ export function createAuth(config: AuthConfig): Auth {
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
     // Who sent the request that a member's removal is part of, for the record of the roles it takes.
     const asking = new AsyncLocalStorage<{ userId?: string }>()
+    // Told of the member an invitation's accept adds, once the write is for good.
+    const accepting = new AsyncLocalStorage<() => void>()
     const passkeys = passkeySessions({ clock, log })
     const rules = passkeyRules({ clock, log, proofSeconds: SESSION.freshSeconds })
     const noPasskeys =
@@ -343,6 +347,20 @@ export function createAuth(config: AuthConfig): Auth {
                 : false,
         membershipLimit: config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
         invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
+        invitationExpiresIn: INVITATION_SECONDS,
+        organizationHooks: {
+            // Judged again as it is taken: whoever sent it may have left, or be able to give less by now.
+            async beforeAcceptInvitation({ invitation }) {
+                const giver = await memberRole(invitation.inviterId, invitation.organizationId)
+
+                if (!mayGive(giver, invitation.role)) {
+                    throw new APIError('BAD_REQUEST', {
+                        code: 'INVITATION_NOT_FOUND',
+                        message: 'Invitation not found'
+                    })
+                }
+            }
+        },
         schema: {
             organization: { modelName: 'auth_organization' },
             member: { modelName: 'auth_member' },
@@ -380,6 +398,7 @@ export function createAuth(config: AuthConfig): Auth {
             clock,
             ids,
             report: ({ organizationId, userId, projectIds }) => {
+                accepting.getStore()?.()
                 const actor = asking.getStore()?.userId ?? null
 
                 for (const projectId of projectIds) {
@@ -736,6 +755,20 @@ export function createAuth(config: AuthConfig): Auth {
         },
 
         memberRole,
+
+        invitations: invitations({
+            context: () => auth.$context,
+            create: (headers, body) => auth.api.createInvitation({ headers, body }),
+            accept: (headers, invitationId, added) =>
+                accepting.run(added, () =>
+                    auth.api.acceptInvitation({ headers, body: { invitationId }, returnHeaders: true })
+                ),
+            keepCookie,
+            memberRole,
+            log: (message, error) => log('error', message, error),
+            clock,
+            limit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations
+        }),
 
         async setActiveOrganization(headers, organizationId) {
             const result = (await whileSignedIn(() =>
