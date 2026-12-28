@@ -77,6 +77,7 @@ const PATHS = [
     '/l/$token',
     '/invitations/$id',
     '/connections',
+    '/members',
     '/tokens',
     '/account/passkeys',
     '/projects/$project',
@@ -193,6 +194,14 @@ describe('the frame', () => {
         await render('/connections')
 
         expect(menu()).toEqual(['Overview', 'Projects', 'Connections'])
+    })
+
+    it('offers Members to those who may manage the organization, and names them in the trail', async () => {
+        server.permissions = ['org.manage']
+        await render('/members')
+
+        expect(menu()).toEqual(['Overview', 'Projects', 'Connections', 'Members', 'Passkeys'])
+        expect(crumbs()).toEqual(['Acme', 'Members'])
     })
 
     it('offers only the account where no organization is chosen', async () => {

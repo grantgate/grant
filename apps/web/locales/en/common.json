@@ -12,6 +12,7 @@
         "projects": "Projects",
         "organizations": "Organizations",
         "connections": "Connections",
+        "members": "Members",
         "apiTokens": "API tokens",
         "passkeys": "Passkeys",
         "releases": "Releases",

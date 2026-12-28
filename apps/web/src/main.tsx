@@ -17,6 +17,7 @@ import { AcceptInvitation } from './pages/invitation.tsx'
 import { RulePage, RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
+import { Members } from './pages/members.tsx'
 import { OlderReleaseRoute } from './pages/older-release-route.tsx'
 import { Passkeys } from './pages/passkeys.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
@@ -60,6 +61,7 @@ const passkeysRoute = createRoute({
     path: '/account/passkeys',
     component: Passkeys
 })
+const membersRoute = createRoute({ getParentRoute: () => rootRoute, path: '/members', component: Members })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
 const connectionsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -176,6 +178,7 @@ const router = createRouter({
         invitationRoute,
         setupRoute,
         passkeysRoute,
+        membersRoute,
         tokensRoute,
         connectionsRoute,
         newConnectionRoute,

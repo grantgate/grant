@@ -776,6 +776,18 @@ describe('home', () => {
         expect(container.textContent).not.toContain('The person could not be read.')
     })
 
+    it('links to Members for those who may manage the organization', async () => {
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.permissions = ['org.manage']
+        await render('/organizations')
+        await settle()
+
+        const link = container.querySelector('a[href="/members"]')
+        expect(link).not.toBeNull()
+        expect(link?.parentElement?.textContent).toContain('who is in it')
+        expect(link?.parentElement?.textContent).not.toContain('invitation')
+    })
+
     it('asks to choose again when the chosen organization is no longer theirs', async () => {
         server.organizations = [
             { id: 'o-2', name: 'Beta', slug: 'beta' },

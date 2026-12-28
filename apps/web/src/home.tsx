@@ -165,7 +165,15 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
                 </p>
             )}
             {working && permissions.includes('org.manage') && (
-                <OlderReleaseRouteLink organization={working} viewer={user.id} />
+                <>
+                    <p>
+                        <Link to="/members" className="underline">
+                            Members
+                        </Link>{' '}
+                        of your organization: who is in it.
+                    </p>
+                    <OlderReleaseRouteLink organization={working} viewer={user.id} />
+                </>
             )}
             {working && permissions.includes('token.manage') && (
                 <p>

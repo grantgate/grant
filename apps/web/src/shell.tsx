@@ -8,6 +8,7 @@ import {
     ConnectionsIcon,
     ExportIcon,
     MarkIcon,
+    MembersIcon,
     PasskeyIcon,
     ProjectsIcon,
     ReleasesIcon,
@@ -151,6 +152,9 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                 {working && entry('/projects', <ProjectsIcon />, t('nav.projects'))}
                 {working && entry('/connections', <ConnectionsIcon />, t('nav.connections'), false)}
                 {working &&
+                    me?.permissions.includes('org.manage') &&
+                    entry('/members', <MembersIcon />, t('nav.members'))}
+                {working &&
                     me?.permissions.includes('token.manage') &&
                     entry('/tokens', <TokensIcon />, t('nav.apiTokens'))}
                 {me &&
@@ -230,6 +234,7 @@ const TRAILS = {
     '/connections': [['nav.connections']],
     '/connections/new': [['nav.connections', '/connections'], ['crumbs.addConnection']],
     '/connections/$connection': [['nav.connections', '/connections'], ['crumbs.connection']],
+    '/members': [['nav.members']],
     '/tokens': [['nav.apiTokens']],
     '/account/passkeys': [['nav.passkeys']],
     '/older-release-route': [['crumbs.olderReleaseRoute']],
