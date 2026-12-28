@@ -2614,6 +2614,8 @@ describe('projects and their configuration over HTTP', () => {
                 'config.revision.published'
             ])
             expect(events[0]).toMatchObject({ summary: { touchesProtected: true } })
+            // The approval names the revision number and what was reviewed too.
+            expect(events[1]).toMatchObject({ number: 1, summary: { touchesProtected: true } })
             expect(events[2]).toMatchObject({ number: 1, actor: `user:${admin.id}` })
         })
 
@@ -2845,6 +2847,29 @@ describe('projects and their configuration over HTTP', () => {
             })
             // The ETag the rejecter used names a version that is gone.
             expect((await decide(admin, revisionId, 'approve', etag)).status).toBe(412)
+        })
+
+        it('hides a credential in a reason sent back, in the event and the stored rejection', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const token = `ghp_${'a'.repeat(36)}`
+
+            const rejected = await decide(admin, revisionId, 'reject', etag, {
+                reason: `Use ${token} instead`
+            })
+
+            expect(rejected.status).toBe(200)
+            const event = events.at(-1)
+            expect(event?.type).toBe('config.revision.changes_requested')
+            expect(event?.reason).toBeDefined()
+            expect(event?.reason).not.toContain(token)
+            const draft = (await (await call(owner, 'GET', '/web/config/draft')).json()) as {
+                rejection: { reason: string }
+            }
+            expect(draft.rejection.reason).toBe(event?.reason)
+            expect(draft.rejection.reason).not.toContain(token)
         })
     })
     describe('withdrawing, and what If-Match and bodies may be', () => {
@@ -3138,7 +3163,9 @@ describe('projects and their configuration over HTTP', () => {
                 projectId: expect.any(String),
                 revisionId: draft.id,
                 actor: `user:${owner.id}`,
-                source: { revisionId: first, number: 1 }
+                source: { revisionId: first, number: 1 },
+                ip: null,
+                userAgent: null
             })
         })
 

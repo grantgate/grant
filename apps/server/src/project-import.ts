@@ -27,11 +27,13 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { tooManyChecks } from './check-limit.ts'
+import { type ClientIp, callerOf } from './client-ip.ts'
 import type { OrgConnections } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess, removedMeanwhile } from './org-access.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
 import * as api from './project-import.docs.ts'
+import type { ProjectEvent } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
 
 export interface ImportRouteOptions {
@@ -45,7 +47,9 @@ export interface ImportRouteOptions {
     connections: OrgConnections
     /** A person's checks, shared with the routes of a project's configuration. */
     checks: RateLimit
-    onEvent?: (event: { type: 'project.created'; projectId: string; orgId: string; actor: string }) => void
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: ProjectEvent) => void
 }
 
 /** `GRANT_MAX_BODY_KB` for imports (09 §16): a document of 256 KB, a template's docs, and escaping. */
@@ -217,7 +221,7 @@ export async function mayImport(c: Context, auth: OrgAuth) {
 type Importing = { Variables: { importer: OrgAccess } }
 
 export function importRoutes(options: ImportRouteOptions) {
-    const { auth, store, clock, ids, grantVersion, onEvent } = options
+    const { auth, store, clock, ids, grantVersion, clientIp, onEvent } = options
     const app = new Hono<Importing>()
 
     /** Whoever may not import is refused before a byte of the body is read (13 §1: untrusted input). */
@@ -408,7 +412,13 @@ export function importRoutes(options: ImportRouteOptions) {
             throw error
         }
 
-        onEvent?.({ type: 'project.created', projectId, orgId, actor: `user:${session.user.id}` })
+        onEvent?.({
+            type: 'project.created',
+            projectId,
+            orgId,
+            actor: `user:${session.user.id}`,
+            ...callerOf(c, clientIp)
+        })
 
         // The draft as written, not read back: someone may already have changed it.
         const draft = { id: draftId, draftVersion: 1 }

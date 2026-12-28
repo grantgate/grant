@@ -19,6 +19,7 @@ import { serve } from '@hono/node-server'
 import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
 import { startMaintenance } from './approval-expiry.ts'
+import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { channelPace } from './card-delivery.ts'
 import { nodeClientIp } from './client-ip.ts'
@@ -156,6 +157,7 @@ const runtime: ConnectorRuntimeOptions = {
     kv: memoryKv(clock)
 }
 const ids = uuidv7Generator(clock)
+const audit = createAuditRecorder({ audit: store, clock, ids, log })
 const linkTokens = createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids })
 // Sends queued runs, follows them and takes their callbacks, each in the processes of its role (D-09.1).
 // Cards and hooks are told of it with `runActions`: only then do they offer to run anything.
@@ -247,6 +249,12 @@ async function webApp() {
         process.exit(1)
     }
 
+    /** The log line stays; the same event is recorded for the audit log beside it. */
+    const also = (event: AuditEvent) => {
+        log.info({ event: event.type, ...event }, event.type)
+        void audit.record(event)
+    }
+
     return createApp({
         version,
         baseUrl: config.GRANT_BASE_URL,
@@ -258,13 +266,16 @@ async function webApp() {
             providers: login.providers,
             passkey: login.passkey,
             clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
-            onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed'),
+            onSetupCompleted: (event) => {
+                log.info({ event: 'setup.completed', ...event }, 'setup completed')
+                void audit.record({ type: 'setup.completed', ...event })
+            },
             projects: {
                 store,
                 clock,
                 ids,
-                onProjectEvent: (event) => log.info({ event: event.type, ...event }, event.type),
-                onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+                onProjectEvent: also,
+                onConfigEvent: also,
                 onAccessEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 releases: store
             },
@@ -463,6 +474,8 @@ async function shutdown(signal: string) {
             within(background?.approvals.stop(), SHUTDOWN_GRACE_MS),
             background?.runner.stop(SHUTDOWN_GRACE_MS)
         ])
+        // An audit write that has begun finishes before the store closes.
+        await within(audit.settled(), SHUTDOWN_GRACE_MS)
         await within(store.close(), 5000)
     } catch (error) {
         log.error(logFields(error), 'could not stop cleanly')

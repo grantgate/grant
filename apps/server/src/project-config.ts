@@ -24,7 +24,13 @@ import {
     SCHEMA_VERSION,
     walkJson
 } from '@grantgate/config-model'
-import { type Clock, type IdGenerator, type PreparedPublish, preparePublish } from '@grantgate/core'
+import {
+    type Clock,
+    type IdGenerator,
+    type PreparedPublish,
+    preparePublish,
+    storedText
+} from '@grantgate/core'
 import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -33,6 +39,7 @@ import { describe } from './api-docs.ts'
 import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
 import { tooManyChecks } from './check-limit.ts'
+import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { configMembers } from './config-members.ts'
 import { EXECUTOR_CHECKS, type OrgConnections, RUNNABLE_EXECUTORS } from './connectors.ts'
 import { errorFields } from './error-text.ts'
@@ -74,7 +81,7 @@ export type ConfigEvent = {
     reason?: string
     /** Restored: the published revision that the new draft was made from. */
     source?: { revisionId: string; number: number }
-}
+} & Caller
 
 export interface ConfigRouteOptions {
     auth: OrgAuth
@@ -104,6 +111,8 @@ export interface ConfigRouteOptions {
     checks: RateLimit
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
     connections: OrgConnections
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
     onEvent?: (event: ConfigEvent) => void
     log?: ErrorLog
 }
@@ -146,6 +155,7 @@ const restoreBody = z.strictObject({
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
 const MAX_SCHEMA_VERSION = 2_147_483_647
+const MAX_REJECT_REASON = 2000
 const rejectBody = z.strictObject({
     reason: z
         .string()
@@ -153,6 +163,9 @@ const rejectBody = z.strictObject({
         .min(1)
         .max(2000)
         .refine((reason) => !UNSTORABLE.test(reason), 'The reason has U+0000 or half of a surrogate pair')
+        // Free text can hold a credential pasted by mistake, and others read it. Hiding one can lengthen
+        // it, so it is cut again after the hiding.
+        .transform((reason) => storedText(reason, MAX_REJECT_REASON))
         .optional()
         .describe(
             'Required, unless you wrote the revision (you opened, saved or submitted it): you then withdraw it, with or without one.'
@@ -612,11 +625,17 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 projectId: project.id,
                 orgId: actor.orgId,
                 revisionId: revision.id,
-                actor: `user:${actor.userId}`
+                actor: `user:${actor.userId}`,
+                ...callerOf(c, options.clientIp)
             }
 
             if (approved) {
-                options.onEvent?.({ type: 'config.revision.approved', ...event })
+                options.onEvent?.({
+                    type: 'config.revision.approved',
+                    ...event,
+                    number: result.number,
+                    summary: prepared.summary
+                })
             }
 
             options.onEvent?.({
@@ -1039,7 +1058,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 orgId: access.orgId,
                 revisionId: draft.id,
                 actor: `user:${userId}`,
-                source: { revisionId: source.id, number: source.number }
+                source: { revisionId: source.id, number: source.number },
+                ...callerOf(c, options.clientIp)
             })
 
         const draft = {
@@ -1288,7 +1308,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             projectId: found.project.id,
             orgId: found.access.orgId,
             revisionId: draft.id,
-            actor: `user:${found.access.session.user.id}`
+            actor: `user:${found.access.session.user.id}`,
+            ...callerOf(c, options.clientIp)
         })
         return c.body(null, 204)
     })
@@ -1590,7 +1611,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 orgId: access.orgId,
                 revisionId: draft.id,
                 actor: `user:${userId}`,
-                summary: prepared.summary
+                summary: prepared.summary,
+                ...callerOf(c, options.clientIp)
             })
             return c.json(
                 {
@@ -1790,7 +1812,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             orgId: access.orgId,
             revisionId: revision.id,
             actor: `user:${access.session.user.id}`,
-            ...(reason !== undefined && { reason })
+            ...(reason !== undefined && { reason }),
+            ...callerOf(c, options.clientIp)
         })
         return c.json({
             status: 'draft',
