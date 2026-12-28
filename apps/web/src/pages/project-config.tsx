@@ -15,6 +15,7 @@ import {
     useRouterState
 } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
     ApiError,
     type apiFor,
@@ -37,7 +38,7 @@ import { SetupChecklist, type SetupControls } from './setup-checklist.tsx'
 declare module '@tanstack/react-router' {
     interface HistoryState {
         /** What the page just did, carried to the project's new URL after a rename. */
-        notice?: string
+        notice?: string | { key: string; values?: Record<string, unknown> }
         /** What an import found in the draft it made, shown with its notice. */
         findings?: { draftId: string; draftVersion: number; errors: ConfigIssue[]; warnings: ConfigIssue[] }
         /** Edits set aside and not yet dismissed, carried with it. */
@@ -301,7 +302,14 @@ function ConfigEditor({
     const [reasonFor, setReasonFor] = useState<{ key: string; text: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-    const [notice, setNotice] = useState<string | null>(null)
+    const [notice, setNotice] = useState<HistoryState['notice'] | null>(null)
+    const { t: word } = useTranslation('build')
+    const noticeText = (said: HistoryState['notice']) =>
+        said === undefined
+            ? null
+            : typeof said === 'string'
+              ? said
+              : (word(said.key as never, said.values as never) as unknown as string)
     const [findings, setFindings] = useState<HistoryState['findings']>()
     // What the server says of the draft on this visit: a copy from before may be of one since made.
     const fetched = canConfigure && open.isFetchedAfterMount ? open.data : undefined
@@ -583,7 +591,7 @@ function ConfigEditor({
         // With what the page said last: a write that went through just before it stopped, say.
         return (
             <section className="space-y-3">
-                {notice && <p role="status">{notice}</p>}
+                {notice && <p role="status">{noticeText(notice)}</p>}
                 {/* Nothing can be confirmed for a stopped page: the gate says what to do. */}
                 {!(error instanceof ApiError && error.code === 'auth.step_up_required') && (
                     <ErrorNote error={error} />
@@ -890,7 +898,7 @@ function ConfigEditor({
 
             {notice && (
                 <p role="status" className="text-sm">
-                    {notice}
+                    {noticeText(notice)}
                 </p>
             )}
             {ofImport && (

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The builder's draft room and its bar (04 §3) against a scripted server.
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     draftAt,
     press,
@@ -213,5 +214,45 @@ describe('the draft room', () => {
         expect(sent('DELETE', '/draft')).toMatchObject([{ ifMatch: '"r-1.1"' }])
         expect(field().value).toBe('Web')
         expect(bar()).toBe('')
+    })
+})
+
+describe('the draft room in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says an empty room in Thai', async () => {
+        await chooseLocale('th')
+        server.permissions = []
+        await open()
+
+        expect(bar()).toContain('ยังไม่มีอะไร Publish สำหรับโปรเจกต์นี้')
+    })
+
+    it('says a view-only bar in Thai', async () => {
+        await chooseLocale('th')
+        publish()
+        server.permissions = []
+        await open()
+
+        expect(bar()).toContain('ดูเท่านั้น')
+    })
+
+    it('says a refusal in Thai, and switches while something is typed', async () => {
+        await chooseLocale('th')
+        publish()
+        await open()
+        server.once = down
+        await type(field(), 'เว็บแอป')
+        await stopTyping()
+        expect(bar()).toContain('บันทึกไม่ได้: The server is down.')
+        expect(bar()).toContain('ลองอีกครั้ง')
+
+        await chooseLocale('en', false)
+        expect(bar()).toContain('Couldn’t save: The server is down.')
+        await chooseLocale('th')
+        expect(bar()).toContain('บันทึกไม่ได้: The server is down.')
+        expect(field().value).toBe('เว็บแอป')
     })
 })
