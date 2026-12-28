@@ -259,6 +259,10 @@ export interface AppliedActionRule {
 
 export interface ActionRules {
     recommendedActionId: string | null
+    /** The rule whose recommendation that is. */
+    recommendedBy?: string
+    /** The first rule that would recommend and found no room: no later one speaks in its place. */
+    silencedBy?: string
     /** Matching rules and rules that could not be evaluated, in document order. */
     applied: readonly AppliedActionRule[]
 }
@@ -279,8 +283,9 @@ export function evaluateActionRules(
     // Every rule is asked of the same facts.
     const holds = conditionsOn(condition, 'rule.when', work)
     let recommendedActionId: string | null = null
+    let recommendedBy: string | undefined
     // Set where a rule that would recommend found no room: a later one is not to speak in its place.
-    let unsaid = false
+    let silencedBy: string | undefined
     const applied: AppliedActionRule[] = []
 
     for (const rule of rules) {
@@ -291,7 +296,7 @@ export function evaluateActionRules(
         } catch (error) {
             if (!(error instanceof ExpressionError)) throw error
 
-            unsaid ||= Boolean(error.together && rule.then.recommend)
+            if (error.together && rule.then.recommend) silencedBy ??= rule.id
             const tooLarge = error.oversized === undefined ? undefined : tooLargeToRead(error.oversized)
             const why = error.together ? TOO_MUCH_TOGETHER : tooLarge?.words
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
@@ -311,7 +316,10 @@ export function evaluateActionRules(
             continue
         }
 
-        if (!unsaid) recommendedActionId ??= rule.then.recommend ?? null
+        if (silencedBy === undefined && recommendedActionId === null && rule.then.recommend) {
+            recommendedActionId = rule.then.recommend
+            recommendedBy = rule.id
+        }
         const rendered = render(rule.reason, written, {
             context: 'rule.reason',
             target: 'text',
@@ -327,7 +335,12 @@ export function evaluateActionRules(
         })
     }
 
-    return { recommendedActionId, applied }
+    return {
+        recommendedActionId,
+        ...(recommendedBy !== undefined && { recommendedBy }),
+        ...(silencedBy !== undefined && { silencedBy }),
+        applied
+    }
 }
 
 export interface ActionRuleEffects {

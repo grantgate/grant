@@ -194,6 +194,12 @@ describe('testing the rules of a draft', () => {
         expect(body.warnings).toEqual([])
         expect(body.releases[1]).toEqual({
             id: releaseId,
+            places: ['staging', 'production'].map((environment) => ({
+                environment,
+                offered: environment === 'staging' ? ['ship', 'native'] : ['native'],
+                recommendedBy: 'patch',
+                passed: []
+            })),
             tag: 'v1.2.0',
             type: 'web',
             status: 'ready',
@@ -303,7 +309,28 @@ describe('testing the rules of a draft', () => {
 
         expect(saidBy(body, 'patch')).toEqual([['matched:staging,production']])
         expect(body.releases[0]?.recommended).toEqual([])
+        expect(body.releases[0]?.places).toEqual(
+            ['staging', 'production'].map((environment) => ({
+                environment,
+                offered: [],
+                recommendedBy: null,
+                passed: []
+            }))
+        )
         expect(body.warnings).toEqual([expect.stringContaining('archived')])
+    })
+
+    it('asks nothing of the actions of an archived project, which would leave releases unjudged', async () => {
+        budget.units = 1500
+        const costly = action('costly')
+        const slow = { ...costly, availability: { ...costly.availability, visibleWhen: COSTLY } }
+        for (let n = 1; n <= 3; n++) await announced(`v2.0.${n}`, n)
+        const document = await withRules([patch])
+        await store.setProjectArchived(orgId, projectId, true, requestTime)
+
+        const { body } = await tried({ document: { ...document, actions: [...document.actions, slow] } })
+
+        expect(body.releases.map(({ rules }) => rules !== null)).toEqual([true, true, true, true])
     })
 
     it('says which environments have a calendar that cannot be read', async () => {
@@ -317,6 +344,7 @@ describe('testing the rules of a draft', () => {
         expect(body.releases[0]?.unreadable).toEqual(['production'])
         expect(saidBy(body, 'patch')).toEqual([['matched:staging']])
         expect(body.releases[0]?.recommended.map(({ environment }) => environment)).toEqual(['staging'])
+        expect(body.releases[0]?.places?.map(({ environment }) => environment)).not.toContain('production')
     })
 
     it('tries a release typed by hand first, as an announcement of it would be read', async () => {
@@ -399,6 +427,134 @@ describe('testing the rules of a draft', () => {
         )
         expect(warned).toEqual(['there:production'])
         expect(saidBy(body, 'there')).toEqual([['not_matched:staging', 'matched:production']])
+    })
+
+    /** Of the first release, in production: what has a button, whose recommendation shows, and what did not. */
+    async function inProduction(rules: object[], actions: object[] = []) {
+        const document = await withRules(rules)
+        const { body } = await tried({
+            document: { ...document, actions: [...document.actions, ...actions] }
+        })
+        const found = body.releases[0]?.places?.find(({ environment }) => environment === 'production')
+
+        return { ...found, recommended: body.releases[0]?.recommended }
+    }
+
+    it('names the rule whose recommendation shows, and the actions that have a button', async () => {
+        const found = await inProduction([patch, rule('also', { recommend: 'native' })])
+
+        expect(found).toMatchObject({ offered: expect.arrayContaining(['native']), recommendedBy: 'patch' })
+        // It asks for what the first asks for: it has not been passed over.
+        expect(found.passed).toEqual([])
+    })
+
+    it('says which earlier rule outranks a recommendation, whether or not that one came to anything', async () => {
+        // `ship` has no button in production, and the rule that recommends it is first all the same.
+        const found = await inProduction([rule('first', { recommend: 'ship' }), patch])
+
+        expect(found).toMatchObject({
+            recommendedBy: null,
+            passed: [
+                { ruleId: 'first', reason: 'not_offered', by: null },
+                { ruleId: 'patch', reason: 'outranked', by: 'first' }
+            ]
+        })
+    })
+
+    it('says which rule holds a recommended action back, for every rule that recommends it', async () => {
+        const rules = [patch, rule('also', { recommend: 'native' }), rule('stop', { disable: ['native'] })]
+        const found = await inProduction(rules)
+
+        expect(found).toMatchObject({
+            offered: expect.arrayContaining(['native']),
+            recommendedBy: null,
+            passed: [
+                { ruleId: 'patch', reason: 'held', by: 'stop' },
+                { ruleId: 'also', reason: 'held', by: 'stop' }
+            ]
+        })
+    })
+
+    it('says that a recommended action has no button, by its own condition', async () => {
+        const never = action('never')
+        const hidden = { ...never, availability: { ...never.availability, visibleWhen: 'false' } }
+
+        const found = await inProduction([rule('wants', { recommend: 'never' })], [hidden])
+
+        expect(found.offered).not.toContain('never')
+        expect(found.passed).toEqual([{ ruleId: 'wants', reason: 'not_offered', by: null }])
+    })
+
+    it('says that an action whose own condition cannot be judged is not judged', async () => {
+        const unread = action('unread')
+        const failing = {
+            ...unread,
+            availability: { ...unread.availability, visibleWhen: 'release.version.patch / 0 == 1' }
+        }
+
+        const found = await inProduction([rule('wants', { recommend: 'unread' })], [failing])
+
+        expect(found.offered).not.toContain('unread')
+        expect(found.passed).toEqual([{ ruleId: 'wants', reason: 'not_judged', by: null }])
+    })
+
+    // Room at the first environment and not at the second, for a condition that reads the environment.
+    const HEAVY = `environment.id != "" && ${COSTLY}`
+
+    // Where it has room, a rule that disables the action holds it back, and one that warns does not.
+    it.each([
+        ['disables', { disable: ['native'] }, []],
+        ['only warns on', { warn: ['native'] }, ['staging']]
+    ])('recommends nothing where a rule that %s the action found no room', async (_, outcomes, shown) => {
+        budget.units = 1500
+
+        const found = await inProduction([patch, rule('spent', outcomes, HEAVY)])
+
+        expect(found.offered).not.toContain('native')
+        expect(found).toMatchObject({
+            recommendedBy: null,
+            passed: [{ ruleId: 'patch', reason: 'too_much', by: 'spent' }]
+        })
+        expect(found.recommended?.map(({ environment }) => environment)).toEqual(shown)
+    })
+
+    it('says that a rule that was judged holds an action, whatever else found no room', async () => {
+        budget.units = 1500
+        const rules = [
+            patch,
+            rule('stop', { disable: ['native'] }),
+            rule('spent', { warn: ['native'] }, HEAVY)
+        ]
+
+        const found = await inProduction(rules)
+
+        expect(found.offered).not.toContain('native')
+        expect(found.passed).toEqual([{ ruleId: 'patch', reason: 'held', by: 'stop' }])
+    })
+
+    it('names no rule where the action’s own condition is what found no room', async () => {
+        budget.units = 1500
+        const heavy = action('heavy')
+        const slow = { ...heavy, availability: { ...heavy.availability, visibleWhen: HEAVY } }
+
+        const found = await inProduction([rule('wants', { recommend: 'heavy' })], [slow])
+
+        expect(found.offered).not.toContain('heavy')
+        expect(found.passed).toEqual([{ ruleId: 'wants', reason: 'too_much', by: null }])
+        expect(found.recommended?.map(({ environment }) => environment)).toEqual(['staging'])
+    })
+
+    it('says that a rule without room silences the recommendations after it', async () => {
+        // What `patch` answered at the first environment is still had at the second.
+        budget.units = 1500
+        const heavy = rule('heavy', { recommend: 'ship' }, HEAVY)
+
+        const found = await inProduction([heavy, patch])
+
+        expect(found).toMatchObject({
+            recommendedBy: null,
+            passed: [{ ruleId: 'patch', reason: 'too_much', by: 'heavy' }]
+        })
     })
 
     it('judges no more releases than one request may take, and says which were left', async () => {

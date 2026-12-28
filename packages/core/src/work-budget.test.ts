@@ -125,6 +125,10 @@ describe('where the budget of a unit of work is spent', () => {
 
         // At the second place the first rule finds no room; what the second answered at the first is still had.
         expect(places.map(({ rules }) => rules.recommendedActionId)).toEqual(['ship', null])
+        expect(places.map(({ rules }) => [rules.recommendedBy, rules.silencedBy])).toEqual([
+            ['first', undefined],
+            [undefined, 'first']
+        ])
     })
 
     it('does not search a value by its pattern, nor take a condition of an input for hiding it', () => {

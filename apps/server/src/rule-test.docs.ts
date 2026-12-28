@@ -37,6 +37,36 @@ const judged = z.strictObject({
         .describe('`reason`: the rule matched, but its reason could not be written, so other words stand.')
 })
 
+const place = z.strictObject({
+    environment: z.string().nullable().describe('Null: the place of the actions that have no environment.'),
+    offered: z
+        .array(z.string())
+        .describe(
+            'The actions the release has a button for here, those the rules disable or hide among them. As on the release page, one whose own condition could not be judged is not among them, nor one that a rule on it found no room for. None where the project is archived.'
+        ),
+    recommendedBy: z.string().nullable().describe('The rule whose recommendation `recommended` gives here.'),
+    passed: z
+        .array(
+            z.strictObject({
+                ruleId: z.string(),
+                reason: z
+                    .enum(['outranked', 'held', 'not_offered', 'not_judged', 'too_much'])
+                    .describe(
+                        '`outranked`: an earlier rule recommends another action. `held`: a rule disables or hides the action. `not_offered`: the release has no button for it here. `not_judged`: the action’s own condition could not be judged. `too_much`: the conditions together took more than one release may.'
+                    ),
+                by: z
+                    .string()
+                    .nullable()
+                    .describe(
+                        'The rule that stands in the way: of `outranked`, `held` and `too_much`. Null where the action’s own condition found no room left, which others may have spent.'
+                    )
+            })
+        )
+        .describe(
+            'Matched rules whose recommendation came to nothing here. None where the project is archived.'
+        )
+})
+
 const testedRelease = z.strictObject({
     id: z.string().nullable().describe('Null: the sample.'),
     tag: z.string(),
@@ -66,7 +96,13 @@ const testedRelease = z.strictObject({
         ),
     unreadable: z
         .array(z.string())
-        .describe('Environments whose calendar cannot be read: nothing is judged or recommended there.')
+        .describe('Environments whose calendar cannot be read: nothing is judged or recommended there.'),
+    places: z
+        .array(place)
+        .optional()
+        .describe(
+            'Each environment that was judged, and then none. Left out where the release was not judged.'
+        )
 })
 
 export type TestedRelease = z.infer<typeof testedRelease>

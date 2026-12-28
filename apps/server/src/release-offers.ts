@@ -32,6 +32,10 @@ export type Blocked = NonNullable<Offer['blocked']>
 type Action = ProjectConfig['actions'][number]
 type Found = ReturnType<typeof placeActions>[number]
 
+/** What the budget of a read ran out on: it is not judged at all, and is left off a release's page. */
+export const starved = ({ effects, unevaluable }: Found) =>
+    unevaluable?.detail === TOO_MUCH_TOGETHER || effects.reasons.some(({ together }) => together)
+
 export interface JudgedAction {
     action: Action
     /** The offer but for `blocked`, which also depends on who asks and on other runs. */
@@ -199,15 +203,11 @@ export function releaseOffers({
 
         return listed
             .flatMap((found) => {
-                const { effects, unevaluable } = found
-                // What the budget of this read ran out on is not judged at all: a start has one of its own,
-                // and may well find the action open.
-                const starved =
-                    unevaluable?.detail === TOO_MUCH_TOGETHER ||
-                    effects.reasons.some(({ together }) => together)
-                omitted ||= starved
+                // A start has a budget of its own, and may well find the action open.
+                const left = starved(found)
+                omitted ||= left
 
-                return starved ? [] : [offerOf(found, place)]
+                return left ? [] : [offerOf(found, place)]
             })
             .sort((left, right) => Number(right.offer.recommended) - Number(left.offer.recommended))
     }

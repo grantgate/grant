@@ -53,8 +53,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   the project. `{}` tries the open draft; `{"document": {…}}` tries one as it is written, saved or not. For
   the latest 10 releases of the types the rules apply to (or of `"releaseTypes"`), and for a `"sample":
   {"tag": "v1.2.3"}`, each rule says where it `matched`, was `not_matched` or was `not_judged` and why, and
-  `recommended` names the action each environment would recommend. It judges as release pages do and stores
-  nothing. A request judges releases until they have taken what one may: the rest have `"rules": null`. One
+  `recommended` names the action each environment would recommend, and `places` says for each which actions
+  have a button there, whose recommendation it is, and why the others came to nothing. It judges as release
+  pages do and stores nothing. A request judges releases until they have taken what one may: the rest have `"rules": null`. One
   test runs at a time, and a person may send 30 a minute. Beside the releases, `rules` says for each rule what
   publishing would find wrong in its condition and reason; with `"releaseTypes": []` and no sample that is all it
   does.
