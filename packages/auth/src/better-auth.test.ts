@@ -14,6 +14,7 @@ import { createAuthenticator, type SoftwareAuthenticator } from './authenticator
 import { type Auth, CLIENT_IP_HEADER, createAuth, isFresh } from './better-auth.ts'
 import { Browser } from './browser.fixtures.ts'
 import { createFakeIdp, type FakeIdp, type IdpUser } from './fake-idp.fixtures.ts'
+import type { Accepted, Invitation } from './invitations.ts'
 
 const APP = 'https://grant.test'
 const SECRET = 'test-secret-that-is-long-enough-for-better-auth'
@@ -118,8 +119,45 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         return b.navigate(url)
     }
 
+    const rowsOf = async (organizationId: string) => {
+        const { db, schema, provider } = store.authDatabase as any
+        const { eq } = await import('drizzle-orm')
+        const table = schema.auth_member
+        const query = db.select().from(table).where(eq(table.organizationId, organizationId))
+
+        return (await (provider === 'pg' ? query : query.all())) as Array<{
+            id: string
+            userId: string
+            role: string
+        }>
+    }
+    /** The library's invitation routes are closed over HTTP: called here as Grant's routes call them. */
+    async function invitationCall(server: Auth, b: Browser, path: string, body: any): Promise<Response> {
+        const headers = cookieHeader(b)
+        const { session } = await server.getSession(headers)
+        const userId = session?.user.id as string
+        if (path === 'invite-member') {
+            const invite = { organizationId: session?.session.activeOrganizationId, ...body }
+            const made = await server.invitations.invite(headers, invite, userId)
+
+            return 'refused' in made
+                ? Response.json(made.refused, { status: made.refused.status })
+                : Response.json(made)
+        }
+        const found = await server.invitations.find(body.invitationId)
+        const taken = found && (await server.invitations.accept(headers, found, userId))
+        if (taken?.outcome !== 'joined' || !found) {
+            return Response.json({ code: taken?.outcome }, { status: 400 })
+        }
+        const members = await rowsOf(found.organizationId)
+
+        return Response.json({ member: members.find((member) => member.userId === userId) })
+    }
+
     const to = (b: Browser, path: string, body: unknown) =>
-        b.fetch(`${APP}/api/auth/organization/${path}`, json(body))
+        path === 'invite-member' || path === 'accept-invitation'
+            ? invitationCall(auth, b, path, body)
+            : b.fetch(`${APP}/api/auth/organization/${path}`, json(body))
     const answer = async <T>(response: Promise<Response>) => (await (await response).json()) as T
     const newOrganization = async (b: Browser) =>
         (await answer<{ id: string }>(to(b, 'create', { name: 'Powers', slug: `powers-${++sequence}` }))).id
@@ -683,11 +721,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             ).id
         const teamIds = [await team('Web'), await team('Mobile')]
 
-        const invited = await b.fetch(
-            `${APP}/api/auth/organization/invite-member`,
-            json({ email: `invitee${sequence}@acme.test`, role: 'member', teamId: teamIds })
-        )
-        expect(invited.status).toBe(200)
+        const invitee = { email: `invitee${sequence}@acme.test`, role: 'member', teamId: teamIds }
+        expect((await to(b, 'invite-member', invitee)).status).toBe(200)
     })
 
     it('applies the organization limits Grant sets, not the library defaults', async () => {
@@ -721,10 +756,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             id: string
         }
         const invite = (email: string) =>
-            b.fetch(
-                `${APP}/api/auth/organization/invite-member`,
-                json({ email, role: 'member', organizationId: org.id })
-            )
+            invitationCall(strict, b, 'invite-member', { email, role: 'member', organizationId: org.id })
 
         expect((await invite(`a${sequence}@acme.test`)).status).toBe(200)
         expect((await invite(`b${sequence}@acme.test`)).status).toBe(403)
@@ -1671,7 +1703,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 code: 'auth.passkey_required'
             })
             // With no session there is nobody to ask a proof of.
-            expect((await to(browser(), 'invite-member', body)).status).toBe(401)
+            const change = { organizationId, memberId: organizationId, role: 'admin' }
+            expect((await to(browser(), 'update-member-role', change)).status).toBe(401)
         })
 
         it('still lowers a role on a server that takes no passkey, and gives none', async () => {
@@ -1732,18 +1765,6 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             }
         }
 
-        const rowsOf = async (organizationId: string) => {
-            const { db, schema, provider } = store.authDatabase as any
-            const { eq } = await import('drizzle-orm')
-            const table = schema.auth_member
-            const query = db.select().from(table).where(eq(table.organizationId, organizationId))
-
-            return (await (provider === 'pg' ? query : query.all())) as Array<{
-                id: string
-                userId: string
-                role: string
-            }>
-        }
         const owners = async (organizationId: string) =>
             (await rowsOf(organizationId)).filter((member) => member.role.split(',').includes('owner')).length
 
@@ -1998,17 +2019,338 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                     inviterId
                 })
             }
-            const headers = cookieHeader(b)
-            headers.set('origin', APP)
-            headers.set('content-type', 'application/json')
             const body = { organizationId, email: person().email, role: 'member' }
 
-            const response = await limited.handler(
-                new Request(`${APP}/api/auth/organization/invite-member`, { ...json(body), headers }),
-                CLIENT
-            )
+            const response = await invitationCall(limited, b, 'invite-member', body)
 
             expect((await codeOf(response)).code).toBe('INVITATION_LIMIT_REACHED')
+        })
+
+        /** An organization, and what it takes to invite someone to it who has signed in to take it. */
+        async function inviting(server: Auth = auth) {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const by = (await sessionOf(b))?.user.id as string
+            const headers = cookieHeader(b)
+            const writes = store.authDatabase.memberWrites(store.authDatabase.db)
+            const [sender] = await rowsOf(organizationId)
+            const invite = (email: string, role: 'owner' | 'admin' | 'member' = 'member') =>
+                server.invitations.invite(headers, { organizationId, email, role }, by)
+            /** A row written straight in, for what no invite makes. */
+            const written = async (email: string, role = 'member', expiresAt = new Date('2999-01-01')) => {
+                const id = sequential.next()
+                const row = { id, organizationId, email, role, status: 'pending', expiresAt, inviterId: by }
+                await insert('auth_invitation', { ...row, createdAt: fixed.now() })
+                return id
+            }
+            const status = async (id: string) => (await server.invitations.find(id))?.status
+            /** `who`, signed in, with the invitation `id`; one made now where none is named. */
+            const invitee = async (id?: string, who = person()) => {
+                const link = id ?? ((await invite(who.email)) as Invitation).id
+                const theirs = browser()
+                await signIn(theirs, who)
+                const userId = (await sessionOf(theirs))?.user.id as string
+                const invitation = { id: link, organizationId, email: who.email }
+
+                return {
+                    id: link,
+                    invitation,
+                    userId,
+                    headers: cookieHeader(theirs),
+                    takes: () => server.invitations.accept(cookieHeader(theirs), invitation, userId),
+                    withdraws: () => server.invitations.withdraw(organizationId, link),
+                    status: () => status(link),
+                    isMember: async () => (await auth.memberRole(userId, organizationId)) !== null
+                }
+            }
+            /** Lets the sender be lowered, or go: another owner stays. */
+            const second = () => seated(organizationId, 'owner')
+
+            return { organizationId, by, headers, sender, writes, invite, written, status, invitee, second }
+        }
+
+        /** Which of the two won, having checked that the other changed nothing. */
+        async function winner(withdrawn: unknown, taken: unknown, invitee: { isMember(): Promise<boolean> }) {
+            const outcome = (taken as Accepted).outcome
+            expect([withdrawn, outcome, await invitee.isMember()]).toEqual(
+                withdrawn ? [true, 'gone', false] : [false, 'joined', true]
+            )
+            return withdrawn ? 'withdrawn' : 'accepted'
+        }
+
+        it('lets exactly one of withdrawing and accepting an invitation win', async () => {
+            const { invitee } = await inviting()
+            const won: string[] = []
+
+            // Withdrawn at once, then ever later after the accept began, the last time long after it ended.
+            for (const delay of [0, 1, 2, 4, 8, 16, 32, 1000]) {
+                const who = await invitee()
+                const taking = who.takes()
+                if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+                const [withdrawn, taken] = await Promise.all([who.withdraws(), taking])
+
+                won.push(await winner(withdrawn, taken, who))
+            }
+
+            expect(new Set(won)).toEqual(new Set(['withdrawn', 'accepted']))
+        })
+
+        // Each waits on the invitation's row, held from outside, in the order given: both have read it as
+        // pending before either writes.
+        postgresOnly('gives the invitation to whichever writes it first', async () => {
+            const { invitee } = await inviting()
+            const waiting = (count: number) =>
+                vi.waitFor(async () => {
+                    const { rows } = await pool().query(
+                        "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                    )
+                    expect(rows[0].n).toBe(count)
+                })
+
+            for (const first of ['withdrawn', 'accepted']) {
+                const who = await invitee()
+                const held = await pool().connect()
+                await held.query('BEGIN')
+                await held.query('SELECT 1 FROM auth_invitation WHERE id = $1 FOR UPDATE', [who.id])
+                const calls: Array<Promise<unknown>> = []
+                const inOrder = [who.withdraws, who.takes]
+                if (first === 'accepted') inOrder.reverse()
+                try {
+                    for (const call of inOrder) {
+                        calls.push(call())
+                        await waiting(calls.length)
+                    }
+                } finally {
+                    await held.query('COMMIT')
+                    held.release()
+                }
+                const answers = await Promise.all(calls)
+                if (first === 'accepted') answers.reverse()
+
+                expect(await winner(answers[0], answers[1], who)).toBe(first)
+            }
+        })
+
+        it('closes an invitation once its person is a member, whatever failed after', async () => {
+            const { invitee, organizationId, writes } = await inviting()
+            const who = await invitee()
+            const run = async (sql: string) => {
+                if (name === 'postgres') await pool().query(sql)
+                else (store.authDatabase.db as any).$client.exec(sql)
+            }
+            // What comes after the member is added: making the organization the one they work in.
+            const on = 'BEFORE UPDATE OF active_organization_id ON auth_session'
+            await run(
+                name === 'postgres'
+                    ? `CREATE FUNCTION fail_activation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'down'; END $$;
+                       CREATE TRIGGER fail_activation ${on} FOR EACH ROW EXECUTE FUNCTION fail_activation()`
+                    : `CREATE TRIGGER fail_activation ${on} BEGIN SELECT RAISE(ABORT, 'down'); END`
+            )
+            logged.length = 0
+            const taken = await who.takes().catch((error: unknown) => error)
+            await run(
+                name === 'postgres'
+                    ? 'DROP TRIGGER fail_activation ON auth_session; DROP FUNCTION fail_activation()'
+                    : 'DROP TRIGGER fail_activation'
+            )
+
+            if (name === 'postgres') {
+                // One transaction there: nobody joined, the failure is told, and the link is as it was.
+                expect(taken).toBeInstanceOf(Error)
+                expect([await who.isMember(), await who.status()]).toEqual([false, 'pending'])
+                return
+            }
+            expect(taken).toEqual({ outcome: 'joined', headers: new Headers() })
+            expect([await who.isMember(), await who.status()]).toEqual([true, 'accepted'])
+            expect(logged).toContainEqual(['error', 'An invitation was taken, and what came after failed'])
+            // Removed, they do not come back by the same link.
+            const member = (await rowsOf(organizationId)).find(({ userId }) => userId === who.userId)
+            await writes.remove(member?.id as string, new Date())
+            expect(await who.takes()).toEqual({ outcome: 'gone' })
+        })
+
+        it('closes every invitation an address had, however they are taken', async () => {
+            const { invitee, written, status, organizationId } = await inviting()
+            const user = person()
+            const first = await invitee(undefined, user)
+            const other = await written(user.email)
+
+            expect((await first.takes()).outcome).toBe('joined')
+            expect([await first.status(), await status(other)]).toEqual(['accepted', 'canceled'])
+            const late = await written(user.email)
+            const later = await written(user.email)
+            const taken = await auth.invitations.accept(
+                first.headers,
+                { ...first.invitation, id: late },
+                first.userId
+            )
+            // Both, so that a removal does not let the other back in.
+            expect([taken.outcome, await status(late), await status(later)]).toEqual([
+                'member',
+                'canceled',
+                'canceled'
+            ])
+
+            // Two taken at once: one makes the member, and neither stays open.
+            const next = person()
+            const one = await invitee(undefined, next)
+            const two = await written(next.email)
+            const both = await Promise.all([
+                one.takes(),
+                auth.invitations.accept(one.headers, { ...one.invitation, id: two }, one.userId)
+            ])
+
+            expect(both.map(({ outcome }) => outcome).sort()).toEqual(['joined', 'member'])
+            expect([await one.status(), await status(two)]).not.toContain('pending')
+            expect((await rowsOf(organizationId)).filter(({ userId }) => userId === one.userId)).toHaveLength(
+                1
+            )
+        })
+
+        it('says why an invitation was not taken, and changes nothing', async () => {
+            const { invitee } = await inviting()
+            const who = await invitee()
+            const stranger = browser()
+            await signIn(stranger, person())
+            const strangerId = (await sessionOf(stranger))?.user.id as string
+            const full = createAuth({
+                database: store.authDatabase,
+                baseURL: APP,
+                secret: SECRET,
+                limits: { membersPerOrganization: 1 },
+                rateLimit: false,
+                log: () => {}
+            })
+            const { invitation, headers, userId } = who
+            const cases = [
+                ['signed_out', auth.invitations.accept(new Headers(), invitation, userId)],
+                ['other_address', auth.invitations.accept(cookieHeader(stranger), invitation, strangerId)],
+                ['full', full.invitations.accept(headers, invitation, userId)],
+                ['gone', auth.invitations.accept(headers, { ...invitation, id: 'nothing' }, userId)]
+            ] as const
+
+            for (const [outcome, taken] of cases) expect(await taken).toEqual({ outcome })
+
+            expect([await who.isMember(), await who.status()]).toEqual([false, 'pending'])
+        })
+
+        it('takes an invitation only while whoever sent it can still give its role', async () => {
+            const { organizationId, sender, writes, written, invitee, second } = await inviting()
+            const member = await invitee()
+            const owner = person()
+            const owning = await invitee(await written(owner.email, 'owner'), owner)
+            const usable = async () =>
+                (await auth.invitations.pending(organizationId)).map((each) => [each.id, each.usable])
+            await second()
+
+            // An admin gives no owner's role.
+            await writes.setRole(sender?.id as string, 'admin')
+            expect(await usable()).toEqual(
+                expect.arrayContaining([
+                    [member.id, true],
+                    [owning.id, false]
+                ])
+            )
+            expect(await owning.takes()).toEqual({ outcome: 'gone' })
+            await writes.setRole(sender?.id as string, 'member')
+            expect((await usable()).map(([, each]) => each)).toEqual([false, false])
+            expect(await member.takes()).toEqual({ outcome: 'gone' })
+            await writes.remove(sender?.id as string, new Date())
+            expect(await member.takes()).toEqual({ outcome: 'gone' })
+            expect([await member.isMember(), await owning.isMember()]).toEqual([false, false])
+        })
+
+        it('gives way from a dead invitation to a new one, at the limit from all of them', async () => {
+            const limited = createAuth({
+                database: store.authDatabase,
+                baseURL: APP,
+                secret: SECRET,
+                limits: { pendingInvitations: 3 },
+                rateLimit: false,
+                log: () => {}
+            })
+            const { sender, writes, invite, written, status, second } = await inviting(limited)
+            const [x, y] = [person().email, person().email]
+            const dead = [await written(x, 'owner'), await written(y, 'owner')]
+            await second()
+            await writes.setRole(sender?.id as string, 'admin')
+            const statuses = () => Promise.all(dead.map(status))
+
+            // Below the limit, the dead one of the same address alone.
+            expect(await invite(x.toUpperCase())).toMatchObject({ email: x })
+            expect(await statuses()).toEqual(['canceled', 'pending'])
+            expect(await invite(person().email)).toHaveProperty('id')
+            // At the limit, every dead one goes.
+            expect(await invite(person().email)).toHaveProperty('id')
+            expect(await statuses()).toEqual(['canceled', 'canceled'])
+            expect(await invite(person().email)).toMatchObject({
+                refused: { code: 'INVITATION_LIMIT_REACHED' }
+            })
+        })
+
+        it('invites only for who may give the role, before it reads or withdraws anything', async () => {
+            const { organizationId, headers, sender, writes, written, status, second } = await inviting()
+            const email = person().email
+            const dead = await written(email, 'owner')
+            await second()
+            await writes.setRole(sender?.id as string, 'member')
+            const invite = (organization: string) =>
+                auth.invitations.invite(
+                    headers,
+                    { organizationId: organization, email, role: 'member' },
+                    sender?.userId as string
+                )
+
+            for (const refused of [await invite(organizationId), await invite('nothing')]) {
+                expect(refused).toMatchObject({ refused: { status: 403 } })
+            }
+            expect(await status(dead)).toBe('pending')
+        })
+
+        it('lists, counts and withdraws only the invitations that have not expired, of its organization', async () => {
+            const limited = createAuth({
+                database: store.authDatabase,
+                baseURL: APP,
+                secret: SECRET,
+                limits: { pendingInvitations: 1 },
+                rateLimit: false,
+                log: () => {}
+            })
+            const { organizationId, invite, written } = await inviting(limited)
+            const expired = await written(person().email, 'member', new Date('2000-01-01'))
+            const email = person().email
+
+            expect(await limited.invitations.pending(organizationId)).toEqual([])
+            await invite(email)
+
+            expect(await limited.invitations.pending(organizationId)).toEqual([
+                expect.objectContaining({
+                    email,
+                    usable: true,
+                    inviterName: expect.stringContaining('User ')
+                })
+            ])
+            const [open] = await limited.invitations.pending(organizationId)
+            const elsewhere = await inviting()
+            expect([
+                await auth.invitations.withdraw(organizationId, expired),
+                await auth.invitations.withdraw(elsewhere.organizationId, open?.id as string),
+                await auth.invitations.withdraw(organizationId, open?.id as string)
+            ]).toEqual([false, false, true])
+        })
+
+        it('keeps an invitation for 7 days', async () => {
+            // The library reads the system's time itself.
+            vi.useFakeTimers({ toFake: ['Date'], now: new Date() })
+            try {
+                const { invite } = await inviting()
+                const made = (await invite(person().email)) as Invitation
+
+                expect(made.expiresAt.getTime() - Date.now()).toBe(7 * 86_400_000)
+            } finally {
+                vi.useRealTimers()
+            }
         })
 
         // The guard writes in the transaction the library opened, on its connection: one of its own would
