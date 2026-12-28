@@ -9,13 +9,16 @@ import {
     type Environment,
     GUARD_FREEZE,
     type GuardFreeze,
+    LIMITS,
     MAX_RUN_APPROVALS,
     needsStepUp,
+    PLACEHOLDER,
     PROJECT_ROLES,
     preventsSelfApproval,
     ruleApplies,
     runApprovalRequirement,
-    runApproverPrincipals
+    runApproverPrincipals,
+    userRef
 } from '@grantgate/config-model'
 import { Button } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
@@ -82,7 +85,7 @@ export function GuardsSection({ action, document, published, canEdit, found, put
             </fieldset>
             {canEdit && (
                 <p className="soft">
-                    A person is added in{' '}
+                    Groups are added in{' '}
                     <Link to="/projects/$project" params={{ project }} className="underline">
                         the JSON of the configuration
                     </Link>
@@ -154,7 +157,7 @@ function Runners({ written, was, write, found }: Part) {
                 Pressing a button takes the deployer or project admin role, or being an organization owner or
                 admin: this list narrows who of them can press this one.
             </p>
-            <Named list={run} onChange={choose} />
+            <Named list={run} onChange={choose} what="run" />
             {nobody(run) && (
                 <p className="help" role="status">
                     Nobody is named, so it is as left out: deployers and project admins can run it.
@@ -251,7 +254,7 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
                     chosen={list.roles}
                     onChoose={(roles) => choose({ ...list, roles: roles as Principals['roles'] })}
                 >
-                    <Named list={list} onChange={choose} />
+                    <Named list={list} onChange={choose} what="approve" />
                     {nobody(list) && (
                         <p className="help" role="status">
                             Tick who can: until then{' '}
@@ -274,10 +277,23 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
     )
 }
 
-/** The people and groups a list names, each once, with the way to take it out. */
-function Named({ list, onChange }: { list: Principals; onChange: (next: Principals) => void }) {
+/** The people and groups a list names, each once, with the way to take it out, and one to put in. */
+function Named({
+    list,
+    onChange,
+    what
+}: {
+    list: Principals
+    onChange: (next: Principals) => void
+    /** Whether the person is needed to press this action or to approve a run of it. */
+    what: 'run' | 'approve'
+}) {
+    const id = useId()
     const box = useRef<HTMLDivElement>(null)
+    const field = useRef<HTMLInputElement>(null)
     const focusNext = useFocusNext()
+    const [address, setAddress] = useState('')
+    const [problem, setProblem] = useState<string>()
     const rows = (['users', 'groups'] as const).flatMap((key) =>
         [...new Set(list[key])].map((name) => ({ key, name }))
     )
@@ -285,11 +301,38 @@ function Named({ list, onChange }: { list: Principals; onChange: (next: Principa
         onChange({ ...list, [key]: list[key].filter((each) => each !== name) })
         // To the one that takes its place, else the one before, else the boxes above.
         focusNext(() => {
-            const buttons = box.current?.querySelectorAll('button')
+            const buttons = box.current?.querySelectorAll<HTMLElement>('[data-remove-name]')
             return (
                 buttons?.[at] ?? buttons?.[at - 1] ?? box.current?.closest('fieldset')?.querySelector('input')
             )
         })
+    }
+    const add = () => {
+        const checked = userRef.safeParse(address.trim())
+
+        if (!checked.success || PLACEHOLDER.test(checked.data)) {
+            setProblem('Enter an email address, such as name@example.com.')
+            field.current?.focus()
+
+            return
+        }
+        if (list.users.length >= LIMITS.users) {
+            setProblem(`A list names at most ${LIMITS.users} people.`)
+            field.current?.focus()
+
+            return
+        }
+        // The server compares a guard's addresses with the person's verified email without case.
+        if (list.users.some((each) => each.toLowerCase() === checked.data.toLowerCase())) {
+            setProblem('That person is already on the list.')
+            field.current?.focus()
+
+            return
+        }
+        setProblem(undefined)
+        setAddress('')
+        onChange({ ...list, users: [...list.users, checked.data] })
+        field.current?.focus()
     }
 
     return (
@@ -302,6 +345,7 @@ function Named({ list, onChange }: { list: Principals; onChange: (next: Principa
                             <Button
                                 variant="quiet"
                                 size="s"
+                                data-remove-name
                                 aria-label={`Remove ${key === 'groups' ? 'the group ' : ''}${name}`}
                                 onClick={() => remove(at, key, name)}
                             >
@@ -311,6 +355,55 @@ function Named({ list, onChange }: { list: Principals; onChange: (next: Principa
                     ))}
                 </ul>
             )}
+            <form
+                className="personadd"
+                onSubmit={(event) => {
+                    event.preventDefault()
+                    add()
+                }}
+            >
+                <label className="label" htmlFor={`${id}-person`}>
+                    Add a person
+                </label>
+                <div className="personadd__row">
+                    <input
+                        ref={field}
+                        className="input"
+                        id={`${id}-person`}
+                        aria-label={`Add a person to ${what === 'run' ? 'who can run it' : 'who can approve it'}`}
+                        aria-describedby={`${id}-person-help`}
+                        autoComplete="off"
+                        spellCheck={false}
+                        inputMode="email"
+                        placeholder="name@example.com"
+                        value={address}
+                        onChange={(event) => {
+                            setAddress(event.target.value)
+                            setProblem(undefined)
+                        }}
+                        onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing) return
+                            if (event.key === 'Enter') {
+                                event.preventDefault()
+                                add()
+                            }
+                        }}
+                    />
+                    <Button size="s" type="submit">
+                        Add
+                    </Button>
+                </div>
+                <p className="help" id={`${id}-person-help`}>
+                    They must also be a member of this organization with a role that can{' '}
+                    {what === 'run' ? 'press this action' : 'approve runs'}; naming them here does not add
+                    that role. Grant matches their verified email, without regard to case.
+                </p>
+                {problem && (
+                    <p className="fault fault--care" role="alert">
+                        {problem}
+                    </p>
+                )}
+            </form>
         </div>
     )
 }
