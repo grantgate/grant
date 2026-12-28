@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// One rule (04 §11.2): what it says as a sentence, then what it is made of.
+// One rule (04 §11.2): what it says as a sentence, then what it is made of. The condition and the reason are
+// checked by the server while they are typed.
 
-import { ErrorIcon } from '@grantgate/ui'
+import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
 import { actionsOf, environmentsOf, releaseTypesOf } from '../action-facts.ts'
@@ -15,6 +16,7 @@ import { readAt, useFollowed } from './follow.ts'
 import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
+import { useRuleCheck } from './rule-check.ts'
 import { Said, UnreadableRules } from './said.tsx'
 import { TemplateField } from './template-field.tsx'
 
@@ -89,10 +91,26 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
     const when = text(rule.when)
     const reason = text(rule.reason)
+    const { answer, unasked, again } = useRuleCheck(builder, key, when, reason)
 
     const put = (path: Path, value: unknown, kind: 'typing' | 'choice' = 'typing') =>
         setRefused(edit(['rules', { key }, ...path], value, kind))
     const found = (...path: string[]) => issuesAt(issues, ['rules', { key }, ...path])
+    /** What the server said of this text, and what else is wrong with the field. */
+    const told = (field: 'when' | 'reason', now: string) => {
+        const own = found(field)
+        // Of an earlier text, with no check of this one to say otherwise, they are not said any more.
+        if (!answer || (unasked && answer[field] !== now)) return own
+        const said = answer.problems
+            .filter((problem) => problem.pointer[2] === field)
+            // Of an earlier text the places are not the places any more.
+            .map(({ range, ...problem }) =>
+                answer[field] === now && range ? { ...problem, range } : problem
+            )
+
+        return [...said, ...own.filter((issue) => !said.some((each) => each.message === issue.message))]
+    }
+
     const live = rulesOf(published).find((each) => each.id === rule.id)
     const scope = isObject(rule.appliesTo) ? rule.appliesTo : {}
     const chosen = (list: string) => [member(scope, list) ?? []].flat().map(String)
@@ -119,8 +137,8 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
         else put(['then', 'recommend'], id || undefined, 'choice')
     }
     const writable = (value: unknown) => value === undefined || typeof value === 'string'
-    const conditionFound = found('when')
-    const reasonFound = found('reason')
+    const conditionFound = told('when', when)
+    const reasonFound = told('reason', reason)
     /** The fields that say what is wrong with them; anything else wrong with the rule is listed above. */
     const fields = [
         'id',
@@ -293,6 +311,18 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     <Unwritable what="The reason" />
                 )}
             </fieldset>
+            {/* Outside the form: it is said on a narrow screen too, where what was checked is. */}
+            {unasked && (
+                <div role="status">
+                    <p className="fault fault--care">
+                        <WarnIcon />
+                        <span>{unasked}</span>
+                    </p>
+                    <Button size="s" onClick={again}>
+                        Check again
+                    </Button>
+                </div>
+            )}
         </div>
     )
 }

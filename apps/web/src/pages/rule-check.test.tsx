@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
+// What the page of a rule asks the rule tester, and what it says of the answers.
+import { describe, expect, it } from 'vitest'
+import {
+    press,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type,
+    waitInAct
+} from './project-pages.fixtures.tsx'
+import { answer, asked, box, document_, main, open, page, patch, published } from './rule.fixtures.tsx'
+import { CHECK_AFTER_MS } from './rule-check.ts'
+
+scriptedPages()
+
+/** Long enough for the pause after typing, and the answer. */
+const checked = async (extra = 0) => {
+    await waitInAct(() => new Promise((resolve) => setTimeout(resolve, CHECK_AFTER_MS + 100 + extra)))
+    await settle()
+}
+const mistake = {
+    code: 'CEL-101',
+    severity: 'error',
+    message: 'There is no `pach` on a version.',
+    path: 'rules[0].when',
+    pointer: ['rules', 0, 'when'],
+    range: { start: 16, end: 20 }
+}
+const found = () => answer(200, { rules: [{ ruleId: 'patch', problems: [mistake] }] })
+const wrong = { ...document_, rules: [{ ...patch, when: 'release.version.pach == 0' }] }
+
+describe('the check of a rule', () => {
+    it('asks what is wrong with the condition, and marks its place only in the text it is about', async () => {
+        server.ruleTest = found
+        await open(wrong)
+        await checked()
+
+        expect(sent('POST', '/rules/test').at(-1)?.body).toMatchObject({ releaseTypes: [] })
+        expect(page()).toContain('There is no pach on a version.')
+        expect(page()).toContain('Show in the text')
+        // Said on a narrow screen too, where there is no box to mark it in.
+        expect(main().querySelector('.phone-only')?.parentElement?.textContent).toContain('pach')
+
+        await type(box('Expression'), 'release.version.pach == 1')
+
+        expect(page()).toContain('There is no pach on a version.')
+        expect(page()).not.toContain('Show in the text')
+    })
+
+    it('drops what it said of an earlier text once the text there now cannot be checked', async () => {
+        server.ruleTest = found
+        await open(wrong)
+        await checked()
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+
+        await type(box('Expression'), 'release.version.patch == 0')
+        await checked()
+
+        expect(page()).toContain('could not be checked. It broke.')
+        expect(page()).not.toContain('There is no pach')
+        expect(box('Expression').hasAttribute('aria-invalid')).toBe(false)
+    })
+
+    it('asks about rules that are not finished, on a copy with what they lack filled in', async () => {
+        const bare = { id: 'patch', name: '', then: { recommend: undefined }, reason: '' }
+        await open({ ...document_, rules: [bare, { ...patch, id: 'other', name: ' ' }] })
+        await checked()
+
+        expect(asked().at(-1)?.document.rules).toMatchObject([
+            { name: '-', when: 'true', reason: '-', then: { warn: ['unfinished'] } },
+            { name: '-', then: patch.then }
+        ])
+        expect(sent('PUT', '/draft')).toEqual([])
+    })
+
+    it('says of an empty condition what to write', async () => {
+        await open({ ...document_, rules: [{ ...patch, when: '' }] })
+
+        expect(page()).toContain('Write the condition, or true for every release.')
+    })
+
+    it('waits out a test that is running, without a word of it', async () => {
+        let times = 0
+        server.ruleTest = () =>
+            times++ === 0
+                ? answer(429, { code: 'rate_limited', detail: 'Another test.' }, { 'retry-after': '1' })
+                : found()
+        await open()
+        await checked()
+
+        expect(page()).not.toContain('paused')
+        await checked(200)
+
+        expect(times).toBe(2)
+        expect(page()).toContain('There is no pach on a version.')
+    })
+
+    it('says at once that checking is paused where the server asks for a long wait', async () => {
+        server.ruleTest = () =>
+            answer(429, { code: 'rate_limited', detail: 'Too many.' }, { 'retry-after': '60' })
+        await open()
+        await checked()
+
+        expect(page()).toContain('Checking is paused')
+        expect(asked()).toHaveLength(1)
+    })
+
+    it('asks again once what could not be read elsewhere is changed', async () => {
+        server.ruleTest = () => answer(422, { code: 'config.invalid', detail: 'Cannot be read.' })
+        await open()
+        await checked()
+        expect(page()).toContain('Something else in the configuration cannot be read')
+        await checked()
+        expect(asked()).toHaveLength(1)
+
+        server.ruleTest = null
+        await type(box('Name'), 'Another name')
+        await checked()
+
+        expect(asked()).toHaveLength(2)
+        expect(page()).not.toContain('cannot be read')
+    })
+
+    it('checks again when asked', async () => {
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+        await open()
+        await checked()
+
+        server.ruleTest = null
+        await press('Check again')
+        await checked()
+
+        expect(page()).not.toContain('could not be checked')
+    })
+
+    it('asks nothing for someone who may only look', async () => {
+        server.permissions = []
+        published(document_)
+        await render('/projects/web/configure/rules/patch')
+        await checked()
+
+        expect(asked()).toEqual([])
+    })
+})
