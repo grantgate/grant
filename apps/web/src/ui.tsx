@@ -53,6 +53,8 @@ export function Button({
 /** What a confirmation is for: who the page is for, and what was refused. */
 export interface Confirmation {
     userId: string
+    /** The caller is busy with another operation. */
+    disabled?: boolean
     /**
      * Called as the button is pressed, before the passkey is asked for: holds the page still and takes the
      * request that was refused. What it returns ends the hold, and sends that request when `confirmed`.
@@ -76,7 +78,7 @@ export function useShown() {
 }
 
 /** Confirms with a passkey in place (12 §6), then sends again what was refused, unless the page was left. */
-export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
+export function ConfirmWithPasskey({ userId, begin, disabled }: Confirmation) {
     const { t } = useTranslation('errors')
     const queryClient = useQueryClient()
     const shown = useShown()
@@ -89,6 +91,7 @@ export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
     }
 
     const confirm = async () => {
+        if (busy || disabled) return
         const end = begin()
         let confirmed = false
         setBusy(true)
@@ -121,7 +124,7 @@ export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
 
     return (
         <div className="space-y-2">
-            <Button disabled={busy} onClick={confirm}>
+            <Button disabled={busy || disabled} onClick={confirm}>
                 {t('confirm.button')}
             </Button>
             {failed && <p role="alert">{failed}</p>}
