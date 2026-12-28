@@ -5,6 +5,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, Outlet, useBlocker, useNavigate, useParams } from '@tanstack/react-router'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, type ConfigCheck, type Me } from '../api.ts'
 import { startingDocument, useProjectDraft } from '../draft-data.ts'
 import { browserCheck, type Located, located } from '../draft-issues.ts'
@@ -71,6 +72,7 @@ export function ConfigureIndex() {
 }
 
 export function ConfigureLayout() {
+    const { t } = useTranslation('build')
     const { project } = useParams({ strict: false }) as { project: string }
 
     // Fetched while there is a connection, for the page to open without one and after an upgrade.
@@ -81,7 +83,7 @@ export function ConfigureLayout() {
     }, [])
 
     return (
-        <OrgGate title={`Project ${project}`} wide ownHeading>
+        <OrgGate title={t('builder.projectTitle', { project })} wide ownHeading>
             {(me, organization) => (
                 <DraftRoom key={project} project={project} me={me} organization={organization} />
             )}
@@ -97,6 +99,7 @@ interface RoomProps {
 
 /** Reads what the saver starts from, once for each visit. */
 function DraftRoom(props: RoomProps) {
+    const { t } = useTranslation('build')
     const data = useProjectDraft(props.project, props.me, props.organization)
     const { access, canConfigure, meta, projects, published, open, found } = data
     const [start, setStart] = useState<Stored | null>(null)
@@ -128,12 +131,8 @@ function DraftRoom(props: RoomProps) {
     if (!start) {
         return (
             <>
-                <h1 className="title">Configuration</h1>
-                <AccessNote
-                    access={access}
-                    unknown="Without your roles in this project, its configuration cannot be opened."
-                    besides={failed}
-                />
+                <h1 className="title">{t('builder.configuration')}</h1>
+                <AccessNote access={access} unknown={t('builder.noRoles')} besides={failed} />
                 {failed ? (
                     <ErrorNote error={failed}>
                         <button
@@ -146,25 +145,28 @@ function DraftRoom(props: RoomProps) {
                                 if (canConfigure) void open.refetch()
                             }}
                         >
-                            Try again
+                            {t('builder.tryAgain')}
                         </button>
                     </ErrorNote>
                 ) : !nothing ? (
-                    (access.state === 'loading' || access.state === 'known') && <p>Loading…</p>
+                    (access.state === 'loading' || access.state === 'known') && <p>{t('builder.loading')}</p>
                 ) : canConfigure ? (
                     <p>
                         This project is not in the organization's list, so a first draft cannot be named after
-                        it. Open it from{' '}
-                        <Link to="/projects" className="underline">
-                            Projects
-                        </Link>
-                        .
+                        <Trans
+                            i18nKey="builder.notInList"
+                            ns="build"
+                            values={{
+                                link: (
+                                    <Link to="/projects" className="underline">
+                                        {t('builder.projects')}
+                                    </Link>
+                                )
+                            }}
+                        />
                     </p>
                 ) : (
-                    <p>
-                        Nothing is published for this project yet, and your role can't change its
-                        configuration.
-                    </p>
+                    <p>{t('builder.nothingPublished')}</p>
                 )}
             </>
         )
@@ -244,6 +246,7 @@ function Live({
     saver: DraftSaver
     unpublished: (published: Data['published']['data']) => Stored
 }) {
+    const { t } = useTranslation('build')
     const navigate = useNavigate()
     const askAgain = useAskAgainWhenRefused()
     const { canConfigure, client, open, published } = data
@@ -261,15 +264,13 @@ function Live({
         shouldBlockFn: async ({ current, next }) => {
             // What the draft has not taken is on its page alone, which any other page leaves behind.
             const lost = unfinished !== undefined && next.pathname !== current.pathname
-            if (lost && !window.confirm(`Leave this page? Not saved: ${unfinished}.`)) return true
+            if (lost && !window.confirm(t('builder.leaveUnfinished', { why: unfinished }))) return true
 
             const room = `/projects/${project}/configure`
             const stays = next.pathname === room || next.pathname.startsWith(`${room}/`)
             if (!saver.state.unsaved || stays) return false
 
-            return (
-                !(await saver.flush()) && !window.confirm('Leave this page? Changes not saved yet are lost.')
-            )
+            return !(await saver.flush()) && !window.confirm(t('builder.leaveUnsaved'))
         },
         enableBeforeUnload: () => saver.state.unsaved || unfinished !== undefined
     })
@@ -361,7 +362,7 @@ function Live({
         const found = await check().then(
             (checkedNow) =>
                 checkedNow && {
-                    notice: 'The server checked this draft before review.',
+                    notice: { key: 'builder.checkedBeforeReview' },
                     findings: {
                         draftId: checkedNow.draft.id,
                         draftVersion: checkedNow.draft.draftVersion,
@@ -372,7 +373,7 @@ function Live({
             (caught: unknown) => {
                 // Gone meanwhile: there is nothing to go and publish.
                 if (!saver.state.stored.draft) throw caught
-                return { notice: `The server could not check the draft just now: ${why(caught)}` }
+                return { notice: { key: 'builder.checkFailed', values: { why: why(caught) } } }
             }
         )
 
@@ -388,9 +389,7 @@ function Live({
     const discard = async () => {
         // As on the screen when the question is asked: nobody's later work is thrown away unseen.
         const asked = saver.state
-        const question = asked.stored.draft
-            ? 'Discard the draft, with everyone’s edits in it?'
-            : 'Throw away the changes that are not saved?'
+        const question = asked.stored.draft ? t('builder.discardDraft') : t('builder.discardUnsaved')
         if (!window.confirm(question)) return
 
         await saver

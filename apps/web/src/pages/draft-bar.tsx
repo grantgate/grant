@@ -5,41 +5,25 @@
 import { type ConfigIssue, diffConfig } from '@grantgate/config-model'
 import { Note, Stamp, Button as UiButton } from '@grantgate/ui'
 import { Link } from '@tanstack/react-router'
-import { type ReactNode, useMemo } from 'react'
+import { useMemo } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import type { ConfigCheck, PublishedConfig } from '../api.ts'
 import type { Conflict } from '../draft-merge.ts'
 import type { DraftState } from '../draft-saver.ts'
+import { currentLocale } from '../i18n.ts'
 import { ErrorNote, Issues } from '../ui.tsx'
 
-/** What became of a change that met someone else's, and what taking the other way does. */
-const MET: Record<Conflict['kind'], { said: (name: ReactNode) => ReactNode; other: string }> = {
-    changed: { said: (name) => <>Someone else changed {name} too. Yours was kept.</>, other: 'Use theirs' },
-    'they-removed': {
-        said: (name) => <>Someone else removed {name}, which you had changed. Yours was kept.</>,
-        other: 'Remove it'
-    },
-    'we-removed': {
-        said: (name) => <>Someone else changed {name}, which you removed. It stays removed.</>,
-        other: 'Bring it back'
-    },
-    order: {
-        said: (name) => <>Someone else reordered {name} too. Your order was kept.</>,
-        other: 'Use theirs'
-    },
-    gone: {
-        said: (name) => <>{name} was removed by someone else, so what you typed was not saved.</>,
-        other: 'Put it back'
-    }
-}
-/** What we had typed into an item before it was removed, which the one that is back does not have. */
-const TYPED = {
-    said: (name: ReactNode) => <>The item is back, without what you had typed into {name}.</>,
-    other: 'Use what I typed'
-}
+/** The words of what became of a change that met someone else's. */
+const MET_KEY = {
+    changed: { said: 'draft.conflictChanged', other: 'draft.useTheirs' },
+    'they-removed': { said: 'draft.conflictTheyRemoved', other: 'draft.removeIt' },
+    'we-removed': { said: 'draft.conflictWeRemoved', other: 'draft.bringItBack' },
+    order: { said: 'draft.conflictOrder', other: 'draft.useTheirs' },
+    gone: { said: 'draft.conflictGone', other: 'draft.putItBack' }
+} as const
+const TYPED_KEY = { said: 'draft.typed', other: 'draft.useTyped' } as const
 const keyFor = ({ path }: Conflict) =>
     path.map((step) => (typeof step === 'string' ? step : step.key)).join('/')
-
-const many = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 
 /** What went wrong and, where the server said, what to do about it. */
 export function why(error: unknown) {
@@ -73,6 +57,7 @@ export interface DraftBarProps {
 }
 
 export function DraftBar(props: DraftBarProps) {
+    const { t } = useTranslation('build')
     const { state, canConfigure, error } = props
     const { held, conflicts, stored, unsaved } = state
     const nothing = !held && !stored.draft && !unsaved && !props.unfinished
@@ -81,8 +66,8 @@ export function DraftBar(props: DraftBarProps) {
         return (
             <div className="draftbar" role="status">
                 <span>
-                    View only · your role can't change this project's configuration.
-                    {unsaved && ' What was changed here has not been saved.'}
+                    {t('draft.viewOnly')}
+                    {unsaved && t('draft.viewOnlyUnsaved')}
                 </span>
             </div>
         )
@@ -104,6 +89,7 @@ export function DraftBar(props: DraftBarProps) {
 }
 
 function Standing(props: DraftBarProps) {
+    const { t } = useTranslation('build')
     const { state, published, project, busy, stopped } = props
     const { held, status, stored, unsaved } = state
     const changes = useMemo(
@@ -116,17 +102,17 @@ function Standing(props: DraftBarProps) {
         return (
             <>
                 <span role="status">
-                    Waiting for approval · nothing can be changed until it is approved or sent back.
-                    {unsaved && ' What you changed here is not saved, and is not in the revision waiting.'}
+                    {t('draft.waitingApproval')}
+                    {unsaved && t('draft.waitingUnsaved')}
                 </span>
                 <span className="draftbar__do">
                     {unsaved && (
                         <UiButton variant="quiet" disabled={off} onClick={props.onDrop}>
-                            Drop my changes
+                            {t('draft.dropMine')}
                         </UiButton>
                     )}
                     <Link to="/projects/$project" params={{ project }} className="underline">
-                        Review it
+                        {t('draft.reviewIt')}
                     </Link>
                 </span>
             </>
@@ -135,13 +121,13 @@ function Standing(props: DraftBarProps) {
     if (held === 'discarded') {
         return (
             <>
-                <span role="alert">Someone discarded the draft. Your changes are still here.</span>
+                <span role="alert">{t('draft.discarded')}</span>
                 <span className="draftbar__do">
                     <UiButton variant="quiet" disabled={off} onClick={props.onDrop}>
-                        Drop them
+                        {t('draft.dropThem')}
                     </UiButton>
                     <UiButton variant="main" disabled={off} onClick={props.onReopen}>
-                        Save them in a new draft
+                        {t('draft.saveNew')}
                     </UiButton>
                 </span>
             </>
@@ -150,13 +136,10 @@ function Standing(props: DraftBarProps) {
     if (held === 'forbidden') {
         return (
             <>
-                <span role="alert">
-                    Your role no longer allows changing this configuration, so your last changes are not
-                    saved.
-                </span>
+                <span role="alert">{t('draft.forbidden')}</span>
                 <span className="draftbar__do">
                     <UiButton disabled={off} onClick={props.onRetry}>
-                        Retry
+                        {t('draft.retry')}
                     </UiButton>
                 </span>
             </>
@@ -167,34 +150,39 @@ function Standing(props: DraftBarProps) {
         <>
             {stored.draft && (
                 <Stamp tone="quiet" glyph="queue">
-                    Draft of revision {(published?.number ?? 0) + 1}
+                    {t('draft.draftOfRevision', { number: (published?.number ?? 0) + 1 })}
                 </Stamp>
             )}
             <span role="status">
                 {status === 'failed' ? (
                     <>
-                        Couldn’t save: {why(state.error)}{' '}
-                        {state.retrying ? 'Retrying…' : 'Change it, or press Retry.'}
+                        {t('draft.saveFailed', { why: why(state.error) })}{' '}
+                        {state.retrying ? t('draft.retrying') : t('draft.changeOrRetry')}
                     </>
                 ) : status !== 'saved' ? (
-                    'Saving…'
+                    t('draft.saving')
                 ) : props.unfinished ? (
-                    `Not saved: ${props.unfinished}.`
+                    t('draft.notSaved', { why: props.unfinished })
                 ) : (
                     <>
-                        {published ? many(changes, 'unpublished change') : 'Nothing is published yet'}
+                        {published
+                            ? t('draft.unpublishedChange', { count: changes })
+                            : t('draft.nothingPublished')}
                         {state.savedAt !== null &&
-                            `, saved at ${new Date(state.savedAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit'
-                            })}`}
+                            t('draft.savedAt', {
+                                time: new Date(state.savedAt).toLocaleTimeString(currentLocale(), {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    hourCycle: 'h23'
+                                })
+                            })}
                     </>
                 )}
             </span>
             <span className="draftbar__do">
                 {status === 'failed' && (
                     <UiButton disabled={stopped} onClick={props.onRetry}>
-                        Retry
+                        {t('draft.retry')}
                     </UiButton>
                 )}
                 <UiButton
@@ -202,10 +190,10 @@ function Standing(props: DraftBarProps) {
                     disabled={off || (!stored.draft && !unsaved && !props.unfinished)}
                     onClick={props.onDiscard}
                 >
-                    Discard
+                    {t('draft.discard')}
                 </UiButton>
                 <UiButton disabled={off || (!stored.draft && !unsaved)} onClick={props.onCheck}>
-                    Check
+                    {t('draft.check')}
                 </UiButton>
                 <UiButton
                     variant="main"
@@ -213,7 +201,7 @@ function Standing(props: DraftBarProps) {
                     disabled={off || props.unfinished !== undefined || (!stored.draft && !unsaved)}
                     onClick={props.onReview}
                 >
-                    Review and publish
+                    {t('draft.reviewPublish')}
                 </UiButton>
             </span>
         </>
@@ -221,21 +209,22 @@ function Standing(props: DraftBarProps) {
 }
 
 function Met({ conflict, onTake, onDismiss, canConfigure, busy }: DraftBarProps & { conflict: Conflict }) {
-    const { said, other } = conflict.typed ? TYPED : MET[conflict.kind]
+    const { t } = useTranslation('build')
+    const { said, other } = conflict.typed ? TYPED_KEY : MET_KEY[conflict.kind]
 
     return (
         <Note
             tone="care"
-            title={said(<code>{conflict.name}</code>)}
+            title={<Trans i18nKey={said} ns="build" values={{ name: <code>{conflict.name}</code> }} />}
             actions={
                 <>
                     {conflict.other && canConfigure && (
                         <UiButton size="s" disabled={busy} onClick={() => onTake(conflict)}>
-                            {other}
+                            {t(other)}
                         </UiButton>
                     )}
                     <UiButton size="s" variant="quiet" onClick={() => onDismiss(conflict)}>
-                        Dismiss
+                        {t('draft.dismiss')}
                     </UiButton>
                 </>
             }
@@ -245,28 +234,29 @@ function Met({ conflict, onTake, onDismiss, canConfigure, busy }: DraftBarProps 
 
 /** Which check spoke, and what it found. The browser's cannot say that all is well. */
 function Checks({ check, local }: { check: ConfigCheck | null; local: ConfigIssue[] }) {
+    const { t } = useTranslation('build')
     const errors = check ? check.errors : local.filter((issue) => issue.severity === 'error')
     const warnings = check?.warnings ?? []
 
     if (!check && !errors.length) return null
 
     const found = [
-        errors.length && `${errors.length} to fix`,
-        warnings.length && many(warnings.length, 'warning')
+        errors.length && t('draft.toFix', { count: errors.length }),
+        warnings.length && t('draft.warning', { count: warnings.length })
     ]
         .filter(Boolean)
         .join(', ')
     const summary = check
-        ? `Server check: ${found || 'no problems'}.`
-        : `${found}, found in this browser. Conditions and connector settings are checked by the server: press Check.`
+        ? t('draft.serverCheck', { found: found || t('draft.noProblems') })
+        : t('draft.browserCheck', { found })
 
     if (!errors.length && !warnings.length) return <p role="status">{summary}</p>
 
     return (
         <details>
             <summary>{summary}</summary>
-            <Issues title="To fix" issues={errors} />
-            <Issues title="Warnings" issues={warnings} tone="care" />
+            <Issues title={t('draft.toFixTitle')} issues={errors} />
+            <Issues title={t('draft.warningsTitle')} issues={warnings} tone="care" />
         </details>
     )
 }
