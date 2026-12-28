@@ -232,6 +232,72 @@ describe.each(harnesses)('AuditStore on %s', (_dialect, make) => {
         expect(idsOf(await list({ actorType: 'system', actorId: 'system' }))).toEqual([systemRow.id])
     })
 
+    it('names a full page of a hundred ids in every kind within the D1 limits', async () => {
+        const user = ids.next()
+        const at = clock.now().toISOString()
+        await execute(sql`INSERT INTO auth_user (id, name, email, created_at, updated_at)
+            VALUES (${user}, 'Alice', ${`${user}@acme.test`}, ${at}, ${at})`)
+        const project = ids.next()
+        await store.createProject({ id: project, orgId, slug: 'web', name: 'Web', now: clock.now() })
+        const connection = ids.next()
+        await store.createConnection({
+            id: connection,
+            orgId,
+            kind: 'github',
+            name: 'GitHub',
+            config: {},
+            connectorVersion: '1',
+            createdBy: user,
+            now: clock.now(),
+            secrets: []
+        })
+        const token = ids.next()
+        await store.createApiToken({
+            id: token,
+            orgId,
+            kind: 'ci',
+            projectId: project,
+            userId: null,
+            name: 'Pipeline',
+            prefix: 'grant_ci_abcd',
+            last4: 'abcd',
+            scopes: ['release.create'],
+            source: 'manual',
+            expiresAt: new Date(clock.now().getTime() + 60_000),
+            createdBy: user,
+            createdAt: clock.now(),
+            hash: `hash-${token}`
+        })
+
+        const hundred = (first: string) => [first, ...Array.from({ length: 99 }, () => ids.next())]
+        const names = await store.listAuditNames(
+            { orgId },
+            {
+                user: hundred(user),
+                project: hundred(project),
+                connection: hundred(connection),
+                token: hundred(token),
+                run: hundred(ids.next()),
+                release: hundred(ids.next()),
+                config_revision: hundred(ids.next()),
+                organization: hundred(orgId)
+            }
+        )
+
+        expect(names).toHaveLength(5)
+        expect(names).toEqual(
+            expect.arrayContaining([
+                { kind: 'user', id: user, name: 'Alice', slug: null },
+                { kind: 'project', id: project, name: 'Web', slug: 'web' },
+                { kind: 'connection', id: connection, name: 'GitHub', slug: null },
+                { kind: 'token', id: token, name: 'Pipeline', slug: null },
+                { kind: 'organization', id: orgId, name: 'Acme', slug: null }
+            ])
+        )
+        expect(names.map((row) => `${row.kind}:${row.id}`)).not.toContain(`user:${ids.next()}`)
+        for (const row of names) expect(row.name).not.toBeNull()
+    })
+
     it('records an event once: the same id twice is refused', async () => {
         const made = event()
         await store.recordAuditEvent(made)

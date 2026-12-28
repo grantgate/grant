@@ -2,8 +2,18 @@
 // AuditStore on SQLite, shared by better-sqlite3 and D1. Nothing here may import Node APIs: the D1 entry
 // bundles this file for Workers.
 
-import { and, desc, eq, gte, lt, lte, or, sql } from 'drizzle-orm'
-import type { AuditEventQuery, AuditEventRow, AuditStore, NewAuditEvent } from './audit-store.ts'
+import type { OrgScope } from '@grantgate/core'
+import { and, desc, eq, gte, lt, lte, or, type SQL, sql } from 'drizzle-orm'
+import {
+    type AuditEventQuery,
+    type AuditEventRow,
+    type AuditNameKind,
+    type AuditNameQuery,
+    type AuditNameRow,
+    type AuditStore,
+    auditNameIds,
+    type NewAuditEvent
+} from './audit-store.ts'
 import { isUuid, sameId } from './config-store.ts'
 import type { AuditActorType } from './schema/shared.ts'
 import { auditEvent } from './schema/sqlite.ts'
@@ -25,6 +35,41 @@ const toRow = (row: Row): AuditEventRow => ({
     projectId: row.projectId,
     payload: JSON.parse(row.payload) as Record<string, unknown>
 })
+
+/** One name term: the kind's ids come as one JSON array parameter, expanded with `json_each`. */
+function nameTerm(org: string, kind: AuditNameKind, ids: readonly string[]): SQL {
+    const wanted = JSON.stringify(ids)
+    const inWanted = (alias: string) => sql`${sql.raw(alias)}.id IN (SELECT value FROM json_each(${wanted}))`
+
+    switch (kind) {
+        case 'user':
+            return sql`SELECT 'user' AS kind, u.id, u.name, NULL AS slug
+                FROM auth_user AS u WHERE ${inWanted('u')}`
+        case 'token':
+            return sql`SELECT 'token' AS kind, t.id, t.name, NULL AS slug
+                FROM api_token AS t WHERE t.org_id = ${org} AND ${inWanted('t')}`
+        case 'connection':
+            return sql`SELECT 'connection' AS kind, c.id, c.name, NULL AS slug
+                FROM connection AS c WHERE c.org_id = ${org} AND ${inWanted('c')}`
+        case 'project':
+            return sql`SELECT 'project' AS kind, p.id, p.name, p.slug
+                FROM project AS p WHERE p.org_id = ${org} AND ${inWanted('p')}`
+        case 'run':
+            return sql`SELECT 'run' AS kind, r.id, '#' || CAST(r.number AS TEXT) AS name, NULL AS slug
+                FROM run AS r WHERE r.org_id = ${org} AND ${inWanted('r')}`
+        case 'release':
+            return sql`SELECT 'release' AS kind, r.id, r.tag AS name, NULL AS slug
+                FROM release AS r WHERE r.org_id = ${org} AND ${inWanted('r')}`
+        case 'config_revision':
+            return sql`SELECT 'config_revision' AS kind, c.id,
+                    CASE WHEN c.number IS NULL THEN NULL ELSE '#' || CAST(c.number AS TEXT) END AS name,
+                    NULL AS slug
+                FROM config_revision AS c WHERE c.org_id = ${org} AND ${inWanted('c')}`
+        case 'organization':
+            return sql`SELECT 'organization' AS kind, o.id, o.name, NULL AS slug
+                FROM auth_organization AS o WHERE ${inWanted('o')}`
+    }
+}
 
 export function createSqliteAuditStore(driver: SqliteDriver): AuditStore {
     const { db } = driver
@@ -52,6 +97,21 @@ export function createSqliteAuditStore(driver: SqliteDriver): AuditStore {
                 .limit(1)
 
             return row && toRow(row)
+        },
+
+        async listAuditNames(scope: OrgScope, wanted: AuditNameQuery): Promise<AuditNameRow[]> {
+            const org = isUuid(scope.orgId) ? scope.orgId.toLowerCase() : null
+            if (org === null) return []
+
+            const kinds = auditNameIds(wanted)
+            const rows: AuditNameRow[] = []
+            // D1 allows at most five terms in a compound SELECT: five kinds, then the rest.
+            for (let start = 0; start < kinds.length; start += 5) {
+                const terms = kinds.slice(start, start + 5).map(({ kind, ids }) => nameTerm(org, kind, ids))
+                rows.push(...(await db.all<AuditNameRow>(sql.join(terms, sql` UNION ALL `))))
+            }
+
+            return rows
         },
 
         async listAuditEvents({

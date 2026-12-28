@@ -19,6 +19,7 @@ import { describe } from './api-docs.ts'
 import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
+import { type AuditRouteOptions, auditRoutes } from './audit-routes.ts'
 import { checkLimit } from './check-limit.ts'
 import type { Caller, ClientIp } from './client-ip.ts'
 import { connectionLists } from './connection-lookups.ts'
@@ -147,6 +148,8 @@ export interface AppOptions {
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth' | 'clientIp'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
         runWork?: Omit<RunWorkRouteOptions, 'auth' | 'signedIn' | 'callbacks' | 'clientIp'>
+        /** Reading the audit log (12 §19). */
+        audit?: { store: AuditRouteOptions['store']; clock: Clock }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
@@ -478,6 +481,10 @@ export function createApp(options: AppOptions): Hono {
             const routes = { auth: identity.auth, baseUrl, clientIp, ...identity.invitations }
             app.route('/api/v1/org/invitations', orgInvitationRoutes(routes))
             app.route('/api/v1/invitations', invitationRoutes(routes))
+        }
+
+        if (identity.audit) {
+            app.route('/api/v1', auditRoutes({ auth: identity.auth, ...identity.audit }))
         }
 
         if (identity.tokens) {

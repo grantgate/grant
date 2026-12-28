@@ -63,6 +63,7 @@ const identity: Everything = {
     },
     links: { store: unused, tokens: unused },
     invitations: { tokens: unused, clock: unused },
+    audit: { store: unused, clock: unused },
     tokens: {
         ports: unused,
         projects: unused,

@@ -2,6 +2,8 @@
 // The audit log: one row per recorded action, written once and read newest first. The table's triggers make
 // it append-only; this store only inserts and lists.
 
+import type { OrgScope } from '@grantgate/core'
+import { isUuid } from './config-store.ts'
 import type { AuditActorType } from './schema/shared.ts'
 
 /** One recorded action, as it is read: the seal (sequence, hashes, seal time) is not part of it. */
@@ -62,4 +64,51 @@ export interface AuditStore {
     listAuditEvents(query: AuditEventQuery): Promise<AuditEventRow[]>
     /** One event by its id: how a recorder asks whether a derived id is already recorded. */
     getAuditEvent(id: string): Promise<AuditEventRow | undefined>
+    /**
+     * The names of the people and things a page refers to, each fetched once however many rows name it; a
+     * missing one is left out.
+     */
+    listAuditNames(scope: OrgScope, wanted: AuditNameQuery): Promise<AuditNameRow[]>
+}
+
+/** A kind of thing the log names, as `subject_type` and `actor_type` spell it. */
+export type AuditNameKind =
+    | 'user'
+    | 'token'
+    | 'connection'
+    | 'project'
+    | 'run'
+    | 'release'
+    | 'config_revision'
+    | 'organization'
+
+/** A name read for a page: a person, a token, a connection, a project (with its slug), a run, a release. */
+export interface AuditNameRow {
+    kind: AuditNameKind
+    id: string
+    name: string | null
+    slug: string | null
+}
+
+/** The ids of each kind a page refers to. */
+export type AuditNameQuery = Partial<Record<AuditNameKind, readonly string[]>>
+
+export const AUDIT_NAME_KINDS = [
+    'user',
+    'token',
+    'connection',
+    'project',
+    'run',
+    'release',
+    'config_revision',
+    'organization'
+] as const satisfies readonly AuditNameKind[]
+
+/** The ids given for each kind, normalized: unique lower-case UUIDs only; kinds with none are left out. */
+export function auditNameIds(wanted: AuditNameQuery): { kind: AuditNameKind; ids: string[] }[] {
+    return AUDIT_NAME_KINDS.flatMap((kind) => {
+        const ids = [...new Set((wanted[kind] ?? []).filter(isUuid).map((id) => id.toLowerCase()))]
+
+        return ids.length > 0 ? [{ kind, ids }] : []
+    })
 }

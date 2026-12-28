@@ -5,6 +5,9 @@
 export type {
     AuditEventQuery,
     AuditEventRow,
+    AuditNameKind,
+    AuditNameQuery,
+    AuditNameRow,
     AuditStore,
     NewAuditEvent
 } from './audit-store.ts'
