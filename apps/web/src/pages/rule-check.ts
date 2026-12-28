@@ -50,6 +50,8 @@ export interface RuleCheck {
     answer?: { when: string; reason: string; problems: RuleProblem[] }
     /** Why the last try gave none. */
     unasked?: string
+    /** For the server's limit a minute: it is asked again by itself. */
+    paused?: boolean
 }
 
 const whyNot = (error: unknown) =>
@@ -95,7 +97,7 @@ export function useRuleCheck(builder: Builder, key: string, when: string, reason
                 const paused = wait > SHORT_WAIT_S
 
                 if (busy && (paused || refusals < BUSY_TRIES)) {
-                    if (paused) setCheck(({ answer }) => ({ answer, unasked: PAUSED }))
+                    if (paused) setCheck(({ answer }) => ({ answer, unasked: PAUSED, paused }))
                     else refusals++
                     await new Promise((resolve) => setTimeout(resolve, wait * 1000))
                     due.current = true

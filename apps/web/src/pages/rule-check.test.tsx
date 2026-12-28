@@ -107,6 +107,7 @@ describe('the check of a rule', () => {
         await checked()
 
         expect(page()).toContain('Checking is paused')
+        expect(page()).not.toContain('Check again')
         expect(asked()).toHaveLength(1)
     })
 

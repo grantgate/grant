@@ -33,15 +33,17 @@ export function Choices({
     children?: ReactNode
 }) {
     const id = useId()
+    // One box for each id: a merge may leave two items of one.
+    const once = [...new Map(options.map((option) => [option.id, option])).values()]
     // Chosen and no longer offered, as something since removed is: kept and shown until it is unticked.
-    const offered = new Set(options.map((option) => option.id))
+    const offered = new Set(once.map((option) => option.id))
     const lost = [...new Set(chosen)]
         .filter((each) => !offered.has(each))
         .map((each): Option => {
             const name = `missing: ${each}`
             return { id: each, name, face: <span className="chip chip--off">{name}</span> }
         })
-    const all = [...options, ...lost]
+    const all = [...once, ...lost]
     const by = [error && `${id}-error`, ...messageIds(`${id}-found`, found)].filter(Boolean).join(' ')
 
     return (

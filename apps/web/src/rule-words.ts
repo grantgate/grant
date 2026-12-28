@@ -105,7 +105,7 @@ function rowsWords(document: unknown, { join, items }: ConditionRows): string {
 const isObjectOrAbsent = (value: unknown) =>
     value === undefined || (typeof value === 'object' && value !== null && !Array.isArray(value))
 
-const isTextsOrAbsent = (value: unknown) =>
+export const isTextsOrAbsent = (value: unknown) =>
     value === undefined || (Array.isArray(value) && value.every((each) => typeof each === 'string'))
 
 /** `on Mobile releases in Production`; nothing for a rule that applies everywhere. */
@@ -164,7 +164,7 @@ const chained = (pieces: readonly Part[][]): Part[] =>
         ...piece
     ])
 
-export function outcomeParts(document: unknown, then: unknown): Part[] {
+function outcomeParts(document: unknown, then: unknown): Part[] {
     const actions = namesOf(document, 'actions', 'label')
     const clauses = OUTCOMES.flatMap(([outcome, words]) => {
         const ids = [member(then, outcome) ?? []].flat().filter((id) => typeof id === 'string' && id)
@@ -237,5 +237,8 @@ export function failingNote(rule: unknown): string | undefined {
 
     if (missing.length === 0) return
 
-    return `Also where there is no ${listed(missing, 'or')}: the condition cannot be judged there.`
+    // What cannot be judged is not hidden: the button is shown, and held back (07 D-07.4).
+    const hidden = [member(then, 'hide') ?? []].flat().length > 0
+
+    return `Also where there is no ${listed(missing, 'or')}: the condition cannot be judged there.${hidden ? ' What it hides is shown there, and held back.' : ''}`
 }

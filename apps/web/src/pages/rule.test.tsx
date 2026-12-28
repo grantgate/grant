@@ -34,6 +34,25 @@ import {
 
 scriptedPages()
 
+/** The boxes of the list under a heading. */
+const list = (legend: string) => {
+    const found = [...main().querySelectorAll('fieldset.control')].find(
+        (each) => each.querySelector('legend')?.textContent === legend
+    )
+    if (!found) throw new Error(`No list "${legend}" in: ${page()}`)
+    return [...found.querySelectorAll<HTMLInputElement>('input')]
+}
+const ticked = (legend: string) =>
+    list(legend)
+        .filter((input) => input.checked)
+        .map((input) => input.closest('label')?.textContent)
+const turn = async (legend: string, name: string) => {
+    const input = list(legend).find((each) => each.closest('label')?.textContent === name)
+    if (!input) throw new Error(`No box "${name}" under "${legend}"`)
+    await act(async () => input.click())
+    await settle()
+}
+
 describe('the page of a rule', () => {
     it('says the rule and holds what it is made of', async () => {
         await open()
@@ -43,7 +62,8 @@ describe('the page of a rule', () => {
         expect(box('Expression').value).toBe('release.version.patch == 0')
         expect(box('Reason, as people read it').value).toBe('A patch of 0.')
         expect(control<HTMLSelectElement>('Recommend').value).toBe('deploy')
-        expect(page()).toContain('This rule can also warn on Roll back.')
+        expect(ticked('Warn on')).toEqual(['Roll back'])
+        expect(ticked('Hold back')).toEqual([])
     })
 
     it('writes what is typed and chosen, and keeps what it has no field for', async () => {
@@ -75,6 +95,75 @@ describe('the page of a rule', () => {
 
         await tick('Production')
         expect(saved()?.[0]).not.toHaveProperty('appliesTo')
+    })
+
+    it('says for each outcome which actions it names, and leaves out a list that is empty', async () => {
+        published(document_)
+        await open()
+
+        await turn('Hold back', 'Deploy')
+        await turn('Require approval for', 'Roll back')
+        expect(saved()?.[0]?.then).toEqual({ ...patch.then, disable: ['deploy'], requireApproval: ['back'] })
+        expect(sentence()).toContain('hold back Deploy and require approval for Roll back')
+
+        await turn('Hold back', 'Deploy')
+        await turn('Require approval for', 'Roll back')
+        expect(saved()?.[0]?.then).toEqual(patch.then)
+    })
+
+    it('shows an action that is not there until it is unticked, and writes no list over what is none', async () => {
+        const odd = { ...patch, then: { recommend: 'gone', hide: ['lost'], warn: 'back' } }
+        await open({ ...document_, rules: [odd] })
+
+        expect(control<HTMLSelectElement>('Recommend').value).toBe('gone')
+        expect(ticked('Hide')).toEqual(['missing: lost'])
+        expect(page()).toContain('What it says to warn on cannot be changed here.')
+
+        await turn('Hide', 'missing: lost')
+        expect(saved()?.[0]?.then).toEqual({ recommend: 'gone', warn: 'back' })
+    })
+
+    it('keeps an emptied list that is published as one, and makes `then` where there was none', async () => {
+        published(document_)
+        await open()
+
+        await turn('Warn on', 'Roll back')
+        expect(saved()?.[0]?.then).toEqual({ recommend: 'deploy', warn: [] })
+
+        const { then, ...bare } = patch
+        server.draft = draftAt(9, { ...document_, rules: [bare] })
+        await refetchDraft()
+        await turn('Hide', 'Deploy')
+
+        expect(saved()?.[0]?.then).toEqual({ hide: ['deploy'] })
+    })
+
+    it('offers each action once, in the order the actions are shown, and none without an id', async () => {
+        const [deploy, back] = document_.actions
+        const nameless = { ...back, id: undefined, label: 'Nameless' }
+        const actions = [{ ...back, order: 2 }, { ...deploy, order: 1 }, { ...deploy, order: 3 }, nameless]
+        await open({ ...document_, actions })
+
+        const names = list('Warn on').map((input) => input.closest('label')?.textContent)
+        expect(names).toEqual(['Deploy', 'Roll back'])
+        const offered = [...control<HTMLSelectElement>('Recommend').options].map((each) => each.textContent)
+        expect(offered).toEqual(['Nothing', 'Deploy', 'Roll back'])
+    })
+
+    it('leads to the Actions page where the project has no action', async () => {
+        await open({ ...document_, actions: [], rules: [{ ...patch, then: { warn: ['gone'] } }] })
+
+        expect(page()).toContain('The project has no action yet')
+        expect(ticked('Warn on')).toEqual(['missing: gone'])
+        expect(page()).not.toContain('Hold back')
+    })
+
+    it('leaves alone a recommendation or a scope of another kind', async () => {
+        const odd = { ...patch, appliesTo: { releaseTypes: 'release' }, then: { recommend: ['deploy'] } }
+        await open({ ...document_, rules: [odd] })
+
+        expect(page()).toContain('What it recommends cannot be changed here.')
+        expect(page()).toContain('Where it applies cannot be changed here.')
     })
 
     it('takes Nothing out as a key, and leaves no empty list behind', async () => {

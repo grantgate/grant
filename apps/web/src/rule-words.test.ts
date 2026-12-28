@@ -157,7 +157,10 @@ describe('where a value is missing', () => {
         expect(also('release.version.major > 2')).toBe(
             'Also where there is no version: the condition cannot be judged there.'
         )
-        for (const outcome of ['warn', 'hide', 'requireApproval']) {
+        expect(also('release.version.major > 2', { hide: ['native'] })).toBe(
+            'Also where there is no version: the condition cannot be judged there. What it hides is shown there, and held back.'
+        )
+        for (const outcome of ['warn', 'requireApproval']) {
             expect(also('release.commit.branch.startsWith("release/")', { [outcome]: ['native'] })).toBe(
                 'Also where there is no branch: the condition cannot be judged there.'
             )
