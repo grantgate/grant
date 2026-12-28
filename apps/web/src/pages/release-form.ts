@@ -95,13 +95,25 @@ function skipped(local: string) {
 /** What a `datetime-local` control holds, as the instant it names where the reader is. */
 const instant = (local: string) => `${/T\d\d:\d\d$/.test(local) ? `${local}:00` : local}${offsetAt(local)}`
 
+/** A field fault kept as its kind, so a language switch re-translates it. */
+export type FieldMistake =
+    | {
+          key:
+              | 'releases.fieldSkippedTime'
+              | 'releases.fieldNullJson'
+              | 'releases.fieldBadJson'
+              | 'releases.fieldRequired'
+          label: string
+      }
+    | { key: 'text'; text: string }
+
 /**
  * The fields as they are sent, from what was typed by key: one left empty is not sent, so that the server
  * applies its default. `mistakes` are those this page can tell before sending.
  */
 export function fieldsToSend(type: FormType, typed: ReadonlyMap<string, string>) {
     const fields: Array<[string, unknown]> = []
-    const mistakes: Record<string, string> = {}
+    const mistakes: Record<string, FieldMistake> = {}
 
     for (const field of type.fields) {
         const raw = typed.get(field.key) ?? ''
@@ -111,20 +123,19 @@ export function fieldsToSend(type: FormType, typed: ReadonlyMap<string, string>)
         if (value === '') continue
 
         if (field.type === 'datetime' && skipped(value)) {
-            mistakes[field.key] =
-                `${field.label} is a time the clocks skip in your time zone. Choose another one.`
+            mistakes[field.key] = { key: 'releases.fieldSkippedTime', label: field.label }
         } else if (field.type === 'json') {
             try {
                 const read: unknown = JSON.parse(value)
 
                 // Sent as null it would count as not given, which is not what typing it says.
                 if (read === null) {
-                    mistakes[field.key] = `${field.label} cannot be null. Leave it empty instead.`
+                    mistakes[field.key] = { key: 'releases.fieldNullJson', label: field.label }
                 } else {
                     fields.push([field.key, read])
                 }
             } catch {
-                mistakes[field.key] = `${field.label} is not JSON. Check its quotes, commas and brackets.`
+                mistakes[field.key] = { key: 'releases.fieldBadJson', label: field.label }
             }
         } else {
             fields.push([field.key, field.type === 'datetime' ? instant(value) : value])

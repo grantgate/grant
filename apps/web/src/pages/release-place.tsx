@@ -19,7 +19,9 @@ import {
     WarnIcon
 } from '@grantgate/ui'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import type { ActionOffer, ActionPlace, Blocked, ListedRun } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { StatusStamp } from '../status.tsx'
 import { gateOf, otherBuild } from './release-shape.ts'
 import { ageText, timeText } from './shown.ts'
@@ -72,6 +74,7 @@ export function Place({
         leading?: boolean
     }
 }) {
+    const { t } = useTranslation('operate')
     const { environment, blocked } = pressing.place
     const { leading, ...box } = layout ?? {}
     // The upright line carries the gates of its places, so the one open beside it has none.
@@ -80,7 +83,7 @@ export function Place({
         <>
             {latest && <Latest run={latest} build={build} now={now} />}
             {latest === null && (
-                <p className="place__state text-s text-ink-soft">This release has not run here.</p>
+                <p className="place__state text-s text-ink-soft">{t('releases.notRunHere')}</p>
             )}
             {blocked && (
                 <p className="text-s">
@@ -91,7 +94,7 @@ export function Place({
                 <>
                     {waitsFor !== undefined && (
                         <p className="text-s text-ink-soft">
-                            Close the form in {waitsFor} to run something here.
+                            {t('releases.closeFormToRun', { place: waitsFor })}
                         </p>
                     )}
                     {/* Kept, so that what was opened or searched for in it is there again. */}
@@ -106,8 +109,11 @@ export function Place({
     // No environment is no place: no field and no gate, and not on the line.
     if (!environment) {
         return (
-            <section aria-label="No environment" className="mt-4 space-y-4 border border-line-control p-4">
-                <h3 className="font-semibold">No environment</h3>
+            <section
+                aria-label={t('releases.noEnvironment')}
+                className="mt-4 space-y-4 border border-line-control p-4"
+            >
+                <h3 className="font-semibold">{t('releases.noEnvironment')}</h3>
                 {here && <div>{here}</div>}
                 {body}
             </section>
@@ -137,15 +143,24 @@ function Latest({ run, build, now }: { run: ListedRun; build?: number; now?: num
         <p className="place__state">
             <StatusStamp run={run.status} />
             <span className="text-s text-ink-soft">
-                Run #{run.number} {run.action.label} ·{past !== undefined && ` of build ${past} ·`}{' '}
-                <time dateTime={run.createdAt}>{ageText(run.createdAt, now)}</time>,{' '}
-                {run.requester.name ?? run.requester.id}
+                <Trans
+                    ns="operate"
+                    i18nKey={past !== undefined ? 'releases.latestOtherBuild' : 'releases.latest'}
+                    values={{
+                        number: run.number,
+                        action: run.action.label,
+                        ...(past !== undefined && { build: past }),
+                        age: <time dateTime={run.createdAt}>{ageText(run.createdAt, now)}</time>,
+                        who: run.requester.name ?? run.requester.id
+                    }}
+                />
             </span>
         </p>
     )
 }
 
 function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressing) {
+    const { t } = useTranslation('operate')
     const { actions } = place
     const many = actions.length >= MANY
     const list = useRef<HTMLUListElement>(null)
@@ -209,7 +224,7 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                         <Field
                             ref={field}
                             type="search"
-                            label={`Find one of ${actions.length} actions`}
+                            label={t('releases.findActions', { count: actions.length })}
                             value={query}
                             onChange={(event) => setQuery(event.target.value)}
                         />
@@ -222,12 +237,12 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                             setOwed('opener')
                         }}
                     >
-                        Close
+                        {t('releases.close')}
                     </Button>
                 </div>
             )}
             {actions.length === 0 && !place.blocked && (
-                <p className="text-s text-ink-soft">Nothing to press here</p>
+                <p className="text-s text-ink-soft">{t('releases.nothingToPress')}</p>
             )}
             <ul ref={list} className={place.environment ? 'offers' : 'offers offers--cols'}>
                 {shown.map((offer) => {
@@ -239,7 +254,7 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                             key: warning.ruleId,
                             icon: <WarnIcon />,
                             tone: 'care' as const,
-                            content: `Warning: ${warning.reason}`
+                            content: t('releases.warning', { reason: warning.reason })
                         }))
                     ]
                     if (own) {
@@ -256,8 +271,7 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                             key: 'unconfirmed',
                             icon: <WarnIcon />,
                             tone: 'care',
-                            content:
-                                'An earlier press may have started a run. Look at the runs below before you press again.'
+                            content: t('releases.earlierPress')
                         })
                     }
 
@@ -287,12 +301,14 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                         setOwed('field')
                     }}
                 >
-                    {rest.length} more{waiting > 0 && `, ${waiting} cannot be run now`}
+                    {waiting > 0
+                        ? t('releases.moreCountWaiting', { count: rest.length, waiting })
+                        : t('releases.moreCount', { count: rest.length })}
                 </Button>
             )}
             {all && shown.length === 0 && (
                 <p role="status" className="text-s">
-                    No action has that name.
+                    {t('releases.noActionNamed')}
                 </p>
             )}
         </div>
@@ -301,31 +317,29 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
 
 /** What is to be known of an action before it is pressed, one line each. */
 function noteLines(offer: ActionOffer): Reason[] {
+    const t = i18n.getFixedT(null, 'operate')
     const lines: Reason[] = []
     const say = (key: string, icon: ReactNode, content: string, tone?: Reason['tone']) =>
         lines.push({ key, icon, content, tone })
 
     if (offer.hidden) {
-        say(
-            'hidden',
-            <InfoIcon />,
-            'Hidden from others: only people who configure the project see this action.'
-        )
+        say('hidden', <InfoIcon />, t('releases.hidden'))
     }
     if (offer.recommended) {
-        const reason = offer.recommendReason ? `: ${offer.recommendReason}` : ''
-        say('recommended', <StarIcon />, `Recommended${reason}`, 'ink')
-    }
-    if (offer.approvalsRequired > 0) {
-        const many = offer.approvalsRequired === 1 ? '' : 's'
         say(
-            'approvals',
-            <ApprovalsIcon />,
-            `Needs ${offer.approvalsRequired} approval${many} before it runs.`
+            'recommended',
+            <StarIcon />,
+            offer.recommendReason
+                ? t('releases.recommendedWhy', { reason: offer.recommendReason })
+                : t('releases.recommended'),
+            'ink'
         )
     }
+    if (offer.approvalsRequired > 0) {
+        say('approvals', <ApprovalsIcon />, t('releases.approvals', { count: offer.approvalsRequired }))
+    }
     if (offer.stepUp) {
-        say('stepUp', <PasskeyIcon />, 'Needs a passkey confirmation from the last 5 minutes.')
+        say('stepUp', <PasskeyIcon />, t('releases.stepUp'))
     }
 
     return lines
@@ -354,23 +368,24 @@ function BlockedIcon({ blocked }: { blocked: Blocked }) {
 }
 
 /** What is said of the run that stands in the way. */
-const HOLDER: Record<RunStatus, string> = {
-    created: 'is being set up',
-    awaiting_approval: 'is waiting for approval',
-    blocked: 'is on hold',
-    rejected: 'was rejected',
-    expired: 'has expired',
-    queued: 'is waiting to be sent',
-    cancelled: 'was cancelled',
-    dispatch_failed: 'could not be sent',
-    running: 'is running',
-    succeeded: 'has succeeded',
-    failed: 'has failed',
-    timed_out: 'has timed out'
-}
+const HOLDER = {
+    created: 'releases.holderCreated',
+    awaiting_approval: 'releases.holderAwaiting',
+    blocked: 'releases.holderBlocked',
+    rejected: 'releases.holderRejected',
+    expired: 'releases.holderExpired',
+    queued: 'releases.holderQueued',
+    cancelled: 'releases.holderCancelled',
+    dispatch_failed: 'releases.holderDispatchFailed',
+    running: 'releases.holderRunning',
+    succeeded: 'releases.holderSucceeded',
+    failed: 'releases.holderFailed',
+    timed_out: 'releases.holderTimedOut'
+} as const satisfies Record<RunStatus, string>
 
 /** Why a button cannot be pressed, in words. */
 export function Why({ id, blocked }: { id?: string; blocked: Blocked }) {
+    const { t } = useTranslation('operate')
     const holder =
         blocked.code === 'run.lock_conflict'
             ? blocked.holder
@@ -384,9 +399,7 @@ export function Why({ id, blocked }: { id?: string; blocked: Blocked }) {
                 <strong>{blocked.title}.</strong> {blocked.detail}
             </p>
             {holder && (
-                <p>
-                    Run #{holder.number} {HOLDER[holder.status]}.
-                </p>
+                <p>{t('releases.runHolder', { number: holder.number, word: t(HOLDER[holder.status]) })}</p>
             )}
             {blocked.code === 'run.rule_blocked' && (
                 <ul className="list-disc pl-5">
@@ -399,7 +412,8 @@ export function Why({ id, blocked }: { id?: string; blocked: Blocked }) {
                 <p>
                     {blocked.freezeReason}
                     {blocked.freezeReason && blocked.freezeEndsAt && ' · '}
-                    {blocked.freezeEndsAt && `Frozen until ${timeText(blocked.freezeEndsAt)}`}
+                    {blocked.freezeEndsAt &&
+                        t('releases.frozenUntil', { time: timeText(blocked.freezeEndsAt) })}
                 </p>
             )}
         </div>

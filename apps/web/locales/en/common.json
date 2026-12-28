@@ -117,5 +117,6 @@
         "signInAgain": "sign in again",
         "organizationsPage": "the Organizations page"
     },
-    "homePage": "the home page"
+    "homePage": "the home page",
+    "access": {}
 }

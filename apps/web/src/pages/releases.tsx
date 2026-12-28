@@ -2,11 +2,12 @@
 // A project's releases (05 §5–6, 09 §13.4): the list, newest first and filtered in the URL so it can be
 // shared, and one release with what may be run on it, its runs, its fields and what happened to it.
 
-import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
+import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
 import { GateIcon, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     ApiError,
     isRefused,
@@ -17,6 +18,7 @@ import {
     type ReleaseFilter,
     type ReleaseView
 } from '../api.ts'
+import { i18n } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { StatusStamp } from '../status.tsx'
@@ -110,37 +112,37 @@ export function releaseTypesOf(config: PublishedConfig | null | undefined): Map<
     return types
 }
 
-const STATUS_TEXT: Record<ReleaseStatus, string> = {
-    building: 'Building',
-    ready: 'Ready',
-    failed: 'Build failed',
-    superseded: 'Superseded',
-    withdrawn: 'Withdrawn'
-}
+const STATUS_KEY = {
+    building: 'status.release.building',
+    ready: 'status.release.ready',
+    failed: 'status.release.failed',
+    superseded: 'status.release.superseded',
+    withdrawn: 'status.release.withdrawn'
+} as const
 
-const EVENT_TEXT: Record<ReleaseEventType, string> = {
-    announced: 'Announced',
-    reannounced: 'Announced again with another build',
-    enriched: 'Commits and authors read',
-    failed: 'Build failed',
-    superseded: 'Superseded by a newer release',
-    restored: 'Restored: the release that superseded it left ready',
-    withdrawn: 'Withdrawn',
-    fields_updated: 'Fields updated',
-    external_result: 'Deploy result reported, with no run to record it on'
-}
+const EVENT_KEY = {
+    announced: 'releases.eventAnnounced',
+    reannounced: 'releases.eventReannounced',
+    enriched: 'releases.eventEnriched',
+    failed: 'releases.eventFailed',
+    superseded: 'releases.eventSuperseded',
+    restored: 'releases.eventRestored',
+    withdrawn: 'releases.eventWithdrawn',
+    fields_updated: 'releases.eventFieldsUpdated',
+    external_result: 'releases.eventExternalResult'
+} as const
 
 /** Who or what an actor is, without ids that mean nothing to a reader. */
 export function actorText(actor: string) {
     const [kind] = actor.split(':')
-    const names: Record<string, string> = {
-        token: 'a CI token',
-        user: 'a person',
-        connection: 'a connection',
-        system: 'Grant'
+    const names: Record<string, () => string> = {
+        token: () => i18n.t('operate:releases.actorToken'),
+        user: () => i18n.t('operate:releases.actorUser'),
+        connection: () => i18n.t('operate:releases.actorConnection'),
+        system: () => 'Grant'
     }
 
-    return names[kind as string] ?? actor
+    return names[kind as string]?.() ?? actor
 }
 
 /** A field's value as text, or a link for a URL field that is one. */
@@ -190,6 +192,7 @@ export function ProjectNotes({
     onNoteFocused?: () => void
     onRestored?: () => void
 }) {
+    const { t } = useTranslation('operate')
     const { found, unread, error } = useListedProject(project, organization)
     const [restored, setRestored] = useState(false)
     const toFocus = useRef(false)
@@ -207,9 +210,7 @@ export function ProjectNotes({
 
     return (
         <>
-            <ErrorNote error={error}>
-                {unread && <p>So this page cannot say whether the project is archived.</p>}
-            </ErrorNote>
+            <ErrorNote error={error}>{unread && <p>{t('releases.projectCannotSayArchived')}</p>}</ErrorNote>
             {found?.archived && (
                 <ArchivedNote
                     key={found.id}
@@ -228,7 +229,7 @@ export function ProjectNotes({
             )}
             {restored && !archived && (
                 <p ref={said} role="status" tabIndex={-1} className="text-sm">
-                    The project is restored.
+                    {t('releases.projectRestored')}
                 </p>
             )}
         </>
@@ -250,10 +251,12 @@ export function publishedName(config: PublishedConfig | null | undefined) {
 
 export function Releases() {
     const { project } = useParams({ from: '/projects/$project/releases' })
+    const { t } = useTranslation('operate')
     // The list reads the name, since the URL may hold the project's id, as a link from chat does.
     const [named, setNamed] = useState<Named>()
 
-    const title = named?.project === project ? `Releases of ${named.name}` : 'Releases'
+    const title =
+        named?.project === project ? t('releases.titleOf', { project: named.name }) : t('releases.title')
 
     return (
         <OrgGate title={title} wide ownHeading>
@@ -290,6 +293,8 @@ function ReleaseList({
     organization: PinnedOrganization
     onName: (named: Named) => void
 }) {
+    const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const search = useSearch({ from: '/projects/$project/releases' })
     const navigate = useNavigate({ from: '/projects/$project/releases' })
     const { id: org, client, stopped } = organization
@@ -358,31 +363,31 @@ function ReleaseList({
                 <h1 className="title">{title}</h1>
                 {creating.ready && creating.blocked === null && (
                     <Link to="/projects/$project/releases/new" params={{ project }} className="btn btn--main">
-                        Create release
+                        {t('releases.create')}
                     </Link>
                 )}
             </div>
             <ProjectNotes project={project} organization={organization} saysAccess={false} />
-            <form onSubmit={find} className="bar" aria-label="Filter releases">
+            <form onSubmit={find} className="bar" aria-label={t('releases.filter')}>
                 <label className="search">
                     <SearchIcon />
-                    <span className="sr">Find a tag</span>
+                    <span className="sr">{t('releases.findTag')}</span>
                     <input
                         type="search"
                         className="input"
                         value={typed}
                         onChange={(event) => setTyped(event.target.value)}
-                        placeholder="Find a tag, such as v1.4"
+                        placeholder={t('releases.findPlaceholder')}
                         maxLength={MAX_SEARCH}
                     />
                 </label>
                 <label className="pick">
-                    <span className="text-ink-soft">Type</span>
+                    <span className="text-ink-soft">{t('releases.type')}</span>
                     <select
                         value={search.type ?? ''}
                         onChange={(event) => void set({ type: event.target.value })}
                     >
-                        <option value="">All types</option>
+                        <option value="">{t('releases.allTypes')}</option>
                         {[...types].map(([id, type]) => (
                             <option key={id} value={id}>
                                 {type.name}
@@ -394,16 +399,16 @@ function ReleaseList({
                     </select>
                 </label>
                 <label className="pick">
-                    <span className="text-ink-soft">Status</span>
+                    <span className="text-ink-soft">{t('releases.status')}</span>
                     <select
                         value={search.status ?? ''}
                         onChange={(event) => void set({ status: event.target.value })}
                     >
-                        <option value="">Ready and building</option>
-                        <option value="all">Any status</option>
+                        <option value="">{t('releases.readyAndBuilding')}</option>
+                        <option value="all">{t('releases.anyStatus')}</option>
                         {RELEASE_STATUSES.map((status) => (
                             <option key={status} value={status}>
-                                {STATUS_TEXT[status]}
+                                {common(STATUS_KEY[status])}
                             </option>
                         ))}
                         {/* Several statuses, or one Grant does not know, as the URL has them. */}
@@ -415,19 +420,19 @@ function ReleaseList({
                     </select>
                 </label>
                 <button type="submit" className="btn btn--quiet">
-                    Find
+                    {t('releases.find')}
                 </button>
             </form>
             {/* Not where nothing is being read, as on a page that stopped. */}
-            {releases.isLoading && <Waiting label="Loading releases…" />}
+            {releases.isLoading && <Waiting label={t('releases.loading')} />}
             {releases.isPending && releases.isPaused && (
                 <p className="text-sm" role="status">
-                    This browser is offline. The list is read once it is back online.
+                    {t('releases.offline')}
                 </p>
             )}
             <ErrorNote error={releases.error}>
-                {releases.isFetchNextPageError && <p>So the older releases are not shown.</p>}
-                {releases.isRefetchError && <p>So this list may be out of date.</p>}
+                {releases.isFetchNextPageError && <p>{t('releases.olderNotShown')}</p>}
+                {releases.isRefetchError && <p>{t('releases.stale')}</p>}
             </ErrorNote>
             {releases.error && (badFilter ? narrowed : !isRefused(releases.error)) && (
                 <p>
@@ -436,7 +441,7 @@ function ReleaseList({
                         className="btn btn--s"
                         onClick={badFilter ? reset : () => void releases.refetch()}
                     >
-                        {badFilter ? 'Reset filters' : 'Read again'}
+                        {badFilter ? t('releases.resetFilters') : t('releases.readAgain')}
                     </button>
                 </p>
             )}
@@ -445,7 +450,7 @@ function ReleaseList({
             {/* Why there is no button to create one, where the roles could not be read. */}
             <AccessNote
                 access={creating.access}
-                unknown="So this page cannot say whether you may create releases."
+                unknown={t('releases.accessUnknown')}
                 besides={releases.error ?? config.error}
             />
             {releases.data && items.length === 0 && (
@@ -461,17 +466,17 @@ function ReleaseList({
                 <table className="ledger ledger--go">
                     <thead>
                         <tr>
-                            <th scope="col">Release</th>
-                            {showType && <th scope="col">Type</th>}
+                            <th scope="col">{t('releases.colRelease')}</th>
+                            {showType && <th scope="col">{t('releases.colType')}</th>}
                             {columns.map((column) => (
                                 <th scope="col" key={column.key}>
                                     {column.label}
                                 </th>
                             ))}
-                            <th scope="col">Commit</th>
-                            <th scope="col">Where it ran</th>
-                            <th scope="col">Authors</th>
-                            <th scope="col">Announced</th>
+                            <th scope="col">{t('releases.colCommit')}</th>
+                            <th scope="col">{t('releases.colWhere')}</th>
+                            <th scope="col">{t('releases.colAuthors')}</th>
+                            <th scope="col">{t('releases.colAnnounced')}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -492,7 +497,9 @@ function ReleaseList({
                                     )}
                                 </th>
                                 {showType && (
-                                    <td data-label="Type">{types.get(release.type)?.name ?? release.type}</td>
+                                    <td data-label={t('releases.colType')}>
+                                        {types.get(release.type)?.name ?? release.type}
+                                    </td>
                                 )}
                                 {columns.map((column) => {
                                     const has =
@@ -512,24 +519,26 @@ function ReleaseList({
                                         </td>
                                     )
                                 })}
-                                <td data-label="Commit" className="ledger__fit">
+                                <td data-label={t('releases.colCommit')} className="ledger__fit">
                                     {release.commitSha ? <Commit sha={release.commitSha} /> : '—'}
                                 </td>
-                                <td data-label="Where it ran">
+                                <td data-label={t('releases.colWhere')}>
                                     {/* The configuration says each place's colour and order. */}
                                     {config.isPending ? (
-                                        <span className="sr">Reading</span>
+                                        <span className="sr">{t('releases.reading')}</span>
                                     ) : (
                                         <RanCell release={release} places={places} />
                                     )}
                                 </td>
                                 <td
-                                    data-label={release.authors.length > 0 ? 'Authors' : undefined}
+                                    data-label={
+                                        release.authors.length > 0 ? t('releases.colAuthors') : undefined
+                                    }
                                     className="ledger__fit"
                                 >
                                     <Authors authors={release.authors} />
                                 </td>
-                                <td data-label="Announced" className="text-ink-soft">
+                                <td data-label={t('releases.colAnnounced')} className="text-ink-soft">
                                     <time dateTime={release.createdAt} title={timeText(release.createdAt)}>
                                         {ageText(release.createdAt, now)}
                                     </time>
@@ -547,7 +556,7 @@ function ReleaseList({
                         disabled={releases.isFetchingNextPage}
                         onClick={() => void releases.fetchNextPage()}
                     >
-                        {releases.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                        {releases.isFetchingNextPage ? common('loading.generic') : t('releases.loadMore')}
                     </button>
                 </p>
             )}
@@ -586,25 +595,26 @@ function NothingListed({
     set: (change: Partial<ReleaseSearch>) => void
     reset: () => void
 }) {
+    const { t } = useTranslation('operate')
     const any = () => set({ status: 'all' })
     const filtered = Boolean(search.q || search.type || (search.status && search.status !== 'all'))
-    const [heading, words] = filtered
-        ? [
-              'No release matches these filters.',
-              search.status === 'all'
-                  ? 'Try other filters, or reset them.'
-                  : 'Show those of any status, or clear the filters.'
-          ]
+    // An archived project takes no announcement, so none is suggested.
+    const heading = filtered
+        ? t('releases.nothingMatches')
         : search.status === 'all'
-          ? // An archived project takes no announcement, so none is suggested.
-            [
-                'No release yet',
-                `This project has no release${archived ? '.' : ' yet. Announce one from CI: it appears here.'}`
-            ]
-          : [
-                'No release is ready or building.',
-                `${archived ? 'Show' : 'Announce one from CI, or show'} releases of any status.`
-            ]
+          ? t('releases.noReleaseYet')
+          : t('releases.noReady')
+    const words = filtered
+        ? search.status === 'all'
+            ? t('releases.tryOther')
+            : t('releases.showAnyOrClear')
+        : search.status === 'all'
+          ? archived
+              ? t('releases.noReleaseArchivedBody')
+              : t('releases.noReleaseYetBody')
+          : archived
+            ? t('releases.showAny')
+            : t('releases.announceOrShow')
 
     return (
         <div className="empty">
@@ -616,17 +626,17 @@ function NothingListed({
             <p className="flex flex-wrap gap-2">
                 {search.status !== 'all' && (
                     <button type="button" className="btn" onClick={any}>
-                        Any status
+                        {t('releases.anyStatus')}
                     </button>
                 )}
                 {filtered && (
                     <button type="button" className="btn btn--quiet" onClick={reset}>
-                        Reset filters
+                        {t('releases.resetFilters')}
                     </button>
                 )}
                 {!filtered && search.status === 'all' && !archived && mayMakeTokens && (
                     <Link to="/tokens" className="btn btn--main">
-                        Create a CI token
+                        {t('releases.createCiToken')}
                     </Link>
                 )}
             </p>
@@ -655,9 +665,10 @@ function listColumns(types: Map<string, TypeInfo>, items: ReleaseView[]) {
 
 export function Release() {
     const { project, releaseId } = useParams({ from: '/projects/$project/releases/$releaseId' })
+    const { t } = useTranslation('operate')
 
     return (
-        <OrgGate title="Release" wide ownHeading>
+        <OrgGate title={t('releases.detailTitle')} wide ownHeading>
             {(me, organization) => (
                 <ReleaseDetail
                     key={releaseId}
@@ -682,6 +693,7 @@ function ReleaseDetail({
     user: Me['user']
     organization: PinnedOrganization
 }) {
+    const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
     const navigate = useNavigate()
     // One clock for every age on the page, so that no two of them disagree.
@@ -716,9 +728,9 @@ function ReleaseDetail({
     if (detail.isPending) {
         return (
             <>
-                <h1 className="title">Release</h1>
+                <h1 className="title">{t('releases.detailTitle')}</h1>
                 <ProjectNotes project={project} organization={organization} />
-                <p>Loading the release…</p>
+                <p>{t('releases.loadingDetail')}</p>
             </>
         )
     }
@@ -726,7 +738,7 @@ function ReleaseDetail({
     if (!detail.data) {
         return (
             <>
-                <h1 className="title">Release</h1>
+                <h1 className="title">{t('releases.detailTitle')}</h1>
                 <ProjectNotes project={project} organization={organization} />
                 {created?.releaseId === releaseId && <CreatedNote created={created} />}
                 <ErrorNote error={detail.error} />
@@ -772,10 +784,12 @@ function ReleaseDetail({
                         </span>
                     )}
                     <span>
-                        announced by {actorText(release.announcedBy)}{' '}
+                        {t('releases.announcedBy', { actor: actorText(release.announcedBy) })}{' '}
                         <time dateTime={release.createdAt}>{ageText(release.createdAt, now)}</time>
                     </span>
-                    {release.revision > 1 && <span>build {release.revision}</span>}
+                    {release.revision > 1 && (
+                        <span>{t('releases.build', { revision: release.revision })}</span>
+                    )}
                 </p>
             </header>
             <ErrorNote error={config.error} />
@@ -793,15 +807,21 @@ function ReleaseDetail({
             )}
             {release.supersededBy && (
                 <p>
-                    Superseded by{' '}
-                    <Link
-                        to="/projects/$project/releases/$releaseId"
-                        params={{ project, releaseId: release.supersededBy }}
-                        className="underline"
-                    >
-                        a newer release
-                    </Link>
-                    .
+                    <Trans
+                        ns="operate"
+                        i18nKey="releases.supersededBy"
+                        values={{
+                            link: (
+                                <Link
+                                    to="/projects/$project/releases/$releaseId"
+                                    params={{ project, releaseId: release.supersededBy }}
+                                    className="underline"
+                                >
+                                    {t('releases.linkNewer')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             )}
             <ActionPanel
@@ -825,22 +845,22 @@ function ReleaseDetail({
                         now={now}
                         build={release.revision}
                     />
-                    <section aria-label="Details" className="space-y-2">
-                        <h2 className="text-lg font-medium">Details</h2>
+                    <section aria-label={t('releases.details')} className="space-y-2">
+                        <h2 className="text-lg font-medium">{t('releases.details')}</h2>
                         <dl className="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-6 gap-y-1 border-t border-ink pt-3 text-sm [&_dd]:wrap-anywhere [&_dt]:wrap-anywhere">
-                            <dt className="font-medium">Version</dt>
+                            <dt className="font-medium">{t('releases.version')}</dt>
                             <dd className="font-mono">{release.version}</dd>
-                            <dt className="font-medium">Commit</dt>
+                            <dt className="font-medium">{t('releases.colCommit')}</dt>
                             <dd className="font-mono">{release.commitSha ?? '—'}</dd>
                             {release.ref && (
                                 <>
-                                    <dt className="font-medium">Ref</dt>
+                                    <dt className="font-medium">{t('releases.ref')}</dt>
                                     <dd className="font-mono">{release.ref}</dd>
                                 </>
                             )}
                             {release.url && (
                                 <>
-                                    <dt className="font-medium">Build</dt>
+                                    <dt className="font-medium">{t('releases.buildUrl')}</dt>
                                     <dd>
                                         <FieldValue value={release.url} type="url" />
                                     </dd>
@@ -848,7 +868,7 @@ function ReleaseDetail({
                             )}
                             {release.buildUrl && (
                                 <>
-                                    <dt className="font-medium">Build log</dt>
+                                    <dt className="font-medium">{t('releases.buildLog')}</dt>
                                     <dd>
                                         <FieldValue value={release.buildUrl} type="url" />
                                     </dd>
@@ -856,12 +876,15 @@ function ReleaseDetail({
                             )}
                             {release.authors.length > 0 && (
                                 <>
-                                    <dt className="font-medium">Authors</dt>
+                                    <dt className="font-medium">{t('releases.colAuthors')}</dt>
                                     <dd>
                                         {release.authors
                                             .map(({ name, commits }) =>
                                                 commits > 0
-                                                    ? `${name} (${commits} commit${commits === 1 ? '' : 's'})`
+                                                    ? t('releases.authorWithCommits', {
+                                                          name,
+                                                          count: commits
+                                                      })
                                                     : name
                                             )
                                             .join(', ')}
@@ -880,22 +903,25 @@ function ReleaseDetail({
                     </section>
                 </div>
             </div>
-            <h2 className="text-lg font-medium">What happened</h2>
-            {olderEvents && (
-                <p className="text-sm">Older events are not shown: these are the latest {events.length}.</p>
-            )}
+            <h2 className="text-lg font-medium">{t('releases.whatHappened')}</h2>
+            {olderEvents && <p className="text-sm">{t('releases.olderEvents', { count: events.length })}</p>}
             <Timeline events={events} />
         </>
     )
 }
 
 function Timeline({ events }: { events: ReleaseEventView[] }) {
+    const { t } = useTranslation('operate')
+
     return (
         <ol className="space-y-1 text-sm">
             {events.map((event) => (
                 <li key={event.id}>
                     <time dateTime={event.createdAt}>{timeText(event.createdAt)}</time>{' '}
-                    {EVENT_TEXT[event.type] ?? event.type}, by {actorText(event.actor)}
+                    {t('releases.timelineBy', {
+                        what: EVENT_KEY[event.type] ? t(EVENT_KEY[event.type]) : event.type,
+                        actor: actorText(event.actor)
+                    })}
                     {Object.keys(event.payload).length > 0 && (
                         <code className="ml-2 text-xs">{JSON.stringify(event.payload)}</code>
                     )}

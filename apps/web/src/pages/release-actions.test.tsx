@@ -6,6 +6,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionOffer, ActionPlace, ListedRun, ReleaseActions } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     button,
     container,
@@ -1953,6 +1954,26 @@ describe('what the places say of the runs', () => {
 
 describe('a release page asked to open an action', () => {
     const asked = '/projects/web/releases/rel-v1.2.0?action=ship&environment=production'
+
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('re-translates the reason an action is missing after a language switch', async () => {
+        await chooseLocale('en', false)
+        api.actions = offered([place(production, offer('rollback', 'Roll back'))], {
+            incomplete: 'Some are not shown.'
+        })
+        await render(asked)
+
+        expect(told()).toContain('could not list every action')
+
+        await chooseLocale('th')
+        await settle()
+
+        expect(told()).toContain('ไม่สามารถแสดงทุก Action')
+        expect(told()).not.toContain('could not list every action')
+    })
 
     it('opens its form once, as a press would, sends nothing and leaves the address', async () => {
         api.actions = offered([place(production, offer('ship', 'Ship'))])
