@@ -70,7 +70,7 @@ describe('the page of an action', () => {
             'Result',
             'Notify'
         ])
-        expect([...document.querySelectorAll('details')]).toHaveLength(10)
+        expect([...document.querySelectorAll('details.fold')]).toHaveLength(10)
         expect(fold('guards').querySelector('summary')?.textContent).toBe(
             'GuardsA confirm, a passkey and 1 approval'
         )

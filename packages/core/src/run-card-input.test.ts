@@ -199,6 +199,17 @@ describe('a run’s card', () => {
         )
     })
 
+    it('keeps a title one line, however its text is written and whatever it reads', () => {
+        const config = configOf((document) => {
+            document.actions[0].result = {
+                titles: { succeeded: '{{ release.tag }}\nis\n\n  {{ run.reason }}' }
+            }
+        })
+        const card = cardOf({ run: finished({ reason: 'live\r\nnow' }), config })
+
+        expect(card.lines[0]).toBe('v1.4.2 is live now: v1.4.2')
+    })
+
     it('warns of a result text that reads an input, which it writes as if empty', () => {
         const config = configOf((document) => {
             document.actions[0].result = {

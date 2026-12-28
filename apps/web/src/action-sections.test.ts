@@ -130,6 +130,20 @@ describe('the sections of an action', () => {
         }
     )
 
+    it('writes what is no text as the box does', () => {
+        const executor = { kind: 'manual.checklist', config: {} }
+        expect(lines({ executor, result: { timeout: { h: 2 } } }).result).toBe(
+            'Said by a person, up to {"h":2}'
+        )
+        expect(lines({ lock: { scope: ['none'] } }).lock).toBe('["none"]')
+    })
+
+    it('says a result that cannot be shown as what it is, and no default for a null', () => {
+        expect(lines({ result: 'done' }).result).toBe('Not written as it can be shown')
+        const executor = { kind: 'manual.checklist', config: {} }
+        expect(lines({ executor, result: { timeout: null } }).result).toBe('Said by a person, up to null')
+    })
+
     it('says no time for a result that is not followed', () => {
         expect(lines({ result: { mode: 'fire_and_forget', timeout: '30m' } }).result).toBe('Not followed')
     })

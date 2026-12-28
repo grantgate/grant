@@ -53,6 +53,26 @@ export const RUN_NAMES = {
     now: 'value'
 } satisfies Record<string, RunName>
 
+const { inputs: _, ...sent } = RUN_NAMES
+
+/**
+ * What a result text can read (08 §6.2): what the card of an ended run holds, which is not all of what is sent
+ * with it. The run's times and its link at the provider are there by then; its attempt, the actor's roles and
+ * why an environment is locked are not; and a card shows no input. Core holds this to what a card reads.
+ */
+export const RESULT_NAMES = {
+    ...sent,
+    environment: { keys: { ...RUN_NAMES.environment.keys, lockReason: 'unrecorded' } },
+    actor: { keys: { ...RUN_NAMES.actor.keys, orgRole: 'unrecorded', roles: { list: 'unrecorded' } } },
+    run: {
+        keys: {
+            ...RUN_NAMES.run.keys,
+            attempt: 'unrecorded',
+            ...all('startedAt finishedAt durationSeconds externalUrl', 'value')
+        }
+    }
+} satisfies Record<string, RunName>
+
 /** What a template finds in an input of each type: null for a secret, which no run keeps. */
 export const RUN_INPUT_NAMES: Record<Action['inputs'][number]['type'], RunName | null> = {
     text: 'value',

@@ -62,6 +62,9 @@ export const LIMITS = {
     actions: 50,
     inputs: 20,
     githubInputs: 25,
+    /** Characters of a result's title and note once rendered (03 §8.8): a card cuts what is longer. */
+    resultTitle: 150,
+    resultNote: 500,
     rules: 100,
     channels: 20,
     routing: 50,

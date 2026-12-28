@@ -126,6 +126,7 @@ export {
 export {
     FIELD_VALUE_TYPES,
     NAMESPACE_TYPES,
+    RESULT_NAMES,
     RUN_INPUT_NAMES,
     RUN_INPUT_TYPES,
     RUN_NAMES,

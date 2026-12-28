@@ -18,6 +18,7 @@ import { GuardsSection, saidByGuards } from './action-guards.tsx'
 import { Inputs, saidByInputs } from './action-inputs.tsx'
 import { LockSection, saidByLock } from './action-lock.tsx'
 import { MappingSection, saidByMapping } from './action-mapping.tsx'
+import { ResultSection, saidByResult } from './action-result.tsx'
 import { Unreadable, useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
 import { useFollowed } from './follow.ts'
@@ -42,7 +43,8 @@ const FORMS: Partial<Record<SectionName, Fields>> = {
     mapping: { Form: MappingSection, says: saidByMapping },
     guards: { Form: GuardsSection, says: saidByGuards },
     lock: { Form: LockSection, says: saidByLock },
-    rules: { Form: ActionRules }
+    rules: { Form: ActionRules },
+    result: { Form: ResultSection, says: saidByResult }
 }
 
 export function ProjectAction() {

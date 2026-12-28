@@ -2,7 +2,12 @@
 // The sections of an action's page (04 §10.1): their order, what each holds in one line, and which of them a
 // problem belongs to.
 
-import { EXECUTOR_CAPABILITIES, type LockScope } from '@grantgate/config-model'
+import {
+    EXECUTOR_CAPABILITIES,
+    type LockScope,
+    projectConfigSchema,
+    type ResultMode
+} from '@grantgate/config-model'
 import {
     afterSaid,
     capital,
@@ -60,17 +65,26 @@ export const LOCKS: Record<LockScope, string> = {
     environment: 'one at a time per environment',
     none: 'no lock'
 }
-const RESULTS: Record<string, string> = {
+/** What a result is where nothing of it is written. */
+export const RESULT_DEFAULTS = projectConfigSchema.shape.actions
+    .unwrap()
+    .element.shape.result.parse(undefined)
+
+export const RESULTS: Record<ResultMode, string> = {
     provider_status: 'From the provider',
     callback: 'Reported back by a callback',
     manual: 'Said by a person',
     fire_and_forget: 'Not followed'
 }
 
+/** What the draft holds, as a box shows it: what is no text as it is written. */
+export const asWritten = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+
 const many = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 /** The words for `key`, a text of the draft: of what the table itself holds, not what every object has. */
 const worded = (table: Record<string, string>, key: unknown) =>
-    member(table, String(key)) as string | undefined
+    // A list of one word would else be read as the word.
+    typeof key === 'string' ? (member(table, key) as string | undefined) : undefined
 const items = (value: unknown) => (Array.isArray(value) ? value : [])
 
 /** How many rules name the action, and how many cannot be read for whether they do. */
@@ -108,10 +122,11 @@ export function sectionLines(
     // A null that is written is no default: it is said as it is written.
     const written = member(lock, 'scope')
     const scope = written === undefined ? 'release_environment' : written
-    const locked = worded(LOCKS, scope) ?? String(scope)
+    const locked = worded(LOCKS, scope) ?? asWritten(scope)
     // A lock of a whole environment, or none, takes no group's.
     const group = scope === 'environment' || scope === 'none' ? undefined : member(lock, 'group')
     const mode = member(result, 'mode')
+    const timeout = member(result, 'timeout')
     const channels = new Set(items(action.notify).flatMap((each) => strings(member(each, 'channels')))).size
     const inputs = items(action.inputs).length
 
@@ -128,9 +143,11 @@ export function sectionLines(
             : `${asked}${others && `; ${others} may ask for more`}`
     // Said nothing of, it is the first way its kind can be followed, where the kind is known here.
     const how =
-        mode ??
-        (member(EXECUTOR_CAPABILITIES, String(member(action.executor, 'kind'))) as Capability)?.modes[0]
-    const followed = how === undefined ? 'As the executor reports it' : (worded(RESULTS, how) ?? how)
+        mode !== undefined
+            ? mode
+            : (member(EXECUTOR_CAPABILITIES, String(member(action.executor, 'kind'))) as Capability)?.modes[0]
+    const followed =
+        how === undefined ? 'As the executor reports it' : (worded(RESULTS, how) ?? asWritten(how))
 
     return {
         basics: `${action.id ?? 'No id'}, ${worded(STYLES, action.style) ?? 'a button'}`,
@@ -155,9 +172,11 @@ export function sectionLines(
         rules: rulesLine(document, String(action.id)),
         // What is not followed has no time it is followed for.
         result:
-            how === 'fire_and_forget'
-                ? String(followed)
-                : `${followed}, up to ${member(result, 'timeout') ?? '2h'}`,
+            result !== undefined && !isObject(result)
+                ? 'Not written as it can be shown'
+                : how === 'fire_and_forget'
+                  ? String(followed)
+                  : `${followed}, up to ${timeout === undefined ? RESULT_DEFAULTS.timeout : asWritten(timeout)}`,
         notify: channels ? `Also to ${many(channels, 'channel')}` : 'As the project routes it'
     }
 }
