@@ -687,6 +687,7 @@ describe('home', () => {
         await act(async () => button('Work in Beta').click())
         await settle()
         expect(server.active).toBe('o-2')
+        expect(container.textContent).toContain('Overview')
 
         await act(async () => router.navigate({ to: '/organizations' }))
         await settle()

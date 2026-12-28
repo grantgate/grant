@@ -164,7 +164,7 @@ describe('the frame', () => {
 
         expect(one('.side .brand').textContent).toBe('Acme, organization')
         expect(one('.side .brand').getAttribute('href')).toBe('/')
-        expect(menu()).toEqual(['Projects', 'Connections', 'API tokens', 'Passkeys'])
+        expect(menu()).toEqual(['Overview', 'Projects', 'Connections', 'API tokens', 'Passkeys'])
         expect(texts('.side [aria-current="page"]')).toEqual(['Connections'])
         expect(container.querySelectorAll('main')).toHaveLength(1)
         expect(container.querySelector('nav[aria-label="Project"]')).toBeNull()
@@ -175,7 +175,7 @@ describe('the frame', () => {
         Object.assign(server, { permissions: [], passkey: false })
         await render('/connections')
 
-        expect(menu()).toEqual(['Projects', 'Connections'])
+        expect(menu()).toEqual(['Overview', 'Projects', 'Connections'])
     })
 
     it('offers only the account where no organization is chosen', async () => {

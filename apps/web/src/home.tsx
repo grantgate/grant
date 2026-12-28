@@ -4,6 +4,7 @@ import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api, apiFor, type Me, type Meta } from './api.ts'
 import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
+import { Overview } from './pages/overview.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
 
 /**
@@ -34,7 +35,7 @@ function OlderReleaseRouteLink({ organization, viewer }: { organization: string;
     )
 }
 
-function Opening({ title }: { title: string }) {
+function Opening({ title, overview }: { title: string; overview: boolean }) {
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: meta.data?.setupRequired === false })
 
@@ -75,6 +76,10 @@ function Opening({ title }: { title: string }) {
     }
 
     // The server decides where the dashboard works and what it may offer, as it does for every route.
+    if (overview && me.data.workingOrganizationId) {
+        return <Overview />
+    }
+
     return (
         <Page title={title}>
             <AccountHome meta={meta.data} me={me.data} />
@@ -82,13 +87,13 @@ function Opening({ title }: { title: string }) {
     )
 }
 
-/** The page to choose an organization or sign out from. */
+/** The home page of someone not working in an organization, and the page to choose one or sign out from. */
 export function Home() {
-    return <Opening title="Grant" />
+    return <Opening title="Grant" overview />
 }
 
 export function Organizations() {
-    return <Opening title="Organizations" />
+    return <Opening title="Organizations" overview={false} />
 }
 
 function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
@@ -110,6 +115,13 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
 
     return (
         <>
+            {working && (
+                <p>
+                    <Link to="/" className="underline">
+                        Overview
+                    </Link>
+                </p>
+            )}
             <p>Signed in as {user.email}.</p>
             {organizations.length === 0 ? (
                 <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>

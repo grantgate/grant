@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The overview: what waits, what runs now, and where every release stands. */
+@layer components {
+    .overview {
+        display: grid;
+        gap: var(--s-10);
+    }
+    .overview > section {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+    }
+    /* The stamp a column of its own, so the names of each row begin at one place. */
+    .overview-rows > li {
+        display: grid;
+        grid-template-columns: 10rem minmax(0, 1fr) auto;
+        align-items: center;
+    }
+    .overview-rows > li > .stamp {
+        justify-self: start;
+    }
+    .overview-lane,
+    .overview-scroll {
+        min-width: 0;
+    }
+    .overview-scroll {
+        overflow-x: auto;
+    }
+    table.overview-map {
+        min-width: calc(12rem + var(--places, 3) * 9rem);
+        table-layout: fixed;
+        border-top: 1px solid var(--ink);
+    }
+    .overview-map th:first-child {
+        width: 12rem;
+    }
+    .overview-map thead th {
+        padding: 0 0 var(--s-2);
+        border-bottom: 0;
+    }
+    .overview-map tbody th {
+        padding-block: var(--s-3);
+        vertical-align: top;
+    }
+    .overview-place {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        min-height: 3rem;
+        padding: var(--s-2) var(--s-3);
+        font-size: var(--size-l);
+        font-weight: var(--weight-name);
+        overflow-wrap: anywhere;
+    }
+    .overview-map td.overview-cell {
+        padding: 0;
+        background: var(--place-wash);
+        vertical-align: top;
+    }
+    .overview-cell__body {
+        display: grid;
+        gap: var(--s-1);
+        min-height: 4rem;
+        padding: var(--s-3);
+    }
+    .overview-cell__link,
+    .overview-cell__not-kept {
+        display: grid;
+        gap: var(--s-1);
+        color: var(--ink);
+    }
+    .overview-cell__link:hover .overview-cell__tag {
+        text-decoration: underline;
+    }
+    .overview-cell__line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+    .overview-cell__tag {
+        font-weight: var(--weight-name);
+        overflow-wrap: anywhere;
+    }
+    .overview-cell__run {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-1);
+        color: var(--ink);
+        font-size: var(--size-s);
+    }
+    .overview-cell__run:hover {
+        text-decoration: underline;
+    }
+    .overview-cell__meta,
+    .overview-cell__none {
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+    }
+    @media (max-width: 47.99rem) {
+        .overview-rows > li {
+            grid-template-columns: minmax(0, 1fr);
+            align-items: start;
+        }
+        .overview-rows > li > .stamp,
+        .overview-rows > li > .btn {
+            justify-self: start;
+        }
+        .overview-scroll {
+            overflow-x: visible;
+        }
+        table.overview-map {
+            min-width: 0;
+        }
+        .overview-map th:first-child {
+            width: auto;
+        }
+        .overview-map tbody td.overview-cell {
+            justify-self: stretch;
+            padding: 0 0 var(--s-2);
+            background: var(--ground);
+        }
+        .overview-map td.overview-cell::before {
+            color: var(--ink);
+            font-weight: var(--weight-name);
+        }
+        .overview-cell__body {
+            min-height: 0;
+            padding: var(--s-2) var(--s-3);
+            background: var(--place-wash);
+        }
+    }
+}

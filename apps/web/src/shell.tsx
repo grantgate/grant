@@ -99,6 +99,15 @@ export function NotFound() {
 
 const workingIn = (me: Me | null) => me?.organizations.find((each) => each.id === me.workingOrganizationId)
 
+const OverviewIcon = () => (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <rect x="3" y="3" width="7" height="7" rx="1" />
+        <rect x="14" y="3" width="7" height="7" rx="1" />
+        <rect x="3" y="14" width="7" height="7" rx="1" />
+        <rect x="14" y="14" width="7" height="7" rx="1" />
+    </svg>
+)
+
 function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const working = workingIn(me)
@@ -120,7 +129,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
 
     return (
         <>
-            {/* The home page is where the organization is chosen. */}
+            {/* The home page is the Overview where a working organization is, and where one is chosen otherwise. */}
             <Link to="/" className="brand" activeOptions={{ exact: true }} title={home}>
                 <MarkIcon />
                 {/* Without a name to show while it is read who is signed in, the link still has one. */}
@@ -128,6 +137,7 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                 {working && <span className="sr">, organization</span>}
             </Link>
             <nav className="nav" aria-label="Main">
+                {working && entry('/', <OverviewIcon />, 'Overview')}
                 {working && entry('/projects', <ProjectsIcon />, 'Projects')}
                 {working && entry('/connections', <ConnectionsIcon />, 'Connections', false)}
                 {working &&
@@ -180,6 +190,8 @@ const CONNECTIONS: Crumb = ['Connections', '/connections']
 
 /** What follows the organization, and for a page of a project its name, by route. */
 const TRAILS: Record<string, Crumb[]> = {
+    '/': [['Overview']],
+    '/organizations': [['Organizations']],
     '/projects': [['Projects']],
     '/import': [['Projects', '/projects'], ['Import a project']],
     '/projects/$project': [['Configuration']],
@@ -222,7 +234,7 @@ function Crumbs({
     /** The organization the page opened in, where it has said. */
     page: FrameOrganization | undefined
 }) {
-    const organization = (project || route !== '/' ? page : undefined) ?? workingIn(me)
+    const organization = page ?? workingIn(me)
     const name = useProjectName(organization?.id, project)
     const trail: Crumb[] = [
         ...(organization ? [[organization.name, '/'] as Crumb] : []),
