@@ -55,6 +55,11 @@ export function runStatusWord(status: RunStatus) {
     return RUN[status] ? i18n.t(RUN[status]) : String(status)
 }
 
+/** A release's state word, for a filter or a hint that is not a stamp. */
+export function releaseStatusWord(status: ReleaseStatus) {
+    return RELEASE[status] ? i18n.t(RELEASE[status]) : String(status)
+}
+
 export function StatusStamp({
     bare,
     ...state

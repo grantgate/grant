@@ -13,6 +13,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Me } from './api.ts'
+import { chooseLocale } from './i18n.ts'
 import { OrgGate } from './org-gate.tsx'
 import { CommandPalette } from './palette.tsx'
 import { Frame } from './shell.tsx'
@@ -841,5 +842,28 @@ describe('the command palette', () => {
         await settle()
 
         expect(palette()).toBeNull()
+    })
+})
+
+describe('the command palette in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says its own words, its groups, a result count and a release state in Thai', async () => {
+        await chooseLocale('th')
+        await render('/projects/web')
+
+        const open = document.querySelector('button[aria-label="ค้นหาหรือไปที่…"]') as HTMLElement
+        expect(open.textContent).toContain('ค้นหาหรือไปที่…')
+        await act(async () => open.click())
+        await settle()
+
+        expect(palette()?.getAttribute('aria-label')).toBe('ค้นหาหรือไปที่…')
+        expect(combobox().getAttribute('placeholder')).toBe('ค้นหาหน้า โปรเจกต์ Action Rule หรือ Release')
+        expect(palette()?.textContent).toContain('โปรเจกต์นี้')
+        expect(palette()?.textContent).toContain('ที่อื่น')
+        expect(palette()?.textContent).toContain('พร้อม')
+        expect(palette()?.textContent).toMatch(/\d+ รายการ/)
     })
 })

@@ -4,6 +4,7 @@
 
 import { Button, SearchIcon } from '@grantgate/ui'
 import { type ComponentType, useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { Me } from './api.ts'
 import type { FrameOrganization } from './frame-organization.ts'
 
@@ -39,6 +40,7 @@ export function PaletteLauncher({
     const [loading, setLoading] = useState(false)
     const [slow, setSlow] = useState(false)
     const [failed, setFailed] = useState(false)
+    const { t } = useTranslation()
     const before = useRef<HTMLElement | null>(null)
     const asking = useRef(false)
     const hint = usesCommand() ? '⌘ K' : 'Ctrl K'
@@ -121,27 +123,25 @@ export function PaletteLauncher({
                 <button
                     type="button"
                     className="palette__open"
-                    aria-label="Search or go to…"
+                    aria-label={t('palette.searchOrGo')}
                     aria-haspopup="dialog"
                     aria-busy={loading || undefined}
                     onClick={begin}
                 >
                     <SearchIcon />
-                    <span className="palette__open-label">Search or go to…</span>
+                    <span className="palette__open-label">{t('palette.searchOrGo')}</span>
                     <kbd>{hint}</kbd>
                 </button>
                 {loading && slow && (
                     <p className="palette__note soft small" role="status">
-                        Loading search…
+                        {t('palette.loadingSearch')}
                     </p>
                 )}
                 {failed && (
                     <div className="palette__note" role="alert">
-                        <p className="soft small">
-                            Search could not be loaded. Reload the page once your work is saved.
-                        </p>
+                        <p className="soft small">{t('palette.loadFailed')}</p>
                         <Button size="s" onClick={begin}>
-                            Try again
+                            {t('palette.tryAgain')}
                         </Button>
                     </div>
                 )}

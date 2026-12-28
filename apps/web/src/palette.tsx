@@ -7,13 +7,14 @@ import { Button, CloseIcon, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { Dialog } from './dialog.tsx'
 import type { FrameOrganization } from './frame-organization.ts'
 import { organizationStopped, useAskAgainOnError } from './org-gate.tsx'
 import { grouped, itemsOf, type PaletteItem } from './palette-items.ts'
 import { useProjectPermissions } from './project-access.ts'
+import { releaseStatusWord } from './status.tsx'
 import { ErrorNote } from './ui.tsx'
 
 const FILTER: { status: ReleaseStatus[] } = { status: ['ready', 'building'] }
@@ -111,11 +112,25 @@ export function CommandPalette({
                 document: stopped ? undefined : document,
                 releases: latest,
                 passkey: meta.data?.auth?.passkey === true,
-                name: (key) => t(key)
+                name: (key) => t(key),
+                words: {
+                    project: t('palette.thisProject'),
+                    projects: t('palette.projects'),
+                    elsewhere: t('palette.elsewhere'),
+                    status: releaseStatusWord
+                }
             }),
         [me, project, org, stopped, projects.data, document, latest, meta.data?.auth?.passkey, t]
     )
-    const drawn = useMemo(() => grouped(items, query, project !== undefined), [items, query, project])
+    const drawn = useMemo(
+        () =>
+            grouped(items, query, project !== undefined, {
+                project: t('palette.thisProject'),
+                projects: t('palette.projects'),
+                elsewhere: t('palette.elsewhere')
+            }),
+        [items, query, project, t]
+    )
     const laid = useMemo(() => {
         const options: (PaletteItem & { at: number; optionId: string })[] = []
         const groups = drawn.map((group) => ({
@@ -168,33 +183,35 @@ export function CommandPalette({
         if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
     }
     const loading = [
-        ...(projects.isLoading && !stopped ? ['Loading projects…'] : []),
+        ...(projects.isLoading && !stopped ? [t('palette.loadingProjects')] : []),
         ...(!stopped && project !== undefined && org !== undefined && access.state === 'loading'
-            ? ['Loading this project’s access…']
+            ? [t('palette.loadingAccess')]
             : []),
-        ...(draftOn && (!draft.isFetchedAfterMount || draft.isLoading)
-            ? ['Loading this project’s draft…']
-            : []),
+        ...(draftOn && (!draft.isFetchedAfterMount || draft.isLoading) ? [t('palette.loadingDraft')] : []),
         ...(!stopped &&
         configNeeded &&
         project !== undefined &&
         (!configured.isFetchedAfterMount || configured.isLoading)
-            ? ['Loading this project’s actions and rules…']
+            ? [t('palette.loadingConfig')]
             : []),
-        ...(releases.isLoading && !stopped ? ['Loading releases…'] : [])
+        ...(releases.isLoading && !stopped ? [t('palette.loadingReleases')] : [])
     ]
-    const count = `${options.length} ${options.length === 1 ? 'result' : 'results'}`
+    const count = t('palette.resultCount', { count: options.length })
     const said = loading.length ? `${loading.join(' ')}${options.length ? ` ${count}` : ''}` : count
     const failures = [
-        ...(projects.error && !stopped ? [{ what: 'projects', error: projects.error }] : []),
+        ...(projects.error && !stopped
+            ? [{ what: 'palette.whatProjects' as const, error: projects.error }]
+            : []),
         ...(!stopped && access.state === 'failed'
-            ? [{ what: 'this project’s access', error: access.error }]
+            ? [{ what: 'palette.whatAccess' as const, error: access.error }]
             : []),
-        ...(!stopped && draftError ? [{ what: 'this project’s draft', error: draft.error }] : []),
+        ...(!stopped && draftError ? [{ what: 'palette.whatDraft' as const, error: draft.error }] : []),
         ...(configNeeded && configured.error
-            ? [{ what: 'this project’s actions and rules', error: configured.error }]
+            ? [{ what: 'palette.whatConfig' as const, error: configured.error }]
             : []),
-        ...(releases.error && !stopped ? [{ what: 'releases', error: releases.error }] : [])
+        ...(releases.error && !stopped
+            ? [{ what: 'palette.whatReleases' as const, error: releases.error }]
+            : [])
     ]
     const retry = () => {
         if (projects.error && !stopped) void projects.refetch()
@@ -203,11 +220,13 @@ export function CommandPalette({
         if (releases.error && !stopped) void releases.refetch()
         if (!stopped && access.state === 'failed') access.again?.ask()
     }
-    const nothing = query.trim() ? `Nothing is called “${query.trim()}”.` : 'Nothing to go to here.'
+    const nothing = query.trim()
+        ? t('palette.nothingCalled', { query: query.trim() })
+        : t('palette.nothingHere')
 
     return (
         <Dialog
-            label="Search or go to…"
+            label={t('palette.searchOrGo')}
             className="palette"
             bodyClassName="palette__body"
             footerClassName="palette__foot"
@@ -217,7 +236,11 @@ export function CommandPalette({
             }}
             actions={
                 <span className="soft small">
-                    <kbd>↑</kbd> <kbd>↓</kbd> move <kbd>↵</kbd> open <kbd>esc</kbd> close
+                    <Trans
+                        ns="common"
+                        i18nKey="palette.keys"
+                        components={{ up: <kbd />, down: <kbd />, enter: <kbd />, esc: <kbd /> }}
+                    />
                 </span>
             }
         >
@@ -227,12 +250,12 @@ export function CommandPalette({
                     ref={field}
                     className="input"
                     role="combobox"
-                    aria-label="Search or go to…"
+                    aria-label={t('palette.searchOrGo')}
                     aria-autocomplete="list"
                     aria-expanded={options.length > 0}
                     aria-controls={options.length > 0 ? listId : undefined}
                     aria-activedescendant={options.length > 0 ? options[current]?.optionId : undefined}
-                    placeholder="Find a page, project, action, rule or release"
+                    placeholder={t('palette.find')}
                     autoComplete="off"
                     spellCheck={false}
                     value={query}
@@ -270,36 +293,34 @@ export function CommandPalette({
                         }
                     }}
                 />
-                <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}>
+                <button type="button" className="iconbtn" aria-label={t('palette.close')} onClick={onClose}>
                     <CloseIcon />
                 </button>
             </section>
             <p className="palette__say soft" role="status">
                 {said}
             </p>
-            {asPublished && (
-                <p className="soft small">Showing the published actions and rules, as published.</p>
-            )}
+            {asPublished && <p className="soft small">{t('palette.asPublished')}</p>}
             {failures.length > 0 && (
                 <div className="palette__fault" role="alert">
                     {failures.map(({ what, error }) => (
                         <div key={what}>
-                            <p className="soft small">Could not read {what}.</p>
+                            <p className="soft small">{t('palette.couldNotRead', { what: t(what) })}</p>
                             <ErrorNote error={error} />
                         </div>
                     ))}
                     <Button size="s" onClick={retry}>
-                        Try again
+                        {t('palette.tryAgain')}
                     </Button>
                 </div>
             )}
             {options.length === 0 ? (
                 <div className="palette__none">
                     <p className="name big">{nothing}</p>
-                    <p className="soft">Find a page, project, action, rule or release.</p>
+                    <p className="soft">{t('palette.findSentence')}</p>
                 </div>
             ) : (
-                <div className="palette__hits" role="listbox" id={listId} aria-label="Results">
+                <div className="palette__hits" role="listbox" id={listId} aria-label={t('palette.results')}>
                     {laid.groups.map((group) => (
                         <div key={group.name} className="palette__group">
                             <p className="soft small">{group.name}</p>
