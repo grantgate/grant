@@ -277,6 +277,14 @@ export function guardsAt(action: Item, place: Place) {
     }
 }
 
+export interface GuardAsk {
+    confirm: 'dialog' | 'typed' | null
+    passkey: boolean
+    approvals: number
+    /** The places it is asked in, where they differ; null where all ask the same. */
+    on?: readonly string[] | null
+}
+
 function said({ confirm, passkey, approvals }: ReturnType<typeof guardsAt>) {
     const parts = [
         confirm && (confirm === 'typed' ? 'a typed confirm' : 'a confirm'),
@@ -300,8 +308,14 @@ function telling(config: unknown, settings: Executor['settings'] = []) {
         .find((value) => value !== undefined)
 }
 
+export type AlsoKey = 'rule' | 'hours'
+
+/** The words those keys are, for the pages that still read `also`: to go when they read `alsoKeys`. */
+const alsoSaid = (keys: readonly AlsoKey[]) =>
+    keys.map((key) => (key === 'rule' ? 'a rule' : 'business hours'))
+
 /** What may ask for more than the configuration alone says: a rule, and business hours (06, 12 §14). */
-function alsoAsks(action: Item, document: unknown, places: readonly Place[]) {
+function alsoKeys(action: Item, document: unknown, places: readonly Place[]): AlsoKey[] {
     const id = text(action.id)
     const rule = itemsAt(document, 'rules').some((each) =>
         ['warn', 'requireApproval'].some((list) => strings(member(each.then, list)).includes(id ?? ''))
@@ -312,7 +326,7 @@ function alsoAsks(action: Item, document: unknown, places: readonly Place[]) {
             guardsAt(action, place).approvals === 0
     )
 
-    return [...(rule ? ['a rule'] : []), ...(hours ? ['business hours'] : [])]
+    return [...(rule ? (['rule'] as const) : []), ...(hours ? (['hours'] as const) : [])]
 }
 
 export function summaryOf(action: Item, document: unknown, executors: ReadonlyMap<string, Executor>) {
@@ -323,23 +337,31 @@ export function summaryOf(action: Item, document: unknown, executors: ReadonlyMa
     const executor = kind === undefined ? undefined : executors.get(kind)
     const value = telling(member(action.executor, 'config'), executor?.settings)
 
-    const groups = new Map<string, string[]>()
+    const groups = new Map<string, { ask: ReturnType<typeof guardsAt>; names: string[] }>()
     for (const place of places.length ? places : [NOWHERE]) {
-        const what = said(guardsAt(action, place))
-        groups.set(what, [...(groups.get(what) ?? []), place.name])
+        const ask = guardsAt(action, place)
+        const key = canonicalJson(ask)
+        const group = groups.get(key) ?? { ask, names: [] }
+        group.names.push(place.name)
+        groups.set(key, group)
     }
-    const before = [...groups]
-        .filter(([what]) => what !== '')
-        // Where every place asks the same, none has to be named.
-        .map(([what, names]) => ({ what, on: groups.size > 1 ? names : null }))
+    // Where every place asks the same, none has to be named.
+    const beforeAsks = [...groups.values()]
+        .filter(({ ask }) => said(ask) !== '')
+        .map(({ ask, names }) => ({ ...ask, on: groups.size > 1 ? names : null }))
+    const before = beforeAsks.map((ask) => ({ what: said(ask), on: ask.on ?? null }))
+    const keys = alsoKeys(action, document, places)
+    const also = alsoSaid(keys)
 
     return {
         places: places.map(({ policies: _, ...place }) => place),
         // Chosen and not among the environments: to be named, not passed over.
         missing: chosen.filter((id) => !all.some((place) => place.id === id)),
-        runs: { name: executor?.name ?? kind ?? 'nothing yet', ...(value !== undefined && { value }) },
+        runs: { name: executor?.name ?? kind ?? 'nothing yet', kind, ...(value !== undefined && { value }) },
         before,
-        also: alsoAsks(action, document, places)
+        beforeAsks,
+        also,
+        alsoKeys: keys
     }
 }
 

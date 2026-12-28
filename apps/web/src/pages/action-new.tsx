@@ -6,9 +6,9 @@ import { Button, Field } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     actionsOf,
-    afterSaid,
     capital,
     type Executor,
     environmentsOf,
@@ -16,6 +16,7 @@ import {
     summaryOf
 } from '../action-facts.ts'
 import { asked, choicesOf, initial, newAction, readSetting, type Setting } from '../action-new.ts'
+import { askText } from '../builder-words.ts'
 import { Dialog } from '../dialog.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Choices } from './choices.tsx'
@@ -33,6 +34,7 @@ export function NewAction({
     onClose: () => void
     onMade: () => void
 }) {
+    const { t } = useTranslation('build')
     const { client, organization, document: draft, published, canEdit, edit } = builder
     const form = useId()
     const kinds = useQuery({ queryKey: ['executor-kinds', organization], queryFn: client.executorKinds })
@@ -63,9 +65,9 @@ export function NewAction({
         ...readSetting(setting, answers[setting.key] ?? initial(setting))
     }))
     const missing = {
-        label: label.trim() ? undefined : 'Say what the button says.',
-        types: chosenTypes.length ? undefined : 'Choose at least one kind of release.',
-        runs: choice ? undefined : 'Choose what it runs.'
+        label: label.trim() ? undefined : t('newAction.sayLabel'),
+        types: chosenTypes.length ? undefined : t('newAction.chooseType'),
+        runs: choice ? undefined : t('newAction.chooseRuns')
     }
     const whole = !missing.label && !missing.types && choice && read.every((each) => !each.error)
 
@@ -88,13 +90,13 @@ export function NewAction({
 
     return (
         <Dialog
-            title="New action"
+            title={t('newAction.title')}
             onClose={onClose}
             actions={
                 <>
-                    <Button onClick={onClose}>Cancel</Button>
+                    <Button onClick={onClose}>{t('actions.cancel')}</Button>
                     <Button type="submit" form={form} variant="main" disabled={!canEdit}>
-                        Create
+                        {t('newAction.create')}
                     </Button>
                 </>
             }
@@ -108,12 +110,12 @@ export function NewAction({
                         void connections.refetch()
                     }}
                 >
-                    Try again
+                    {t('newAction.tryAgain')}
                 </button>
             </ErrorNote>
             <form id={form} className="newaction" onSubmit={create} noValidate>
                 <Field
-                    label="What the button says"
+                    label={t('newAction.buttonLabel')}
                     value={label}
                     maxLength={60}
                     autoFocus
@@ -121,19 +123,19 @@ export function NewAction({
                     error={tried ? missing.label : undefined}
                 />
                 <Choices
-                    legend="Kinds of release it is for"
+                    legend={t('newAction.kindsLegend')}
                     options={types}
                     chosen={chosenTypes}
                     onChoose={setTypes}
                     error={tried ? missing.types : undefined}
                 />
                 <Choices
-                    legend="Where it can run"
+                    legend={t('newAction.placesLegend')}
                     options={environments}
                     chosen={places}
                     onChoose={setPlaces}
                 />
-                <Labelled label="Runs" error={tried ? missing.runs : undefined}>
+                <Labelled label={t('newAction.runsLabel')} error={tried ? missing.runs : undefined}>
                     {(tied) => (
                         <select
                             {...tied}
@@ -144,7 +146,7 @@ export function NewAction({
                                 setAnswers({})
                             }}
                         >
-                            <option value="">Choose one</option>
+                            <option value="">{t('newAction.chooseOne')}</option>
                             {choices.map((each) => (
                                 <option key={each.key} value={each.key}>
                                     {each.label}
@@ -154,12 +156,12 @@ export function NewAction({
                     )}
                 </Labelled>
                 <p className="help">
-                    Something missing?{' '}
+                    {t('newAction.missingHelp')}{' '}
                     {/* In a tab of its own, so that what is typed here stays; they are read again on return. */}
                     <Link to="/connections/new" target="_blank" rel="noopener" className="underline">
-                        Add a connection
+                        {t('newAction.addConnection')}
                     </Link>{' '}
-                    (opens in a new tab).
+                    {t('newAction.opensTab')}
                 </p>
                 {read.map(({ setting, error }) => (
                     <SettingField
@@ -183,18 +185,25 @@ export function NewAction({
 
 /** What the defaults will ask of a person, in the places chosen. */
 function Guarded({ draft, places }: { draft: unknown; places: string[] }) {
+    const { t } = useTranslation('build')
     if (!places.length) return null
 
     const plain = { availability: { environments: places } }
-    const { before, also } = summaryOf(plain, draft, new Map<string, Executor>())
+    const { beforeAsks, alsoKeys } = summaryOf(plain, draft, new Map<string, Executor>())
     // No rule names it yet, and any may come to.
-    const others = ['rules', ...also.filter((each) => each !== 'a rule')].join(' or ')
+    const others = [
+        t('actions.alsoRules'),
+        ...alsoKeys.filter((each) => each !== 'rule').map(() => t('actions.alsoHours'))
+    ].join(t('actions.listOr'))
+    const asks = askText(beforeAsks, t)
 
     return (
         <p className="soft" role="status">
-            {before.length
-                ? `A run of it will start after ${afterSaid(before)}. ${capital(others)} may ask for more.`
-                : `Nobody will have to confirm or approve a run of it, though ${others} may ask for it.`}
+            <Trans
+                i18nKey={asks ? 'actions.guardedAfter' : 'actions.guardedNobody'}
+                ns="build"
+                values={{ asks: <>{asks}</>, others: <>{asks ? capital(others) : others}</> }}
+            />
         </p>
     )
 }
@@ -213,6 +222,7 @@ function SettingField({
     error?: string
     onChange: (value: Answer) => void
 }) {
+    const { t } = useTranslation('build')
     const { label, help, type } = setting
 
     if (type === 'boolean') {
@@ -246,7 +256,7 @@ function SettingField({
                 if (type === 'choice') {
                     return (
                         <select {...common} onChange={(event) => onChange(event.target.value)}>
-                            <option value="">Choose one</option>
+                            <option value="">{t('newAction.chooseOne')}</option>
                             {setting.options?.map((option) => (
                                 <option key={option}>{option}</option>
                             ))}

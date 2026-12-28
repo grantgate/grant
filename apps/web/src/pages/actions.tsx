@@ -6,9 +6,9 @@ import { ActionsIcon, Button, ErrorIcon, PlaceFlag, PlusIcon, WarnIcon } from '@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Fragment, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
     actionsOf,
-    afterSaid,
     capital,
     changeOf,
     duplicated,
@@ -30,7 +30,9 @@ import { OrderButtons, useOrder } from './order-buttons.tsx'
 
 type Action = ReturnType<typeof actionsOf>[number]
 
-const nameOf = (action: Action) => String(action.label || action.id || 'Without a name')
+import { alsoText, askText, rowKeyOf } from '../builder-words.ts'
+
+const nameOf = (action: Action, unnamed: string) => String(action.label || action.id || unnamed)
 const FACES: Record<string, string> = { primary: 'btn btn--main', danger: 'btn btn--danger' }
 
 /** The kinds of executor by name, for what a row says of each. */
@@ -45,6 +47,7 @@ export function useExecutors({ client, organization }: Builder) {
 }
 
 export function ProjectActions() {
+    const { t } = useTranslation('build')
     const builder = useBuilder()
     const { project, document: draft, published, canEdit, edit } = builder
     const { kinds, executors } = useExecutors(builder)
@@ -59,6 +62,7 @@ export function ProjectActions() {
     const heading = useRef<HTMLHeadingElement>(null)
     const toolbar = useRef<HTMLDivElement>(null)
     const order = useOrder(list)
+    const called = (action: Action) => nameOf(action, t('actions.unnamed'))
 
     /** Whether the draft took it. */
     const change = (path: Path, value: unknown) => {
@@ -71,7 +75,7 @@ export function ProjectActions() {
         const next = moved(actionsOf(draft), key, way)
         if (!next) return
         const at = actions.findIndex((action) => keyOf(action) === key)
-        if (change(['actions'], next)) order.moved(key, way, nameOf(actions[at] as Action), at + way + 1)
+        if (change(['actions'], next)) order.moved(key, way, called(actions[at] as Action), at + way + 1)
     }
     const remove = (key: string) => {
         const at = actions.findIndex((action) => keyOf(action) === key)
@@ -90,7 +94,7 @@ export function ProjectActions() {
     const add = canEdit && !unreadable && (
         <Button variant="main" className="edits" onClick={() => setAdding(true)}>
             <PlusIcon />
-            New action
+            {t('actions.new')}
         </Button>
     )
 
@@ -98,24 +102,27 @@ export function ProjectActions() {
         <div className="space-y-4">
             <div className="toolbar" ref={toolbar}>
                 <h1 className="title" ref={heading} tabIndex={-1}>
-                    Actions
+                    {t('actions.title')}
                 </h1>
                 {add}
             </div>
-            <p className="lede">The buttons on a release, in the order people see them.</p>
+            <p className="lede">{t('actions.lede')}</p>
             {canEdit && (
                 <p className="soft">
-                    The guards forms show named groups and let them be removed; adding a group is still done{' '}
-                    <Link to="/projects/$project" params={{ project }} className="underline">
-                        in the JSON of the configuration
-                    </Link>
-                    . An action’s icon, an input’s section, its filter or choices loaded from a URL, and
-                    executor settings its connector does not describe are changed there too.
+                    <Trans
+                        i18nKey="actions.jsonNote"
+                        ns="build"
+                        values={{
+                            link: (
+                                <Link to="/projects/$project" params={{ project }} className="underline">
+                                    {t('actions.jsonLink')}
+                                </Link>
+                            )
+                        }}
+                    />
                 </p>
             )}
-            {canEdit && (
-                <p className="soft phone-only">To change the actions, open this on a wider screen.</p>
-            )}
+            {canEdit && <p className="soft phone-only">{t('actions.phoneOnly')}</p>}
             {refused && (
                 <p role="alert" className="fault">
                     <ErrorIcon />
@@ -124,7 +131,7 @@ export function ProjectActions() {
             )}
             <ErrorNote error={kinds.error}>
                 <button type="button" className="underline" onClick={() => void kinds.refetch()}>
-                    Try again
+                    {t('actions.tryAgain')}
                 </button>
             </ErrorNote>
             {unreadable ? (
@@ -134,11 +141,8 @@ export function ProjectActions() {
                     <span className="empty__line" aria-hidden="true">
                         <ActionsIcon />
                     </span>
-                    <h2 className="h">No buttons yet</h2>
-                    <p>
-                        An action runs a workflow you already have, calls a service, or walks people through a
-                        checklist.
-                    </p>
+                    <h2 className="h">{t('actions.emptyTitle')}</h2>
+                    <p>{t('actions.emptyBody')}</p>
                     {add}
                 </div>
             ) : (
@@ -150,7 +154,7 @@ export function ProjectActions() {
                             <li key={key} data-key={key} className="actrow">
                                 {canEdit && (
                                     <OrderButtons
-                                        name={nameOf(action)}
+                                        name={called(action)}
                                         first={at === 0}
                                         last={at === actions.length - 1}
                                         onMove={(way) => move(key, way)}
@@ -162,19 +166,19 @@ export function ProjectActions() {
                                         <Button
                                             variant="quiet"
                                             size="s"
-                                            aria-label={`Duplicate ${nameOf(action)}`}
+                                            aria-label={t('actions.duplicateLabel', { name: called(action) })}
                                             onClick={() => duplicate(key)}
                                         >
-                                            Duplicate
+                                            {t('actions.duplicate')}
                                         </Button>
                                         <Button
                                             variant="quiet"
                                             size="s"
                                             data-delete
-                                            aria-label={`Delete ${nameOf(action)}`}
+                                            aria-label={t('actions.deleteLabel', { name: called(action) })}
                                             onClick={() => setRemoving(key)}
                                         >
-                                            Delete
+                                            {t('actions.delete')}
                                         </Button>
                                     </span>
                                 )}
@@ -211,15 +215,16 @@ export function ProjectActions() {
 }
 
 /** Said where the draft holds something else than a list of actions, as the JSON page may leave it. */
-export const Unreadable = () => (
-    <p role="alert" className="fault">
-        <ErrorIcon />
-        <span>
-            The actions in the draft are not a list the builder can show. Correct them in the JSON of the
-            configuration.
-        </span>
-    </p>
-)
+export const Unreadable = () => {
+    const { t } = useTranslation('build')
+
+    return (
+        <p role="alert" className="fault">
+            <ErrorIcon />
+            <span>{t('actions.unreadable')}</span>
+        </p>
+    )
+}
 
 /** Its face as people see it, what differs or is wrong, and in a line what it does. */
 function What({
@@ -231,13 +236,23 @@ function What({
     action: Action
     executors: ReadonlyMap<string, Executor>
 }) {
+    const { t } = useTranslation('build')
     const found = issuesAt(builder.issues, ['actions', { key: keyOf(action) as string }])
     const twin = actionsOf(builder.document).filter((each) => each.id === action.id).length > 1
     const errors = found.filter((issue) => issue.severity === 'error').length
     const warnings = found.length - errors
     const change = changeOf(action, builder.published)
-    const { places, missing, runs, before, also } = summaryOf(action, builder.document, executors)
-    const others = also.join(' or ')
+    const { places, missing, runs, beforeAsks, alsoKeys } = summaryOf(action, builder.document, executors)
+    const asks = askText(beforeAsks, t)
+    const others = alsoText(alsoKeys, t)
+    const runsName = runs.kind ? runs.name : t('actions.nothingYet')
+    const rowKey = rowKeyOf({
+        places: places.length > 0,
+        unknown: missing.length > 0,
+        asks: asks !== '',
+        others: others !== ''
+    })
+    const more = rowKey === 'rowOnAfterMore' || rowKey === 'rowNoPlaceAfterMore'
 
     return (
         <div className="actrow__what">
@@ -245,47 +260,65 @@ function What({
                 <h2>
                     <Name project={builder.project} action={action} twin={twin} />
                 </h2>
-                {change && <span className="chip chip--off">{change === 'new' ? 'New' : 'Changed'}</span>}
+                {change && (
+                    <span className="chip chip--off">
+                        {change === 'new' ? t('actions.newChip') : t('actions.changedChip')}
+                    </span>
+                )}
                 {errors > 0 && (
                     <span className="fault">
                         <ErrorIcon />
-                        <span>{errors} to fix</span>
+                        <span>{t('actions.toFix', { count: errors })}</span>
                     </span>
                 )}
                 {warnings > 0 && (
                     <span className="actrow__care">
                         <WarnIcon />
-                        {warnings} {warnings === 1 ? 'warning' : 'warnings'}
+                        {t('draft.warning', { count: warnings })}
                     </span>
                 )}
             </div>
             <p className="actrow__says">
-                {places.length || missing.length ? 'On ' : 'Without an environment, '}
-                {places.map((place) => (
-                    <Fragment key={place.id}>
-                        <PlaceFlag name={place.name} color={place.color} protected={place.protected} />{' '}
-                    </Fragment>
-                ))}
-                {missing.map((id) => (
-                    <Fragment key={id}>
-                        <span className="chip chip--off">missing: {id}</span>{' '}
-                    </Fragment>
-                ))}
-                runs {runs.name}
-                {runs.value !== undefined && (
-                    <>
-                        {' '}
-                        <code>{runs.value}</code>
-                    </>
-                )}
-                {
-                    // Where no place chosen is there, what it would ask is not known.
-                    !places.length && missing.length
-                        ? '.'
-                        : before.length
-                          ? `, after ${afterSaid(before)}.${others && ` ${capital(others)} may ask for more.`}`
-                          : `. Nobody has to confirm or approve${others && `, though ${others} may ask for it`}.`
-                }
+                <Trans
+                    i18nKey={`actions.${rowKey}`}
+                    ns="build"
+                    values={{
+                        places: (
+                            <>
+                                {places.map((place, at) => (
+                                    <Fragment key={place.id}>
+                                        <PlaceFlag
+                                            name={place.name}
+                                            color={place.color}
+                                            protected={place.protected}
+                                        />
+                                        {(at < places.length - 1 || missing.length > 0) && ' '}
+                                    </Fragment>
+                                ))}
+                                {missing.map((id, at) => (
+                                    <Fragment key={id}>
+                                        <span className="chip chip--off">{t('actions.missing', { id })}</span>
+                                        {at < missing.length - 1 && ' '}
+                                    </Fragment>
+                                ))}
+                            </>
+                        ),
+                        runs: (
+                            <>
+                                {runsName}
+                                {runs.value !== undefined && (
+                                    <>
+                                        {' '}
+                                        <code>{runs.value}</code>
+                                    </>
+                                )}
+                            </>
+                        ),
+                        // As elements: text would be read as markup, and an environment may be named with it.
+                        asks: <>{asks}</>,
+                        others: <>{more ? capital(others) : others}</>
+                    }}
+                />
             </p>
         </div>
     )
@@ -293,8 +326,10 @@ function What({
 
 /** The face of its button, which leads to its page; one without an id has no address yet. */
 function Name({ project, action, twin }: { project: string; action: Action; twin: boolean }) {
+    const { t } = useTranslation('build')
     const face = `${member(FACES, String(action.style)) ?? 'btn'} actrow__face`
-    if (typeof action.id !== 'string' || !action.id) return <span className={face}>{nameOf(action)}</span>
+    const called = nameOf(action, t('actions.unnamed'))
+    if (typeof action.id !== 'string' || !action.id) return <span className={face}>{called}</span>
 
     return (
         <Link
@@ -304,12 +339,10 @@ function Name({ project, action, twin }: { project: string; action: Action; twin
             search={twin ? { at: keyOf(action) } : {}}
             className={face}
         >
-            {nameOf(action)}
+            {called}
         </Link>
     )
 }
-
-const NAMED = { rule: 'The rule', card: 'The card for', route: 'The notification route' }
 
 /** Nothing that something else names is deleted: what names it is said instead (D-04.7). */
 function Remove({
@@ -323,6 +356,8 @@ function Remove({
     onRemove: () => void
     onClose: () => void
 }) {
+    const { t } = useTranslation('build')
+    const called = (each: Action) => nameOf(each, t('actions.unnamed'))
     // A merge may leave two of one id: what names it keeps naming the one that stays.
     const twin = actionsOf(builder.document).some(
         (each) => each.id === action.id && keyOf(each) !== keyOf(action)
@@ -335,11 +370,11 @@ function Remove({
     if (named.length || unread.length) {
         return (
             <Dialog
-                title={`Something ${named.length ? 'still names' : 'may name'} this action`}
+                title={t(named.length ? 'actions.stillNamesTitle' : 'actions.mayNameTitle')}
                 onClose={onClose}
                 actions={
                     <Button variant="main" onClick={onClose}>
-                        Close
+                        {t('actions.close')}
                     </Button>
                 }
             >
@@ -347,17 +382,24 @@ function Remove({
                     {named.map((each, at) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: two rules may have one name, and the list only is read
                         <li key={at}>
-                            {NAMED[each.kind]} <b>{each.name}</b>
+                            {t(
+                                each.kind === 'rule'
+                                    ? 'actions.ruleNames'
+                                    : each.kind === 'card'
+                                      ? 'actions.cardNames'
+                                      : 'actions.routeNames'
+                            )}{' '}
+                            <b>{each.name}</b>
                         </li>
                     ))}
                 </ul>
                 <p>
                     {unread.length > 0 && `${mayName(unread)}. `}
                     {named.length
-                        ? `Change or delete ${named.length === 1 ? 'that' : 'those'} first.`
-                        : 'Change what cannot be read first.'}{' '}
+                        ? t(named.length === 1 ? 'actions.namedNothing' : 'actions.namedNothingMany')
+                        : t('actions.unreadNothing')}{' '}
                     <Link to="/projects/$project" params={{ project: builder.project }} className="underline">
-                        Open the configuration as JSON
+                        {t('actions.openJson')}
                     </Link>
                 </p>
             </Dialog>
@@ -366,20 +408,20 @@ function Remove({
 
     return (
         <Dialog
-            title={`Delete “${nameOf(action)}”?`}
+            title={t('actions.deleteTitle', { name: called(action) })}
             onClose={onClose}
             actions={
                 <>
-                    <Button onClick={onClose}>Cancel</Button>
+                    <Button onClick={onClose}>{t('actions.cancel')}</Button>
                     <Button variant="danger-main" disabled={!builder.canEdit} onClick={onRemove}>
-                        Delete
+                        {t('actions.delete')}
                     </Button>
                 </>
             }
         >
-            <p>It goes from the draft, and from releases once that is published. Its runs stay in history.</p>
-            {twin && <p>Another action has this id, so what names the id stays.</p>}
-            {notifies && <p>Its own notifications go with it.</p>}
+            <p>{t('actions.deleteBody')}</p>
+            {twin && <p>{t('actions.deleteTwin')}</p>}
+            {notifies && <p>{t('actions.deleteNotify')}</p>}
         </Dialog>
     )
 }
