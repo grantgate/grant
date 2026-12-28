@@ -1056,4 +1056,193 @@ describe('the members page', () => {
         await settle()
         expect(container.textContent).toContain('Bob New')
     })
+
+    it('waits to read the role before offering owner, and offers admin and member when it cannot read it', async () => {
+        let release = (_response: Response) => {}
+        server.membersHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await render()
+
+        const role = field('Role') as HTMLSelectElement
+        expect(role.disabled).toBe(true)
+        expect(container.textContent).toContain('Reading your role…')
+        release(json(200, { items: server.members }))
+        await settle()
+        expect(role.disabled).toBe(false)
+        expect([...role.options].map((option) => option.textContent)).toEqual(['Owner', 'Admin', 'Member'])
+
+        await act(async () => root.unmount())
+        server.membersError = refusal(404, 'not_found', 'The member list is unavailable.')
+        root = createRoot(container)
+        queries = createQueryClient()
+        await render()
+
+        const withoutOwner = field('Role') as HTMLSelectElement
+        expect([...withoutOwner.options].map((option) => option.textContent)).toEqual(['Admin', 'Member'])
+        expect(container.textContent).toContain('Owner is not offered because your role could not be read.')
+    })
+
+    it('reads the members again when an invitation is forbidden', async () => {
+        server.inviteRefusal = refusal(403, 'auth.forbidden', 'You may not invite anyone.')
+        await render()
+        const reads = () =>
+            server.requests.filter(
+                (request) => request.url === '/api/v1/org/members' && request.method === 'GET'
+            ).length
+        expect(reads()).toBe(1)
+
+        await type('Email', 'boss@acme.test')
+        await submit()
+
+        expect(reads()).toBe(2)
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('may not invite')
+    })
+
+    it('drops a shown link when a successful read no longer has its invitation', async () => {
+        await render()
+        await type('Email', 'gone@acme.test')
+        await submit()
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('secret-1')
+
+        server.invitations = server.invitations.filter((each) => each.id !== 'made-1')
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['invitations', 'o-1', 'u-1'] })
+        })
+        await settle()
+
+        expect(container.querySelector('[role="status"]')).toBeNull()
+        expect(container.textContent).not.toContain('secret-1')
+    })
+
+    it('drops a shown link when Withdraw finds its invitation gone', async () => {
+        await render()
+        await type('Email', 'gone@acme.test')
+        await submit()
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('secret-1')
+
+        server.withdrawRefusal = refusal(
+            404,
+            'not_found',
+            'This organization has no open invitation with that id.'
+        )
+        await act(async () => withdrawButton('gone@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(container.querySelector('[role="status"]')).toBeNull()
+        expect(container.textContent).not.toContain('secret-1')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('no open invitation')
+    })
+
+    it('stops the form while a link waits and keeps the link from being replaced', async () => {
+        await render()
+        await type('Email', 'copy@acme.test')
+        await submit()
+        expect(container.textContent).toContain('Copy the link and press Done to invite someone else.')
+        expect((field('Email') as HTMLInputElement).disabled).toBe(true)
+        expect((field('Role') as HTMLSelectElement).disabled).toBe(true)
+        expect(button('Create invitation link')?.disabled).toBe(true)
+
+        await submit()
+        const posts = () => server.requests.filter((request) => request.method === 'POST').length
+        expect(posts()).toBe(1)
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('secret-1')
+
+        await press('Done')
+        expect((field('Email') as HTMLInputElement).disabled).toBe(false)
+        expect(button('Create invitation link')?.disabled).toBe(false)
+    })
+
+    it('frees the page and the focus before reading the list again after a failed withdrawal', async () => {
+        await render()
+        let releaseWithdraw = (_response: Response) => {}
+        server.withdrawHeld = new Promise<Response>((resolve) => {
+            releaseWithdraw = resolve
+        })
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        let releaseInvitations = (_response: Response) => {}
+        server.invitationsHeld = new Promise<Response>((resolve) => {
+            releaseInvitations = resolve
+        })
+        await inDialog('Withdraw')
+
+        await act(async () => {
+            releaseWithdraw(json(500, { code: 'unavailable', detail: 'Not now.' }))
+        })
+        await settle()
+
+        expect(dialog()).toBeNull()
+        expect(button('Create invitation link')?.disabled).toBe(false)
+        expect(document.activeElement).toBe(withdrawButton('new.hire@acme.test'))
+        expect(container.textContent).toContain('Not now.')
+
+        await act(async () => {
+            releaseInvitations(json(200, { items: server.invitations }))
+        })
+        await settle()
+    })
+
+    it('closes the withdrawal dialog when the role no longer allows the page', async () => {
+        await render()
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        expect(dialog()).not.toBeNull()
+
+        server.permissions = ['project.create']
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+
+        expect(dialog()).toBeNull()
+        expect(container.textContent).toContain('no longer allows this page')
+
+        server.permissions = ['org.manage']
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(dialog()).toBeNull()
+    })
+
+    it('reads the invitations again after a withdrawal that lands', async () => {
+        await render()
+        const reads = () =>
+            server.requests.filter(
+                (request) => request.url === '/api/v1/org/invitations' && request.method === 'GET'
+            ).length
+        expect(reads()).toBe(1)
+
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(reads()).toBe(2)
+    })
+
+    it('does not confirm with a passkey while the page is busy with a withdrawal', async () => {
+        server.inviteRefusal = refusal(403, 'auth.step_up_required', 'Confirm with your passkey.')
+        await render()
+        await type('Email', 'boss@acme.test')
+        await choose('Role', 'admin')
+        await submit()
+        expect(button('Confirm with your passkey')?.disabled).toBe(false)
+
+        let release = (_response: Response) => {}
+        server.withdrawHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await act(async () => withdrawButton('new.hire@acme.test').click())
+        await settle()
+        await inDialog('Withdraw')
+
+        expect(button('Confirm with your passkey')?.disabled).toBe(true)
+        await act(async () => {
+            release(new Response(null, { status: 204 }))
+        })
+        await settle()
+        expect(button('Confirm with your passkey')?.disabled).toBe(false)
+    })
 })

@@ -116,6 +116,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     const invitationsHeading = useRef<HTMLHeadingElement>(null)
     const createdRef = useRef(created)
     const stoppedRef = useRef(stopped)
+    const canManageRef = useRef(canManage)
     const pendingRef = useRef(0)
     const confirmingRef = useRef(false)
     const wasStopped = useRef(stopped)
@@ -127,10 +128,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     if (stopped && !wasStopped.current) epoch.current += 1
     wasStopped.current = stopped
     stoppedRef.current = stopped
+    canManageRef.current = canManage
 
     // The link is an answer to one invitation, not something another person or organization keeps.
     useEffect(() => {
-        if (!stopped) return
+        if (!stopped && canManage) return
 
         createdRef.current = null
         setCreated(null)
@@ -139,11 +141,23 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         setCopied(false)
         setCopyError(null)
         if (!confirmingRef.current) setFailedInvite(null)
-    }, [stopped])
+    }, [stopped, canManage])
 
-    const offered = isOwner(members.data?.items, organization.viewer)
-        ? ROLES
-        : ROLES.filter((each) => each.id !== 'owner')
+    // A successful fresh list is authoritative: a link no longer open must not be handed out.
+    useEffect(() => {
+        if (!createdRef.current || !invitations.isSuccess || invitations.isFetching) return
+        if (invitations.data.items.some((item) => item.id === createdRef.current?.id)) return
+        createdRef.current = null
+        setCreated(null)
+        setCopied(false)
+        setCopyError(null)
+    }, [invitations.data, invitations.isSuccess, invitations.isFetching])
+
+    const roleLoading = members.isPending || members.isFetching
+    const offered =
+        !members.isError && isOwner(members.data?.items, organization.viewer)
+            ? ROLES
+            : ROLES.filter((each) => each.id !== 'owner')
     const chosen = offered.some((each) => each.id === role) ? role : 'member'
 
     function beginWork() {
@@ -157,7 +171,14 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     }
 
     async function sendInvite(to: string, as: OrgRole) {
-        if (stoppedRef.current || pendingRef.current > 0 || confirmingRef.current) return
+        if (
+            stoppedRef.current ||
+            !canManageRef.current ||
+            createdRef.current ||
+            pendingRef.current > 0 ||
+            confirmingRef.current
+        )
+            return
 
         const at = epoch.current
 
@@ -168,7 +189,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         try {
             const made = await client.invite({ email: to, role: as })
 
-            if (stoppedRef.current || epoch.current !== at) return
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
             createdRef.current = {
                 id: made.invitation.id,
                 link: made.link,
@@ -179,8 +200,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             setEmail('')
             setRole('member')
         } catch (caught) {
-            if (stoppedRef.current || epoch.current !== at) return
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
             askAgain(caught)
+            if (caught instanceof ApiError && caught.code === 'auth.forbidden') {
+                void queryClient.invalidateQueries({ queryKey: ['members', org, viewer] })
+            }
             setFailedInvite({ error: caught, email: to, role: as })
         } finally {
             void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
@@ -190,13 +214,14 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
 
     const submit = (event: FormEvent) => {
         event.preventDefault()
-        if (busy || confirming || stopped || !canManage) return
+        if (busy || confirming || stopped || !canManage || roleLoading) return
 
         void sendInvite(email.trim(), chosen)
     }
 
     async function copyLink(link: string) {
-        const stillShown = () => !stoppedRef.current && createdRef.current?.link === link
+        const stillShown = () =>
+            !stoppedRef.current && canManageRef.current && createdRef.current?.link === link
 
         if (!navigator.clipboard) {
             if (!stillShown()) return
@@ -225,7 +250,8 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     }
 
     async function remove(invitation: InvitationView) {
-        if (stoppedRef.current || pendingRef.current > 0 || confirmingRef.current) return
+        if (stoppedRef.current || !canManageRef.current || pendingRef.current > 0 || confirmingRef.current)
+            return
 
         const key = ['invitations', org, viewer] as const
         const row = invitations.data?.items.findIndex((each) => each.id === invitation.id) ?? -1
@@ -245,8 +271,9 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
 
         try {
             await client.withdrawInvitation(invitation.id)
-            if (stoppedRef.current || epoch.current !== atEpoch) return
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== atEpoch) return
             await queryClient.cancelQueries({ queryKey: key })
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== atEpoch) return
             queryClient.setQueryData<{ items: InvitationView[] }>(key, (list) =>
                 list ? { items: list.items.filter((each) => each.id !== invitation.id) } : list
             )
@@ -258,26 +285,36 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             }
             setWithdrawing(null)
             refocus()
-            void queryClient.invalidateQueries({ queryKey: key })
         } catch (caught) {
             askAgain(caught)
-            if (stoppedRef.current || epoch.current !== atEpoch) return
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== atEpoch) return
             setFailedWithdraw(caught)
+            if (
+                caught instanceof ApiError &&
+                caught.code === 'not_found' &&
+                createdRef.current?.id === invitation.id
+            ) {
+                createdRef.current = null
+                setCreated(null)
+                setCopied(false)
+                setCopyError(null)
+            }
             setWithdrawing(null)
-            await queryClient.invalidateQueries({ queryKey: key })
-            if (stoppedRef.current || epoch.current !== atEpoch) return
             refocus()
         } finally {
             finishWork()
+            void queryClient.invalidateQueries({ queryKey: key })
         }
     }
 
     const confirmInvite = failedInvite
         ? {
               userId: organization.viewer,
+              disabled: busy || stopped || !canManage,
               begin: () => {
                   const asked = failedInvite
                   const at = epoch.current
+                  if (stoppedRef.current || !canManageRef.current || pendingRef.current > 0) return () => {}
 
                   confirmingRef.current = true
                   setConfirming(true)
@@ -285,7 +322,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                   return (confirmed: boolean) => {
                       confirmingRef.current = false
                       setConfirming(false)
-                      if (stoppedRef.current || epoch.current !== at) {
+                      if (stoppedRef.current || !canManageRef.current || epoch.current !== at) {
                           setFailedInvite(null)
                           return
                       }
@@ -339,6 +376,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                     Create a link they can use to join with the role you choose. It lasts 7 days and works
                     once.
                 </p>
+                {created && <p className="help">Copy the link and press Done to invite someone else.</p>}
                 <Labelled
                     label="Email"
                     help="The link is shown once after you create it. Pass it on yourself."
@@ -353,7 +391,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                             maxLength={320}
                             placeholder="new.hire@acme.test"
                             value={email}
-                            disabled={busy || confirming || stopped || !canManage}
+                            disabled={busy || confirming || stopped || !canManage || !!created}
                             onChange={(event) => {
                                 setEmail(event.target.value)
                                 setFailedInvite(null)
@@ -367,7 +405,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                             {...tied}
                             className="input"
                             value={chosen}
-                            disabled={busy || confirming || stopped || !canManage}
+                            disabled={busy || confirming || stopped || !canManage || !!created || roleLoading}
                             onChange={(event) => {
                                 setRole(event.target.value as OrgRole)
                                 setFailedInvite(null)
@@ -381,6 +419,10 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                         </select>
                     )}
                 </Labelled>
+                {roleLoading && <p className="help">Reading your role…</p>}
+                {members.isError && (
+                    <p className="help">Owner is not offered because your role could not be read.</p>
+                )}
                 <p className="help">
                     Creating a link for an admin or owner asks you to confirm with your passkey.
                 </p>
@@ -395,7 +437,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                         </div>
                     ))}
                 {otherIssues.length > 0 && <Problems found={otherIssues} />}
-                <Button type="submit" variant="main" disabled={busy || confirming || stopped || !canManage}>
+                <Button
+                    type="submit"
+                    variant="main"
+                    disabled={busy || confirming || stopped || !canManage || !!created || roleLoading}
+                >
                     Create invitation link
                 </Button>
             </form>
