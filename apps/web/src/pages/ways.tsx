@@ -3,6 +3,7 @@
 // written.
 
 import { type ReactNode, useId } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { Located } from '../draft-issues.ts'
 import { messageIds, Problems } from './problems.tsx'
 
@@ -34,6 +35,7 @@ export function Ways({
     onChoose: (value: string) => void
     found: readonly Located[]
 }) {
+    const { t } = useTranslation('build')
     const id = useId()
 
     return (
@@ -59,7 +61,7 @@ export function Ways({
             ))}
             {!options.some(([value]) => value === chosen) && (
                 <p className="help">
-                    {otherwise ?? `Written as ${JSON.stringify(chosen)}, which is none of these.`}
+                    {otherwise ?? t('action.writtenAs', { value: JSON.stringify(chosen) })}
                 </p>
             )}
             {found.length > 0 && <Problems id={id} found={found} />}

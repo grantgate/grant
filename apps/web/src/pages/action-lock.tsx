@@ -4,8 +4,10 @@
 
 import { LOCK_SCOPES, type LockScope, RERUN_POLICIES, type RerunPolicy } from '@grantgate/config-model'
 import { useId } from 'react'
-import { actionsOf, capital, listed } from '../action-facts.ts'
-import { inBox, LOCKS } from '../action-sections.ts'
+import { useTranslation } from 'react-i18next'
+import { actionsOf, capital } from '../action-facts.ts'
+import { inBox } from '../action-sections.ts'
+import { joinAnd } from '../builder-words.ts'
 import { isObject, keyOf, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import type { SectionForm } from './action-basics.tsx'
@@ -17,21 +19,15 @@ type Item = Record<string, unknown>
 
 /** What each lock lets by, as `runLocks` has it. */
 const SCOPES: Record<LockScope, string> = {
-    release:
-        'While it runs, this action, or another in its group, cannot run for the same release, in any environment. A run that holds a whole environment holds it back there.',
-    release_environment:
-        'While it runs, this action, or another in its group, cannot run for the same release in the same environment; in another environment it can. A run that holds a whole environment holds it back there.',
-    environment:
-        'While it runs, nothing else that holds a lock runs there, whatever the action or release. A group is not used.',
-    none: 'It holds nothing back and any number can run at once, even beside a run that holds its environment. “Running it again” below still says when another run can start for one release in one environment.'
+    release: 'lock.release',
+    release_environment: 'lock.releaseEnvironment',
+    environment: 'lock.environment',
+    none: 'lock.none'
 }
 const AGAIN: Record<RerunPolicy, readonly [name: string, what: string]> = {
-    after_failure: ['Only after a failure', 'Not while one is under way, nor once the last one succeeded.'],
-    never_after_success: [
-        'Never after a success',
-        'Not once any run of this action has succeeded for the release there.'
-    ],
-    always: ['Any number of times', 'Whatever came of the runs before.']
+    after_failure: ['lock.afterFailure', 'lock.afterFailureWhat'],
+    never_after_success: ['lock.neverAfterSuccess', 'lock.neverAfterSuccessWhat'],
+    always: ['lock.always', 'lock.alwaysWhat']
 }
 
 /** The lock scope of an action as it holds. */
@@ -49,6 +45,7 @@ export function saidByLock(path: readonly Step[], _: string, action: Record<stri
 }
 
 export function LockSection({ action, document, published, canEdit, found, put }: SectionForm) {
+    const { t } = useTranslation('build')
     const live = actionsOf(published).find((each) => each.id === action.id)
     const was = member(live, 'lock')
     const lock = action.lock
@@ -64,9 +61,13 @@ export function LockSection({ action, document, published, canEdit, found, put }
             {shown(lock) ? (
                 <>
                     <Ways
-                        legend="What runs at once"
+                        legend={t('lock.atOnce')}
                         name="scope"
-                        options={LOCK_SCOPES.map((scope) => [scope, capital(LOCKS[scope]), SCOPES[scope]])}
+                        options={LOCK_SCOPES.map((scope) => [
+                            scope,
+                            capital(t(`action.line.lockWord.${scope}` as never)),
+                            t(SCOPES[scope] as never)
+                        ])}
                         chosen={scopeOf(lock)}
                         onChoose={(value) =>
                             setLock(
@@ -85,13 +86,17 @@ export function LockSection({ action, document, published, canEdit, found, put }
                     />
                 </>
             ) : (
-                <Unreadable what="The lock is" found={found(['lock'])} />
+                <Unreadable what={t('lock.unreadable')} found={found(['lock'])} />
             )}
             <Ways
-                legend="Running it again"
+                legend={t('lock.again')}
                 name="rerun"
-                help="Judged for each release in each environment. A release announced again with changes is judged afresh."
-                options={RERUN_POLICIES.map((policy) => [policy, ...AGAIN[policy]])}
+                help={t('lock.againHelp')}
+                options={RERUN_POLICIES.map((policy) => [
+                    policy,
+                    t(AGAIN[policy][0] as never),
+                    t(AGAIN[policy][1] as never)
+                ])}
                 chosen={holding(action.rerun, 'after_failure')}
                 onChoose={(value) =>
                     put(['rerun'], kept(value, 'after_failure', member(live, 'rerun')), 'choice')
@@ -116,6 +121,7 @@ function Group({
     found: readonly Located[]
     onChange: (value: string | undefined) => void
 }) {
+    const { t } = useTranslation('build')
     const id = useId()
     const group = member(action.lock, 'group')
     const others = actionsOf(document).filter((each) => keyOf(each) !== keyOf(action))
@@ -124,7 +130,7 @@ function Group({
     )
     const alike = (each: Item) => scopeOf(each.lock) === scopeOf(action.lock)
     const names = (of: readonly Item[]) =>
-        of.map((each) => String(each.label || each.id || 'an action without a name'))
+        of.map((each) => String(each.label || each.id || t('lock.unnamedAction')))
     // Runs share a lock by the group written in both, where the two lock in the same way.
     const sharing = names(
         group ? others.filter((each) => member(each.lock, 'group') === group && alike(each)) : []
@@ -135,21 +141,17 @@ function Group({
     const apart = own ? others.filter((each) => counted(each) === own && !alike(each)) : []
     const byId = !group || apart.some((each) => member(each.lock, 'group') === undefined)
     const said = !grouped(action.lock)
-        ? 'Not used with this lock.'
+        ? t('lock.notUsed')
         : sharing.length
-          ? `Shares its lock with: ${listed(sharing)}.`
+          ? t('lock.shares', { names: joinAnd(sharing, t) })
           : group && !apart.length
-            ? 'No other action is in this group.'
+            ? t('lock.noOther')
             : undefined
     // The check says this of the later action in the list only: said here where it says nothing.
     const mismatch = apart.length > 0 && !found.some(({ code }) => code === 'CFG-212')
 
     return (
-        <Labelled
-            label="Lock group"
-            help="Actions in one group hold one another back, such as two that ship one app. Small letters, digits and hyphens."
-            found={found}
-        >
+        <Labelled label={t('lock.group')} help={t('lock.groupHelp')} found={found}>
             {(tied) => (
                 <>
                     <input
@@ -176,9 +178,8 @@ function Group({
                     )}
                     {mismatch && (
                         <p className="fault fault--care" role="status">
-                            This action locks in another way than {listed(names(apart))}: actions in one group
-                            have to lock in the same way.
-                            {byId && ' An action without a group counts as a group named by its id.'}
+                            {t('lock.mismatch', { names: joinAnd(names(apart), t) })}
+                            {byId && t('lock.byId')}
                         </p>
                     )}
                 </>

@@ -4,6 +4,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { ExecutorSettingView } from '../api.ts'
 import { ApiError } from '../api.ts'
 import { member, same } from '../draft-document.ts'
@@ -90,6 +91,7 @@ function useSettled(text: string) {
  * changes what the lists of others are of, and those are read when they are reached, not for every key.
  */
 export function useSuggestions(ask: Ask | undefined, typed: string) {
+    const { t } = useTranslation('build')
     const [focused, setFocused] = useState(false)
     const whole = useList(ask, focused)
     const { key, read } = useReading(ask)
@@ -111,9 +113,8 @@ export function useSuggestions(ask: Ask | undefined, typed: string) {
         items: data?.items ?? [],
         /** Why the list is not there, or not whole. */
         note: why
-            ? `${data?.items.length ? 'The list could not be read again.' : 'No suggestions.'} ${why}`
-            : (data?.unusable ??
-              (data?.incomplete ? 'Not all are suggested: type it if it is not among them.' : undefined)),
+            ? `${t(data?.items.length ? 'mapping.listCouldNotRead' : 'mapping.noSuggestions')} ${why}`
+            : (data?.unusable ?? (data?.incomplete ? t('mapping.notAllSuggested') : undefined)),
         focus: () => setFocused(true),
         blur: () => {
             if (!windowLeft()) setFocused(false)
