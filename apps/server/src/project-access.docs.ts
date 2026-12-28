@@ -40,10 +40,16 @@ export const listAccess: RouteDoc = {
 
 export const grantAccess: RouteDoc = {
     id: 'grantProjectAccess',
-    summary: 'Set the roles a person holds in a project.',
+    summary:
+        'Set the roles a person holds in a project. Making someone project_admin, or for longer than they are one, needs a passkey confirmation from the last 5 minutes.',
     caller: 'member',
     answers: { 200: granted },
-    errors: { 403: ['auth.forbidden'], 404: ['not_found'], 422: ['access.not_a_member'] }
+    errors: {
+        403: ['auth.forbidden', 'auth.passkey_required', 'auth.passkey_unavailable', 'auth.step_up_required'],
+        404: ['not_found'],
+        409: ['access.changed'],
+        422: ['access.not_a_member']
+    }
 }
 
 export const revokeAccess: RouteDoc = {

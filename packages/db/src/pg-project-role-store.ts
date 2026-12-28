@@ -131,22 +131,33 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                 throw new Error('setProjectRoles needs the organization and project ids')
             }
 
-            await db.transaction(async (tx) => {
+            return db.transaction(async (tx) => {
                 // Admission shares this row lock while it compares the bindings it evaluated. Lock even
                 // when the user has no binding rows yet, so inserting their first role is serialized too.
                 await tx.execute(sql`
                     SELECT id FROM project WHERE org_id = ${scope.orgId}::uuid AND id = ${write.projectId}::uuid
                     FOR UPDATE`)
-                await tx
-                    .delete(roleBinding)
-                    .where(
-                        and(
-                            eq(roleBinding.orgId, scope.orgId),
-                            eq(roleBinding.projectId, write.projectId),
-                            eq(roleBinding.subjectType, 'user'),
-                            eq(roleBinding.subjectId, write.userId)
+                const theirs = and(
+                    eq(roleBinding.orgId, scope.orgId),
+                    eq(roleBinding.projectId, write.projectId),
+                    eq(roleBinding.subjectType, 'user'),
+                    eq(roleBinding.subjectId, write.userId)
+                )
+                const until = write.stillAdminUntil
+                if (until !== undefined) {
+                    const [held] = await tx
+                        .select({ id: roleBinding.id })
+                        .from(roleBinding)
+                        .where(
+                            and(
+                                theirs,
+                                eq(roleBinding.role, 'project_admin'),
+                                sql`${pgRoleExpiryMillis(roleBinding.expiresAt)} IS NOT DISTINCT FROM ${until?.getTime() ?? null}`
+                            )
                         )
-                    )
+                    if (!held) return false
+                }
+                await tx.delete(roleBinding).where(theirs)
 
                 if (write.roles.length > 0) {
                     await tx.insert(roleBinding).values(
@@ -163,6 +174,8 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                         }))
                     )
                 }
+
+                return true
             }, readCommitted)
         }
     }

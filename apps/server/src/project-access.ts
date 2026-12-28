@@ -4,7 +4,7 @@
 // take them back. Access is live data (D-17), not part of the configuration document. Anyone in the
 // organization may ask what they themselves may do in a project, so the dashboard shows only what works.
 
-import { permissionsOfProjectRoles } from '@grantgate/auth'
+import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
 import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import type { ConfigStore, ProjectRoleStore, ProjectRow, RoleBindingRow } from '@grantgate/db'
@@ -13,7 +13,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { problem } from './problem.ts'
 import * as api from './project-access.docs.ts'
 
@@ -131,6 +131,21 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         return { ok: true, access, project }
     }
 
+    /** The person's project_admin binding in force, where they are one until `expiresAt` or longer. */
+    async function adminAlready(
+        { orgId }: OrgAccess,
+        projectId: string,
+        userId: string,
+        expiresAt: Date | null
+    ) {
+        const rows = await store.listProjectRoles({ orgId }, projectId, clock.now())
+        const held = rows.find((row) => row.userId === userId && row.role === 'project_admin')
+        const covers =
+            held && (held.expiresAt === null || (expiresAt !== null && expiresAt <= held.expiresAt))
+
+        return covers ? held : undefined
+    }
+
     app.get('/:project/me', describe(api.myAccess))
     app.get('/:project/me', async (c) => {
         const found = await projectFor(c, false)
@@ -185,14 +200,14 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 })
         }),
         async (c) => {
-            const found = await projectFor(c, true)
+            const asked = await projectFor(c, true)
 
-            if (!found.ok) {
-                return found.response
+            if (!asked.ok) {
+                return asked.response
             }
 
-            const { access, project } = found
-            const userId = c.req.param('userId')
+            // An id is the same person in any case, and is kept as accounts are written.
+            const userId = c.req.param('userId').toLowerCase()
             const body = await readBody(c, grantBody)
 
             if (!body.ok) {
@@ -205,6 +220,14 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 })
             }
 
+            // The caller again, once the body has arrived: their session and their rights may have changed.
+            const found = await projectFor(c, true)
+
+            if (!found.ok) {
+                return found.response
+            }
+
+            const { access, project } = found
             const now = clock.now()
             const expiresAt = body.value.expiresAt ? new Date(body.value.expiresAt) : null
 
@@ -238,7 +261,21 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             // Sorted as the store returns them, so the answer reads the same as a later GET.
             const roles = [...body.value.roles].sort()
 
-            await store.setProjectRoles(
+            // 12 §6.1: making a project admin needs a passkey confirmation. Anything less needs none.
+            let stillAdminUntil: Date | null | undefined
+            if (roles.includes('project_admin') && !isFresh(access.session, clock.now())) {
+                const held = await adminAlready(access, project.id, userId, expiresAt)
+                if (!held) {
+                    const caller = access.session.user.id
+                    const what = 'Making someone a project admin'
+
+                    return problem(c, await stepUpRefusal(auth, caller, what, 'send the request again'))
+                }
+                // Let through on what they hold: the write is made only while they still hold it.
+                stillAdminUntil = held.expiresAt
+            }
+
+            const written = await store.setProjectRoles(
                 { orgId: access.orgId },
                 {
                     projectId: project.id,
@@ -247,9 +284,18 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     expiresAt,
                     ids: roles.map(() => ids.next()),
                     by: access.session.user.id,
-                    now
+                    now,
+                    ...(stillAdminUntil !== undefined && { stillAdminUntil })
                 }
             )
+            if (!written) {
+                return problem(c, {
+                    status: 409,
+                    code: 'access.changed',
+                    title: 'Their roles changed',
+                    detail: `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
+                })
+            }
             onEvent?.({
                 type: 'project.role.changed',
                 orgId: access.orgId,
@@ -280,11 +326,13 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         }
 
         const { access, project } = found
-        const userId = c.req.param('userId')
         const now = clock.now()
-        const held = await store.projectRolesOf({ orgId: access.orgId }, project.id, userId, now)
+        const rolesOf = (id: string) => store.projectRolesOf({ orgId: access.orgId }, project.id, id, now)
+        // As written where that holds roles, so that a row stored with capitals can still be taken away.
+        const written = c.req.param('userId')
+        const userId = (await rolesOf(written)).length > 0 ? written : written.toLowerCase()
 
-        if (held.length === 0) {
+        if ((await rolesOf(userId)).length === 0) {
             return problem(c, {
                 status: 404,
                 code: 'not_found',

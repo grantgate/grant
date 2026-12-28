@@ -90,6 +90,9 @@ export function fakeAuth(
             person.active = organizationId
             return new Headers({ 'x-active-set': organizationId })
         },
-        memberRole: async (userId, organizationId) => people.get(userId)?.roles[organizationId] ?? null
+        // The real one takes an id in any case.
+        memberRole: async (userId, organizationId) =>
+            (people.get(userId) ?? people.get(userId.toLowerCase()))?.roles[organizationId.toLowerCase()] ??
+            null
     }
 }

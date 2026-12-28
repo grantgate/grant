@@ -24,6 +24,11 @@ export interface ProjectRolesWrite {
     ids: readonly string[]
     by: string
     now: Date
+    /**
+     * Write only while the person still has a project_admin binding that ends then (null: never), for a
+     * write that was allowed because it gives no more than they held.
+     */
+    stillAdminUntil?: Date | null
 }
 
 export interface ApprovalCandidateRow {
@@ -78,6 +83,9 @@ export interface ProjectRoleStore {
     projectRolesOf(scope: OrgScope, projectId: string, userId: string, now: Date): Promise<ProjectRole[]>
     /** Every binding of a project in force now, by user then role. */
     listProjectRoles(scope: OrgScope, projectId: string, now: Date): Promise<RoleBindingRow[]>
-    /** Replaces the user's roles in the project, all at once. */
-    setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<void>
+    /**
+     * Replaces the user's roles in the project, all at once. False, with nothing written, where
+     * `stillAdminUntil` no longer holds.
+     */
+    setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<boolean>
 }

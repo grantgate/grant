@@ -154,7 +154,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   posts to; pressing one answers privately with a link to confirm in Grant. A webhook channel's card has no
   buttons, as a press cannot come back from it, and neither has the card of a connection without a signer, as
   Grant could not check a press.
-- Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
+- Grant or revoke project roles over HTTP, including grants that expire after up to 30 days. Granting
+  `project_admin` needs a [passkey confirmation](/passkeys/).
 - Have your editor check a project configuration as you write it, against its
   [JSON Schema](#editing-with-the-json-schema).
 - Read the HTTP API of your instance in a browser at `/api/docs`, or as OpenAPI 3.1 at

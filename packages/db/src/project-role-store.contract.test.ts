@@ -65,6 +65,27 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
             await revoking
             expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         })
+
+        scenario('writes nothing where the admin role judged was revoked while it waited', async () => {
+            await store.createProject({ id: project, orgId: org, slug: 'web', name: 'Web', now: clock.now() })
+            await store.setProjectRoles({ orgId: org }, write('alice', ['project_admin']))
+            const holder = await locks.connect()
+            const writer = await locks.connect('repeatable read')
+            await holder.client.query('BEGIN')
+            await holder.client.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [project])
+            const roles = createPgProjectRoleStore(writer.db)
+            const writing = locks.start(
+                roles.setProjectRoles(
+                    { orgId: org },
+                    { ...write('alice', ['project_admin', 'builder']), stillAdminUntil: null }
+                )
+            )
+            await locks.waitsFor(writer.pid, holder.pid)
+            await holder.client.query(`DELETE FROM role_binding WHERE project_id = $1`, [project])
+            await holder.client.query('COMMIT')
+            expect(await writing).toBe(false)
+            expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
+        })
     })
 
     const execute = async (statement: SQL) => {
@@ -114,6 +135,53 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
 
         await store.setProjectRoles({ orgId: org }, write('alice', []))
         expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
+    })
+
+    scenario('writes on condition of an admin role only while that very term is held', async () => {
+        const [sooner, later] = [60_000, 120_000].map((ms) => new Date(clock.now().getTime() + ms)) as [
+            Date,
+            Date
+        ]
+        const rows = async () =>
+            (await store.listProjectRoles({ orgId: org }, project, clock.now())).map(
+                ({ role, expiresAt }) => [role, expiresAt]
+            )
+        const keep = (
+            roles: ProjectRolesWrite['roles'],
+            stillAdminUntil: Date | null,
+            expiresAt: Date | null = null
+        ) => store.setProjectRoles({ orgId: org }, { ...write('alice', roles, expiresAt), stillAdminUntil })
+
+        // Nothing held: nothing is written, and somebody else's admin role is not theirs.
+        await store.setProjectRoles({ orgId: org }, write('bob', ['project_admin']))
+        expect(await keep(['project_admin', 'builder'], null)).toBe(false)
+        expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
+        await store.setProjectRoles({ orgId: org }, write('bob', []))
+
+        // Held with no end, and judged so: the write goes through and may shorten it.
+        await store.setProjectRoles({ orgId: org }, write('alice', ['project_admin', 'viewer']))
+        expect(await keep(['project_admin', 'builder'], null, later)).toBe(true)
+        expect(await rows()).toEqual([
+            ['builder', later],
+            ['project_admin', later]
+        ])
+
+        // The term judged has changed since, shorter or longer: nothing is written.
+        for (const judged of [null, sooner, new Date(later.getTime() + 1)]) {
+            expect(await keep(['project_admin', 'deployer'], judged)).toBe(false)
+        }
+        expect(await rows()).toEqual([
+            ['builder', later],
+            ['project_admin', later]
+        ])
+
+        expect(await keep(['project_admin'], later, sooner)).toBe(true)
+        expect(await rows()).toEqual([['project_admin', sooner]])
+
+        // A write without project_admin takes it away, under the same condition.
+        expect(await keep(['viewer'], later)).toBe(false)
+        expect(await keep(['viewer'], sooner)).toBe(true)
+        expect(await rows()).toEqual([['viewer', null]])
     })
 
     scenario('lists who holds what in a project, and keeps each project and organization apart', async () => {
