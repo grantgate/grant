@@ -4,14 +4,16 @@
 
 import {
     type Action,
+    actionPlaces,
+    approverList,
     type ConfigIssue,
     configIssue,
     type Environment,
     type ProjectConfig,
+    runApprovalRequirement,
     type Segment
 } from '@grantgate/config-model'
 import type { ConfigMembers } from './ports.ts'
-import { actionPlaces, approverList, runApprovalRequirement } from './run-approval-policy.ts'
 import { namesTeamsOnly } from './unavailable.ts'
 
 /** An action that the members there are cannot run, or cannot approve as often as it asks, in one place. */

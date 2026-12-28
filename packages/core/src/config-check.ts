@@ -46,7 +46,7 @@ import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
 
-export { DEFAULT_GUARDRAILS } from './guardrails.ts'
+export { DEFAULT_GUARDRAILS } from '@grantgate/config-model'
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */

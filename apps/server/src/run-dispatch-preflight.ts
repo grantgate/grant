@@ -6,7 +6,12 @@
 // minute the calendar answered for. It does not hold the requester's access, or what a rule or `visibleWhen` that reads
 // `now` would answer later in that minute.
 
-import { type Action, EXECUTOR_CAPABILITIES, parseConfig } from '@grantgate/config-model'
+import {
+    type Action,
+    EXECUTOR_CAPABILITIES,
+    parseConfig,
+    runApprovalRequirement
+} from '@grantgate/config-model'
 import {
     actionAvailability,
     asksApproval,
@@ -21,7 +26,6 @@ import {
     RETRY_CLOCK_SKEW_MS,
     type ReleaseRecord,
     ruleEffectsFor,
-    runApprovalRequirement,
     runRuleContext,
     TOO_MUCH_TOGETHER,
     type TooLarge,

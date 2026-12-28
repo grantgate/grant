@@ -11,6 +11,7 @@ import {
     type ChangeSummary,
     canonicalJson,
     configIssue,
+    DEFAULT_GUARDRAILS,
     diffConfig,
     documentHash,
     headerNameHider,
@@ -23,13 +24,7 @@ import {
     SCHEMA_VERSION,
     walkJson
 } from '@grantgate/config-model'
-import {
-    type Clock,
-    DEFAULT_GUARDRAILS,
-    type IdGenerator,
-    type PreparedPublish,
-    preparePublish
-} from '@grantgate/core'
+import { type Clock, type IdGenerator, type PreparedPublish, preparePublish } from '@grantgate/core'
 import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'

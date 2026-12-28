@@ -6,14 +6,16 @@
 
 import {
     type Action,
+    actionPlaces,
+    approverList,
     type ConfigIssue,
     configIssue,
     type ExecutorKind,
     INPUT_TYPES,
     type ProjectConfig,
+    runApprovalRequirement,
     type Segment
 } from '@grantgate/config-model'
-import { actionPlaces, approverList, runApprovalRequirement } from './run-approval-policy.ts'
 import { inputTypeSupported, takesOptions } from './run-inputs.ts'
 
 /** A list that names teams and nothing else: nobody is on it, as Grant keeps no teams yet. */

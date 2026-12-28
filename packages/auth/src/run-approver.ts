@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
-import { approverList } from '@grantgate/core'
+import {
+    type Action,
+    type Environment,
+    type ProjectRole,
+    preventsSelfApproval,
+    runApproverPrincipals
+} from '@grantgate/config-model'
 import { ORG_ROLES, permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
+
+export { preventsSelfApproval, runApproverPrincipals } from '@grantgate/config-model'
 
 interface ApproverCandidate {
     userId: string
@@ -11,34 +18,6 @@ interface ApproverCandidate {
     /** Current, unexpired roles in the run's project. */
     projectRoles: readonly ProjectRole[]
     verifiedEmail: string | null
-}
-
-/** Whom the configuration names to approve; undefined when it names nobody, and `approver` holders do. */
-export function runApproverPrincipals(
-    action: Pick<Action, 'guards'>,
-    environment: Pick<Environment, 'policies'> | null
-) {
-    const principals = approverList(action, environment)
-    const named =
-        principals && (principals.roles.length || principals.users.length || principals.groups.length)
-
-    return named ? principals : undefined
-}
-
-/** Whether whoever asks for a run of the action there is kept from approving it. */
-export function preventsSelfApproval(
-    action: Pick<Action, 'guards'>,
-    environment: Pick<Environment, 'protected' | 'policies'> | null
-): boolean {
-    const actionSelf = action.guards.approvals.preventSelfApproval
-    const envSelf = environment?.policies.approvals.preventSelfApproval
-
-    return (
-        !!environment?.protected ||
-        actionSelf === true ||
-        envSelf === true ||
-        (actionSelf === undefined && envSelf === undefined)
-    )
 }
 
 /**

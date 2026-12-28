@@ -64,6 +64,16 @@ export {
     mentionsOf
 } from './export-build.ts'
 export {
+    actionPlaces,
+    approverList,
+    confirmationAsked,
+    DEFAULT_GUARDRAILS,
+    needsStepUp,
+    preventsSelfApproval,
+    runApprovalRequirement,
+    runApproverPrincipals
+} from './guard-rules.ts'
+export {
     type ConfigIssue,
     configIssue,
     formatPath,

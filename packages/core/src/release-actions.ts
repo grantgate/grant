@@ -11,7 +11,7 @@ import {
     VALUE_LIMITS
 } from '@grantgate/card-model'
 import type { Action, Environment, ProjectConfig } from '@grantgate/config-model'
-import { UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
+import { runApprovalRequirement, UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
 import type { WorkBudget } from '@grantgate/expression'
 import {
     type ActionRuleEffects,
@@ -25,7 +25,6 @@ import {
 import { type CalendarState, calendarAt } from './calendar.ts'
 import type { ReleaseRecord } from './ports.ts'
 import { type CardProject, projectNamespace, releaseNamespace } from './release-card.ts'
-import { runApprovalRequirement } from './run-approval-policy.ts'
 import { newWorkBudget } from './work-budget.ts'
 
 /** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */

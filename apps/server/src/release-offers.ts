@@ -3,7 +3,7 @@
 // would offer, as the configuration, the calendar and the rules have them at one moment. Who may press one,
 // and what other runs hold back, is not judged here: that is for each read anew.
 
-import type { ColorToken, Environment, ProjectConfig } from '@grantgate/config-model'
+import { type ColorToken, type Environment, needsStepUp, type ProjectConfig } from '@grantgate/config-model'
 import {
     calendarAt,
     inOrder,
@@ -24,7 +24,7 @@ import type { z } from 'zod'
 import { field } from './link-routes.ts'
 import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
 import { recommendationReason } from './release-recommendations.ts'
-import { calendarHold, confirmationOf, needsStepUp, unavailableDetail } from './run-shared.ts'
+import { calendarHold, confirmationOf, unavailableDetail } from './run-shared.ts'
 
 export type Answer = z.infer<typeof releaseActionsAnswer>
 export type Offer = Answer['places'][number]['actions'][number]

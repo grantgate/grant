@@ -2,8 +2,8 @@
 // What starting a run, deciding on one and sending one must judge and answer alike.
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
-import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
-import { type ActionRuleEffects, type CalendarState, type TooLarge, tooLargeSaid } from '@grantgate/core'
+import { type Action, confirmationAsked, type Environment, type ProjectRole } from '@grantgate/config-model'
+import { type CalendarState, type TooLarge, tooLargeSaid } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
 import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
@@ -26,12 +26,6 @@ export const unusableId = (meanwhile: string): Problem => ({
 export function runView(run: Pick<RunRow, 'id' | 'number' | 'status' | 'version'>) {
     return { id: run.id, number: run.number, status: run.status, version: run.version }
 }
-
-/** Step-up (12 §14.1): a protected environment, or a step-up guard of the action or the environment. */
-export const needsStepUp = (
-    action: Pick<Action, 'guards'>,
-    environment: Pick<Environment, 'protected' | 'policies'> | null
-) => Boolean(environment?.protected || action.guards.stepUp || environment?.policies.stepUp)
 
 /** Only under these does the calendar change with time, and so need the database's clock. */
 export const hasCalendarPolicy = (environment: Pick<Environment, 'policies'> | null) =>
@@ -81,33 +75,14 @@ const asciiJsonString = (value: string) =>
  * What a start is to be confirmed with in X-Grant-Confirm (12 §14): nothing, `yes`, or what the person types,
  * as it is or as `headerValue`, which a header can carry. `reasonRequired`: a reason has to come with it.
  */
-export function confirmationOf(
-    action: Pick<Action, 'guards' | 'style'>,
-    environment: Pick<Environment, 'name' | 'protected'> | null,
-    effects: Pick<ActionRuleEffects, 'visibility'>,
-    tag: string
-) {
-    const protectedEnvironment = environment?.protected === true
-    const typed =
-        effects.visibility === 'warned' ||
-        action.guards.confirm === 'typed' ||
-        (protectedEnvironment && action.style === 'danger')
-    const reasonRequired = typed || action.guards.reasonRequired
+export function confirmationOf(...asked: Parameters<typeof confirmationAsked>) {
+    const { confirm, reasonRequired } = confirmationAsked(...asked)
+    const sent =
+        confirm?.kind === 'typed'
+            ? { ...confirm, headerValue: asciiJsonString(confirm.expected) }
+            : confirm && { ...confirm, headerValue: 'yes' as const }
 
-    if (typed) {
-        const expected = (environment?.name ?? tag).trim()
-
-        return {
-            confirm: { kind: 'typed' as const, expected, headerValue: asciiJsonString(expected) },
-            reasonRequired
-        }
-    }
-    const dialog = protectedEnvironment || action.guards.confirm === 'dialog'
-
-    return {
-        confirm: dialog ? { kind: 'dialog' as const, headerValue: 'yes' as const } : null,
-        reasonRequired
-    }
+    return { confirm: sent, reasonRequired }
 }
 
 /** Access read again for the same person, organization and session as `first`, or the refusal. */

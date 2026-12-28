@@ -2,8 +2,13 @@
 // What the members may do, as publishing asks it (03 §8.6): by the functions a run is admitted and its
 // approval counted by, so that the warnings cannot say otherwise.
 
-import { isRunApproverEligible, preventsSelfApproval, runApproverPrincipals } from '@grantgate/auth'
-import type { Action, Environment } from '@grantgate/config-model'
+import { isRunApproverEligible } from '@grantgate/auth'
+import {
+    type Action,
+    type Environment,
+    preventsSelfApproval,
+    runApproverPrincipals
+} from '@grantgate/config-model'
 import type { ConfigMembers } from '@grantgate/core'
 import { type ProjectRoleStore, usableAccountId } from '@grantgate/db'
 import { mayRunAction } from './run-shared.ts'
