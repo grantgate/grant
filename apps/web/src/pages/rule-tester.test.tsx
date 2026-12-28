@@ -3,8 +3,9 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // "Tried on your releases" on the page of a rule, and when the server is asked for it.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TestedRelease } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import { movedClock } from './conditions.fixtures.tsx'
 import {
     draftAt,
@@ -110,6 +111,43 @@ const forReleases = () =>
     asked().filter((each) => (each as { releaseTypes?: string[] }).releaseTypes?.length).length
 const focus = async (field: HTMLElement) => act(async () => field.focus())
 const leaveBox = async (field: HTMLElement) => act(async () => field.blur())
+
+describe('a rule tried on the releases in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the table and its marks in Thai', async () => {
+        await chooseLocale('th')
+        await open()
+
+        expect(main().textContent).toContain('ลองกับ Release ของคุณ')
+        expect(main().textContent).toContain('แนะนำ')
+    })
+})
+
+describe('a rule tried on the releases in Thai', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    it('says the marks of served releases, and a refusal, in Thai', async () => {
+        await chooseLocale('th')
+        serve()
+        await open()
+        await checked()
+        expect(cells()).toEqual(['แนะนำ', 'เตือน'])
+
+        refusing('release.ambiguous_type', 'Pass the type.')
+        const thBox = main().querySelector('input[aria-label="ลอง Tag"]') as HTMLInputElement
+        await focus(thBox)
+        await type(thBox, 'v9.0.0')
+        await act(async () => thBox.blur())
+        await checked()
+        expect(typedRow()?.textContent).toContain('Tag นี้ตรงกับ Release มากกว่าหนึ่งชนิด')
+        expect(thBox.getAttribute('aria-invalid')).toBe('true')
+    })
+})
 
 describe('a rule tried on the releases', () => {
     it('says what the rule does to each button of the latest releases', async () => {

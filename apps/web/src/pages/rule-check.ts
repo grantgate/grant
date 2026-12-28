@@ -18,7 +18,6 @@ export const CHECK_AFTER_MS = 800
 const SHORT_WAIT_S = 5
 /** How often a busy server is asked again, without a word, before that is said. */
 const BUSY_TRIES = 3
-const PAUSED = 'Checking is paused: the server takes only so many tests a minute. It goes on by itself.'
 const PAUSED_UNSAID: Unsaid = { kind: 'paused' }
 
 const lacks = (text: unknown) => text === undefined || (typeof text === 'string' && !text.trim())
@@ -115,7 +114,7 @@ export type Unsaid =
 
 export interface RequestRecord {
     asked: Asked
-    outcome: { kind: 'answer' } | { kind: 'failure'; message: string; refused: boolean; unsaid?: Unsaid }
+    outcome: { kind: 'answer' } | { kind: 'failure'; refused: boolean; unsaid: Unsaid }
 }
 
 /** One record for the last request, the last answer, the one being asked and the pause's end. */
@@ -133,8 +132,6 @@ export interface CheckView {
     /** The last releases tried, with the document they were tried for. */
     tried?: Tried | undefined
     /** Why the last request gave no answer, until another request or an answer replaces it. */
-    unasked?: string | undefined
-    /** The same reason as data, so the page writes it in the language shown now. */
     unsaid?: Unsaid | undefined
     /** For the server's limit a minute: it is asked again when the pause ends. */
     paused: boolean
@@ -179,7 +176,6 @@ export function shownOf(
     // A failure of another text is not said over the answer this text already has.
     const failedOutcome =
         failedRequest && (paused || failureExact || !answerFresh) ? failedRequest.outcome : undefined
-    const failed = failedOutcome?.kind === 'failure' ? failedOutcome.message : undefined
     const unsaid = failedOutcome?.kind === 'failure' ? failedOutcome.unsaid : undefined
     const tried = state.tried?.tried
     const behind = state.tried !== undefined && !triedNow
@@ -196,7 +192,7 @@ export function shownOf(
     const fresh = typing ? answerFresh : answerFresh && triedNow
     const waiting = canEdit && !typing && !paused && (asking || (!fresh && !(failureExact && !pauseOver)))
     // Its problems of an earlier rest stay while that rest is being asked again, and go when it fails.
-    const shown = answer !== undefined && (answer.asked.rest === now.rest || !failed)
+    const shown = answer !== undefined && (answer.asked.rest === now.rest || !unsaid)
     const seen =
         answer && shown
             ? answer.answer.problems.filter((problem) => {
@@ -211,7 +207,6 @@ export function shownOf(
     return {
         ...(answerView && { answer: answerView }),
         ...(tried && { tried }),
-        ...(failed && { unasked: failed }),
         ...(unsaid && { unsaid }),
         paused,
         behind,
@@ -222,12 +217,6 @@ export function shownOf(
 }
 
 /** Why a typed tag is no release, in the words of this page where the server's are for its API. */
-const REFUSALS: Record<string, string> = {
-    'release.ambiguous_type': 'This tag fits more than one kind of release. Choose one of them.',
-    'release.missing_fields':
-        'Releases of this kind have fields that must be filled in, which cannot be done here. Announce the release with its fields first: it will then be in this table.'
-}
-
 /** The server's refusals of a sample itself, named here as the server names them. */
 const SAMPLE_REFUSALS: ReadonlySet<string> = new Set([
     'release.invalid_tag',
@@ -255,31 +244,20 @@ const isSampleRefusal = (error: unknown): error is ApiError => {
     )
 }
 
-const whyNot = (error: unknown, all = false): { message: string; unsaid: Unsaid } => {
+const whyNot = (error: unknown, all = false): Unsaid => {
     if (!(error instanceof ApiError) || error.code !== 'config.invalid') {
-        const detail = error instanceof Error ? error.message : ''
-        const kind = all ? 'rulesFailed' : 'checkFailed'
-
         return {
-            message: all
-                ? `The rules could not be tried. ${detail}`
-                : `The expression and the reason could not be checked. ${detail}`,
-            unsaid: { kind, detail }
+            kind: all ? 'rulesFailed' : 'checkFailed',
+            detail: error instanceof Error ? error.message : ''
         }
     }
     const errors = member(error.body, 'errors')
     const first = Array.isArray(errors)
         ? errors.find((each) => isObject(each) && typeof each.message === 'string')
         : undefined
-    const said = isObject(first) && typeof first.message === 'string' ? ` ${first.message}` : ''
-    return {
-        message: `${
-            all
-                ? 'The configuration cannot be read.'
-                : 'Something else in the configuration cannot be read, so the expression and the reason are not checked.'
-        }${said} Correct the errors under Configuration, then press Check again.`,
-        unsaid: { kind: all ? 'configUnreadable' : 'configOther', detail: said.trim() || undefined }
-    }
+    const detail = isObject(first) && typeof first.message === 'string' ? first.message : undefined
+
+    return { kind: all ? 'configUnreadable' : 'configOther', detail }
 }
 
 /** The document with a rule's texts left out: what its problems depend on apart from those texts. */
@@ -378,7 +356,8 @@ export function useRuleCheck(
                         : key === undefined
                           ? kindsForAll(document)
                           : kindsOf(document, key)
-                    let refused: string | undefined
+                    let refusedCode: string | undefined
+                    let refusedMessage: string | undefined
                     const said = await now.builder.client
                         .testRules(now.builder.project, document, kinds, sentSample)
                         .catch((error: unknown) => {
@@ -386,7 +365,8 @@ export function useRuleCheck(
                             if (stopped() || now.typing || !sentSample || !isSampleRefusal(error)) {
                                 throw error
                             }
-                            refused = REFUSALS[error.code] ?? error.message
+                            refusedCode = error.code
+                            refusedMessage = error.message
 
                             return now.builder.client.testRules(now.builder.project, document, kinds)
                         })
@@ -402,7 +382,8 @@ export function useRuleCheck(
                         warnings: said.warnings,
                         document: now.builder.document,
                         sample: sentSample,
-                        refused
+                        refusedCode,
+                        refusedMessage
                     }
                     put({
                         ...state.current,
@@ -430,7 +411,6 @@ export function useRuleCheck(
                                     asked,
                                     outcome: {
                                         kind: 'failure',
-                                        message: PAUSED,
                                         refused: false,
                                         unsaid: PAUSED_UNSAID
                                     }
@@ -444,7 +424,6 @@ export function useRuleCheck(
                         due.current = true
                     } else {
                         const refused = error instanceof ApiError && error.code === 'config.invalid'
-                        const why = whyNot(error, key === undefined)
                         put({
                             ...state.current,
                             asking: undefined,
@@ -452,8 +431,7 @@ export function useRuleCheck(
                                 asked,
                                 outcome: {
                                     kind: 'failure',
-                                    message: why.message,
-                                    unsaid: why.unsaid,
+                                    unsaid: whyNot(error, key === undefined),
                                     refused
                                 }
                             }

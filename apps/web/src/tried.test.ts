@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The table of the rule tester, from what the server says of every rule in every place.
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import thBuild from '../locales/th/build.json'
 import type { Judged, TestedPlace, TestedRelease } from './api.ts'
 import { withKey } from './draft-document.ts'
+import { i18n } from './i18n.ts'
 import { tableOf } from './tried.ts'
 
 const rule = (id: string, name: string, then: Record<string, unknown>, more: object = {}) =>
@@ -323,6 +325,25 @@ describe('what a rule does to the releases', () => {
         expect(found.why).toEqual([
             'Its reason could not be written (TPL-132), so a release page only says that the rule matched.'
         ])
+    })
+
+    afterEach(async () => {
+        await i18n.changeLanguage('en')
+    })
+
+    it('says the places before the advice in Thai, with one place out of two', async () => {
+        i18n.addResourceBundle('th', 'build', thBuild)
+        await i18n.changeLanguage('th')
+        const said = [
+            ...judged('not_judged', ['staging'], { code: 'EXP-201' }),
+            ...judged('matched', ['production'])
+        ]
+        const found = row(release({ mine: said }))
+
+        expect(found.why).toEqual([
+            'ตัดสินไม่ได้ใน Staging: เงื่อนไขหารด้วยศูนย์ ให้ตรวจตัวหารก่อน ตรงเงื่อนไขใน Production'
+        ])
+        await i18n.changeLanguage('en')
     })
 
     it('tells environments apart where they differ', () => {

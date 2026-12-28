@@ -169,7 +169,7 @@ const check = (seed: number) => {
         if (field === 'reason') expect(answer?.reason).toBe(chosen.reason)
     }
     const shown = answer !== undefined || view?.settled === true
-    const failure = view?.unasked !== undefined
+    const failure = view?.unsaid !== undefined
     if (!shown && !failure) {
         expect(
             current.typing || view?.paused || view?.waiting,
@@ -182,7 +182,7 @@ const check = (seed: number) => {
         )
     }
     expect(
-        failedTyping && view?.unasked !== undefined,
+        failedTyping && view?.unsaid !== undefined,
         `seed ${seed}: a typing failure stayed over the full check`
     ).toBe(false)
     expect(mostInFlight, `seed ${seed}: two requests at once`).toBeLessThanOrEqual(1)

@@ -2,9 +2,11 @@
 // The table of the rule tester: what one rule does to each button of each release. What is offered, whose
 // recommendation shows and why another came to nothing is the server's to say; this puts it in words.
 
+import type { TFunction } from 'i18next'
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from './action-facts.ts'
 import type { Judged, TestedPlace, TestedRelease, TriedTag } from './api.ts'
 import { isObject, keyOf, member } from './draft-document.ts'
+import { i18n } from './i18n.ts'
 import { ruleName, rulesOf } from './rule-words.ts'
 
 /** What the server said of the releases, with the draft it said it of. */
@@ -14,7 +16,9 @@ export interface Tried {
     document: unknown
     /** The tag typed by hand that was asked about, and why it is no release. */
     sample?: TriedTag | undefined
-    refused?: string | undefined
+    refusedCode?: string | undefined
+    /** The server's own words where the page has none for this code. */
+    refusedMessage?: string | undefined
 }
 
 export type Mark = 'recommended' | 'passed' | 'warn' | 'disable' | 'hide' | 'approval'
@@ -108,7 +112,11 @@ function concernsOf(document: unknown, rule: Rule) {
     return (place: Place) => !named.size || [...named].some((id) => runsIn(id, place))
 }
 
-export function tableOf({ releases, document }: Tried, key: string): Table | undefined {
+export function tableOf(
+    { releases, document }: Tried,
+    key: string,
+    t: TFunction<'build'> = i18n.getFixedT(null, 'build')
+): Table | undefined {
     const rules = rulesOf(document)
     const at = rules.findIndex((rule) => keyOf(rule) === key)
     const rule = rules[at]
@@ -117,13 +125,13 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
     const then = isObject(rule.then) ? rule.then : {}
     const mine = recommendOf(rule)
     const byId = (id: string | null) => rules.find((each) => each.id === id)
-    const called = (id: string | null) => ruleName(byId(id) ?? { id })
+    const called = (id: string | null) => ruleName(byId(id) ?? { id }, t)
 
     const items = inShownOrder(actionsOf(document))
     const named = new Set([mine, ...HOLDING.flatMap(([outcome]) => listOf(then, outcome))].filter(Boolean))
     const actionNamed = (id: string) => {
         const found = items.find((each) => each.id === id)
-        return found ? String(found.label || id) : `missing: ${id}`
+        return found ? String(found.label || id) : t('tester.missingAction', { id })
     }
     const known = items.map((each) => String(each.id)).filter((id) => named.has(id))
     const lost = [...named].filter((id) => !known.includes(id))
@@ -131,9 +139,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
 
     const environments = environmentsOf(document)
     const placeName = (id: Place) =>
-        id === null
-            ? 'actions without an environment'
-            : (environments.find((each) => each.id === id)?.name ?? id)
+        id === null ? t('tester.noEnvironment') : (environments.find((each) => each.id === id)?.name ?? id)
     const placed = (ids: readonly Place[]) => ids.map(placeName).join(', ')
     /** Whether an action runs in a place: in its environments, or in none where it has none. */
     const runsIn = (action: string, place: Place) => {
@@ -168,7 +174,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
                 tag: release.tag,
                 sample: release.id === null,
                 type,
-                why: ['Not tried: the releases before it took all that one test may.'],
+                why: [t('tester.notTriedRoom')],
                 elsewhere: [],
                 cells: actions.map(() => [{ marks: [], state: 'untried' }])
             }
@@ -199,7 +205,7 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
             return { marks: [shown?.actionId === action ? 'recommended' : 'passed', ...held] }
         }
         const blind = unread(release)
-        const said = whyOf(judged, blind, placed, readsEnvironment, concerns)
+        const said = whyOf(judged, blind, placed, readsEnvironment, concerns, t)
         const within = listOf(rule.appliesTo, 'environments')
         const looks = (place: Place) => !within.length || (place !== null && within.includes(place))
         const cells = actions.map(({ id }): Cell[] => {
@@ -234,8 +240,12 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
         for (const place of places) {
             const shown = shownIn(release, place)
             if (shown && shown.ruleId !== rule.id) {
-                const by = shown.ruleId ? `, by “${called(shown.ruleId)}”` : ''
-                add(`Recommends ${actionNamed(shown.actionId)}${by}`, shown.actionId, place.environment)
+                const by = shown.ruleId ? t('tester.byRule', { rule: called(shown.ruleId) }) : ''
+                add(
+                    t('tester.recommends', { action: actionNamed(shown.actionId), by }),
+                    shown.actionId,
+                    place.environment
+                )
             }
             for (const passed of place.passed) {
                 const wanted = recommendOf(byId(passed.ruleId))
@@ -253,20 +263,25 @@ export function tableOf({ releases, document }: Tried, key: string): Table | und
                 if (passed.ruleId !== rule.id) continue
                 // Said already by the line of what that rule recommends.
                 if (passed.reason === 'outranked' && shown && shown.ruleId === passed.by) continue
-                const by = passed.by === rule.id ? 'this rule' : `“${called(passed.by)}”`
+                const by =
+                    passed.by === rule.id
+                        ? t('tester.thisRule')
+                        : t('tester.namedRule', { rule: called(passed.by) })
                 const words = {
-                    outranked: `${by} comes first`,
-                    held: `${by} holds it back`,
-                    not_offered: 'its button is not offered',
-                    not_judged: 'the condition of its button cannot be judged',
-                    too_much: `the conditions together take too much${passed.by ? `, from ${by} on` : ''}`
+                    outranked: t('tester.comesFirst', { by }),
+                    held: t('tester.holdsBack', { by }),
+                    not_offered: t('tester.buttonNotOffered'),
+                    not_judged: t('tester.conditionNotJudged'),
+                    too_much: t(passed.by ? 'tester.tooMuchFrom' : 'tester.tooMuch', { by })
                 }
-                add(`Not recommended: ${words[passed.reason]}`, wanted, place.environment)
+                add(t('tester.notRecommended', { reason: words[passed.reason] }), wanted, place.environment)
             }
         }
         const elsewhere = [...lines].map(([line, { action, in: ids }]) => {
             const everywhere = places.filter((place) => runsIn(action, place.environment))
-            return ids.length === everywhere.length ? line : `${line} in ${placed(ids)}`
+            return ids.length === everywhere.length
+                ? line
+                : t('tester.inPlacesAfterNoStop', { line, places: placed(ids) })
         })
 
         return { tag: release.tag, sample: release.id === null, type, why: said, elsewhere, cells }
@@ -326,74 +341,141 @@ export function countsOf({ releases, document }: Tried): Map<string, RuleHits> {
 }
 
 /** What an error of a condition means to whoever wrote it. */
-const FAILURES: Record<string, string> = {
-    'EXP-200': 'it reads something this release does not have. Test for that first.',
-    'EXP-201': 'it divides by zero. Test the divisor first.',
-    'EXP-202': 'a position in it is past the end of a list or a text. Test the size first.',
-    'EXP-203': 'it takes too much. Make it simpler.',
-    'EXP-206': 'a number in it goes out of range. Use smaller numbers.'
-}
+const FAILURES = {
+    'EXP-200': 'tester.failure.exp200',
+    'EXP-201': 'tester.failure.exp201',
+    'EXP-202': 'tester.failure.exp202',
+    'EXP-203': 'tester.failure.exp203',
+    'EXP-206': 'tester.failure.exp206'
+} as const
+
+const ADVICE = {
+    'EXP-200': 'tester.advice.exp200',
+    'EXP-201': 'tester.advice.exp201',
+    'EXP-202': 'tester.advice.exp202',
+    'EXP-203': 'tester.advice.exp203',
+    'EXP-206': 'tester.advice.exp206'
+} as const
+
 /** Where the condition by itself is not why there was no room. */
 const LIMITED = {
-    together:
-        'the conditions together had taken all that one release may. This one may be fine: simplify the others.',
-    release:
-        'something in this release is too large to be read. Send less in it when the release is announced.'
-}
+    together: 'tester.limited.together',
+    release: 'tester.limited.release'
+} as const
+
+const LIMITED_ADVICE = {
+    together: 'tester.limitedAdvice.together',
+    release: 'tester.limitedAdvice.release'
+} as const
 
 /** Why a rule says nothing of a release, or not all it could, in sentences. */
+type WhyClause =
+    | { kind: 'notMet'; environments: readonly Place[] }
+    | { kind: 'met'; environments: readonly Place[] }
+    | {
+          kind: 'couldNotJudge'
+          failure:
+              | (typeof FAILURES)[keyof typeof FAILURES]
+              | (typeof LIMITED)[keyof typeof LIMITED]
+              | undefined
+          advice:
+              | (typeof ADVICE)[keyof typeof ADVICE]
+              | (typeof LIMITED_ADVICE)[keyof typeof LIMITED_ADVICE]
+              | undefined
+          code: string | undefined
+          environments: readonly Place[]
+      }
+    | { kind: 'reasonFailed'; code: string | undefined; environments: readonly Place[] }
+    | { kind: 'nowhere' }
+
+/** What a judged result says of a place, kept as data: the failure, the advice, and the place shape. */
+function clauseOf({
+    result,
+    code,
+    failed,
+    limit,
+    bare,
+    readsEnvironment,
+    environments
+}: {
+    result: Judged['result']
+    code: string | null
+    failed: Judged['failed']
+    limit?: Judged['limit'] | undefined
+    bare: boolean
+    readsEnvironment: boolean
+    environments: readonly Place[]
+}): WhyClause {
+    if (result === 'not_matched') return { kind: 'notMet', environments }
+    if (result === 'matched' && failed === 'reason')
+        return { kind: 'reasonFailed', code: code ?? undefined, environments }
+    if (result === 'matched') return { kind: 'met', environments }
+    if (result === 'not_judged' && code === 'EXP-200' && bare && readsEnvironment) return { kind: 'nowhere' }
+
+    return {
+        kind: 'couldNotJudge',
+        failure: limit ? LIMITED[limit] : code ? FAILURES[code as keyof typeof FAILURES] : undefined,
+        advice: limit ? LIMITED_ADVICE[limit] : code ? ADVICE[code as keyof typeof ADVICE] : undefined,
+        code: code ?? undefined,
+        environments
+    }
+}
+
+/** The clause in the language shown now, with its places where they differ. */
+function clauseWords(clause: WhyClause, places: string | undefined, t: TFunction<'build'>): string {
+    if (clause.kind === 'notMet') {
+        return places ? t('tester.notMetIn', { places }) : t('tester.notMet')
+    }
+    if (clause.kind === 'met') {
+        return places ? t('tester.metIn', { places }) : ''
+    }
+    if (clause.kind === 'reasonFailed') {
+        return places
+            ? t('tester.reasonFailedIn', { code: clause.code, places })
+            : t('tester.reasonFailed', { code: clause.code })
+    }
+    if (clause.kind === 'nowhere') {
+        return t('tester.nowhere', {
+            failure: t('tester.nowhereFailure'),
+            advice: t('tester.nowhereAdvice')
+        })
+    }
+
+    const failure = clause.failure ? t(clause.failure) : t('tester.genericFailure', { code: clause.code })
+    const advice = clause.advice ? t(clause.advice) : t('tester.genericAdvice')
+
+    return places
+        ? t('tester.couldNotJudgeIn', { places, failure, advice })
+        : t('tester.couldNotJudge', { failure, advice })
+}
+
 function whyOf(
     every: readonly Judged[],
     /** Where the rule looks and nothing can be judged. */
     unread: readonly string[],
     placed: (ids: readonly Place[]) => string,
     readsEnvironment: boolean,
-    concerns: (place: Place) => boolean
+    concerns: (place: Place) => boolean,
+    t: TFunction<'build'>
 ): string[] {
     const shown = unread.filter(concerns)
-    const blind = shown.length ? [`Not judged in ${placed(shown)}: its calendar cannot be read.`] : []
+    const blind = shown.length ? [t('tester.notJudgedIn', { places: placed(shown) })] : []
     const judged = every.flatMap((each) => {
         const environments = each.environments.filter(concerns)
-        // Judged where there is no environment and nowhere else: that is then what it found missing.
         const bare = each.environments.every((place) => place === null)
 
         return environments.length ? [{ ...each, environments, bare }] : []
     })
     if (!judged.length) {
         if (blind.length) return blind
-        return [
-            every.length || unread.length
-                ? 'Its buttons are in places this rule does not look at.'
-                : 'This rule does not look at this release.'
-        ]
+        return [every.length || unread.length ? t('tester.buttonsElsewhere') : t('tester.notThisRelease')]
     }
 
-    const said = judged.map(({ result, code, failed, limit, bare, environments }) => {
-        const nowhere = result === 'not_judged' && code === 'EXP-200' && bare && readsEnvironment
-        const failure =
-            (limit ? LIMITED[limit] : FAILURES[code ?? '']) ??
-            `it fails for this release (${code}). Change it, then try again.`
-        const words = nowhere
-            ? 'Not judged for actions without an environment: it reads the environment. Test for that first.'
-            : result === 'not_judged'
-              ? `Could not be judged: ${failure}`
-              : result === 'not_matched'
-                ? 'The condition is not met.'
-                : failed === 'reason'
-                  ? `Its reason could not be written (${code}), so a release page only says that the rule matched.`
-                  : ''
-
-        return { words, nowhere, environments }
-    })
-    // Said by itself where it is the same everywhere; with its places where they differ.
-    const differ = new Set(said.map(({ words }) => words)).size > 1
-    const lines = said.map(({ words, nowhere, environments }) => {
-        // What says its own place is not given it twice.
-        if (!differ || nowhere) return words
-        const [first, ...rest] = (words || 'Met.').split(/(?<=\.)\s/)
-
-        return [`${(first as string).replace(/[.:]$/, '')} in ${placed(environments)}.`, ...rest].join(' ')
-    })
+    const clauses = judged.map((each) => clauseOf({ ...each, readsEnvironment }))
+    const differ = new Set(clauses.map((clause) => JSON.stringify(clause))).size > 1
+    const lines = clauses.map((clause) =>
+        clauseWords(clause, differ && clause.kind !== 'nowhere' ? placed(clause.environments) : undefined, t)
+    )
     const why = differ ? lines.join(' ') : lines[0]
 
     return [...(why ? [why] : []), ...blind]
