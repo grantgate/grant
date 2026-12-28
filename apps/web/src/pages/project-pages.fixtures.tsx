@@ -132,6 +132,8 @@ export const server = {
     accessProblem: null as (Problem & { times?: number }) | null,
     draft: null as OpenRevision | null,
     check: { valid: true, errors: [], warnings: [] } as Record<string, unknown>,
+    /** What the rule tester answers next to each document sent, which is kept; nothing wrong by default. */
+    ruleTest: null as null | ((document: { rules?: { id: string }[] }) => Response | Promise<Response>),
     /** What publishing answers next: published, sent for approval, or a problem. */
     publish: 'published' as 'published' | 'pending' | Problem,
     /** A proxy that drops the ETag header. */
@@ -776,6 +778,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(200, server.check)
     }
 
+    if (url === '/api/v1/projects/web/rules/test') {
+        const { document } = body as { document: { rules?: { id: string }[] } }
+        const tested = (document.rules ?? []).map(({ id }) => ({ ruleId: id, problems: [] }))
+        return server.ruleTest?.(document) ?? json(200, { releases: [], rules: tested, warnings: [] })
+    }
+
     if (url === `${config}/publish` && !draft) {
         return noDraft()
     }
@@ -1181,6 +1189,7 @@ export function scriptedPages() {
             accessProblem: null,
             draft: null,
             check: { valid: true, errors: [], warnings: [] },
+            ruleTest: null,
             publish: 'published',
             stripEtag: false,
             proxyEtag: null,

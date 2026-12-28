@@ -64,3 +64,13 @@ export const leave = async (field: HTMLElement) => {
 type Rules = Record<string, unknown>[]
 export const saved = () =>
     (sent('PUT', '/draft').at(-1)?.body as { document: { rules: Rules } } | undefined)?.document.rules
+export const asked = () =>
+    sent('POST', '/rules/test').map((request) => request.body as { document: { rules: Rules } })
+export const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), {
+        status,
+        headers: {
+            'content-type': status < 400 ? 'application/json' : 'application/problem+json',
+            ...headers
+        }
+    })

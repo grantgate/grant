@@ -82,6 +82,17 @@ export interface ConfigCheck {
     requiresApproval?: boolean
 }
 
+/** What is wrong with the condition or the reason of a rule, as the rule tester says it. */
+export interface RuleProblem extends ConfigIssue {
+    /** Offsets in that text, where the server could tell. */
+    range?: { start: number; end: number }
+}
+
+export interface RuleTest {
+    /** Every rule of the document that was tried, in its order. */
+    rules: { ruleId: string; problems: RuleProblem[] }[]
+}
+
 /** A `${NAME}` of an export (03 §21, 14 §2.3), with where its document uses it. */
 export type ImportPlaceholder = {
     name: string
@@ -1091,6 +1102,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             post<ConfigCheck>(configPath(project, '/validate'), { document }),
         checkStoredDraft: (project: string, etag: string) =>
             post<ConfigCheck>(configPath(project, '/validate'), {}, { 'if-match': etag }),
+        /** Tries the rules of a document. With no release type, only what is wrong with them is said. */
+        testRules: (project: string, document: unknown) =>
+            post<RuleTest>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/rules/test`, {
+                document,
+                releaseTypes: []
+            }),
         publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
             post<PublishOutcome>(
                 configPath(project, '/publish'),
