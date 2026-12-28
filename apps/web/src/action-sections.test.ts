@@ -119,6 +119,17 @@ describe('the sections of an action', () => {
         expect(lines({ lock: { scope, group: 'ship' } }).lock).toBe(said)
     })
 
+    it('does not say no rule names it where the rules cannot be read', () => {
+        expect(lines({}, { rules: 'patch' }).rules).toBe('The rules cannot be read')
+    })
+
+    it.each([[{ disable: 'deploy' }], [{ recommend: ['deploy'] }], [{ warn: [1] }], ['deploy'], [null]])(
+        'does not say none does where what a rule does is %j',
+        (then) => {
+            expect(lines({}, { rules: [{ id: 'r', then }] }).rules).toBe('1 rule cannot be read')
+        }
+    )
+
     it('says no time for a result that is not followed', () => {
         expect(lines({ result: { mode: 'fire_and_forget', timeout: '30m' } }).result).toBe('Not followed')
     })

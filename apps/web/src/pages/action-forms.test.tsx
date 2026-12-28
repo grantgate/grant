@@ -362,7 +362,7 @@ describe('the list of actions', () => {
         await settle()
 
         expect(document.body.textContent).toContain(
-            'where it shows, its inputs, what it runs, what it sends, its guards and its lock. The rest'
+            'what it runs, what it sends, its guards and its lock, and lists the rules that name it. The rest'
         )
     })
 })

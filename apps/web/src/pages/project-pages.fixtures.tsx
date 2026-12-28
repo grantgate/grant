@@ -37,6 +37,7 @@ import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { readAt } from './follow.ts'
 import { ImportProject } from './import.tsx'
+import { actionRulesChunk } from './lazy-page.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
@@ -981,6 +982,8 @@ function BuilderProbe() {
 /** `framed`: inside the menu of the app, for a test that moves about by it. */
 export async function render(path: string, framed = false) {
     const page = container
+    // Had before it is drawn, so that no test depends on how soon the chunk comes.
+    await actionRulesChunk.ask()
     const rootRoute = createRootRoute(framed ? { component: Frame } : {})
     const configure = createRoute({
         getParentRoute: () => rootRoute,

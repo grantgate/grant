@@ -102,7 +102,7 @@ const actionRoute = createRoute({
     validateSearch: readActionSearch,
     component: ProjectAction
 })
-// Loaded by itself: reading conditions as rows brings the CEL library's parser.
+// Loaded by itself, as are an action's rules: reading conditions as rows and saying them in words is for these.
 const rulesRoute = createRoute({
     getParentRoute: () => configureRoute,
     path: 'rules',
