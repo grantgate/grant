@@ -19,6 +19,7 @@
         "releases": "Releases",
         "runs": "Runs",
         "configuration": "Configuration",
+        "environments": "Environments",
         "actions": "Actions",
         "rules": "Rules",
         "export": "Export",

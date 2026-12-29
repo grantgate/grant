@@ -294,6 +294,49 @@
         "listOr": " or ",
         "jsonLink": "in the JSON of the configuration"
     },
+    "environments": {
+        "title": "Environments",
+        "lede": "The places a release goes to, in the order it gets there. This is how each one opens, and an action or a rule can ask for more.",
+        "unnamed": "Unnamed environment",
+        "unreadable": "The environments of this draft are written in a way this page cannot show. Correct them in the JSON on the Configuration page.",
+        "none": "No environment yet",
+        "noneBody": "A release goes to an environment. Add the places yours go to in the JSON on the Configuration page.",
+        "protected": "protected",
+        "noActions": "No action runs here yet",
+        "actions": "{count, plural, one {# action runs here} other {# actions run here}}",
+        "color": {
+            "gray": "Gray",
+            "red": "Red",
+            "orange": "Orange",
+            "amber": "Amber",
+            "yellow": "Yellow",
+            "green": "Green",
+            "teal": "Teal",
+            "cyan": "Cyan",
+            "blue": "Blue",
+            "indigo": "Indigo",
+            "violet": "Violet",
+            "pink": "Pink",
+            "written": "Colour written as {color}"
+        },
+        "opens": {
+            "nobody": "Nobody has to approve a run.",
+            "approvals": "{count, plural, one {A run waits for # approval.} other {A run waits for # approvals.}}",
+            "passkey": "Whoever runs it confirms with a passkey.",
+            "protected": "As it is protected, a run is always confirmed and nobody approves their own.",
+            "weekly": "{count, plural, one {It has # recurring freeze.} other {It has # recurring freezes.}}",
+            "dates": "{count, plural, one {It is frozen for # range of dates.} other {It is frozen for # ranges of dates.}}",
+            "hoursClosed": "A run starts only in office hours.",
+            "hoursApproval": "Outside office hours a run needs an approval.",
+            "anyTime": "It is open at any time."
+        },
+        "rails": {
+            "approvals": "{count, plural, one {Your organization asks at least # approval of a protected environment.} other {Your organization asks at least # approvals of a protected environment.}}",
+            "self": "Your organization never lets whoever asked for a run in a protected environment approve it.",
+            "changes": "A change that affects a protected environment is published once another person approves it.",
+            "unread": "Grant could not read what your organization requires. Reload the page to try again."
+        }
+    },
     "newAction": {
         "title": "New action",
         "sayLabel": "Say what the button says.",

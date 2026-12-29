@@ -19,6 +19,7 @@ import {
     AccessPage,
     AuditOrganizationPage,
     AuditProjectPage,
+    EnvironmentsPage,
     RulePage,
     RulesPage
 } from './pages/lazy-page.tsx'
@@ -119,6 +120,12 @@ const configureIndexRoute = createRoute({
     path: '/',
     component: ConfigureIndex
 })
+// Loaded by itself, as the rules are.
+const environmentsRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'environments',
+    component: EnvironmentsPage
+})
 const actionsRoute = createRoute({
     getParentRoute: () => configureRoute,
     path: 'actions',
@@ -214,7 +221,14 @@ const router = createRouter({
         projectsRoute,
         importRoute,
         projectRoute,
-        configureRoute.addChildren([configureIndexRoute, actionsRoute, actionRoute, rulesRoute, ruleRoute]),
+        configureRoute.addChildren([
+            configureIndexRoute,
+            environmentsRoute,
+            actionsRoute,
+            actionRoute,
+            rulesRoute,
+            ruleRoute
+        ]),
         releasesRoute,
         createReleaseRoute,
         releaseRoute,

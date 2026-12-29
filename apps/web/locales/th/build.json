@@ -294,6 +294,49 @@
         "listOr": " หรือ ",
         "jsonLink": "ใน JSON ของการตั้งค่า"
     },
+    "environments": {
+        "title": "Environment",
+        "lede": "ปลายทางที่ Release ไปถึงเรียงตามลำดับ แต่ละรายการบอกว่าเปิดให้ Run อย่างไร โดย Action หรือ Rule อาจกำหนดเพิ่มได้",
+        "unnamed": "Environment ไม่มีชื่อ",
+        "unreadable": "Environment ในฉบับร่างนี้เขียนในรูปแบบที่หน้านี้แสดงไม่ได้ แก้ได้ใน JSON ที่หน้า Configuration",
+        "none": "ยังไม่มี Environment",
+        "noneBody": "Release ต้องมีปลายทาง เพิ่ม Environment ใน JSON ที่หน้า Configuration",
+        "protected": "Protected",
+        "noActions": "ยังไม่มี Action ที่ Run ที่นี่",
+        "actions": "{count, plural, other {มี # Action ที่ Run ที่นี่}}",
+        "color": {
+            "gray": "เทา",
+            "red": "แดง",
+            "orange": "ส้ม",
+            "amber": "อำพัน",
+            "yellow": "เหลือง",
+            "green": "เขียว",
+            "teal": "เขียวหัวเป็ด",
+            "cyan": "ฟ้าอมเขียว",
+            "blue": "น้ำเงิน",
+            "indigo": "คราม",
+            "violet": "ม่วง",
+            "pink": "ชมพู",
+            "written": "สีที่เขียนไว้คือ {color}"
+        },
+        "opens": {
+            "nobody": "Run ได้โดยไม่ต้องมีคนอนุมัติ",
+            "approvals": "{count, plural, other {Run ต้องรออนุมัติ # ครั้ง}}",
+            "passkey": "คนที่ Run ต้องยืนยันด้วย Passkey",
+            "protected": "เพราะเป็น Protected จึงต้องยืนยันก่อน Run เสมอ และอนุมัติของตัวเองไม่ได้",
+            "weekly": "{count, plural, other {มีช่วง Freeze ที่เกิดซ้ำ # ช่วง}}",
+            "dates": "{count, plural, other {มีช่วง Freeze ตามวันที่ # ช่วง}}",
+            "hoursClosed": "เริ่ม Run ได้เฉพาะในเวลาทำการ",
+            "hoursApproval": "นอกเวลาทำการ Run ต้องมีคนอนุมัติ",
+            "anyTime": "เปิดให้ Run ได้ตลอดเวลา"
+        },
+        "rails": {
+            "approvals": "{count, plural, other {องค์กรกำหนดว่า Environment แบบ Protected ต้องได้รับอนุมัติอย่างน้อย # ครั้ง}}",
+            "self": "องค์กรไม่ให้คนที่ขอ Run ใน Environment แบบ Protected อนุมัติของตัวเอง",
+            "changes": "การแก้ที่กระทบ Environment แบบ Protected จะ Publish ได้เมื่อมีอีกคนอนุมัติ",
+            "unread": "อ่านข้อกำหนดขององค์กรไม่สำเร็จ โหลดหน้านี้ใหม่เพื่อลองอีกครั้ง"
+        }
+    },
     "newAction": {
         "title": "สร้าง Action",
         "sayLabel": "ใส่ข้อความบนปุ่ม",
