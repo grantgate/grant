@@ -1477,7 +1477,7 @@
         margin-inline-start: var(--s-2);
     }
 
-    /* Each variable: its name and its value, and what is wrong with it under them. */
+    /* Each variable: its name and its value, then what reads it. */
     .varrows {
         border-top: 1px solid var(--ink);
     }
@@ -1505,8 +1505,16 @@
         min-width: 0;
     }
 
-    .varrow__more {
-        grid-column: 2 / -1;
+    .varrow__reads {
+        display: grid;
+        grid-column: 2;
+        justify-items: start;
+        gap: var(--s-2);
+    }
+
+    .varplaces {
+        display: grid;
+        gap: var(--s-1);
     }
 
     @media (max-width: 63.99rem) {
@@ -1514,7 +1522,7 @@
             grid-template-columns: minmax(0, 1fr);
         }
 
-        .varrow__more {
+        .varrow__reads {
             grid-column: 1;
         }
     }
