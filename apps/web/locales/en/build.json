@@ -1681,7 +1681,7 @@
         "lede": "The chats this project’s cards go to, and what sends there.",
         "unreadable": "The channels are written as something other than a list of channels. Correct them as JSON on the Configuration page.",
         "none": "No channel yet",
-        "noneBody": "Nothing is posted to a chat until there is a channel and something sends to it. Channels are added as JSON on the Configuration page.",
+        "noneBody": "Nothing is posted to a chat until there is a channel and something sends to it.",
         "unnamed": "Without a name",
         "loading": "Loading…",
         "unchecked": "Not looked at",
@@ -1693,7 +1693,8 @@
             "channel": "Channel",
             "target": "Where it posts",
             "connection": "Connection",
-            "hears": "What sends there"
+            "hears": "What sends there",
+            "do": "Change"
         },
         "kind": {
             "google_chat": "Google Chat",
@@ -1731,6 +1732,45 @@
             "cards": "{count, plural, one {Has # card template of its own} other {Has # card templates of its own}}",
             "nothing": "Nothing sends here",
             "unnamedRoute": "without a name"
-        }
+        },
+        "add": "Add a channel",
+        "full": "A project has at most {count, plural, one {# channel} other {# channels}}.",
+        "change": "Change",
+        "changeNamed": "Change {name}",
+        "form": {
+            "titleAdd": "Add a channel",
+            "titleChange": "Change {name}",
+            "name": "Name",
+            "giveName": "Give it a name.",
+            "nameTaken": "Another channel has this name.",
+            "connection": "Connection",
+            "chooseConnection": "Choose a connection",
+            "giveConnection": "Choose the connection it posts through.",
+            "noSender": "No connection of this organization can post cards yet.",
+            "addConnection": "Add a connection",
+            "opensTab": "(opens in a new tab)",
+            "mode": "How it posts",
+            "app": "As the Chat app",
+            "appWhat": "The app has to be in the space. Buttons can be pressed in the chat.",
+            "webhook": "Through an incoming webhook",
+            "webhookWhat": "Needs only the webhook’s URL. Its cards have no buttons that act: people open Grant.",
+            "space": "Space",
+            "spaceHelp": "Its name, such as spaces/AAAA, from the space’s address in Google Chat. A test of the connection lists the spaces the app is in.",
+            "secret": "Secret that holds the webhook URL",
+            "secretHelp": "Add the URL to the connection’s secrets under a name such as RELEASE_HOOK_URL, and write that name here. Never write the URL itself here.",
+            "address": "Target",
+            "target": {
+                "give": "Say where it posts.",
+                "secret": "A secret’s name is upper-case letters, digits and _, such as RELEASE_HOOK_URL.",
+                "space": "A space’s name starts with spaces/, such as spaces/AAAA."
+            },
+            "language": "Language of its cards",
+            "zone": "Time zone of its cards",
+            "zoneHelp": "Such as Asia/Bangkok. Empty: {zone}.",
+            "add": "Add the channel",
+            "save": "Save",
+            "cancel": "Cancel"
+        },
+        "phoneOnly": "To change the channels, open this on a wider screen."
     }
 }
