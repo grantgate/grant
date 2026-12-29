@@ -960,7 +960,9 @@
             "releaseType": "ชนิด Release",
             "source": "ที่มา",
             "environment": "Environment",
-            "environmentProtection": "การป้องกัน Environment"
+            "environmentProtection": "การป้องกัน Environment",
+            "eventType": "เหตุการณ์",
+            "eventStatus": "สถานะ"
         },
         "when": "เมื่อ",
         "howWrite": "วิธีเขียนเงื่อนไข",
@@ -1009,7 +1011,12 @@
         "giveValue": "ใส่ค่า",
         "bare": "เมื่อไม่มี {what} จะตัดสินเงื่อนไขนี้ไม่ได้",
         "addTest": "เพิ่มการตรวจว่ามีค่าหรือไม่",
-        "refusedField": "อ่าน {name} ซึ่งแถวเงื่อนไขถามถึงไม่ได้"
+        "refusedField": "อ่าน {name} ซึ่งแถวเงื่อนไขถามถึงไม่ได้",
+        "everyEvent": "ทุกเหตุการณ์ Route นี้รับทั้งหมด",
+        "everyEventButton": "ทุกเหตุการณ์",
+        "addEventCondition": "เพิ่มเงื่อนไข หรือเลือกทุกเหตุการณ์",
+        "writeEventCondition": "เขียนเงื่อนไข หรือเขียน `true` สำหรับทุกเหตุการณ์",
+        "eventExpressionHelp": "เช่น event.type == \"run.finished\" เขียน true สำหรับทุกเหตุการณ์"
     },
     "guards": {
         "jsonNote": "เพิ่มกลุ่มได้ใน {link}",
@@ -1833,6 +1840,17 @@
         "remove": {
             "question": "ลบ {name} หรือไม่?",
             "body": "ข่าวของ Route นี้จะไปตามที่ Route อื่นและ Channel เริ่มต้นส่ง"
+        },
+        "add": "เพิ่ม Route",
+        "edit": {
+            "name": "ชื่อ",
+            "nameHelp": "เว้นว่างได้",
+            "unwritable": "เงื่อนไขไม่ได้เขียนเป็นข้อความ แก้ได้ในแบบ JSON ที่หน้าการตั้งค่า",
+            "to": "ส่งไปที่",
+            "stop": "ไม่อ่าน Route ถัดไป",
+            "stopHelp": "เมื่อ Route นี้รับเหตุการณ์แล้ว Route ที่อยู่ด้านล่างจะไม่ถูกดู",
+            "done": "เสร็จ",
+            "unfinished": "กรอกเงื่อนไขให้ครบก่อน หรือลบแถวที่ยังไม่ครบ"
         }
     }
 }

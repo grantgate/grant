@@ -960,7 +960,9 @@
             "releaseType": "release type",
             "source": "source",
             "environment": "environment",
-            "environmentProtection": "environment protection"
+            "environmentProtection": "environment protection",
+            "eventType": "event",
+            "eventStatus": "status"
         },
         "when": "When",
         "howWrite": "How to write the condition",
@@ -1009,7 +1011,12 @@
         "giveValue": "Give it a value.",
         "bare": "Where there is no {what}, this cannot be judged.",
         "addTest": "Add the test for a missing value",
-        "refusedField": "It reads {name}, which no row can ask about."
+        "refusedField": "It reads {name}, which no row can ask about.",
+        "everyEvent": "Every event: the route takes all of them.",
+        "everyEventButton": "Every event",
+        "addEventCondition": "Add a condition, or choose every event.",
+        "writeEventCondition": "Write the condition, or `true` for every event.",
+        "eventExpressionHelp": "Such as event.type == \"run.finished\". Write true for every event."
     },
     "guards": {
         "jsonNote": "Groups are added in {link}.",
@@ -1833,6 +1840,17 @@
         "remove": {
             "question": "Remove {name}?",
             "body": "Its news then goes where the other routes and the default send it."
+        },
+        "add": "Add a route",
+        "edit": {
+            "name": "Name",
+            "nameHelp": "May be left empty.",
+            "unwritable": "Its condition is not written as text. Correct it as JSON on the Configuration page.",
+            "to": "Send to",
+            "stop": "Read no route after this one",
+            "stopHelp": "When this route takes an event, the ones below it are not looked at.",
+            "done": "Done",
+            "unfinished": "Finish the conditions first, or remove the row that is not finished."
         }
     }
 }

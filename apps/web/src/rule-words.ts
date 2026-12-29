@@ -458,14 +458,17 @@ export function ruleSentence(document: unknown, rule: unknown, t?: TFunction<'bu
 }
 
 /** What is missing where a row has nothing to read, by the start of its name. */
-export const subjectOf = (field: RowField, t?: TFunction<'build'>) =>
-    words(t)(
-        field.startsWith('release.version')
+export const subjectOf = (field: RowField, t?: TFunction<'build'>) => {
+    const base = plain(field)
+
+    return words(t)(
+        base.startsWith('release.version')
             ? 'rules.subject.version'
-            : field === 'release.commit.branch'
+            : base === 'release.commit.branch'
               ? 'rules.subject.branch'
               : 'rules.subject.environment'
     )
+}
 
 /** A second line for a rule that holds something back and has a row written without its test. */
 export function failingNote(rule: unknown, document: unknown, t?: TFunction<'build'>): string | undefined {
