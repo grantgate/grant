@@ -30,6 +30,7 @@ import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
 import { termsHint, termsWord } from '../error-text.ts'
 import type { ErrorTerms, SettingsErrorWord } from '../error-words.ts'
+import { HelpButton } from '../help-button.tsx'
 import { currentLocale } from '../i18n.ts'
 import { type Notice, noticeText, said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -1061,8 +1062,11 @@ function DraftForm(props: {
     const failing = check !== null && (!check.valid || check.errors.length > 0)
 
     return (
-        <section className="sections draft">
-            <h2 className="h">{t('config.draftHeading')}</h2>
+        <section className="sections draft" data-help="revision.publish">
+            <div className="helphead">
+                <h2 className="h">{t('config.draftHeading')}</h2>
+                <HelpButton topic="revision.publish" name={t('config.draftHeading')} />
+            </div>
             {draft.rejection && (
                 <Note
                     tone="care"
@@ -1178,8 +1182,11 @@ function Pending(props: {
     const errors = findings?.errors ?? []
 
     return (
-        <section className="sections draft">
-            <h2 className="h">{t('config.waitingHeading')}</h2>
+        <section className="sections draft" data-help="revision.approval">
+            <div className="helphead">
+                <h2 className="h">{t('config.waitingHeading')}</h2>
+                <HelpButton topic="revision.approval" name={t('config.waitingHeading')} />
+            </div>
             <p>
                 {summary?.touchesProtected ? t('config.protectedApproves') : t('config.someoneApproves')}
                 {summary &&

@@ -1855,7 +1855,7 @@
     },
     "trial": {
         "title": "Try it",
-        "lede": "Pick an event to see where the draft as it is now would send it, if it happened now. A channel that already has the card of a run also sees it updated, whatever the routes say by then. Nothing is posted.",
+        "lede": "Pick an event to see where the draft as it is now would send it, if it happened now. A run's card that is updated by editing the posted message goes on being edited, whatever the routes say by then. Nothing is posted.",
         "needsType": "Add a release type first: every event is of a release.",
         "event": "Event",
         "status": "How it ended",

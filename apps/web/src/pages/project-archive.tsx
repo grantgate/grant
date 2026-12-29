@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { apiFor, type Project } from '../api.ts'
+import { HelpButton } from '../help-button.tsx'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
@@ -156,10 +157,13 @@ export function ArchiveProject({
     }
 
     return (
-        <section aria-labelledby="archive-question" className="sections later">
-            <h2 id="archive-question" ref={question} tabIndex={-1} className="h">
-                {t('archive.archiveTitle', { name })}
-            </h2>
+        <section aria-labelledby="archive-question" className="sections later" data-help="project.archive">
+            <div className="helphead">
+                <h2 id="archive-question" ref={question} tabIndex={-1} className="h">
+                    {t('archive.archiveTitle', { name })}
+                </h2>
+                <HelpButton topic="project.archive" name={t('archive.archive')} />
+            </div>
             <p>{t('archive.stops')}</p>
             <p>{t('archive.sent')}</p>
             <p>{t('archive.kept')}</p>

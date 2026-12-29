@@ -85,7 +85,7 @@
         "connections": "Connections",
         "connectionsHelp": "Choose which of this organization's connections each one is. One left for later stays as it is in the draft, and publishing reports it until it is chosen.",
         "setLater": "Set later",
-        "secretsHelp": "Grant cannot store a project's secret values yet. Publishing does not check secrets: actions that use one fail when run until Grant can store it.",
+        "secretsHelp": "The file holds only the names of these secrets. Add each value to the connection that uses it. Publishing does not check that it is there: what needs a missing one fails.",
         "secret": "Secret {name}{description}",
         "description": ": {description}",
         "readRisks": "I read what this configuration runs and who may run it.",
@@ -131,7 +131,7 @@
         "noConnectionYet": "This organization has no {kind} connection yet: leave it for later. Add one on the {link} page; what you type here is kept.",
         "noConnectionYetNoKind": "This organization has no connection yet: leave it for later. Add one on the {link} page; what you type here is kept.",
         "publishingUnbound": "Publishing it reports the connections still to bind.",
-        "noSecrets": "Grant cannot store the secrets it names yet, so actions that use them fail when run.",
+        "noSecrets": "Add the secrets it names to the connections that use them: what needs a missing one fails.",
         "reviewPublish": "Review it, then publish it.",
         "importedNotice": "Imported {project} as a draft.",
         "fixFindings": "Fix what publishing would refuse, then publish it."
@@ -400,7 +400,7 @@
         "archive": "Archive project",
         "archiveTitle": "Archive {name}?",
         "stops": "An archived project starts nothing new: it takes no announcements, no run can be started or approved in it, a queued run is not sent, and its new cards have no buttons and recommend nothing.",
-        "sent": "What was already sent still runs to its end and says so: its reports, checklist ticks, finishing, cancelling and rejecting all work.",
+        "sent": "What was already sent still runs to its end and says so: its reports, checklist ticks and finishing all work. A run that was not sent can still be cancelled or rejected.",
         "kept": "Nothing is deleted and the slug stays. The configuration can still be edited and published: publishing starts nothing while the project is archived. It can be restored here.",
         "archiving": "Archiving…",
         "keep": "Keep the project"
