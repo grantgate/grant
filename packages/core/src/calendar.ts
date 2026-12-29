@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Environment } from '@grantgate/config-model'
-import { LIMITS } from '@grantgate/config-model'
+import { type Environment, freezeDateBounds, LIMITS } from '@grantgate/config-model'
 import { businessHoursAt } from './business-hours.ts'
 import { fixedDateFreezeAt } from './fixed-date-freeze.ts'
-import { freezeDateBounds } from './freeze-date-bounds.ts'
 import { recurringFreezeAt } from './recurring-freeze.ts'
 
 type Policies = Environment['policies']

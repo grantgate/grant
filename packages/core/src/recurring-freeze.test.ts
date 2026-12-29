@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { compileCron, LIMITS } from '@grantgate/config-model'
+import { compileCron, LIMITS, localCalendar } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { localCalendar } from './local-calendar.ts'
 import { recurringFreezeAt } from './recurring-freeze.ts'
 
 type Windows = Parameters<typeof recurringFreezeAt>[0]

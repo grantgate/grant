@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Environment } from '@grantgate/config-model'
-import { localCalendar } from './local-calendar.ts'
+import { type Environment, localCalendar } from '@grantgate/config-model'
 
 type Schedule = NonNullable<Environment['policies']['businessHours']>
 export type BusinessHoursOutcome =

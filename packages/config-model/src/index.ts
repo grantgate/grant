@@ -64,6 +64,8 @@ export {
     holdsAddress,
     mentionsOf
 } from './export-build.ts'
+export { freezeDateBounds } from './freeze-date-bounds.ts'
+export { type FreezeSpan, recurringFreezeSpans } from './freeze-spans.ts'
 export {
     actionPlaces,
     approverList,
@@ -91,6 +93,8 @@ export {
     projectConfigJsonSchemaText,
     schemaWords
 } from './json-schema.ts'
+export { localCalendar } from './local-calendar.ts'
+export { type WallTimeInstants, wallTimesIn } from './local-wall-time.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { offeredNames } from './offered-names.ts'
 export { ENVIRONMENT_COLORS, type ParseResult, parseConfig } from './parse.ts'
