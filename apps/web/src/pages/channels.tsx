@@ -29,6 +29,7 @@ import { type Builder, useBuilder } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
+import { RouteTrial } from './route-trial.tsx'
 
 /** The organization's connections, and which kinds of them this server posts cards with. */
 function useSenders({ client, organization }: Builder) {
@@ -57,7 +58,7 @@ function useSenders({ client, organization }: Builder) {
 export function ProjectChannels() {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { document: draft, published, canEdit, edit, issues } = builder
+    const { document: draft, published, canEdit, canConfigure, edit, issues } = builder
     const known = useSenders(builder)
     // The key of the one being changed, or `new`.
     const [open, setOpen] = useState<string | null>(null)
@@ -188,6 +189,7 @@ export function ProjectChannels() {
                     </tbody>
                 </table>
             )}
+            {canConfigure && routed && <RouteTrial builder={builder} known={known} />}
             {(open === 'new' || changing) && known.connections && known.senders && (
                 <ChannelForm
                     channel={changing}

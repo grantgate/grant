@@ -149,7 +149,7 @@
             "notifyAlso": "แจ้งไปที่ {count} ช่องทางด้วย",
             "notifyMissing": "{missing}",
             "notifyBoth": "แจ้งไปที่ {count} ช่องทางด้วย · {missing}",
-            "listAnd": " และ",
+            "listAnd": " และ ",
             "asksNext": " และ"
         },
         "sentence": {
@@ -1851,6 +1851,46 @@
             "stopHelp": "เมื่อ Route นี้รับเหตุการณ์แล้ว Route ที่อยู่ด้านล่างจะไม่ถูกดู",
             "done": "เสร็จ",
             "unfinished": "กรอกเงื่อนไขให้ครบก่อน หรือลบแถวที่ยังไม่ครบ"
+        }
+    },
+    "trial": {
+        "title": "ลองดู",
+        "lede": "การลองนี้ไม่โพสต์อะไร เลือกเหตุการณ์เพื่อดูว่าฉบับร่างตอนนี้จะส่งไปที่ไหน หากเกิดขึ้นตอนนี้ ส่วน Channel ที่มีการ์ดของ Run อยู่แล้วจะเห็นการ์ดนั้นถูกอัปเดตด้วย ไม่ว่า Route ตอนนั้นจะเป็นอย่างไร",
+        "needsType": "เพิ่ม Release type ก่อน เพราะทุกเหตุการณ์เป็นของ Release",
+        "event": "เหตุการณ์",
+        "status": "ผลที่จบ",
+        "releaseType": "Release type",
+        "environment": "Environment",
+        "noEnvironment": "ไม่มี Environment",
+        "action": "Action",
+        "anyAction": "ไม่ระบุ",
+        "go": "ดูว่าไปที่ไหน",
+        "going": "กำลังดู…",
+        "stale": "มีการเปลี่ยนแปลงหลังจากนั้น ลองอีกครั้ง",
+        "nobody": "ไม่มี Channel ไหนได้รับ",
+        "gets": "{count, plural, other {# Channel ได้รับ}}",
+        "may": "{count, plural, other {# Channel อาจได้รับ}}",
+        "maybe": "อาจได้รับ",
+        "byRoutes": "{count, plural, other {จาก Route {names}}}",
+        "byDefault": "ในฐานะ Channel เริ่มต้น",
+        "byAction": "{count, plural, other {เพราะ Action {names} ส่งไปที่นี่}}",
+        "unreached": "ไม่มีการ์ดไปถึง ดูที่ Channel ด้านบน",
+        "routes": "ผลของแต่ละ Route",
+        "result": {
+            "matched": "รับ",
+            "notMatched": "ไม่รับ",
+            "depends": "ขึ้นกับสิ่งที่ไม่ได้เลือกไว้",
+            "failed": "ประเมินไม่ได้ จึงไม่ส่งอะไร",
+            "notReached": "ไม่ถูกอ่าน เพราะ Route ก่อนหน้าสั่งให้หยุด",
+            "notTried": "ไม่ได้ลอง เพราะงานของการลองหมดก่อน"
+        },
+        "dependsHelp": "สิ่งที่ไม่ได้เลือกในที่นี้ เช่น Action ที่จะรัน ใครเป็นคนสั่งรัน หรือเวอร์ชันและ field ของ Release เหตุการณ์จริงจะมีข้อมูลเหล่านี้",
+        "ifAction": "{count, plural, other {หาก Action ที่รันคือ {names}}}",
+        "ranOut": "เงื่อนไขใช้งานมากกว่าที่การลองหนึ่งครั้งมี จึงยังไม่รู้ครบว่า Channel ไหนได้รับ ลองย่อเงื่อนไขให้สั้นลง หากเป็นเหตุการณ์ของ Run การเลือก Action ก็ช่วยได้",
+        "invalid": "ฉบับร่างมีข้อผิดพลาด จึงยังไม่ได้ลอง แก้สิ่งต่อไปนี้ก่อน",
+        "at": {
+            "route": "Route {name}",
+            "channel": "Channel {name}"
         }
     }
 }

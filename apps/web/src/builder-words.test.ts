@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 // The key of a row's whole sentence, by the shape of what the row says.
 import { afterEach, describe, expect, it } from 'vitest'
-import { alsoText, askText, rowKeyOf } from './builder-words.ts'
+import { alsoText, askText, joinAnd, rowKeyOf } from './builder-words.ts'
 import { chooseLocale, i18n } from './i18n.ts'
 
 const shape = (over: Partial<Parameters<typeof rowKeyOf>[0]> = {}) =>
@@ -66,6 +66,15 @@ describe('what a run asks for first', () => {
             'ได้รับอนุมัติ 1 ครั้ง บน A และ B และหลังจากพิมพ์ยืนยัน บน C และหลังจากยืนยัน ใช้ Passkey และได้รับอนุมัติ 2 ครั้ง บน D'
         )
         expect(alsoText(['rule', 'hours'], words())).toBe('Rule หรือ เวลาทำการ')
+    })
+
+    it('leaves a space on both sides of "and" before the last name of a Thai list', async () => {
+        await chooseLocale('th', false)
+
+        expect(joinAnd(['On call', 'Releases'], words())).toBe('On call และ Releases')
+        expect(joinAnd(['Development', 'Staging', 'Production'], words())).toBe(
+            'Development Staging และ Production'
+        )
     })
 
     it('says what else may ask', () => {

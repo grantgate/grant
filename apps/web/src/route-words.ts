@@ -3,32 +3,23 @@
 
 import { readRows } from '@grantgate/expression/rows'
 import type { TFunction } from 'i18next'
+import type { TriedEvent } from './api.ts'
 import { isItemList, member } from './draft-document.ts'
 import type { Item } from './environment-facts.ts'
 import { declaredFieldsOf } from './release-fields.ts'
 import { rowsWords } from './rule-words.ts'
 
-/**
- * The events a route is ever asked about, and the statuses they then have: a run's card is posted for some
- * of its states only, and a release's when it is ready or has failed. A test holds both to `core`.
- */
-export const ROUTED_EVENTS = [
-    'release.ready',
-    'release.failed',
-    'run.awaiting_approval',
-    'run.started',
-    'run.finished'
-] as const
-export const ROUTED_STATUSES = [
-    'ready',
-    'failed',
-    'awaiting_approval',
-    'running',
-    'succeeded',
-    'timed_out',
-    'dispatch_failed',
-    'cancelled'
-] as const
+/** The events that read the routes, each with the statuses it is read with. */
+export const EVENT_STATUSES = {
+    'release.ready': ['ready'],
+    'release.failed': ['failed'],
+    'run.awaiting_approval': ['awaiting_approval'],
+    'run.started': ['running'],
+    'run.finished': ['succeeded', 'failed', 'timed_out', 'dispatch_failed', 'cancelled']
+} as const satisfies Record<TriedEvent, readonly string[]>
+
+export const ROUTED_EVENTS = Object.keys(EVENT_STATUSES) as TriedEvent[]
+export const ROUTED_STATUSES = [...new Set(Object.values(EVENT_STATUSES).flat())]
 
 export const routeItems = (document: unknown): Item[] => {
     const list = member(document, 'routing')

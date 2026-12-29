@@ -1356,6 +1356,24 @@
     .routes__editor > p {
         justify-self: start;
     }
+
+    .trial {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-3);
+        align-items: flex-end;
+    }
+
+    .trial__pick {
+        display: grid;
+        gap: var(--s-1);
+        min-width: 10rem;
+    }
+
+    .trial__list {
+        display: grid;
+        gap: var(--s-3);
+    }
 }
 
 @layer components {

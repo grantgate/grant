@@ -140,6 +140,24 @@ export interface TestedRelease {
     unreadable: string[]
 }
 
+/** The events that read the routes of a project. */
+export type TriedEvent =
+    | 'release.ready'
+    | 'release.failed'
+    | 'run.awaiting_approval'
+    | 'run.started'
+    | 'run.finished'
+
+/** Where an event would go (04 §13.2). `sure` is false where that depends on what was not picked. */
+export interface RouteTest {
+    routes: {
+        id: string
+        result: 'matched' | 'not_matched' | 'depends' | 'failed' | 'not_reached' | 'not_tried'
+        message?: string
+    }[]
+    channels: { id: string; sure: boolean; routes: string[]; default: boolean; actions: string[] }[]
+}
+
 export interface RuleTest {
     /** Every rule of the document that was tried, in its order. */
     rules: { ruleId: string; problems: RuleProblem[] }[]
@@ -1567,6 +1585,18 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 releaseTypes,
                 ...(sample && { sample })
             }),
+        /** Where an event picked by hand would go by the routes of a document. Nothing is posted. */
+        testRoutes: (
+            project: string,
+            asked: {
+                document: unknown
+                event: TriedEvent
+                status?: string
+                releaseType: string
+                environment?: string
+                action?: string
+            }
+        ) => post<RouteTest>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/routes/test`, asked),
         /** What announcing each tag would do, by the stored draft or the published configuration. */
         testTags: (
             project: string,
