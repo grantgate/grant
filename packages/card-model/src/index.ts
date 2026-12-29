@@ -5,6 +5,7 @@
 export { DEFAULT_CARDS, defaultCards, howToApprove } from './defaults.ts'
 export { fitToBudget } from './fit.ts'
 export { defaultRunTitle, STATUS_ICONS, strings } from './i18n.ts'
+export { buttonLabels } from './labels.ts'
 export {
     cardHash,
     chatAnswerText,
