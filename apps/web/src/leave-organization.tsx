@@ -110,9 +110,7 @@ export function LeaveOrganizationDialog({
                         />
                     }
                     onClose={onClose}
-                    onCancel={(event) => {
-                        if (leave.busy) event.preventDefault()
-                    }}
+                    stays={leave.busy}
                     actions={
                         <>
                             <Button disabled={leave.busy} onClick={onClose}>

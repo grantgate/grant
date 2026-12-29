@@ -1738,11 +1738,41 @@ describe('removing a member and leaving', () => {
         expect(dialog()).toBeNull()
     })
 
-    it('does not move the keyboard when a write lands after its dialog was closed', async () => {
-        let release = (_response: Response) => {}
-        server.updateHeld = new Promise<Response>((resolve) => {
-            release = resolve
-        })
+    it.each([
+        ['role', 'Change role for Carol', 'Change role', 'updateHeld'],
+        ['removal', 'Remove Carol from the organization', 'Remove member', 'removeHeld']
+    ] as const)(
+        'keeps the %s dialog through a close by the browser, and says the refusal in it',
+        async (kind, asked, confirm, held) => {
+            let release = (_response: Response) => {}
+            server[held] = new Promise<Response>((resolve) => {
+                release = resolve
+            })
+            await render()
+            await act(async () => memberAction('carol@acme.test', asked)?.click())
+            await settle()
+            if (kind === 'role') await choose('New role', 'admin')
+            await settle()
+            await inDialog(confirm)
+
+            const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+            await act(async () => void document.body.dispatchEvent(key))
+            expect(key.defaultPrevented).toBe(true)
+            await act(async () => (dialog() as HTMLDialogElement).close())
+            await settle()
+            expect(dialog()?.open).toBe(true)
+
+            await act(async () => release(json(500, { detail: 'That could not be done.' })))
+            await settle()
+            expect(dialog()?.textContent).toContain('That could not be done.')
+            if (kind === 'role') expect((field('New role') as HTMLSelectElement).value).toBe('admin')
+            await inDialog('Cancel')
+            expect(dialog()).toBeNull()
+        }
+    )
+
+    it('closes a dialog with a write under way when the page stops', async () => {
+        server.updateHeld = new Promise<Response>(() => {})
         await render()
         await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
         await settle()
@@ -1750,30 +1780,13 @@ describe('removing a member and leaving', () => {
         await settle()
         await inDialog('Change role')
 
+        server.working = 'o-2'
         await act(async () => {
-            ;(dialog() as HTMLDialogElement).close()
+            await queries.invalidateQueries({ queryKey: ['me'] })
         })
         await settle()
-        expect(dialog()).toBeNull()
-        const elsewhere = document.body.appendChild(document.createElement('button'))
-        elsewhere.textContent = 'Elsewhere'
-        await act(async () => elsewhere.focus())
-        expect(document.activeElement).toBe(elsewhere)
 
-        await act(async () =>
-            release(
-                json(200, {
-                    id: 'm-3',
-                    userId: 'u-3',
-                    organizationId: 'o-1',
-                    role: 'admin',
-                    createdAt: '2026-12-07T09:00:00.000Z'
-                })
-            )
-        )
-        await settle()
-        expect(document.activeElement).toBe(elsewhere)
-        elsewhere.remove()
+        expect(dialog()).toBeNull()
     })
 
     it('says what is lost before removing, then removes the row and moves the keyboard', async () => {
