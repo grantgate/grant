@@ -301,32 +301,34 @@ function Branches({ type, live, found, put }: TypeForm) {
 
     return (
         <>
-            <Labelled
-                label={t('releaseTypes.branches')}
-                help={t('releaseTypes.branchesHelp')}
-                error={wrong && t('releaseTypes.patternWrong', { why: wrong })}
-                found={found('matching', 'branches')}
-            >
-                {(tied) => (
-                    <textarea
-                        {...tied}
-                        className="input input--code"
-                        rows={2}
-                        spellCheck={false}
-                        autoCapitalize="off"
-                        value={text}
-                        onChange={(event) => {
-                            setText(event.target.value)
-                            const next = lines(event.target.value)
-                            const before = member(member(live, 'matching'), 'branches')
-                            put(
-                                ['matching', 'branches'],
-                                next.length || before !== undefined ? next : undefined
-                            )
-                        }}
-                    />
-                )}
-            </Labelled>
+            <div data-help="releaseType.matching.branches">
+                <Labelled
+                    label={t('releaseTypes.branches')}
+                    help={t('releaseTypes.branchesHelp')}
+                    error={wrong && t('releaseTypes.patternWrong', { why: wrong })}
+                    found={found('matching', 'branches')}
+                >
+                    {(tied) => (
+                        <textarea
+                            {...tied}
+                            className="input input--code"
+                            rows={2}
+                            spellCheck={false}
+                            autoCapitalize="off"
+                            value={text}
+                            onChange={(event) => {
+                                setText(event.target.value)
+                                const next = lines(event.target.value)
+                                const before = member(member(live, 'matching'), 'branches')
+                                put(
+                                    ['matching', 'branches'],
+                                    next.length || before !== undefined ? next : undefined
+                                )
+                            }}
+                        />
+                    )}
+                </Labelled>
+            </div>
             {dead !== undefined && (
                 <p className="fault fault--care">
                     <WarnIcon />

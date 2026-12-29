@@ -21,6 +21,8 @@ import {
     sameName
 } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { HelpButton } from '../help-button.tsx'
+import type { HelpTopic } from '../help-topics.ts'
 import { type Ask, askOf, useSuggestions } from './executor-lookup.ts'
 import { MapSetting } from './executor-map.tsx'
 import { Labelled } from './labelled.tsx'
@@ -172,7 +174,8 @@ export function ExecutorSettings({
                 const stands = (other: ExecutorSettingView) =>
                     member(values, other.key) || given(other, settings, values, document)
 
-                return (
+                const help = HELP[setting.key]
+                const one = (
                     <Setting
                         key={setting.key}
                         {...common}
@@ -182,11 +185,26 @@ export function ExecutorSettings({
                         put={(value, kind) => write(setting.key, value, kind)}
                     />
                 )
+
+                return help ? (
+                    <div key={setting.key} className="helpbox" data-help={help}>
+                        <div>{one}</div>
+                        <HelpButton topic={help} name={setting.label} />
+                    </div>
+                ) : (
+                    one
+                )
             })}
             {others.length > 0 && <Others keys={others} />}
             {unsaid.length > 0 && <Problems found={unsaid} />}
         </>
     )
+}
+
+/** The settings that have a text of their own, whatever kind of executor asks for them. */
+const HELP: Readonly<Record<string, HelpTopic>> = {
+    ref: 'action.executor.config.ref',
+    includeGrantContext: 'action.executor.config.includeGrantContext'
 }
 
 function Others({ keys }: { keys: readonly string[] }) {

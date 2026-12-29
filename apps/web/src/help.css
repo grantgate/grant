@@ -12,6 +12,19 @@
         gap: var(--s-2);
     }
 
+    /* A box with its ? beside its label. */
+    .helpbox {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: start;
+        gap: var(--s-2);
+    }
+
+    .fold__help {
+        display: flex;
+        justify-content: flex-end;
+    }
+
     .helpbtn svg {
         width: 1.125rem;
         height: 1.125rem;

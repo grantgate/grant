@@ -99,17 +99,19 @@ export function NewReleaseType({
                     onChange={(event) => setName(event.target.value)}
                     error={tried && !name.trim() ? t('releaseTypes.giveName') : undefined}
                 />
-                <Field
-                    label={t('releaseTypes.pattern')}
-                    hint={t('releaseTypes.patternStars')}
-                    className="input--code"
-                    value={pattern}
-                    maxLength={512}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    onChange={(event) => setPattern(event.target.value)}
-                    error={wrong}
-                />
+                <div data-help="releaseType.matching.tagPattern">
+                    <Field
+                        label={t('releaseTypes.pattern')}
+                        hint={t('releaseTypes.patternStars')}
+                        className="input--code"
+                        value={pattern}
+                        maxLength={512}
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        onChange={(event) => setPattern(event.target.value)}
+                        error={wrong}
+                    />
+                </div>
                 <fieldset className="control">
                     <legend className="label">{t('releaseTypes.arrival')}</legend>
                     {SENT.map((way) => (
