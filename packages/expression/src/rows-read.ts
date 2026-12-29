@@ -14,8 +14,10 @@ import {
     METHODS,
     NOTHING,
     NULLABLE,
+    plain,
     type RowField,
     type RowKind,
+    type RowScope,
     rowKind,
     SOURCE_CHARS,
     SYMBOLS,
@@ -156,7 +158,8 @@ function comparisonOf(
 
     if ('refused' in read) {
         // Rows do ask whether there is an environment, ahead of a row about it and never alone.
-        const test = read.name === 'environment' && equality && right.op === 'value' && right.args === null
+        const asksThere = read.name === 'environment' || read.name === 'event.environment'
+        const test = asksThere && equality && right.op === 'value' && right.args === null
 
         return test ? WRITTEN : read
     }
@@ -175,7 +178,7 @@ function comparisonOf(
     const value = writtenOut(right)
 
     if (value === null) {
-        if (!equality || !(kind === 'presence' || NULLABLE.has(field))) return SHAPE
+        if (!equality || !(kind === 'presence' || NULLABLE.has(plain(field)))) return SHAPE
 
         return { field, op: op === 'is' ? 'empty' : 'not_empty' } as ConditionRow
     }
@@ -387,7 +390,8 @@ const NO = 2
 const FAILS = 4
 
 /** What goes missing together: the numbers of a version, which a scheme of `none` has none of, and an environment. */
-function subjectOf(field: RowField): string {
+function subjectOf(name: string): string {
+    const field = plain(name)
     if (field.startsWith('environment.')) return 'environment'
     if (field.startsWith('release.fields.')) return field
 
@@ -428,7 +432,7 @@ function canFail({ join, items }: ConditionRows, declared: DeclaredFields): bool
         .filter((row) => row.unguarded)
         .map((row) => row.field)
         .filter((field) => Object.hasOwn(declared, field))
-    const subjects = [...new Set([...NULLABLE].map(subjectOf)), 'environment', ...used]
+    const subjects = [...new Set([...NULLABLE].map(subjectOf)), 'environment', ...used.map(subjectOf)]
     // Every choice costs a power of two: above a small number the condition stays text.
     if (subjects.length > 8) return false
 
@@ -464,7 +468,11 @@ function parsed(source: string): Node | undefined {
 }
 
 /** The rows of a condition, or why it can only be changed as text. Nothing written yet has no row. */
-export function readRows(source: string, declared: DeclaredFields = {}): ReadRows {
+export function readRows(
+    source: string,
+    declared: DeclaredFields = {},
+    scope: RowScope = 'release'
+): ReadRows {
     const none: ReadRows = { rows: { join: 'all', items: [] } }
 
     if (BLANK.test(source)) return none
@@ -482,6 +490,13 @@ export function readRows(source: string, declared: DeclaredFields = {}): ReadRow
     const found = root.op === '||' ? anyOf(root, declared) : allOf(root, declared)
 
     if ('refused' in found) return found
+
+    // A route reads its event and a rule does not have one: a name of the other is one no row can read here.
+    const other = found.rows.items
+        .flatMap((item) => ('group' in item ? item.group : [item]))
+        .find((row) => row.field.startsWith('event.') !== (scope === 'event'))
+
+    if (other) return { refused: 'field', name: other.field }
 
     const read = { rows: withCovered(found.rows, declared) }
 

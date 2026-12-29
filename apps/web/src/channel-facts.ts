@@ -4,6 +4,7 @@
 // shape.
 
 import { postsToWebhook } from '@grantgate/config-model'
+import type { TFunction } from 'i18next'
 import type { ConnectionSummary } from './api.ts'
 import { isItemList, member } from './draft-document.ts'
 import { asWritten, type Item, textOf } from './environment-facts.ts'
@@ -15,6 +16,12 @@ const listOf = (document: unknown, name: string): Item[] => {
 }
 
 export const channelItems = (document: unknown) => listOf(document, 'channels')
+
+/** What a route is called wherever one is named: its name, else its id, else its place among the routes. */
+export const routeName = (document: unknown, route: Item, t: TFunction<'build'>) =>
+    textOf(route.name) ||
+    textOf(route.id) ||
+    t('routes.numbered', { number: listOf(document, 'routing').indexOf(route) + 1 })
 
 /** Where it posts by a webhook's URL, which its target names a secret for (11 §9). */
 export const byWebhook = (channel: Item) =>

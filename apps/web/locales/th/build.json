@@ -1677,8 +1677,8 @@
         "listSecrets": "รายการ Secret"
     },
     "channels": {
-        "title": "Channels",
-        "lede": "แชตที่การ์ดของโปรเจกต์นี้ถูกส่งไป และสิ่งที่ส่งไปที่นั่น",
+        "title": "Channels และ Routing",
+        "lede": "แชตไหนได้รับข่าวอะไร",
         "unreadable": "Channel ถูกเขียนเป็นอย่างอื่นที่ไม่ใช่รายการ Channel แก้ได้ในแบบ JSON ที่หน้าการตั้งค่า",
         "none": "ยังไม่มี Channel",
         "noneBody": "จะไม่มีอะไรถูกโพสต์ในแชตจนกว่าจะมี Channel และมีสิ่งที่ส่งไป",
@@ -1739,7 +1739,7 @@
         "changeNamed": "แก้ไข {name}",
         "default": {
             "label": "อย่างอื่นส่งไปที่",
-            "help": "ข่าวจะถูกส่งมาที่นี่เมื่อไม่มี Route ใดรับ ส่วน Run จะถูกส่งไปที่ Channel ที่ Action ของมันระบุด้วย",
+            "help": "นี่คือ Channel เริ่มต้น ส่วน Run จะถูกส่งไปที่ Channel ที่ Action ของมันระบุด้วย",
             "none": "ไม่มี",
             "missing": "{id} ซึ่งไม่ใช่ Channel",
             "said": "อย่างอื่นส่งไปที่: {name}"
@@ -1799,6 +1799,40 @@
             "actions": "Action",
             "cards": "เทมเพลตการ์ด"
         },
-        "phoneOnly": "หากต้องการแก้ Channel ให้เปิดหน้านี้บนจอที่กว้างกว่า"
+        "rooms": "Channel",
+        "phoneOnly": "หากต้องการแก้ Channel และ Route ให้เปิดหน้านี้บนจอที่กว้างกว่า"
+    },
+    "routes": {
+        "title": "ใครได้รับข่าว",
+        "how": "อ่านจากบนลงล่าง ทุก Route ที่ตรงกับเหตุการณ์จะส่งไปที่ Channel ของมัน จนกว่าจะถึง Route ที่สั่งให้หยุดอ่าน Route ที่ประเมินไม่ได้จะไม่ส่งอะไร และ Channel เริ่มต้นจะไม่ได้รับด้วย",
+        "unreadable": "Route ถูกเขียนเป็นอย่างอื่นที่ไม่ใช่รายการ Route แก้ได้ในแบบ JSON ที่หน้าการตั้งค่า",
+        "none": "ยังไม่มี Route",
+        "numbered": "Route ที่ {number}",
+        "to": "ส่งไปที่ {channels}",
+        "nowhere": "ไม่ส่งไป Channel ใด",
+        "stops": "หยุดตรงนี้ ไม่อ่าน Route ที่อยู่ถัดไป",
+        "when": {
+            "words": "เมื่อ {when}",
+            "code": "เมื่อ {code}",
+            "every": "ทุกเหตุการณ์",
+            "none": "ยังไม่มีเงื่อนไข",
+            "unwritable": "เงื่อนไขไม่ได้เขียนเป็นข้อความ"
+        },
+        "field": {
+            "event": "เหตุการณ์",
+            "status": "สถานะ"
+        },
+        "events": {
+            "releaseReady": "Release พร้อม",
+            "releaseFailed": "Release ล้มเหลว",
+            "runWaiting": "Run รออนุมัติ",
+            "runStarted": "Run เริ่มแล้ว",
+            "runFinished": "Run จบแล้ว",
+            "frozen": "Environment ถูก freeze"
+        },
+        "remove": {
+            "question": "ลบ {name} หรือไม่?",
+            "body": "ข่าวของ Route นี้จะไปตามที่ Route อื่นและ Channel เริ่มต้นส่ง"
+        }
     }
 }

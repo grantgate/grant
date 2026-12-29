@@ -1308,6 +1308,44 @@
         /* The control is a grid, which would stretch it. */
         justify-self: start;
     }
+
+    .routes {
+        border-top: 1px solid var(--ink);
+    }
+
+    .routes__row {
+        display: grid;
+        grid-template-columns: var(--s-6) minmax(0, 1fr) auto;
+        gap: var(--s-3);
+        padding-block: var(--s-3);
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+    }
+
+    .routes__number {
+        color: var(--ink-soft);
+    }
+
+    .routes__name {
+        font-weight: var(--weight-name);
+    }
+
+    .routes__do {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-2);
+    }
+
+    @media (max-width: 47.99rem) {
+        .routes__row {
+            grid-template-columns: var(--s-6) minmax(0, 1fr);
+        }
+
+        /* Changing is for a wider screen: this class sets `display`, which `.edits` alone would lose to. */
+        .routes__do {
+            display: none;
+        }
+    }
 }
 
 @layer components {
