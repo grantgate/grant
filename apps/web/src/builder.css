@@ -1477,14 +1477,14 @@
         margin-inline-start: var(--s-2);
     }
 
-    /* Each variable: its name and its value, then what reads it. */
+    /* Each variable: its name, its value and what removes it, then what reads it. */
     .varrows {
         border-top: 1px solid var(--ink);
     }
 
     .varrow {
         display: grid;
-        grid-template-columns: minmax(10rem, 18rem) minmax(0, 40rem);
+        grid-template-columns: minmax(10rem, 18rem) minmax(0, 40rem) auto;
         gap: var(--s-2) var(--s-4);
         align-items: start;
         padding-block: var(--s-4);
@@ -1505,6 +1505,7 @@
         min-width: 0;
     }
 
+    /* Under the value only: a long line under the buttons too would widen their column and narrow it. */
     .varrow__reads {
         display: grid;
         grid-column: 2;
@@ -1519,11 +1520,21 @@
 
     @media (max-width: 63.99rem) {
         .varrow {
-            grid-template-columns: minmax(0, 1fr);
+            grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        .varrow__value {
+            grid-row: 2;
+            grid-column: 1 / -1;
+        }
+
+        .varrow__do {
+            grid-row: 1;
+            grid-column: 2;
         }
 
         .varrow__reads {
-            grid-column: 1;
+            grid-column: 1 / -1;
         }
     }
 }

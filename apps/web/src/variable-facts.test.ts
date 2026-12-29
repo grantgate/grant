@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
-// What reads a variable, held to the check that publishes.
+// What reads a variable, and what publishing says once it is gone, held to the check that publishes.
 
 import { checkConfig } from '@grantgate/core'
-import { describe, expect, it } from 'vitest'
-import { keyed } from './draft-document.ts'
-import { type Part, variableUses } from './variable-facts.ts'
+import { parseTemplate } from '@grantgate/expression'
+import { describe, expect, it, vi } from 'vitest'
+import { keyed, withValue } from './draft-document.ts'
+import { type Part, renamed, renamer, variableUses, whenMissing } from './variable-facts.ts'
+
+vi.mock('@grantgate/expression', async (original) => {
+    const real = await original<typeof import('@grantgate/expression')>()
+
+    return { ...real, parseTemplate: vi.fn(real.parseTemplate) }
+})
 
 const HTTP = '11111111-1111-4111-8111-111111111111'
 const CHAT = '33333333-3333-4333-8333-333333333333'
@@ -133,48 +140,53 @@ const FORMS = [
     'project.name == "Web" && project.vars.GONE == "x"'
 ]
 
-const found = (document: unknown) =>
-    (variableUses(held(document)).named.get('GONE') ?? []).map((text) => text.part)
-
-/** Whether publishing has anything to say about the name `GONE`, which no variable has. */
-function noticed(document: unknown) {
+/** What publishing says about the name `GONE`: an error, a warning, or nothing. */
+function published(document: unknown) {
     const { errors, warnings } = checkConfig(document, { connections, guardrails: {}, requireBound: true })
+    // A checklist item left with no words is refused without the name being said.
+    const names = (list: typeof errors) =>
+        list.some((issue) => issue.message.includes('GONE') || issue.code === 'TPL-111')
 
-    return [...errors, ...warnings].some((issue) => issue.message.includes('GONE'))
+    return names(errors) ? 'stops' : names(warnings) ? 'warns' : 'silent'
+}
+
+const judged = (document: unknown) => {
+    const texts = variableUses(held(document)).named.get('GONE') ?? []
+
+    return texts.map((text) => [text.part, whenMissing(text, 'GONE')])
 }
 
 describe('what reads a variable', () => {
     it.each(
         Object.entries(TEMPLATES).flatMap(([place, [part, make]]) =>
-            ['{{ project.vars.GONE }}', '{{ project.vars["GONE"] | default("y") }}'].map(
-                (text) => [place, text, part, make] as const
-            )
+            [
+                '{{ project.vars.GONE }}',
+                '{{ project.vars["GONE"] }}',
+                '{{ project.vars.GONE | default("y") }}',
+                '{{ project.vars.GONE | default("") }}'
+            ].map((text) => [place, text, part, make] as const)
         )
-    )('finds it in %s as %s', (_, text, part, make) => {
-        expect(found(make(text))).toEqual([part])
+    )('finds it in %s as %s, and says what publishing says', (_, text, part, make) => {
+        const document = make(text)
+
+        expect(judged(document)).toEqual([[part, published(document)]])
     })
 
     it.each(
         Object.entries(CONDITIONS).flatMap(([place, [part, make]]) =>
             FORMS.map((form) => [place, form, part, make] as const)
         )
-    )('finds it in %s as %s', (_, form, part, make) => {
-        expect(found(make(form))).toEqual([part])
+    )('finds it in %s as %s, and says what publishing says', (_, form, part, make) => {
+        const document = make(form)
+
+        expect(judged(document)).toEqual([[part, published(document)]])
     })
 
-    // Publishing reads these texts too: it says so of a name that is not there.
-    it.each([
-        ['what is sent', TEMPLATES['what is sent']],
-        ['a header', TEMPLATES['a header']],
-        ['a checklist item', TEMPLATES['a checklist item']],
-        ['a result note', TEMPLATES['a result note']],
-        ['a rule reason', TEMPLATES['a rule reason']]
-    ])('is noticed by publishing too in %s', (_, place) => {
-        expect(noticed(place?.[1]('{{ project.vars.GONE }}'))).toBe(true)
-    })
+    it('finds it in the default of an input, which publishing takes without a word', () => {
+        const document = withInput({ default: { expr: 'project.vars.GONE' } })
 
-    it('finds it in the default of an input', () => {
-        expect(found(withInput({ default: { expr: 'project.vars.GONE' } }))).toEqual(['inputDefault'])
+        expect(judged(document)).toEqual([['inputDefault', 'silent']])
+        expect(published(document)).toBe('silent')
     })
 
     it('is not misled by the name written as text, or read nowhere', () => {
@@ -244,4 +256,76 @@ describe('what reads a variable', () => {
             expect(() => variableUses(held(document))).not.toThrow()
         }
     )
+})
+
+describe('renaming a variable', () => {
+    const read = (source: string, cel = false) =>
+        renamed(
+            {
+                ...{ owner: { kind: 'rule', key: 'k', id: 'r', name: 'R' }, part: 'when' },
+                path: [],
+                rest: [],
+                source,
+                context: cel ? 'rule.when' : 'rule.reason',
+                cel
+            },
+            'URL',
+            'LINK'
+        )
+
+    it.each([
+        ['{{ project.vars.URL }}', '{{ project.vars.LINK }}'],
+        ['{{project.vars["URL"]|default("URL")}} URL', '{{project.vars["LINK"]|default("URL")}} URL'],
+        ['project.vars.URL {{ project.vars.URL }}', 'project.vars.URL {{ project.vars.LINK }}'],
+        ['{{ project.vars.URL }}{{ project.vars.URL_2 }}', '{{ project.vars.LINK }}{{ project.vars.URL_2 }}'],
+        ['\\{{ project.vars.URL }}', '\\{{ project.vars.URL }}'],
+        ['{{ project.vars.STORE_URL }}', '{{ project.vars.STORE_URL }}']
+    ])('writes the new name in %s only where it is read', (source, out) => {
+        expect(read(source)).toBe(out)
+    })
+
+    it.each([
+        ['project.vars.URL == "project.vars.URL"', 'project.vars.LINK == "project.vars.URL"'],
+        ['project.vars["URL"] != project . vars . URL', 'project.vars["LINK"] != project . vars . LINK'],
+        ['"URL" in project.vars && release.tag == "URL"', '"LINK" in project.vars && release.tag == "URL"'],
+        ['has(project.vars.URL) // URL', 'has(project.vars.LINK) // URL'],
+        ['project.vars.URL_2 == release.fields.URL', 'project.vars.URL_2 == release.fields.URL']
+    ])('writes it in the condition %s only where it is read', (source, out) => {
+        expect(read(source, true)).toBe(out)
+    })
+
+    it('reads a text once before and once after for a name, however often the old one stands in it', () => {
+        const reason = '{{ project.vars.A }} A '.repeat(20)
+        const document = held({ rules: [{ id: 'r', when: 'true', reason }] })
+        const rewrite = renamer(document, variableUses(document).named.get('A') ?? [], 'A')
+
+        vi.mocked(parseTemplate).mockClear()
+        expect(rewrite('LONGER').edits[0]?.value).toBe('{{ project.vars.LONGER }} A '.repeat(20))
+        expect(parseTemplate).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves a text that cannot be read', () => {
+        expect(read('project.vars.URL ==', true)).toBeUndefined()
+        expect(read('{{ project.vars.URL')).toBeUndefined()
+    })
+
+    it.each(
+        [...Object.entries(TEMPLATES), ...Object.entries(CONDITIONS)].map(
+            ([place, [, make]]) => [place, make] as const
+        )
+    )('leaves nothing for publishing to say after renaming in %s', (place, make) => {
+        const condition = place in CONDITIONS
+        const document = held({
+            ...(make(condition ? 'project.vars.GONE == "x"' : '{{ project.vars.GONE }}') as object),
+            variables: [{ key: 'KEPT', value: 'y' }]
+        }) as Record<string, unknown>
+        const reading = variableUses(document).named.get('GONE') ?? []
+        const { edits, left } = renamer(document, reading, 'GONE')('KEPT')
+        const written = edits.reduce<unknown>((out, { path, value }) => withValue(out, path, value), document)
+
+        expect(left).toEqual([])
+        expect(variableUses(written).named.get('KEPT')).toHaveLength(1)
+        expect(variableUses(written).named.has('GONE')).toBe(false)
+        expect(published(written)).toBe('silent')
+    })
 })

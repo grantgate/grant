@@ -1511,6 +1511,16 @@
         "notText": "This value is written as something else than text, so it is changed on the JSON page:",
         "isNew": "New",
         "changed": "Changed",
+        "remove": "Remove",
+        "removeNamed": "Remove {name}",
+        "removeQuestion": "Remove {name}?",
+        "removeSharedSame": "Another variable is called {name} too, with the same value, so what reads {name} keeps it:",
+        "removeSharedDiffers": "Another variable is called {name} too, with another value. What reads {name} gets that one:",
+        "removeRead": "It is read. Once it is gone, those places have no value to read.",
+        "publishStops": "Publishing stops until these are changed:",
+        "publishWarns": "Publishing only warns about these:",
+        "publishSilent": "Publishing says nothing about these, and they are left without the value:",
+        "mayRead": "These may read it too:",
         "reads": "{count, plural, one {Read in # place} other {Read in # places}}",
         "readsOf": "{count, plural, one {Read in # place: {name}} other {Read in # places: {name}}}",
         "none": "Nothing reads it.",
@@ -1536,6 +1546,15 @@
         "listRules": "The rules",
         "listRoutes": "The routes",
         "listCards": "The cards",
-        "listReleaseTypes": "The release types"
+        "listReleaseTypes": "The release types",
+        "rename": "Rename",
+        "renameNamed": "Rename {name}",
+        "renameTitle": "Rename {name}",
+        "newName": "New name",
+        "renameAlso": "The new name is written here too:",
+        "renameLeft": "These cannot be changed from here. Change them by hand:",
+        "renameShared": "Another variable is called {name} too, so these, which read {name}, are left as they are:",
+        "renameTakes": "These read {name} already, and will read this variable from then on:",
+        "renameMayRead": "These may read it too, and are not changed:"
     }
 }
