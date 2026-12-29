@@ -51,6 +51,7 @@ export {
 export type { LegacyShimStore, OrgSecretRow } from './legacy-shim-store.ts'
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export type {
+    ProjectAccessPerson,
     ProjectRoleStore,
     ProjectRolesWrite,
     ProjectRolesWriteResult,

@@ -4,8 +4,8 @@
 
 import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
-import { isUuid } from './config-store.ts'
+import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
+import { isUuid, sameId } from './config-store.ts'
 import { holdPgMember } from './pg-member-writes.ts'
 import { pgRoleExpiryMillis, pgRoleInForce } from './pg-role-expiry.ts'
 import type { PgDb } from './pg-store.ts'
@@ -86,6 +86,28 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                 .limit(1)
 
             return row?.userId
+        },
+
+        async memberByEmail({ orgId }, email) {
+            if (!isUuid(orgId)) return undefined
+            const [row] = await db
+                .select({ userId: authUser.id, name: authUser.name, email: authUser.email })
+                .from(authMember)
+                .innerJoin(authUser, eq(authUser.id, authMember.userId))
+                .where(and(eq(authMember.organizationId, orgId), eq(authUser.email, email.toLowerCase())))
+                .limit(1)
+
+            return row
+        },
+
+        async listProjectAccessPeople(ids) {
+            const wanted = [...new Set(ids.filter(isUuid).map(sameId))]
+            if (!wanted.length) return []
+
+            return db
+                .select({ userId: authUser.id, name: authUser.name, email: authUser.email })
+                .from(authUser)
+                .where(inArray(authUser.id, wanted))
         },
 
         async projectRolesOf(scope, projectId, userId, now) {

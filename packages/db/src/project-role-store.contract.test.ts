@@ -126,6 +126,79 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
         expect(await store.memberByVerifiedEmail({ orgId: 'not-an-id' }, email)).toBeUndefined()
     })
 
+    scenario('finds a member by their account email, in their own organization only', async () => {
+        const [elsewhere, email] = [ids.next(), `${ids.next()}@acme.test`]
+        const member = await person(org, email, true)
+        const unverified = await person(org, `unverified-${email}`, false)
+        const stranger = await person(org, `stranger-${email}`, true)
+        await execute(sql`DELETE FROM auth_member WHERE user_id = ${stranger}`)
+        await person(elsewhere, `elsewhere-${email}`, true)
+
+        expect(await store.memberByEmail({ orgId: org }, email)).toEqual({
+            userId: member,
+            name: 'A',
+            email
+        })
+        expect(await store.memberByEmail({ orgId: org }, email.toUpperCase())).toEqual({
+            userId: member,
+            name: 'A',
+            email
+        })
+        // The account email, not only a proved one: the same people the member list names.
+        expect(await store.memberByEmail({ orgId: org }, `unverified-${email}`)).toEqual({
+            userId: unverified,
+            name: 'A',
+            email: `unverified-${email}`
+        })
+        // An account on this server that is not a member here, and an address that is no account.
+        expect(await store.memberByEmail({ orgId: org }, `stranger-${email}`)).toBeUndefined()
+        expect(await store.memberByEmail({ orgId: org }, `elsewhere-${email}`)).toBeUndefined()
+        expect(await store.memberByEmail({ orgId: org }, email.split('@')[0] as string)).toBeUndefined()
+        expect(await store.memberByEmail({ orgId: org }, `no-${email}`)).toBeUndefined()
+        expect(await store.memberByEmail({ orgId: elsewhere }, email)).toBeUndefined()
+        expect(await store.memberByEmail({ orgId: 'not-an-id' }, email)).toBeUndefined()
+    })
+
+    scenario('names a set of accounts in one lookup, leaving out who is gone', async () => {
+        const [staying, left, gone, elsewhere] = [
+            `${ids.next()}@acme.test`,
+            `${ids.next()}@acme.test`,
+            `${ids.next()}@acme.test`,
+            `${ids.next()}@acme.test`
+        ] as const
+        const kept = await person(org, staying, true)
+        const former = await person(org, left, true)
+        const removed = await person(org, gone, true)
+        const other = await person(ids.next(), elsewhere, true)
+        await execute(sql`DELETE FROM auth_member WHERE user_id = ${former}`)
+        await execute(sql`DELETE FROM auth_user WHERE id = ${removed}`)
+        const never = ids.next()
+        // More than one D1 batch holds, so the lookup is split and the same accounts still come back.
+        const filler = Array.from({ length: 100 }, () => ids.next())
+
+        const found = await store.listProjectAccessPeople([
+            kept,
+            kept.toUpperCase(),
+            former,
+            removed,
+            other,
+            never,
+            'not-an-uuid',
+            ...filler
+        ])
+
+        expect(found).toHaveLength(3)
+        expect(found).toEqual(
+            expect.arrayContaining([
+                { userId: kept, name: 'A', email: staying },
+                // Whoever left the organization is still named: they may have granted roles.
+                { userId: former, name: 'A', email: left },
+                { userId: other, name: 'A', email: elsewhere }
+            ])
+        )
+        expect(await store.listProjectAccessPeople([])).toEqual([])
+    })
+
     scenario('replaces a user’s roles in a project, all at once', async () => {
         expect(await store.setProjectRoles({ orgId: org }, write('alice', ['deployer', 'approver']))).toEqual(
             { written: true, before: [], changed: true }

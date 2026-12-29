@@ -78,6 +78,13 @@ export interface ProjectRolesWriteResult {
     changed: boolean
 }
 
+/** A person's account, as the access list shows them: the member, never their token or session. */
+export interface ProjectAccessPerson {
+    userId: string
+    name: string
+    email: string
+}
+
 export interface ProjectRoleStore {
     /**
      * Read current membership and live bindings together. Use the exact authorized stored IDs on
@@ -94,6 +101,17 @@ export interface ProjectRoleStore {
      * no session (12 §10). Compared as stored, in lowercase. Undefined for anyone else.
      */
     memberByVerifiedEmail(scope: OrgScope, email: string): Promise<string | undefined>
+    /**
+     * The member of the organization whose account email is exactly this, in lowercase as Grant compares
+     * emails. Undefined for anyone else, whether or not an account has that email elsewhere.
+     */
+    memberByEmail(scope: OrgScope, email: string): Promise<ProjectAccessPerson | undefined>
+    /**
+     * The accounts of these users, by id, in no order; an id without an account is left out. No
+     * organization scopes it, so that whoever has left one is still named: pass only ids read from its own
+     * rows, or of its members. Bounded in groups for D1's limit on bound values.
+     */
+    listProjectAccessPeople(ids: readonly string[]): Promise<ProjectAccessPerson[]>
     /** The roles a user holds in a project now: bindings past their expiry grant nothing. */
     projectRolesOf(scope: OrgScope, projectId: string, userId: string, now: Date): Promise<ProjectRole[]>
     /** Every binding of a project in force now, by user then role. */
