@@ -1303,7 +1303,151 @@
 }
 
 @layer components {
-    /* On the Cards page: the project's cards of an event, under what is used. */
+    /* On the Cards page: the events, and beside them the card of the one chosen. */
+    .cardshown {
+        /* Over the page's own scroll padding, which is for the header alone. */
+        scroll-margin-top: var(--draftbar, 3.25rem);
+    }
+
+    .cardstudio {
+        display: grid;
+        align-items: start;
+        gap: var(--s-8);
+    }
+
+    @media (min-width: 72rem) {
+        .cardstudio {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+    }
+
+    .cardevent {
+        text-align: start;
+        text-decoration: underline;
+        text-underline-offset: 0.25em;
+    }
+
+    .cardevent[aria-pressed="true"] {
+        font-weight: var(--weight-strong);
+        text-decoration-thickness: 3px;
+    }
+
+    /* A card as chat shows it, with the colours of the chat. */
+    .chat {
+        max-width: 25rem;
+        font-family: Roboto, "Helvetica Neue", Arial, "Noto Sans Thai", "Anuphan", sans-serif;
+        overflow-wrap: anywhere;
+    }
+
+    .chat__card {
+        border: 1px solid var(--chat-line);
+        border-radius: 0.5rem;
+        background: var(--ground-raised);
+        overflow: hidden;
+    }
+
+    .chat__part {
+        display: grid;
+        gap: var(--s-3);
+        padding: var(--s-3) var(--s-4);
+    }
+
+    .chat__part + .chat__part {
+        border-top: 1px solid var(--chat-line);
+    }
+
+    .chat__title {
+        font-size: var(--size-l);
+        font-weight: 500;
+    }
+
+    .chat__head {
+        font-weight: 500;
+    }
+
+    .chat__fact p,
+    .chat__words {
+        white-space: pre-line;
+    }
+
+    .chat__fact small {
+        display: block;
+        color: var(--ink-soft);
+        font-size: var(--size-xs);
+    }
+
+    .chat__link {
+        color: var(--chat-act);
+        text-decoration: underline;
+    }
+
+    .chat__dot {
+        display: inline-block;
+        width: 0.625rem;
+        height: 0.625rem;
+        margin-inline-end: var(--s-2);
+        border-radius: 50%;
+        background: var(--ink-faint);
+    }
+
+    /* By the icon Chat draws beside a status. */
+    .chat__dot[data-icon="check_circle"] {
+        background: var(--pass);
+    }
+
+    .chat__dot[data-icon="cancel"],
+    .chat__dot[data-icon="hourglass_bottom"] {
+        background: var(--fail);
+    }
+
+    .chat__dot[data-icon="autorenew"] {
+        background: var(--move);
+    }
+
+    .chat__dot[data-icon="front_hand"],
+    .chat__dot[data-icon="lock"] {
+        background: var(--care);
+    }
+
+    .chat__btns {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+    }
+
+    .chat__btn {
+        padding: var(--s-1) var(--s-4);
+        border: 1px solid var(--chat-line);
+        border-radius: 1rem;
+        color: var(--chat-act);
+        font-size: var(--size-s);
+        font-weight: 500;
+    }
+
+    .chat__btn--main {
+        border-color: transparent;
+        background: var(--chat-act);
+        color: var(--chat-on-act);
+    }
+
+    .chat__btn--danger {
+        border-color: transparent;
+        background: var(--fail);
+        color: var(--ground);
+    }
+
+    .chat__image {
+        padding: var(--s-6) var(--s-3);
+        border: 1px dashed var(--chat-line);
+        color: var(--ink-soft);
+        text-align: center;
+    }
+
+    .chat__rule {
+        border-top: 1px solid var(--chat-line);
+    }
+
+    /* The project's cards of an event, under what is used. */
     .cardentries {
         display: grid;
         gap: var(--s-2);

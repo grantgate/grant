@@ -9,8 +9,11 @@ import { keyOf } from '../draft-document.ts'
 export const readAt = (search: Record<string, unknown>): { at?: string } =>
     typeof search.at === 'string' ? { at: search.at } : {}
 
-/** Where the Cards page looks: in which channel, for which release type. */
-export const readCardsAt = (search: Record<string, unknown>): { channel?: string; type?: string } => ({
+/** Where the Cards page looks: at which message, in which channel, for which release type. */
+export const readCardsAt = (
+    search: Record<string, unknown>
+): { event?: string; channel?: string; type?: string } => ({
+    ...(typeof search.event === 'string' && { event: search.event }),
     ...(typeof search.channel === 'string' && { channel: search.channel }),
     ...(typeof search.type === 'string' && { type: search.type })
 })

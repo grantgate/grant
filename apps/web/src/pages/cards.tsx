@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// What Grant posts in chat (.plan/08, 04 §12): the events it posts a card for, and which card it uses for
-// each in a channel for a release type: its own, or one of the project's.
+// What Grant posts in chat (.plan/08, 04 §12): the events it posts a card for, which card it uses for each in
+// a channel for a release type, its own or one of the project's, and how the card of the one chosen looks.
 
 import { ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useNavigate, useSearch } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import {
     canPost,
     cardInForce,
     channelName,
+    isDrawn,
     itemsAt,
     notPosted,
     POSTED_EVENTS,
     type PostedEvent,
+    type ReleaseEvent,
     scopeOf,
     unreadableList
 } from '../card-facts.ts'
 import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { CardPreview } from './card-preview.tsx'
 import { useBuilder } from './configure.tsx'
 
 type Item = Record<string, unknown>
@@ -35,7 +39,7 @@ export const EVENT_WORDS = {
 
 export function ProjectCards() {
     const { t } = useTranslation('build')
-    const { document: draft, issues } = useBuilder()
+    const { project, document: draft, issues } = useBuilder()
     const search = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
     const cards = itemsAt(draft, 'cards')
@@ -44,8 +48,37 @@ export function ProjectCards() {
     const types = itemsAt(draft, 'releaseTypes').filter((each) => textOf(each.id) !== '')
     const channel = picked(channels, search.channel)
     const type = picked(types, search.type)
-    const choose = (chosen: { channel?: string; type?: string }) =>
+    const choose = (chosen: { event?: string; channel?: string; type?: string }) =>
         void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
+    const shown: ReleaseEvent = isDrawn(search.event) ? search.event : 'release.ready'
+    const inForce = (event: PostedEvent) =>
+        cardInForce(cards, event, textOf(channel?.id) || null, textOf(type?.id) || null)
+    const section = useRef<HTMLElement>(null)
+    const heading = useRef<HTMLHeadingElement>(null)
+    // A new one for each press, so that a press of the card already shown is answered too.
+    const [pressed, setPressed] = useState<{ event: ReleaseEvent; below: boolean }>()
+    const show = (event: ReleaseEvent) => {
+        choose({ event })
+        setPressed({ event, below: !window.matchMedia('(min-width: 72rem)').matches })
+    }
+    // The press the address has caught up with: the card drawn is then the one pressed.
+    const answered = useRef<typeof pressed>(undefined)
+    useEffect(() => {
+        if (!pressed) return
+        if (pressed.event !== shown) {
+            // Gone from it by the menu or by Back: what was pressed is over.
+            if (answered.current === pressed) setPressed(undefined)
+            return
+        }
+        if (answered.current === pressed) return
+        answered.current = pressed
+        // Below the list, as on a phone, the card is brought into view and takes the keyboard. Beside it
+        // nothing moves, and which card is shown is said.
+        if (pressed.below) {
+            section.current?.scrollIntoView?.({ block: 'start' })
+            heading.current?.focus()
+        }
+    }, [pressed, shown])
     const unreadable = unreadableList(draft, 'cards')
     const kept = notPosted(cards)
 
@@ -85,44 +118,73 @@ export function ProjectCards() {
                     <span>{t('cards.unreadable')}</span>
                 </p>
             ) : (
-                <ul className="actrows">
-                    {POSTED_EVENTS.map((event) => {
-                        const own = cards.filter((card) => card.event === event)
-                        const used = cardInForce(
-                            cards,
-                            event,
-                            textOf(channel?.id) || null,
-                            textOf(type?.id) || null
-                        )
+                <div className="cardstudio">
+                    <ul className="actrows">
+                        {POSTED_EVENTS.map((event) => {
+                            const own = cards.filter((card) => card.event === event)
+                            const used = inForce(event)
 
-                        return (
-                            <li key={event} data-event={event} className="actrow">
-                                <div className="actrow__what">
-                                    <h2 className="h">{t(EVENT_WORDS[event])}</h2>
-                                    <p className="actrow__says">
-                                        {used ? t('cards.usesYours') : t('cards.usesGrants')}
-                                    </p>
-                                    {own.length > 0 && (
-                                        <ul className="cardentries">
-                                            {own.map((card) => (
-                                                <Entry
-                                                    key={keyOf(card)}
-                                                    draft={draft}
-                                                    card={card}
-                                                    used={card === used}
-                                                    issues={issuesAt(issues, [
-                                                        'cards',
-                                                        { key: keyOf(card) as string }
-                                                    ])}
-                                                />
-                                            ))}
-                                        </ul>
-                                    )}
-                                </div>
-                            </li>
-                        )
-                    })}
-                </ul>
+                            return (
+                                <li key={event} data-event={event} className="actrow">
+                                    <div className="actrow__what">
+                                        <h2 className="h">
+                                            {isDrawn(event) ? (
+                                                <button
+                                                    type="button"
+                                                    className="cardevent"
+                                                    aria-pressed={event === shown}
+                                                    onClick={() => show(event)}
+                                                >
+                                                    {t(EVENT_WORDS[event])}
+                                                </button>
+                                            ) : (
+                                                t(EVENT_WORDS[event])
+                                            )}
+                                        </h2>
+                                        <p className="actrow__says">
+                                            {used ? t('cards.usesYours') : t('cards.usesGrants')}
+                                        </p>
+                                        {own.length > 0 && (
+                                            <ul className="cardentries">
+                                                {own.map((card) => (
+                                                    <Entry
+                                                        key={keyOf(card)}
+                                                        draft={draft}
+                                                        card={card}
+                                                        used={card === used}
+                                                        issues={issuesAt(issues, [
+                                                            'cards',
+                                                            { key: keyOf(card) as string }
+                                                        ])}
+                                                    />
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </div>
+                                </li>
+                            )
+                        })}
+                    </ul>
+                    <p role="status" className="sr-only">
+                        {pressed &&
+                            !pressed.below &&
+                            pressed.event === shown &&
+                            t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
+                    </p>
+                    <section aria-labelledby="card-shown" className="cardshown space-y-4" ref={section}>
+                        <h2 className="h" id="card-shown" tabIndex={-1} ref={heading}>
+                            {t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
+                        </h2>
+                        <CardPreview
+                            document={draft}
+                            project={project}
+                            event={shown}
+                            card={inForce(shown)}
+                            channel={channel}
+                            type={type}
+                        />
+                    </section>
+                </div>
             )}
             {!unreadable && kept.length > 0 && (
                 <section aria-labelledby="cards-kept" className="space-y-2">

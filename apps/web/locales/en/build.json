@@ -712,7 +712,19 @@
         "keptTitle": "Cards Grant does not post",
         "keptBody": "They stay in the configuration as they are written.",
         "environmentFrozen": "An environment freezes: Grant posts nothing for this yet",
-        "noEvent": "No event written"
+        "noEvent": "No event written",
+        "shown": "The card: {event}",
+        "inEnglish": "In English.",
+        "inThai": "In Thai.",
+        "madeUp": "The release on it is made up to fit this project.",
+        "undrawable": "This card cannot be drawn: it is written in a way no card can be. Publishing says what is wrong with it.",
+        "buttonsVary": "The buttons are an example: which ones a card has is decided by the rules, guards and freezes at the time.",
+        "webhook": "A webhook channel cannot take a press back, so its card has no buttons that run anything.",
+        "noRecommendations": "What the rules recommend is not shown here.",
+        "buttons": "Buttons",
+        "image": "Image: {alt}",
+        "showMore": "Show more",
+        "showLess": "Show less"
     },
     "list": {
         "comma": ", ",
