@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The people of an organization (12 §11.2, §12.3): owners and admins read its members, create an
-// invitation link for an email address that is shown once, read open invitations and withdraw them. Nobody
-// else opens this page.
+// invitation link for an email address that is shown once, read open invitations, withdraw them, change
+// organization roles, remove members and leave the organization. Nobody else opens this page.
 
 import { Button, Stamp, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, apiFor, type InvitationView, type MemberView, ORG_ROLES, type OrgRole } from '../api.ts'
 import { Dialog } from '../dialog.tsx'
 import { currentLocale, i18n } from '../i18n.ts'
@@ -24,6 +25,17 @@ const ROLE_KEY = {
 } as const satisfies Record<OrgRole, string>
 const ROLES: readonly OrgRole[] = ORG_ROLES
 const FIELDS = ['/email', '/role']
+const ROLE_POWER: Record<OrgRole, number> = { owner: 2, admin: 1, member: 0 }
+const CURRENT_ROLE_KEY = {
+    owner: 'people.manage.roleCurrentOwner',
+    admin: 'people.manage.roleCurrentAdmin',
+    member: 'people.manage.roleCurrentMember'
+} as const satisfies Record<OrgRole, string>
+const NEXT_ROLE_KEY = {
+    owner: 'people.manage.roleNextOwner',
+    admin: 'people.manage.roleNextAdmin',
+    member: 'people.manage.roleNextMember'
+} as const satisfies Record<OrgRole, string>
 
 interface Issue {
     pointer?: string
@@ -63,6 +75,25 @@ export const roleParts = (role: string) =>
 /** The role as people read it: one or several stored names, and anything unknown as it was stored. */
 export const roleWords = (role: string) => roleParts(role).map(roleName).join(', ')
 
+/** The most power a stored role names. */
+const rolePower = (role: string) =>
+    Math.max(
+        0,
+        ...roleParts(role).map((part) => (Object.hasOwn(ROLE_POWER, part) ? ROLE_POWER[part as OrgRole] : 0))
+    )
+
+/** The strongest known role in a stored role, or Member where it names none. */
+const knownRole = (role: string): OrgRole => ROLES.find((each) => roleParts(role).includes(each)) ?? 'member'
+
+/** What a person is asked before a member write. */
+type MemberAsk =
+    | { kind: 'role'; member: MemberView; role: OrgRole }
+    | { kind: 'remove'; member: MemberView }
+    | { kind: 'leave' }
+
+/** What went through, kept as words' data so a language switch follows. */
+type MemberDone = { kind: 'role'; name: string; role: OrgRole } | { kind: 'removed'; name: string }
+
 const when = (iso: string) =>
     new Intl.DateTimeFormat(currentLocale() === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB').format(new Date(iso))
 
@@ -89,6 +120,7 @@ export function Members() {
 function MemberList({ organization, canManage }: { organization: PinnedOrganization; canManage: boolean }) {
     const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
+    const navigate = useNavigate()
     const askAgain = useAskAgainWhenRefused()
     const focusNext = useFocusNext()
     const { id: org, viewer, stopped, someoneElse } = organization
@@ -118,12 +150,18 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     } | null>(null)
     const [failedWithdraw, setFailedWithdraw] = useState<unknown>(null)
     const [withdrawing, setWithdrawing] = useState<InvitationView | null>(null)
+    const [asking, setAsking] = useState<MemberAsk | null>(null)
+    const [memberError, setMemberError] = useState<unknown>(null)
+    const [done, setDone] = useState<MemberDone | null>(null)
     const [copied, setCopied] = useState(false)
     const [copyError, setCopyError] = useState<'people.cannotCopyHttps' | 'people.cannotCopyLink' | null>(
         null
     )
     const invitationsSection = useRef<HTMLElement>(null)
     const invitationsHeading = useRef<HTMLHeadingElement>(null)
+    const membersSection = useRef<HTMLElement>(null)
+    const membersHeading = useRef<HTMLHeadingElement>(null)
+    const askingRef = useRef<MemberAsk | null>(asking)
     const createdRef = useRef(created)
     const stoppedRef = useRef(stopped)
     const canManageRef = useRef(canManage)
@@ -134,6 +172,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     const busy = pending > 0
 
     createdRef.current = created
+    askingRef.current = asking
 
     if (stopped && !wasStopped.current) epoch.current += 1
     wasStopped.current = stopped
@@ -150,6 +189,9 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         setWithdrawing(null)
         setCopied(false)
         setCopyError(null)
+        setAsking(null)
+        setMemberError(null)
+        setDone(null)
         if (!confirmingRef.current) setFailedInvite(null)
     }, [stopped, canManage])
 
@@ -164,10 +206,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     }, [invitations.data, invitations.isSuccess, invitations.isFetching])
 
     const roleLoading = members.isPending || members.isFetching
-    const offered =
-        !members.isError && isOwner(members.data?.items, organization.viewer)
-            ? ROLES
-            : ROLES.filter((each) => each !== 'owner')
+    const viewerIsOwner = !members.isError && isOwner(members.data?.items, organization.viewer)
+    const ownerCount =
+        members.data?.items.filter((member) => roleParts(member.role).includes('owner')).length ?? 0
+    const viewerIsLastOwner = viewerIsOwner && ownerCount === 1
+    const offered = viewerIsOwner ? ROLES : ROLES.filter((each) => each !== 'owner')
     const chosen = offered.some((each) => each === role) ? role : 'member'
 
     function beginWork() {
@@ -311,6 +354,106 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         }
     }
 
+    /** Where the keyboard goes once a member row, or its role, is no longer there as it was. */
+    function focusMember(memberId: string) {
+        const at = members.data?.items.findIndex((member) => member.id === memberId) ?? -1
+        focusNext(() => {
+            const rows = [...(membersSection.current?.querySelectorAll<HTMLElement>('tbody tr') ?? [])]
+            const row = rows[Math.min(Math.max(at, 0), rows.length - 1)]
+
+            return row?.querySelector<HTMLElement>('[data-member-action]') ?? membersHeading.current
+        })
+    }
+
+    const mayChangeRole = (member: MemberView) => {
+        const targetIsOwner = roleParts(member.role).includes('owner')
+        const base = canManage && !stopped && !busy && !confirming
+
+        return base && (viewerIsOwner || !targetIsOwner) && !(member.userId === viewer && viewerIsLastOwner)
+    }
+
+    const mayRemove = (member: MemberView) => {
+        const targetIsOwner = roleParts(member.role).includes('owner')
+
+        return (
+            canManage &&
+            !stopped &&
+            !busy &&
+            !confirming &&
+            member.userId !== viewer &&
+            (viewerIsOwner || !targetIsOwner) &&
+            !(targetIsOwner && ownerCount <= 1)
+        )
+    }
+
+    function openAsk(ask: MemberAsk) {
+        setDone(null)
+        setMemberError(null)
+        setAsking(ask)
+    }
+
+    async function writeMember(ask: MemberAsk) {
+        if (stoppedRef.current || !canManageRef.current || pendingRef.current > 0 || confirmingRef.current)
+            return
+
+        const at = epoch.current
+        beginWork()
+        setMemberError(null)
+
+        try {
+            if (ask.kind === 'role') {
+                const written = await client.updateMemberRole(organization.id, ask.member.id, ask.role)
+
+                if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
+                const role = written.role
+                queryClient.setQueryData<{ items: MemberView[] }>(['members', org, viewer], (list) =>
+                    list
+                        ? {
+                              items: list.items.map((member) =>
+                                  member.id === ask.member.id ? { ...member, role } : member
+                              )
+                          }
+                        : list
+                )
+                if (ask.member.userId === viewer) {
+                    void queryClient.invalidateQueries({ queryKey: ['me'] })
+                }
+                void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
+                setDone({ kind: 'role', name: ask.member.name, role: knownRole(role) })
+            } else if (ask.kind === 'remove') {
+                await client.removeMember(organization.id, ask.member.id)
+
+                if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
+                queryClient.setQueryData<{ items: MemberView[] }>(['members', org, viewer], (list) =>
+                    list ? { items: list.items.filter((member) => member.id !== ask.member.id) } : list
+                )
+                setDone({ kind: 'removed', name: ask.member.name })
+                void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
+            } else {
+                await client.leaveOrganization(organization.id)
+
+                if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
+                queryClient.clear()
+                await navigate({ to: '/organizations' })
+                return
+            }
+
+            if (askingRef.current === ask) {
+                setAsking(null)
+                focusMember(ask.member.id)
+            }
+        } catch (caught) {
+            askAgain(caught)
+            if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
+            setMemberError(caught)
+        } finally {
+            finishWork()
+            if (ask.kind !== 'leave') {
+                void queryClient.invalidateQueries({ queryKey: ['members', org, viewer] })
+            }
+        }
+    }
+
     const confirmInvite = failedInvite
         ? {
               userId: organization.viewer,
@@ -337,13 +480,96 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
           }
         : undefined
 
+    const confirmMember =
+        asking && memberError instanceof ApiError && memberError.code === 'auth.step_up_required'
+            ? {
+                  userId: organization.viewer,
+                  disabled: busy || stopped || !canManage,
+                  begin: () => {
+                      const asked = asking
+                      const at = epoch.current
+                      if (stoppedRef.current || !canManageRef.current || pendingRef.current > 0) {
+                          return () => {}
+                      }
+
+                      confirmingRef.current = true
+                      setConfirming(true)
+
+                      return (confirmed: boolean) => {
+                          confirmingRef.current = false
+                          setConfirming(false)
+                          if (stoppedRef.current || !canManageRef.current || epoch.current !== at) {
+                              setAsking(null)
+                              setMemberError(null)
+                              return
+                          }
+                          if (confirmed) void writeMember(asked)
+                      }
+                  }
+              }
+            : undefined
+
     const issues = issuesOf(failedInvite?.error)
     const fieldsOnly = issues.length > 0 && issues.every((issue) => FIELDS.includes(issue.pointer ?? ''))
     const otherIssues = toFound(issues.filter((issue) => !FIELDS.includes(issue.pointer ?? '')))
+    const askingRole = asking?.kind === 'role' ? asking : undefined
+    const currentRoleParts = askingRole ? roleParts(askingRole.member.role) : []
+    const sameRole = askingRole
+        ? currentRoleParts.length === 1 && currentRoleParts[0] === askingRole.role
+        : false
+    const currentRolePart = currentRoleParts.length === 1 ? currentRoleParts[0] : undefined
+    const currentRoleKey =
+        currentRolePart && Object.hasOwn(CURRENT_ROLE_KEY, currentRolePart)
+            ? CURRENT_ROLE_KEY[currentRolePart as OrgRole]
+            : undefined
+    const roleOptions = viewerIsOwner ? ROLES : ROLES.filter((each) => each !== 'owner')
+    const roleReplaces = askingRole
+        ? currentRoleParts.length !== 1 || currentRoleParts.some((part) => !Object.hasOwn(ROLE_KEY, part))
+        : false
+    const rolePasskey = askingRole ? rolePower(askingRole.member.role) < ROLE_POWER[askingRole.role] : false
+    const askingTitle = asking ? (
+        asking.kind === 'role' ? (
+            <Trans
+                i18nKey="people.manage.changeRoleFor"
+                ns="operate"
+                values={{ name: <>{asking.member.name}</> }}
+            />
+        ) : asking.kind === 'remove' ? (
+            <Trans
+                i18nKey="people.manage.removeTitle"
+                ns="operate"
+                values={{ name: <>{asking.member.name}</>, organization: <>{organization.name}</> }}
+            />
+        ) : (
+            <Trans
+                i18nKey="people.manage.leaveTitle"
+                ns="operate"
+                values={{ organization: <>{organization.name}</> }}
+            />
+        )
+    ) : undefined
 
     return (
         <div className="space-y-4" hidden={someoneElse || !canManage}>
             <p className="lede">{t('people.membersLede')}</p>
+
+            {done && (
+                <p role="status" className="help">
+                    {done.kind === 'role' ? (
+                        <Trans
+                            i18nKey="people.manage.roleChanged"
+                            ns="operate"
+                            values={{ name: <>{done.name}</>, role: roleName(done.role) }}
+                        />
+                    ) : (
+                        <Trans
+                            i18nKey="people.manage.memberRemoved"
+                            ns="operate"
+                            values={{ name: <>{done.name}</>, organization: <>{organization.name}</> }}
+                        />
+                    )}
+                </p>
+            )}
 
             {created && !stopped && (
                 <div role="status" className="note note--care">
@@ -509,8 +735,10 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                 <ErrorNote error={stopped ? null : failedWithdraw} />
             </section>
 
-            <section className="space-y-4">
-                <h2 className="h">{t('people.membersHeading')}</h2>
+            <section ref={membersSection} className="space-y-4">
+                <h2 ref={membersHeading} tabIndex={-1} className="h">
+                    {t('people.membersHeading')}
+                </h2>
                 {members.isPending && <p>{t('people.loadingMembers')}</p>}
                 <ErrorNote error={members.error}>
                     <button type="button" className="underline" onClick={() => void members.refetch()}>
@@ -525,24 +753,212 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                 <th scope="col">{t('people.memberColumn')}</th>
                                 <th scope="col">{t('people.emailColumn')}</th>
                                 <th scope="col">{t('people.role')}</th>
+                                <th scope="col">{t('people.manage.actions')}</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {members.data.items.map((member) => (
-                                <tr key={member.id}>
-                                    <th scope="row">
-                                        <span className="ledger__free">{member.name}</span>
-                                    </th>
-                                    <td data-label={t('people.emailColumn')}>
-                                        <span className="ledger__free">{member.email}</span>
-                                    </td>
-                                    <td data-label={t('people.role')}>{roleWords(member.role)}</td>
-                                </tr>
-                            ))}
+                            {members.data.items.map((member) => {
+                                const change = mayChangeRole(member)
+                                const removal = mayRemove(member)
+
+                                return (
+                                    <tr key={member.id}>
+                                        <th scope="row">
+                                            <span className="ledger__free">{member.name}</span>
+                                        </th>
+                                        <td data-label={t('people.emailColumn')}>
+                                            <span className="ledger__free">{member.email}</span>
+                                        </td>
+                                        <td data-label={t('people.role')}>{roleWords(member.role)}</td>
+                                        <td data-label={t('people.manage.actions')} className="ledger__end">
+                                            {(change || removal) && (
+                                                <span className="flex gap-2">
+                                                    {change && (
+                                                        <Button
+                                                            size="s"
+                                                            variant="quiet"
+                                                            data-member-action
+                                                            data-member-role
+                                                            aria-label={t('people.manage.changeRoleFor', {
+                                                                name: member.name
+                                                            })}
+                                                            onClick={() =>
+                                                                openAsk({
+                                                                    kind: 'role',
+                                                                    member,
+                                                                    role: knownRole(member.role)
+                                                                })
+                                                            }
+                                                        >
+                                                            {t('people.manage.changeRole')}
+                                                        </Button>
+                                                    )}
+                                                    {removal && (
+                                                        <Button
+                                                            size="s"
+                                                            variant="danger"
+                                                            data-member-action
+                                                            aria-label={t('people.manage.removeFor', {
+                                                                name: member.name
+                                                            })}
+                                                            onClick={() =>
+                                                                openAsk({ kind: 'remove', member })
+                                                            }
+                                                        >
+                                                            {t('people.manage.removeAction')}
+                                                        </Button>
+                                                    )}
+                                                </span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                )
+                            })}
                         </tbody>
                     </table>
                 )}
+                {!viewerIsOwner &&
+                    members.data?.items.some((member) => roleParts(member.role).includes('owner')) && (
+                        <p className="help">{t('people.manage.adminLimit')}</p>
+                    )}
+                {viewerIsLastOwner && <p className="help">{t('people.manage.lastOwner')}</p>}
+                <p className="help">{t('people.manage.leaveHelp')}</p>
+                <Button
+                    variant="danger"
+                    data-leave
+                    disabled={
+                        busy || confirming || stopped || !canManage || viewerIsLastOwner || members.isPending
+                    }
+                    onClick={() => openAsk({ kind: 'leave' })}
+                >
+                    {t('people.manage.leaveAction')}
+                </Button>
             </section>
+
+            {asking && (
+                <Dialog
+                    title={askingTitle}
+                    onClose={() => {
+                        setAsking(null)
+                        setMemberError(null)
+                    }}
+                    onCancel={(event) => {
+                        if (busy || confirming) event.preventDefault()
+                    }}
+                    actions={
+                        <>
+                            <Button
+                                disabled={busy || confirming}
+                                onClick={() => {
+                                    setAsking(null)
+                                    setMemberError(null)
+                                }}
+                            >
+                                {t('people.cancel')}
+                            </Button>
+                            <Button
+                                variant={asking.kind === 'role' ? 'main' : 'danger-main'}
+                                disabled={busy || confirming || sameRole}
+                                onClick={() => void writeMember(asking)}
+                            >
+                                {asking.kind === 'role'
+                                    ? t('people.manage.changeRole')
+                                    : asking.kind === 'remove'
+                                      ? t('people.manage.removeConfirm')
+                                      : t('people.manage.leaveConfirm')}
+                            </Button>
+                        </>
+                    }
+                >
+                    {asking.kind === 'role' ? (
+                        <>
+                            <p>
+                                {currentRoleKey ? (
+                                    <Trans
+                                        i18nKey={currentRoleKey}
+                                        ns="operate"
+                                        values={{ name: <>{asking.member.name}</> }}
+                                    />
+                                ) : (
+                                    <Trans
+                                        i18nKey="people.manage.roleChanged"
+                                        ns="operate"
+                                        values={{
+                                            name: <>{asking.member.name}</>,
+                                            role: roleWords(asking.member.role)
+                                        }}
+                                    />
+                                )}
+                            </p>
+                            <p>
+                                <Trans i18nKey={NEXT_ROLE_KEY[asking.role]} ns="operate" />
+                            </p>
+                            {roleReplaces && <p className="soft">{t('people.manage.roleReplaces')}</p>}
+                            {rolePasskey && <p className="help">{t('people.manage.rolePasskey')}</p>}
+                            <p className="soft">{t('people.manage.roleAtOnce')}</p>
+                            <Labelled label={t('people.manage.newRole')}>
+                                {(tied) => (
+                                    <select
+                                        {...tied}
+                                        className="input"
+                                        value={asking.role}
+                                        disabled={busy || confirming}
+                                        onChange={(event) => {
+                                            const next = event.target.value as OrgRole
+                                            setAsking({ ...asking, role: next })
+                                            setMemberError(null)
+                                        }}
+                                    >
+                                        {roleOptions.map((each) => (
+                                            <option key={each} value={each}>
+                                                {roleName(each)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                            </Labelled>
+                        </>
+                    ) : asking.kind === 'remove' ? (
+                        <>
+                            <p>
+                                <Trans
+                                    i18nKey="people.manage.removeAtOnce"
+                                    ns="operate"
+                                    values={{
+                                        name: <>{asking.member.name}</>,
+                                        organization: <>{organization.name}</>
+                                    }}
+                                />
+                            </p>
+                            <p className="soft">
+                                <Trans
+                                    i18nKey="people.manage.removeProjectRoles"
+                                    ns="operate"
+                                    values={{ organization: <>{organization.name}</> }}
+                                />
+                            </p>
+                        </>
+                    ) : (
+                        <>
+                            <p>
+                                <Trans
+                                    i18nKey="people.manage.leaveAtOnce"
+                                    ns="operate"
+                                    values={{ organization: <>{organization.name}</> }}
+                                />
+                            </p>
+                            <p className="soft">
+                                <Trans
+                                    i18nKey="people.manage.leaveProjectRoles"
+                                    ns="operate"
+                                    values={{ organization: <>{organization.name}</> }}
+                                />
+                            </p>
+                        </>
+                    )}
+                    {memberError ? <ErrorNote error={memberError} confirm={confirmMember} /> : null}
+                </Dialog>
+            )}
 
             {withdrawing && (
                 <Dialog

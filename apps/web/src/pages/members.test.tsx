@@ -72,6 +72,12 @@ const server = {
     inviteRefusal: null as Answer | null,
     withdrawRefusal: null as Answer | null,
     withdrawHeld: null as Promise<Response> | null,
+    updateRefusal: null as Answer | null,
+    removeRefusal: null as Answer | null,
+    leaveRefusal: null as Answer | null,
+    updateHeld: null as Promise<Response> | null,
+    removeHeld: null as Promise<Response> | null,
+    leaveHeld: null as Promise<Response> | null,
     cancelDeadOnRefusal: false,
     requests: [] as Array<{
         method: string
@@ -173,6 +179,79 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
             link: `https://grant.test/invitations/${invitation.id}#token=secret-${n}`
         })
     }
+    if (url === '/api/auth/organization/update-member-role' && method === 'POST') {
+        const held = server.updateHeld
+        if (held) {
+            server.updateHeld = null
+            return held
+        }
+        const refused = server.updateRefusal
+        if (refused) {
+            server.updateRefusal = null
+            return json(refused.status, refused.body)
+        }
+        const input = body as { memberId: string; role: string }
+        const member = server.members.find((each) => each.id === input.memberId)
+        if (!member) return json(400, { code: 'MEMBER_NOT_FOUND', message: 'There is no such member.' })
+        member.role = input.role
+        return json(200, {
+            id: member.id,
+            userId: member.userId,
+            organizationId: 'o-1',
+            role: member.role,
+            createdAt: '2026-12-07T09:00:00.000Z'
+        })
+    }
+    if (url === '/api/auth/organization/remove-member' && method === 'POST') {
+        const held = server.removeHeld
+        if (held) {
+            server.removeHeld = null
+            return held
+        }
+        const refused = server.removeRefusal
+        if (refused) {
+            server.removeRefusal = null
+            return json(refused.status, refused.body)
+        }
+        const input = body as { memberIdOrEmail: string }
+        const member = server.members.find((each) => each.id === input.memberIdOrEmail)
+        if (!member) return json(400, { code: 'MEMBER_NOT_FOUND', message: 'There is no such member.' })
+        server.members = server.members.filter((each) => each.id !== member.id)
+        return json(200, {
+            member: {
+                id: member.id,
+                userId: member.userId,
+                organizationId: 'o-1',
+                role: member.role,
+                createdAt: '2026-12-07T09:00:00.000Z'
+            }
+        })
+    }
+    if (url === '/api/auth/organization/leave' && method === 'POST') {
+        const held = server.leaveHeld
+        if (held) {
+            server.leaveHeld = null
+            return held
+        }
+        const refused = server.leaveRefusal
+        if (refused) {
+            server.leaveRefusal = null
+            return json(refused.status, refused.body)
+        }
+        const member = server.members.find((each) => each.userId === server.userId)
+        if (!member) return json(400, { code: 'MEMBER_NOT_FOUND', message: 'There is no such member.' })
+        server.members = server.members.filter((each) => each.id !== member.id)
+        server.organizations = server.organizations.filter((each) => each.id !== 'o-1')
+        server.working = null
+        return json(200, {
+            id: member.id,
+            userId: member.userId,
+            organizationId: 'o-1',
+            role: member.role,
+            createdAt: '2026-12-07T09:00:00.000Z',
+            user: { id: member.userId, name: member.name, email: member.email, image: null }
+        })
+    }
     const withdrawing = /^\/api\/v1\/org\/invitations\/(.+)$/.exec(url)
 
     if (withdrawing && method === 'DELETE') {
@@ -218,6 +297,11 @@ async function render(path = '/members') {
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/organizations',
+                component: () => 'organizations'
+            }),
             createRoute({ getParentRoute: () => rootRoute, path: '/members', component: Members })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
@@ -281,6 +365,12 @@ const inDialog = async (words: string) => {
 }
 const withdrawButton = (email: string) =>
     buttons().find((each) => each.textContent === `Withdraw ${email}`) as HTMLButtonElement
+const memberRow = (email: string) =>
+    [...container.querySelectorAll('tbody tr')].find((row) => row.textContent?.includes(email))
+const memberAction = (email: string, label: string) =>
+    [...(memberRow(email)?.querySelectorAll('button') ?? [])].find(
+        (each) => each.getAttribute('aria-label') === label
+    ) as HTMLButtonElement | undefined
 const stored = () =>
     [window.localStorage, window.sessionStorage].flatMap((store) =>
         Array.from({ length: store.length }, (_, at) => {
@@ -309,7 +399,7 @@ beforeEach(() => {
         permissions: ['org.manage'],
         organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
         working: 'o-1',
-        members: [owner, admin, member],
+        members: [{ ...owner }, { ...admin }, { ...member }],
         invitations: [openInvite, deadInvite],
         membersError: null,
         invitationsError: null,
@@ -319,6 +409,12 @@ beforeEach(() => {
         inviteRefusal: null,
         withdrawRefusal: null,
         withdrawHeld: null,
+        updateRefusal: null,
+        removeRefusal: null,
+        leaveRefusal: null,
+        updateHeld: null,
+        removeHeld: null,
+        leaveHeld: null,
         cancelDeadOnRefusal: false,
         requests: [],
         nextInvitation: 1
@@ -1249,6 +1345,282 @@ describe('the members page', () => {
     })
 })
 
+describe('changing a member’s role', () => {
+    it('shows what the role is and what it will be, then changes it at once', async () => {
+        await render()
+        const change = memberAction('carol@acme.test', 'Change role for Carol')
+        expect(change).toBeDefined()
+        await act(async () => change?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('Change role for Carol')
+        expect(dialog()?.textContent).toContain(
+            'Now Carol is a member and can create projects but cannot manage the organization or its members.'
+        )
+        expect(dialog()?.textContent).toContain(
+            'As a member, this person can create projects but cannot manage the organization or its members.'
+        )
+        expect(dialog()?.textContent).not.toContain('needs a passkey confirmation')
+
+        await choose('New role', 'admin')
+        await settle()
+        expect((field('New role') as HTMLSelectElement).value).toBe('admin')
+        expect(dialog()?.textContent).toContain(
+            'As an admin, this person can manage the organization, its members and its connections.'
+        )
+        expect(dialog()?.textContent).toContain('needs a passkey confirmation')
+
+        await inDialog('Change role')
+
+        expect(
+            server.requests.find((request) => request.url === '/api/auth/organization/update-member-role')
+        ).toMatchObject({
+            method: 'POST',
+            headers: expect.objectContaining({
+                'x-grant-organization': 'o-1',
+                'x-grant-viewer': 'u-1'
+            }),
+            body: { organizationId: 'o-1', memberId: 'm-3', role: 'admin' }
+        })
+        expect(memberRow('carol@acme.test')?.textContent).toContain('Admin')
+        expect(container.textContent).toContain('Now Carol is Admin.')
+        expect(dialog()).toBeNull()
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('Change role for Carol')
+    })
+
+    it('offers only Admin and Member to an admin, who cannot change an owner', async () => {
+        server.userId = 'u-2'
+        server.members = [owner, admin, member]
+        await render()
+
+        expect(memberRow('alice@acme.test')?.querySelectorAll('button')).toHaveLength(0)
+        expect(container.textContent).toContain(
+            'An admin can change admins and members. Only an owner can change an owner.'
+        )
+        expect(memberAction('bob@acme.test', 'Change role for Bob')).toBeDefined()
+        expect(memberAction('carol@acme.test', 'Change role for Carol')).toBeDefined()
+
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        expect([...(field('New role') as HTMLSelectElement).options].map((each) => each.textContent)).toEqual(
+            ['Admin', 'Member']
+        )
+    })
+
+    it('asks for a passkey when the server does, then sends the change again', async () => {
+        server.updateRefusal = refusal(
+            403,
+            'auth.step_up_required',
+            'Making someone an admin needs a passkey confirmation from the last 5 minutes.'
+        )
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        await choose('New role', 'admin')
+        await settle()
+        await inDialog('Change role')
+
+        expect(dialog()?.textContent).toContain('Making someone an admin needs a passkey confirmation')
+        await press('Confirm with your passkey')
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        expect(
+            server.requests.filter((request) => request.url === '/api/auth/organization/update-member-role')
+        ).toHaveLength(2)
+        expect(memberRow('carol@acme.test')?.textContent).toContain('Admin')
+        expect(dialog()).toBeNull()
+    })
+
+    it('says the server’s refusal in the dialog and leaves the member as they were', async () => {
+        server.updateRefusal = {
+            status: 400,
+            body: {
+                code: 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER',
+                message: 'You cannot leave the organization without an owner.'
+            }
+        }
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        await choose('New role', 'owner')
+        await settle()
+        await inDialog('Change role')
+
+        expect(dialog()?.textContent).toContain('You cannot leave the organization without an owner.')
+        expect(memberRow('carol@acme.test')?.textContent).toContain('Member')
+        await inDialog('Cancel')
+        expect(dialog()).toBeNull()
+    })
+
+    it('does not let the only owner lower their own role or leave', async () => {
+        server.members = [owner]
+        await render()
+
+        expect(memberAction('alice@acme.test', 'Change role for Alice')).toBeUndefined()
+        expect(button('Leave organization')?.disabled).toBe(true)
+        expect(container.textContent).toContain('The last owner cannot be lowered, removed or leave')
+    })
+})
+
+describe('removing a member and leaving', () => {
+    it('keeps a member dialog open while its write is under way', async () => {
+        let releaseUpdate = (_response: Response) => {}
+        server.updateHeld = new Promise<Response>((resolve) => {
+            releaseUpdate = resolve
+        })
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        await choose('New role', 'admin')
+        await settle()
+        await inDialog('Change role')
+
+        const open = dialog() as HTMLDialogElement
+        const cancel = new Event('cancel', { bubbles: true, cancelable: true })
+        await act(async () => {
+            open.dispatchEvent(cancel)
+        })
+        expect(cancel.defaultPrevented).toBe(true)
+        expect(dialog()).not.toBeNull()
+        expect(
+            [...(dialog()?.querySelectorAll('button') ?? [])].find(
+                (each) => each.textContent === 'Change role'
+            )?.disabled
+        ).toBe(true)
+
+        await act(async () =>
+            releaseUpdate(
+                json(200, {
+                    id: 'm-3',
+                    userId: 'u-3',
+                    organizationId: 'o-1',
+                    role: 'admin',
+                    createdAt: '2026-12-07T09:00:00.000Z'
+                })
+            )
+        )
+        await settle()
+        expect(dialog()).toBeNull()
+        let releaseRemove = (_response: Response) => {}
+        server.removeHeld = new Promise<Response>((resolve) => {
+            releaseRemove = resolve
+        })
+        await act(async () => memberAction('carol@acme.test', 'Remove Carol from the organization')?.click())
+        await settle()
+        await inDialog('Remove member')
+
+        const remove = dialog() as HTMLDialogElement
+        const removeCancel = new Event('cancel', { bubbles: true, cancelable: true })
+        await act(async () => {
+            remove.dispatchEvent(removeCancel)
+        })
+        expect(removeCancel.defaultPrevented).toBe(true)
+        expect(dialog()).not.toBeNull()
+
+        await act(async () =>
+            releaseRemove(
+                json(200, {
+                    member: {
+                        id: 'm-3',
+                        userId: 'u-3',
+                        organizationId: 'o-1',
+                        role: 'admin',
+                        createdAt: '2026-12-07T09:00:00.000Z'
+                    }
+                })
+            )
+        )
+        await settle()
+        expect(dialog()).toBeNull()
+    })
+
+    it('does not move the keyboard when a write lands after its dialog was closed', async () => {
+        let release = (_response: Response) => {}
+        server.updateHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        await choose('New role', 'admin')
+        await settle()
+        await inDialog('Change role')
+
+        await act(async () => {
+            ;(dialog() as HTMLDialogElement).close()
+        })
+        await settle()
+        expect(dialog()).toBeNull()
+        const elsewhere = document.body.appendChild(document.createElement('button'))
+        elsewhere.textContent = 'Elsewhere'
+        await act(async () => elsewhere.focus())
+        expect(document.activeElement).toBe(elsewhere)
+
+        await act(async () =>
+            release(
+                json(200, {
+                    id: 'm-3',
+                    userId: 'u-3',
+                    organizationId: 'o-1',
+                    role: 'admin',
+                    createdAt: '2026-12-07T09:00:00.000Z'
+                })
+            )
+        )
+        await settle()
+        expect(document.activeElement).toBe(elsewhere)
+        elsewhere.remove()
+    })
+
+    it('says what is lost before removing, then removes the row and moves the keyboard', async () => {
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Remove Carol from the organization')?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('Remove Carol from Acme?')
+        expect(dialog()?.textContent).toContain('Carol leaves Acme at once.')
+        expect(dialog()?.textContent).toContain(
+            'Their project roles in Acme are taken away at once. A new invitation does not bring them back.'
+        )
+
+        await inDialog('Remove member')
+
+        expect(
+            server.requests.find((request) => request.url === '/api/auth/organization/remove-member')
+        ).toMatchObject({
+            method: 'POST',
+            headers: expect.objectContaining({
+                'x-grant-organization': 'o-1',
+                'x-grant-viewer': 'u-1'
+            }),
+            body: { organizationId: 'o-1', memberIdOrEmail: 'm-3' }
+        })
+        expect(memberRow('carol@acme.test')).toBeUndefined()
+        expect(container.textContent).toContain('Carol was removed from Acme.')
+        expect(dialog()).toBeNull()
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('Change role for Bob')
+    })
+
+    it('says a refusal and keeps the member and the dialog', async () => {
+        server.removeRefusal = {
+            status: 400,
+            body: {
+                code: 'YOU_CANNOT_REMOVE_THE_ONLY_OWNER',
+                message: 'The last owner cannot be removed.'
+            }
+        }
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Remove Carol from the organization')?.click())
+        await settle()
+        await inDialog('Remove member')
+
+        expect(dialog()?.textContent).toContain('The last owner cannot be removed.')
+        expect(memberRow('carol@acme.test')).toBeDefined()
+        await inDialog('Cancel')
+        expect(dialog()).toBeNull()
+    })
+})
+
 describe('the members page in Thai', () => {
     it('says its words and keeps a member-list refusal', async () => {
         await chooseLocale('th')
@@ -1261,6 +1633,32 @@ describe('the members page in Thai', () => {
         expect(container.textContent).toContain('คำเชิญที่รอตอบรับ')
         expect(container.textContent).toContain('สมาชิก')
         expect(container.textContent).toContain('Members down.')
+    })
+
+    it('says a role change and a removal in Thai', async () => {
+        await chooseLocale('th')
+        await render()
+        const change = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
+            (each) => each.getAttribute('aria-label') === 'เปลี่ยนบทบาทของ Carol'
+        )
+        expect(change).toBeDefined()
+        await act(async () => change?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('เปลี่ยนบทบาทของ Carol')
+        expect(dialog()?.textContent).toContain('ตอนนี้ Carol เป็นสมาชิก')
+        expect(dialog()?.textContent).toContain('บทบาทใหม่')
+        await inDialog('ยกเลิก')
+
+        const remove = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
+            (each) => each.getAttribute('aria-label') === 'นำ Carol ออกจากองค์กร'
+        )
+        expect(remove).toBeDefined()
+        await act(async () => remove?.click())
+        await settle()
+        expect(dialog()?.textContent).toContain('นำ Carol ออกจาก Acme หรือไม่?')
+        expect(dialog()?.textContent).toContain('บทบาทโปรเจกต์ของคนนี้ใน Acme ถูกถอดออกทันที')
+        await inDialog('ยกเลิก')
     })
 
     it('re-translates a clipboard refusal after a language switch', async () => {

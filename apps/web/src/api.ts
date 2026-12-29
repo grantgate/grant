@@ -747,6 +747,25 @@ export interface ProjectAccessPerson {
     email: string
 }
 
+/** The member row Better Auth answers `update-member-role` and `leave` with. */
+export interface MemberRow {
+    id: string
+    userId: string
+    organizationId: string
+    role: string
+    createdAt: string
+}
+
+/** The signed-in person who left, as Better Auth answers `leave`. */
+export interface MemberLeft extends MemberRow {
+    user: { id: string; name: string; email: string; image?: string | null }
+}
+
+/** What Better Auth answers `remove-member` with. */
+export interface MemberRemoved {
+    member: MemberRow
+}
+
 /** An open invitation; its link is sent only when it is made. */
 export interface InvitationView {
     id: string
@@ -1564,6 +1583,22 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             call<ProjectAccessPerson>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access/people?email=${encodeURIComponent(email)}`
             ),
+        /** Better Auth's own route: the role its owner and admins may write. */
+        updateMemberRole: (organizationId: string, memberId: string, role: OrgRole) =>
+            post<MemberRow>('/api/auth/organization/update-member-role', {
+                organizationId,
+                memberId,
+                role
+            }),
+        /** Better Auth's own route: a member or their email, for its owners and admins. */
+        removeMember: (organizationId: string, memberIdOrEmail: string) =>
+            post<MemberRemoved>('/api/auth/organization/remove-member', {
+                organizationId,
+                memberIdOrEmail
+            }),
+        /** Better Auth's own route: the signed-in person leaves an organization. */
+        leaveOrganization: (organizationId: string) =>
+            post<MemberLeft>('/api/auth/organization/leave', { organizationId }),
         /** Open invitations of the organization, newest first; for its owners and admins. */
         invitations: () => call<{ items: InvitationView[] }>(`${API_BASE_PATH}/org/invitations`),
         /** The link is in this answer only: Grant keeps no copy of it. */

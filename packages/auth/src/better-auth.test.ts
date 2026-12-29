@@ -1785,6 +1785,64 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         })
     })
 
+    it('answers a role change and leave with the member row, and a removal with a wrapped member', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const organizationId = await newOrganization(b)
+        const them = await joined(b, organizationId, 'member')
+        await store.authDatabase.memberWrites(store.authDatabase.db).setRole(them.memberId, 'admin')
+
+        const changed = await to(b, 'update-member-role', {
+            organizationId,
+            memberId: them.memberId,
+            role: 'member'
+        })
+        expect(changed.status).toBe(200)
+        expect(await changed.json()).toEqual({
+            id: them.memberId,
+            organizationId,
+            userId: them.userId,
+            role: 'member',
+            createdAt: expect.any(String)
+        })
+
+        const victim = await joined(b, organizationId, 'member')
+        const removed = await to(b, 'remove-member', {
+            organizationId,
+            memberIdOrEmail: victim.memberId
+        })
+        expect(removed.status).toBe(200)
+        expect(await removed.json()).toEqual({
+            member: {
+                id: victim.memberId,
+                organizationId,
+                userId: victim.userId,
+                role: 'member',
+                createdAt: expect.any(String)
+            }
+        })
+
+        const left = await to(them.b, 'leave', { organizationId })
+        expect(left.status).toBe(200)
+        const leftBody = (await left.json()) as Record<string, unknown>
+        expect(Object.keys(leftBody).sort()).toEqual([
+            'createdAt',
+            'id',
+            'organizationId',
+            'role',
+            'user',
+            'userId'
+        ])
+        expect(leftBody).toMatchObject({
+            id: them.memberId,
+            organizationId,
+            userId: them.userId,
+            role: 'member',
+            createdAt: expect.any(String),
+            user: { id: them.userId, email: expect.any(String), name: expect.any(String) }
+        })
+    })
+
     describe('an organization keeps an owner, and a member’s project roles go with them (12 §11.1)', () => {
         const postgresOnly = it.runIf(name === 'postgres')
         const pool = () => (store.authDatabase.db as { $client: Pool }).$client
