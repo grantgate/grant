@@ -2,10 +2,11 @@
 // Which news goes where (04 §13.2): the routes in the order they are read, each as a sentence, and what
 // becomes of an event that none of them takes.
 
-import { Button, ErrorIcon } from '@grantgate/ui'
+import { LIMITS } from '@grantgate/config-model'
+import { Button, ErrorIcon, PlusIcon } from '@grantgate/ui'
 import { type ReactNode, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { moved, strings } from '../action-facts.ts'
+import { freeId, moved, strings } from '../action-facts.ts'
 import { joinNames } from '../builder-words.ts'
 import { channelItems, routeName } from '../channel-facts.ts'
 import { Dialog } from '../dialog.tsx'
@@ -17,6 +18,7 @@ import { routeItems, routeWhen } from '../route-words.ts'
 import type { Builder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
+import { RouteEditor } from './route-editor.tsx'
 
 export function ChannelRoutes({ builder, otherwise }: { builder: Builder; otherwise: ReactNode }) {
     const { t } = useTranslation('build')
@@ -26,12 +28,24 @@ export function ChannelRoutes({ builder, otherwise }: { builder: Builder; otherw
     const routes = routeItems(draft)
     const [refused, setRefused] = useState<DraftWord>()
     const [removing, setRemoving] = useState<string | null>(null)
+    // By its key; the one just added by where it went, until it has one.
+    const [open, setOpen] = useState<string | { added: number }>()
+    // While rows of the open one are not finished, another is not opened over them.
+    const [holding, setHolding] = useState(false)
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const order = useOrder(list)
     const called = (route: Item) => routeName(draft, route, t)
     const whole = issuesAt(issues, ['routing']).filter((issue) => issue.at.length === 1)
     const doomed = routes.find((each) => keyOf(each) === removing)
+    const added = typeof open === 'object' ? keyOf(routes[open.added]) : undefined
+    if (added) setOpen(added)
+    const add = () => {
+        const id = freeId('route', '', new Set(routes.map((each) => each.id)))
+        const why = edit(['routing'], [...routes, { id, when: '', channels: [] }], 'choice')
+        setRefused(why)
+        if (!why) setOpen({ added: routes.length })
+    }
 
     const move = (key: string, way: -1 | 1) => {
         const next = moved(routes, key, way)
@@ -92,6 +106,19 @@ export function ChannelRoutes({ builder, otherwise }: { builder: Builder; otherw
                                         <Button
                                             variant="quiet"
                                             size="s"
+                                            data-change
+                                            disabled={holding}
+                                            aria-expanded={open === keyOf(route)}
+                                            aria-label={t('channels.changeNamed', { name: called(route) })}
+                                            onClick={() =>
+                                                setOpen(open === keyOf(route) ? undefined : keyOf(route))
+                                            }
+                                        >
+                                            {t('channels.change')}
+                                        </Button>
+                                        <Button
+                                            variant="quiet"
+                                            size="s"
                                             data-remove
                                             aria-label={t('channels.removeNamed', { name: called(route) })}
                                             onClick={() => setRemoving(keyOf(route) as string)}
@@ -100,9 +127,36 @@ export function ChannelRoutes({ builder, otherwise }: { builder: Builder; otherw
                                         </Button>
                                     </span>
                                 )}
+                                {/* After its buttons: the tab order goes from them into what they opened. */}
+                                {open === keyOf(route) && (
+                                    <RouteEditor
+                                        builder={builder}
+                                        route={route}
+                                        onHold={setHolding}
+                                        onDone={() => {
+                                            order.focusNext(() =>
+                                                list.current
+                                                    ?.querySelector(`[data-key="${keyOf(route)}"]`)
+                                                    ?.querySelector<HTMLElement>('[data-change]')
+                                            )
+                                            setOpen(undefined)
+                                        }}
+                                    />
+                                )}
                             </li>
                         ))}
                     </ol>
+                    {canEdit && (
+                        <Button
+                            className="edits"
+                            size="s"
+                            disabled={holding || routes.length >= LIMITS.routing}
+                            onClick={add}
+                        >
+                            <PlusIcon />
+                            {t('routes.add')}
+                        </Button>
+                    )}
                 </>
             )}
             {otherwise}

@@ -10,6 +10,7 @@ import {
     type Refused,
     type RowField,
     type RowOp,
+    type RowScope,
     readRows,
     rowKind,
     rowOps,
@@ -85,8 +86,8 @@ function formRow({ field, op, value, covered, unguarded }: ConditionRow, declare
     }
 }
 
-export function shownAsRows(text: string, declared: DeclaredFields = {}): Shown {
-    const read = readRows(text, declared)
+export function shownAsRows(text: string, declared: DeclaredFields = {}, scope: RowScope = 'release'): Shown {
+    const read = readRows(text, declared, scope)
 
     if (!('rows' in read)) {
         return read.refused === 'field'
@@ -101,7 +102,7 @@ export function shownAsRows(text: string, declared: DeclaredFields = {}): Shown 
 
     const form = { text, join, rows: rows.map((row) => formRow(row, declared)) }
     // Shown only where the boxes, untouched, say the same: they trim, have no line breaks and nothing empty.
-    const said = textOfForm(form, declared)
+    const said = textOfForm(form, declared, scope)
     const was = writeRows(read.rows, declared)
     const held =
         !rows.length ||
@@ -160,7 +161,11 @@ export type Said =
     | { why: 'long' }
 
 /** The condition the form says now, or why it says none yet. */
-export function textOfForm({ text, join, rows }: Form, declared: DeclaredFields = {}): Said {
+export function textOfForm(
+    { text, join, rows }: Form,
+    declared: DeclaredFields = {},
+    scope: RowScope = 'release'
+): Said {
     // No row is no condition, which publishing refuses; `true` stays where it was chosen.
     if (!rows.length) return { text: text.trim() === 'true' ? text : '', rows }
 
@@ -172,7 +177,7 @@ export function textOfForm({ text, join, rows }: Form, declared: DeclaredFields 
     let written = writeRows({ join, items }, declared)
     let kept = rows
     // Some rows written without their test do not read as rows again: then each gets one.
-    if ('source' in written && !('rows' in readRows(written.source, declared))) {
+    if ('source' in written && !('rows' in readRows(written.source, declared, scope))) {
         written = writeRows(
             { join, items: items.map(({ unguarded, ...row }) => row as ConditionRow) },
             declared

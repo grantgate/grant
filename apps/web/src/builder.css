@@ -1346,6 +1346,16 @@
             display: none;
         }
     }
+
+    .routes__editor {
+        grid-column: 2 / -1;
+        display: grid;
+        gap: var(--s-4);
+    }
+
+    .routes__editor > p {
+        justify-self: start;
+    }
 }
 
 @layer components {
