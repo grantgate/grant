@@ -798,7 +798,21 @@
         "listTitle": "หัวข้อ",
         "listItem": "แต่ละบรรทัดอ่านว่า",
         "maxItems": "แสดงกี่บรรทัด",
-        "maxItemsHelp": "ถ้าเว้นว่างคือ 10 และมากสุด {max} ที่เหลือจะนับรวมไว้"
+        "maxItemsHelp": "ถ้าเว้นว่างคือ 10 และมากสุด {max} ที่เหลือจะนับรวมไว้",
+        "sourcePullRequests": "Pull request",
+        "foldedTitle": "หัวข้อของส่วนที่เปิดดูได้",
+        "counted": "ตัวนับข้างหัวข้อ",
+        "countedNone": "ไม่มี",
+        "preview": "จำนวนบรรทัดที่แสดงก่อนเปิด",
+        "linkReleaseNotes": "Release notes",
+        "linkBuildLog": "Build log",
+        "linkRunLog": "Log ของ Run",
+        "linkOpen": "เปิดใน Grant",
+        "linkOwn": "ที่อยู่ที่กำหนดเอง",
+        "link": "ลิงก์ที่ {position}",
+        "linkLabel": "ข้อความของลิงก์",
+        "linkUrl": "ที่อยู่ของลิงก์",
+        "addLink": "เพิ่มลิงก์"
     },
     "list": {
         "comma": ", ",

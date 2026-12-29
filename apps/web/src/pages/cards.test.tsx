@@ -904,7 +904,18 @@ describe('the blocks of a card of one’s own', () => {
         const add = () => shown().querySelector('details.names.edits') as HTMLDetailsElement
         const kinds = () => [...add().querySelectorAll('button')].map((each) => each.textContent)
 
-        expect(kinds()).toEqual(['Title', 'Status', 'Text', 'Small print', 'Facts', 'List', 'Image', 'Line'])
+        expect(kinds()).toEqual([
+            'Title',
+            'Status',
+            'Text',
+            'Facts',
+            'List',
+            'Folded section',
+            'Line',
+            'Image',
+            'Small print',
+            'Links'
+        ])
         await press('Title', add())
 
         expect(names()).toEqual(['Text', 'Title'])
@@ -1057,6 +1068,38 @@ describe('the blocks of a card of one’s own', () => {
         await open(own([{ type: 'context', text: howToApprove('en') }]))
 
         expect(shown().textContent).not.toContain('Grant takes this line off')
+    })
+
+    it('tell two links of one’s own apart by their groups', async () => {
+        const link = { label: 'Runbook', url: 'https://example.com' }
+        await open(own([{ type: 'links', items: [link, link] }]))
+
+        const groups = [...shown().querySelectorAll('.cardrow > fieldset > legend')].map(
+            (each) => each.textContent
+        )
+        expect(groups).toEqual(['Link 1', 'Link 2'])
+    })
+
+    it('show a number written as a text as it is written, and write the number once chosen', async () => {
+        const inner = [{ type: 'text', text: 'More' }]
+        await open(own([{ type: 'collapsible', title: 'Changes', preview: '2', blocks: inner }]))
+        const select = () => box('Lines shown before it is opened') as unknown as HTMLSelectElement
+
+        expect(select().selectedOptions[0]?.textContent).toBe('"2"')
+
+        await act(async () => {
+            select().value = '2'
+            select().dispatchEvent(new Event('change', { bubbles: true }))
+        })
+
+        await written([{ type: 'collapsible', title: 'Changes', preview: 2, blocks: inner }])
+    })
+
+    it('name on a closed line the links Grant knows the address of', async () => {
+        const items = ['release_notes', { label: 'Runbook', url: 'https://example.com' }, 'open_in_grant']
+        await open(own([{ type: 'links', items }]))
+
+        expect(said()).toEqual(['Release notes, Runbook, Open in Grant'])
     })
 
     it('say on a closed line that something is wrong in the block', async () => {
@@ -1241,5 +1284,117 @@ describe('the blocks of a card of one’s own', () => {
         expect(shown().textContent).not.toContain('Add a fact')
         await click(labelled('Move Title up'))
         await written([facts, list, header, odd])
+    })
+
+    const folded = (blocks: unknown[] = [words]) => ({ type: 'collapsible', title: 'Changes', blocks })
+    const inner = () => [...(rows()[0]?.querySelectorAll('.cardblock') ?? [])] as HTMLElement[]
+
+    it('writes a folded section: its title, what it counts and what shows before it opens', async () => {
+        await open(own([folded()]))
+
+        await type(box('Title of what opens'), 'What changed')
+        await pick('Counted beside the title', 'changes')
+        await pick('Lines shown before it is opened', '1')
+
+        const written_ = { ...folded(), title: 'What changed', countSource: 'changes', preview: 1 }
+        await written([written_])
+        expect(drawn().textContent).toContain('What changed')
+
+        await pick('Counted beside the title', '')
+        await pick('Lines shown before it is opened', '0')
+        await written([{ ...folded(), title: 'What changed' }])
+    })
+
+    it('adds, writes and removes the blocks in a folded section, of the kinds it can hold', async () => {
+        await open(own([folded()]))
+        const add = () => rows()[0]?.querySelector('details.names.edits') as HTMLDetailsElement
+
+        expect([...add().querySelectorAll('button')].map((each) => each.textContent)).toEqual([
+            'Text',
+            'List',
+            'Facts'
+        ])
+        await press('List', add())
+        await written([folded([words, { type: 'list', source: 'changes' }])])
+
+        // A folded block is told by its section’s place and its own.
+        await click(labelled('Move List, block 1.2 up'))
+        await written([folded([{ type: 'list', source: 'changes' }, words])])
+
+        await click(labelled('Remove List, block 1.1'))
+        expect(window.document.activeElement).toBe(labelled('Remove Text, block 1.1'))
+        await type(box('Text', inner()[0]), 'Inside')
+        await written([folded([{ type: 'text', text: 'Inside' }])])
+    })
+
+    it('says what is wrong with a block inside a folded section at that block, once', async () => {
+        await open(own([folded([{ type: 'divider' }])]))
+
+        const said = 'can hold text, list and facts blocks'
+        expect(shown().textContent?.split(said)).toHaveLength(2)
+        expect(inner()[0]?.textContent).toContain(said)
+    })
+
+    it('counts and lists no pull requests, and decisions only on a run', async () => {
+        await open(own([folded()]))
+
+        expect(offered('Counted beside the title')).toEqual([
+            'Nothing',
+            'The release’s changes',
+            'Who made the changes'
+        ])
+    })
+
+    it('adds, orders and removes links, with the keyboard kept on them', async () => {
+        await open(own([{ type: 'links', items: ['open_in_grant'] }]))
+
+        await press('Add a link', rows()[0])
+        await written([{ type: 'links', items: ['open_in_grant', 'release_notes'] }])
+
+        await click(labelled('Move Link 2 up'))
+        expect(window.document.activeElement).toBe(labelled('Move Link 1 down'))
+        await written([{ type: 'links', items: ['release_notes', 'open_in_grant'] }])
+
+        await click(labelled('Remove Link 1'))
+        expect(window.document.activeElement).toBe(labelled('Remove Link 1'))
+        await written([{ type: 'links', items: ['open_in_grant'] }])
+    })
+
+    it('writes a link of one’s own, and keeps it while something else is chosen in its place', async () => {
+        await open(own([{ type: 'links', items: ['open_in_grant'] }]))
+
+        await pick('Link 1', 'own')
+        await type(box('Words of the link'), 'Runbook')
+        await type(box('Address of the link'), 'https://acme.example/{{ release.tag }}')
+        const link = { label: 'Runbook', url: 'https://acme.example/{{ release.tag }}' }
+        await written([{ type: 'links', items: [link] }])
+        expect(drawn().textContent).toContain('Runbook')
+
+        await pick('Link 1', 'build_log')
+        await written([{ type: 'links', items: ['build_log'] }])
+        await pick('Link 1', 'own')
+        await written([{ type: 'links', items: [link] }])
+    })
+
+    it('offers the log of a run only to the card of a run', async () => {
+        await open(own([{ type: 'links', items: ['open_in_grant'] }]))
+
+        expect(offered('Link 1')).not.toContain('Run log')
+    })
+
+    it('offers the log of a run on the card of one', async () => {
+        const links = { type: 'links', items: ['open_in_grant'] }
+        await open(own([links], 'run.finished'), '?event=run.finished')
+
+        expect(offered('Link 1')).toContain('Run log')
+    })
+
+    it('keeps a link that is nothing this page knows, and says what is wrong with it', async () => {
+        const links = { type: 'links', items: [{ toString: 1 }, 5, 'wiki'] }
+        await open(own([links, header]))
+
+        expect(rows()[0]?.textContent).toContain('A link is one of')
+        await click(labelled('Move Title up'))
+        await written([header, links])
     })
 })

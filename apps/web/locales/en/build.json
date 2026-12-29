@@ -798,7 +798,21 @@
         "listTitle": "Heading",
         "listItem": "How each line reads",
         "maxItems": "How many are shown",
-        "maxItemsHelp": "10 where left empty, and at most {max}. The rest are counted."
+        "maxItemsHelp": "10 where left empty, and at most {max}. The rest are counted.",
+        "sourcePullRequests": "Pull requests",
+        "foldedTitle": "Title of what opens",
+        "counted": "Counted beside the title",
+        "countedNone": "Nothing",
+        "preview": "Lines shown before it is opened",
+        "linkReleaseNotes": "Release notes",
+        "linkBuildLog": "Build log",
+        "linkRunLog": "Run log",
+        "linkOpen": "Open in Grant",
+        "linkOwn": "An address of your own",
+        "link": "Link {position}",
+        "linkLabel": "Words of the link",
+        "linkUrl": "Address of the link",
+        "addLink": "Add a link"
     },
     "list": {
         "comma": ", ",
