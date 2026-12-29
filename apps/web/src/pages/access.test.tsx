@@ -648,6 +648,60 @@ describe('the access page', () => {
         expect(container.querySelector('dialog')).toBeNull()
     })
 
+    it.each([
+        ['add', 'Add people', 'Give roles'],
+        ['change', 'Change roles Kim Duarte', 'Save changes'],
+        ['removal', 'Take roles away Kim Duarte', 'Take roles away']
+    ])(
+        'keeps the %s dialog through a close by the browser, and says the refusal in it',
+        async (kind, asked, confirm) => {
+            managed()
+            // Who may list the members picks the person from them.
+            server.permissions = ['org.manage']
+            server.members = [owner, kim]
+            server.projectAccess = kind === 'add' ? [] : [person('u-kim', ['approver'])]
+            await render('/projects/web/access')
+            await press(asked)
+            if (kind === 'add') await choosePerson('u-kim')
+            if (kind !== 'removal') await tick('Deployer')
+
+            // The refusal of the write is on its way until released.
+            let release = () => {}
+            const held = new Promise<void>((resolve) => {
+                release = resolve
+            })
+            const answer = globalThis.fetch
+            vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+                if (url.includes('/access/')) await held
+                return answer(url, init)
+            })
+            server.projectAccessWriteProblem = {
+                status: 403,
+                body: { code: 'auth.forbidden', detail: 'You may not change these roles.' }
+            }
+            await press(confirm)
+
+            const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+            await act(async () => void document.body.dispatchEvent(key))
+            expect(key.defaultPrevented).toBe(true)
+            await act(async () => dialog()?.close())
+            await settle()
+            expect(dialog()?.open).toBe(true)
+
+            await act(async () => release())
+            await settle()
+            expect(dialogText()).toContain('You may not change these roles.')
+            if (kind === 'add') expect(dialog()?.querySelector('select')?.value).toBe('u-kim')
+            // With the answer there, the dialog is the person's to close again.
+            const after = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+            await act(async () => void document.body.dispatchEvent(after))
+            expect(after.defaultPrevented).toBe(false)
+            await act(async () => dialog()?.close())
+            await settle()
+            expect(dialog()).toBeNull()
+        }
+    )
+
     it('says a missing project instead of a role refusal', async () => {
         server.accessProblem = {
             status: 404,

@@ -762,9 +762,7 @@ function AddDialog({
         <Dialog
             title={t('access.addTitle')}
             onClose={onClose}
-            onCancel={(event) => {
-                if (busy || looking) event.preventDefault()
-            }}
+            stays={busy || looking}
             actions={
                 <>
                     <Button disabled={busy} onClick={onClose}>
@@ -965,9 +963,7 @@ function ChangeDialog({
         <Dialog
             title={t('access.changeTitle')}
             onClose={onClose}
-            onCancel={(event) => {
-                if (busy) event.preventDefault()
-            }}
+            stays={busy}
             actions={
                 <>
                     <Button disabled={busy} onClick={onClose}>
@@ -1089,9 +1085,7 @@ function RemoveDialog({
         <Dialog
             title={t('access.removeTitle')}
             onClose={onClose}
-            onCancel={(event) => {
-                if (busy) event.preventDefault()
-            }}
+            stays={busy}
             actions={
                 <>
                     <Button disabled={busy} onClick={onClose}>

@@ -1224,6 +1224,14 @@ describe('home', () => {
             [...container.querySelectorAll<HTMLButtonElement>('dialog button')].every((each) => each.disabled)
         ).toBe(true)
 
+        const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        await act(async () => void document.body.dispatchEvent(key))
+        expect(key.defaultPrevented).toBe(true)
+        // Closed by the browser all the same: it is there again for the answer.
+        await act(async () => open.close())
+        await settle()
+        expect(container.querySelector('dialog')?.open).toBe(true)
+
         await act(async () =>
             release(
                 json(200, {

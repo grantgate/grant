@@ -855,9 +855,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                         setAsking(null)
                         setMemberError(null)
                     }}
-                    onCancel={(event) => {
-                        if (busy || confirming) event.preventDefault()
-                    }}
+                    stays={busy || confirming}
                     actions={
                         <>
                             <Button
