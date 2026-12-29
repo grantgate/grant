@@ -9,7 +9,25 @@ export const HELP_TOPICS = [
     'environment.policies.stepUp',
     'environment.policies.freeze',
     'environment.policies.freezeDates',
-    'environment.policies.businessHours'
+    'environment.policies.businessHours',
+    'releaseTypes',
+    'releaseType.detection.sources',
+    'releaseType.matching.tagPattern',
+    'releaseType.matching.branches',
+    'releaseType.version.scheme',
+    'releaseType.fields',
+    'releaseType.lifecycle',
+    'releaseType.lifecycle.supersede',
+    'releaseType.lifecycle.reannounce',
+    'actions',
+    'action.basics',
+    'action.availability',
+    'action.availability.visibleWhen',
+    'action.inputs',
+    'action.executor',
+    'action.executor.config.ref',
+    'action.executor.config.includeGrantContext',
+    'action.mapping'
 ] as const
 
 export type HelpTopic = (typeof HELP_TOPICS)[number]

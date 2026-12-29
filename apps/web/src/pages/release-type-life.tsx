@@ -100,7 +100,7 @@ export function Lifecycle({ type, live, found, put }: TypeForm) {
                         onChoose={(value) => set('readyOn', value)}
                         found={found('lifecycle', 'readyOn')}
                     />
-                    <label className="check">
+                    <label className="check" data-help="releaseType.lifecycle.supersede">
                         <input
                             type="checkbox"
                             checked={member(lifecycle, 'supersede') !== false}
@@ -112,17 +112,19 @@ export function Lifecycle({ type, live, found, put }: TypeForm) {
                     {found('lifecycle', 'supersede').length > 0 && (
                         <Problems found={found('lifecycle', 'supersede')} />
                     )}
-                    <Ways
-                        legend={t('releaseTypes.again')}
-                        name="reannounce"
-                        options={[
-                            ['update', t('releaseTypes.againUpdate'), t('releaseTypes.againUpdateWhat')],
-                            ['reject', t('releaseTypes.againReject'), t('releaseTypes.againRejectWhat')]
-                        ]}
-                        chosen={holding(member(lifecycle, 'reannounce'), DEFAULTS.reannounce)}
-                        onChoose={(value) => set('reannounce', value)}
-                        found={found('lifecycle', 'reannounce')}
-                    />
+                    <div data-help="releaseType.lifecycle.reannounce">
+                        <Ways
+                            legend={t('releaseTypes.again')}
+                            name="reannounce"
+                            options={[
+                                ['update', t('releaseTypes.againUpdate'), t('releaseTypes.againUpdateWhat')],
+                                ['reject', t('releaseTypes.againReject'), t('releaseTypes.againRejectWhat')]
+                            ]}
+                            chosen={holding(member(lifecycle, 'reannounce'), DEFAULTS.reannounce)}
+                            onChoose={(value) => set('reannounce', value)}
+                            found={found('lifecycle', 'reannounce')}
+                        />
+                    </div>
                 </>
             ) : (
                 <Unwritable what={t('releaseTypes.life')} />

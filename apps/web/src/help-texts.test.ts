@@ -53,14 +53,30 @@ describe('the help texts', () => {
         expect([...reached].sort()).toEqual(Object.keys(en).sort())
     })
 
-    it('has no topic that no page draws, and no box that names another', () => {
+    /** Boxes with no `?` of their own: reached by the shortcut, by following the focus, and by links. */
+    const BY_BOX_ALONE = [
+        'environment.protected',
+        'releaseType.matching.branches',
+        'releaseType.lifecycle.supersede',
+        'releaseType.lifecycle.reannounce'
+    ]
+
+    it('has a `?` for every topic, but for the boxes that are reached without one', () => {
+        const source = Object.values(pages).join('\n')
+        // A `?` is told its topic as it stands, or takes it from a list of topics its page keeps.
+        const asked = new Set(
+            [...source.matchAll(/(?<![-\w])(?:topic|help)="([^"]+)"/g)].map(([, key]) => key)
+        )
+        for (const [, list] of source.matchAll(/HelpTopic>+ = \{([^}]*)\}/g))
+            for (const [, key] of (list as string).matchAll(/'([^']+)'/g)) asked.add(key)
+
+        expect(HELP_TOPICS.filter((topic) => !asked.has(topic))).toEqual(BY_BOX_ALONE)
+    })
+
+    it('has no box that names a topic there is not', () => {
         const source = Object.values(pages).join('\n')
 
-        for (const topic of HELP_TOPICS) {
-            const key = topic.replaceAll('.', '\\.')
-
-            expect(source, topic).toMatch(new RegExp(`<HelpButton\\s+topic="${key}"|data-help="${key}"`))
-        }
+        for (const topic of BY_BOX_ALONE) expect(source, topic).toContain(`data-help="${topic}"`)
         for (const [, named] of source.matchAll(/data-help="([^"]+)"/g)) {
             expect(HELP_TOPICS as readonly string[]).toContain(named)
         }

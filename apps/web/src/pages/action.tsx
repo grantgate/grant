@@ -21,6 +21,8 @@ import { alsoText, asksWords, askWords, joinAnd, joinList } from '../builder-wor
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
+import type { HelpTopic } from '../help-topics.ts'
 import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
@@ -170,7 +172,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
     const sentence = sentenceOf(action, draft, published, executors)
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="actions">
             <div className="toolbar">
                 <h1 className="title">{String(action.label || action.id || t('actions.unnamed'))}</h1>
             </div>
@@ -221,6 +223,7 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                 key={name}
                                 id={`section-${name}`}
                                 className="fold"
+                                data-help={HELP[name]}
                                 open={open.has(name)}
                                 onToggle={(event) => set(name, event.currentTarget.open)}
                             >
@@ -231,6 +234,12 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
                                     </span>
                                 </summary>
                                 <div className="fold__body">
+                                    {/* In the body: a press in the head would fold the section. */}
+                                    {HELP[name] && (
+                                        <div className="fold__help">
+                                            <HelpButton topic={HELP[name]} name={t(titleKey)} />
+                                        </div>
+                                    )}
                                     {/* An empty list would still take its gap among the fields. */}
                                     {listed.length > 0 && <Problems found={listed} />}
                                     {/* The form is left out on a narrow screen, and its fields' words with it. */}
@@ -248,6 +257,15 @@ function Page({ action, alike, first }: { action: Record<string, unknown>; alike
             </div>
         </div>
     )
+}
+
+/** The text of each section that has one. */
+const HELP: Partial<Record<SectionName, HelpTopic>> = {
+    basics: 'action.basics',
+    availability: 'action.availability',
+    inputs: 'action.inputs',
+    executor: 'action.executor',
+    mapping: 'action.mapping'
 }
 
 /** Scrolls a section to the top and takes the keyboard to its head, where it is in the page. */

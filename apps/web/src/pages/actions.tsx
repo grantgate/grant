@@ -26,6 +26,7 @@ import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
 import { PlaceFlag } from '../place-flag.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { NewAction } from './action-new.tsx'
@@ -101,11 +102,14 @@ export function ProjectActions() {
     )
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="actions">
             <div className="toolbar" ref={toolbar}>
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('actions.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('actions.title')}
+                    </h1>
+                    <HelpButton topic="actions" name={t('actions.title')} />
+                </div>
                 {add}
             </div>
             <p className="lede">{t('actions.lede')}</p>

@@ -10,6 +10,7 @@ import { emptied } from '../action-facts.ts'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
 import { NAME_LENGTH, typeItems, typeName, typeUses, typeUsesUnread } from '../release-type-facts.ts'
 import { useBuilder } from './configure.tsx'
 import { readAt, useFollowed } from './follow.ts'
@@ -127,7 +128,7 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
             : undefined
 
     return (
-        <div className="space-y-4 rtype">
+        <div className="space-y-4 rtype" data-help="releaseTypes">
             <div className="toolbar">
                 <h1 className="title">{typeName(type, t('releaseTypes.unnamed'))}</h1>
             </div>
@@ -214,20 +215,52 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
                 </fieldset>
                 {/* What a box holds of its own starts over where what was not saved is dropped. */}
                 <fieldset key={drops} className="ruleform__part" disabled={!canEdit}>
-                    <h2 className="h">{t('releaseTypes.arrivalTitle')}</h2>
-                    <Arrival {...form} />
-                    <h2 className="h">{t('releaseTypes.tags')}</h2>
-                    <Tags {...form} />
-                    <h2 className="h">{t('releaseTypes.version')}</h2>
-                    <Version {...form} />
+                    <div className="ruleform__part" data-help="releaseType.detection.sources">
+                        <div className="helphead">
+                            <h2 className="h">{t('releaseTypes.arrivalTitle')}</h2>
+                            <HelpButton
+                                topic="releaseType.detection.sources"
+                                name={t('releaseTypes.arrivalTitle')}
+                            />
+                        </div>
+                        <Arrival {...form} />
+                    </div>
+                    <div className="ruleform__part" data-help="releaseType.matching.tagPattern">
+                        <div className="helphead">
+                            <h2 className="h">{t('releaseTypes.tags')}</h2>
+                            <HelpButton
+                                topic="releaseType.matching.tagPattern"
+                                name={t('releaseTypes.tags')}
+                            />
+                        </div>
+                        <Tags {...form} />
+                    </div>
+                    <div className="ruleform__part" data-help="releaseType.version.scheme">
+                        <div className="helphead">
+                            <h2 className="h">{t('releaseTypes.version')}</h2>
+                            <HelpButton topic="releaseType.version.scheme" name={t('releaseTypes.version')} />
+                        </div>
+                        <Version {...form} />
+                    </div>
                 </fieldset>
                 {/* A row opens for who only reads too: what is in it is what cannot be changed. */}
-                <div key={`fields-${drops}`} className="ruleform__part">
-                    <h2 className="h">{t('releaseTypes.fields')}</h2>
+                <div key={`fields-${drops}`} className="ruleform__part" data-help="releaseType.fields">
+                    <div className="helphead">
+                        <h2 className="h">{t('releaseTypes.fields')}</h2>
+                        <HelpButton topic="releaseType.fields" name={t('releaseTypes.fields')} />
+                    </div>
                     <Fields {...form} />
                 </div>
-                <fieldset key={`life-${drops}`} className="ruleform__part" disabled={!canEdit}>
-                    <h2 className="h">{t('releaseTypes.life')}</h2>
+                <fieldset
+                    key={`life-${drops}`}
+                    className="ruleform__part"
+                    data-help="releaseType.lifecycle"
+                    disabled={!canEdit}
+                >
+                    <div className="helphead">
+                        <h2 className="h">{t('releaseTypes.life')}</h2>
+                        <HelpButton topic="releaseType.lifecycle" name={t('releaseTypes.life')} />
+                    </div>
                     <Lifecycle {...form} />
                 </fieldset>
             </div>

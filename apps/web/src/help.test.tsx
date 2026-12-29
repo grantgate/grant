@@ -472,6 +472,72 @@ describe('the help drawer', () => {
         expect(title()).toBe('Freezes on dates')
     })
 
+    it('says what each part of a release type is, and each box that asks for more', async () => {
+        server.draft = draftAt(1, starterDocument(1, { slug: 'web', name: 'Web' }))
+        const router = await render('/projects/web/configure/release-types', true)
+        await click(mark())
+        expect(title()).toBe('Release types')
+
+        await act(async () => {
+            router.history.push('/projects/web/configure/release-types/release')
+        })
+        await settle()
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const headings = [
+            'How releases arrive',
+            'Which tags',
+            'Version',
+            'What a release carries',
+            'From arrival to retirement'
+        ]
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+        await click(buttonSaying('Close help'))
+
+        for (const [box, heading] of [
+            ['[data-help="releaseType.matching.branches"] textarea', 'Branches'],
+            ['[data-help="releaseType.lifecycle.supersede"] input', 'A newer release retires older ones'],
+            ['[data-help="releaseType.lifecycle.reannounce"] input', 'The same tag announced again']
+        ] as const) {
+            await focus(window.document.querySelector<HTMLElement>(box))
+            await slash()
+            expect(title()).toBe(heading)
+            await slash()
+        }
+    })
+
+    it('says what each section of an action is, and the box of its condition', async () => {
+        server.draft = draftAt(1, {
+            ...starterDocument(1, { slug: 'web', name: 'Web' }),
+            actions: [{ id: 'ship', label: 'Ship', executor: { kind: 'manual.checklist' } }]
+        })
+        const router = await render('/projects/web/configure/actions', true)
+        await click(mark())
+        expect(title()).toBe('Actions')
+
+        await act(async () => {
+            router.history.push('/projects/web/configure/actions/ship')
+        })
+        await settle()
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const headings = [
+            'The button',
+            'Where the button is offered',
+            'Shown only when',
+            'What the button asks',
+            'What it runs',
+            'What is sent'
+        ]
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+    })
+
     it('is in Thai where the page is', async () => {
         await chooseLocale('th', false)
         await open()

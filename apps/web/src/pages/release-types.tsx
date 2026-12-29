@@ -11,6 +11,7 @@ import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
 import {
     arrivalsOf,
     duplicatedType,
@@ -82,11 +83,14 @@ export function ProjectReleaseTypes() {
     )
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="releaseTypes">
             <div className="toolbar">
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('releaseTypes.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('releaseTypes.title')}
+                    </h1>
+                    <HelpButton topic="releaseTypes" name={t('releaseTypes.title')} />
+                </div>
                 {add}
             </div>
             <p className="lede">{t('releaseTypes.lede')}</p>

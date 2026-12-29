@@ -680,6 +680,17 @@
         padding-top: var(--s-4);
     }
 
+    /* With a ? beside its heading, the line is over both. */
+    .ruleform .helphead {
+        border-top: 1px solid var(--line);
+        padding-top: var(--s-4);
+    }
+
+    .ruleform .helphead .h {
+        border: 0;
+        padding: 0;
+    }
+
     /* What an action sends: a key and its value a row. */
     .maprows {
         display: grid;
@@ -1292,6 +1303,13 @@
 
         .rtype > .tagtest {
             grid-column: 2;
+        }
+    }
+
+    /* With the drawer open there is room for the two columns only in that much wider a window. */
+    @media (min-width: 90rem) and (max-width: 111.99rem) {
+        .rtype:is(body:has(> .helppanel) *) {
+            display: block;
         }
     }
 
