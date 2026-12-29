@@ -37,7 +37,7 @@ import {
     type TagSource,
     type TypeMatch
 } from './release-type.ts'
-import { type ReleaseVersion, versionSortKey } from './release-version.ts'
+import { type ReleaseVersion, versionNamespace, versionSortKey } from './release-version.ts'
 
 export interface AnnouncePorts {
     releases: ReleaseRepository
@@ -516,7 +516,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             {
                 tag: input.tag,
                 type: type.id,
-                version,
+                version: versionNamespace(version),
                 ...(commit && { commit: { sha: commit } }),
                 ...(storedRef && { ref: storedRef }),
                 ...(storedUrl && { url: storedUrl })

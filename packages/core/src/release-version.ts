@@ -31,6 +31,20 @@ export interface ReleaseVersion {
     parts?: number[]
 }
 
+/**
+ * `release.version` as a condition, a template and a field's default read it (07 §4.1): every path is there,
+ * `prerelease` and `build` are joined as the tag writes them, and what the tag has none of is null.
+ */
+export const versionNamespace = (version: ReleaseVersion) => ({
+    raw: version.raw,
+    scheme: version.scheme,
+    major: version.major ?? null,
+    minor: version.minor ?? null,
+    patch: version.patch ?? null,
+    prerelease: version.prerelease.join('.') || null,
+    build: version.build.join('.') || null
+})
+
 const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?/y
 
 /** A version number: at most 10 digits, the width version_sort pads to (10 §8.4). */

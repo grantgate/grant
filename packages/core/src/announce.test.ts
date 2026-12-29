@@ -573,6 +573,45 @@ describe('a re-announce of the same build (10 §14)', () => {
     })
 })
 
+describe('a default made of the version', () => {
+    const parts = releaseType('mobile', {
+        pattern: 'mobile-v*',
+        fields: [
+            {
+                ...artifact,
+                key: 'channel',
+                label: 'Channel',
+                required: false,
+                default: "{{ release.version.prerelease | default('stable') }}"
+            },
+            {
+                ...artifact,
+                key: 'build',
+                label: 'Build',
+                required: false,
+                default: '{{ release.version.build }}'
+            }
+        ]
+    })
+
+    it('is nothing, or what a filter gives, where the tag has no such part', async () => {
+        const s = setup()
+
+        // No `build` at all: neither `[]` nor an empty text is stored for a part the tag has none of.
+        expect(await s.announce({ releaseTypes: [parts], payload: {} })).toHaveProperty('release.fields', {
+            channel: 'stable'
+        })
+    })
+
+    it('is the part as the tag writes it', async () => {
+        const s = setup()
+
+        expect(
+            await s.announce({ releaseTypes: [parts], payload: {}, tag: 'mobile-v1.4.2-rc.1+b.5' })
+        ).toMatchObject({ release: { fields: { channel: 'rc.1', build: 'b.5' } } })
+    })
+})
+
 describe('what a same-build announce leaves out', () => {
     const two = releaseType('mobile', {
         pattern: 'mobile-v*',
