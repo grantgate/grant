@@ -449,13 +449,17 @@
             "blocks": "ระหว่าง Freeze เริ่ม Run ไม่ได้ และให้การอนุมัติครั้งที่จะส่ง Run ไม่ได้ Grant ยังข้าม Freeze ไม่ได้",
             "behavior": "freezeBehavior เขียนไว้เป็น {value} แต่ Grant ยังข้าม Freeze ไม่ได้ จึงบล็อก",
             "freezeTitle": "ทุกสัปดาห์",
+            "freezeDatesTitle": "ตามวันที่",
             "freezeAdd": "เพิ่มช่วงรายสัปดาห์",
+            "freezeDatesAdd": "เพิ่มช่วงวันที่",
             "freezeReason": "Freeze ช่วงสุดสัปดาห์",
+            "freezeDatesReason": "Freeze ช่วงวันหยุด",
             "edit": "แก้ไข",
             "editNamed": "แก้ไข {name}",
             "reason": "เหตุผล",
             "weekly": "ทุกสัปดาห์ {fromDay} {from} ถึง {toDay} {to}",
             "sameDay": "ทุก{fromDay} {from} ถึง {to}",
+            "dates": "{from} ถึง {to}",
             "cron": "Cron {cron} นาน {duration}",
             "from": "ตั้งแต่",
             "to": "จนถึง",
@@ -470,7 +474,10 @@
             "durationLabel": "ระยะเวลา",
             "inZone": "{when} ตามเวลา {zone}",
             "byCron": "เขียนเป็น cron",
-            "byDays": "กำหนดด้วยวันและเวลา"
+            "byDays": "กำหนดด้วยวันและเวลา",
+            "start": "เริ่ม",
+            "end": "จบ",
+            "datesIn": "เวลาตามนาฬิกาของ {zone} แต่ละช่วงยาวได้ไม่เกิน 30 วัน"
         }
     },
     "newAction": {

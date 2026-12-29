@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// A weekly freeze as the builder says and writes it (03 §6.2): from one day and time to another, which the
-// model holds as a cron and a duration.
+// Freezes as the builder says and writes them (03 §6.2): a weekly window as from one day and time to another,
+// which the model holds as a cron and a duration, and a range of dates as two times with their offset.
 
-import { compileCron, parseDuration } from '@grantgate/config-model'
+import { compileCron, localCalendar, parseDuration, rfc3339, wallTimesIn } from '@grantgate/config-model'
 
 const DAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 const WEEK = 7 * 24 * 60
@@ -65,4 +65,33 @@ export function weeklyCron({ day, time }: WeekTime) {
     return minutes === undefined
         ? undefined
         : `${minutes % 60} ${Math.floor(minutes / 60)} * * ${DAY_NAMES[day]}`
+}
+
+/** An instant as the clock of the zone shows it, `2027-04-12T00:00`, or undefined where it cannot be read. */
+export function localTime(value: unknown, zone: string) {
+    // Only a time with its offset is one instant: any other would be read by this browser's clock.
+    if (typeof value !== 'string' || !rfc3339.safeParse(value).success) return undefined
+    const at = Date.parse(value)
+    const local = Number.isFinite(at) ? localCalendar(zone)?.(at) : undefined
+
+    return local && `${local.date}T${local.time}`
+}
+
+/** What the zone's clock shows at `2027-04-12T00:00`, written with its offset, as the model holds it. */
+export function zonedTime(local: string, zone: string) {
+    const found = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(local)
+    const project = localCalendar(zone)
+    const minute = found && minutesOf(found[2] as string)
+    if (!found || !project || minute === null || minute === undefined) return undefined
+    const date = found[1] as string
+    const instants = wallTimesIn(project)(date, minute)
+    if (!instants) return undefined
+    // Where the clock skips the time, what it shows then; where it repeats it, the first.
+    const shown = project(instants.first)
+    if (!shown) return undefined
+    const wall = `${shown.date}T${shown.time}`
+    const offset = Math.round((Date.parse(`${wall}:00Z`) - instants.first) / 60_000)
+    const size = Math.abs(offset)
+
+    return `${wall}:00${offset < 0 ? '-' : '+'}${pad(Math.floor(size / 60))}:${pad(size % 60)}`
 }

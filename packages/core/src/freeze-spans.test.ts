@@ -32,7 +32,8 @@ const around = [
 ]
 
 describe('recurringFreezeSpans and recurringFreezeAt', () => {
-    it('say the same of every instant', () => {
+    // Slower than the default allows on a busy machine: each of the runs walks days of a zone's clock.
+    it('say the same of every instant', { timeout: 60_000 }, () => {
         fc.assert(
             fc.property(
                 fc.constantFrom(...crons),

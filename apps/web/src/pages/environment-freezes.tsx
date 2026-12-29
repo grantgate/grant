@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Freezes of an environment (12 §15.1): windows that come back every week. While one is in force no run
-// starts and none is sent: nothing overrides a freeze yet.
+// Freezes of an environment (12 §15.1): windows that come back every week, and ranges of dates. While one is
+// in force no run starts and none is sent: nothing overrides a freeze yet.
 
 import { LIMITS, parseDuration } from '@grantgate/config-model'
 import { Button, PlusIcon } from '@grantgate/ui'
@@ -10,8 +10,16 @@ import { freeId } from '../action-facts.ts'
 import { isItemList, keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
-import { type Weekly, type WeekTime, weeklyCron, weeklyDuration, weeklyOf } from '../freeze-facts.ts'
-import { inZone, weekdayName, weeklyWords } from '../freeze-words.ts'
+import {
+    localTime,
+    type Weekly,
+    type WeekTime,
+    weeklyCron,
+    weeklyDuration,
+    weeklyOf,
+    zonedTime
+} from '../freeze-facts.ts'
+import { dateWords, inZone, weekdayName, weeklyWords } from '../freeze-words.ts'
 import { useLocale } from '../i18n.ts'
 import { span } from './action-guards.tsx'
 import type { Builder } from './configure.tsx'
@@ -22,8 +30,8 @@ import { Problems } from './problems.tsx'
 import { TimeBox } from './time-box.tsx'
 import { TimeZone } from './time-zone.tsx'
 
-type Kind = 'freeze'
-const LIMIT = { freeze: LIMITS.freeze } as const
+type Kind = 'freeze' | 'freezeDates'
+const LIMIT = { freeze: LIMITS.freeze, freezeDates: LIMITS.freezeDates } as const
 
 export function EnvironmentFreezes({ builder, environment }: { builder: Builder; environment: Item }) {
     const { t } = useTranslation('build')
@@ -39,11 +47,12 @@ export function EnvironmentFreezes({ builder, environment }: { builder: Builder;
                 </p>
             )}
             <Windows builder={builder} environment={environment} kind="freeze" />
+            <Windows builder={builder} environment={environment} kind="freezeDates" />
         </section>
     )
 }
 
-/** The windows of a list, each said in words, to be opened and changed, and one more to add. */
+/** One of the two lists: its windows said in words, each to be opened and changed, and one more to add. */
 function Windows({ builder, environment, kind }: { builder: Builder; environment: Item; kind: Kind }) {
     const { t } = useTranslation('build')
     const locale = useLocale()
@@ -74,9 +83,22 @@ function Windows({ builder, environment, kind }: { builder: Builder; environment
     }
     const add = () => {
         const taken = new Set(windows.map((each) => each.id))
-        const id = freeId('weekly', '', taken)
+        const id = freeId(kind === 'freeze' ? 'weekly' : 'dates', '', taken)
         const reason = t(`environments.freezes.${kind}Reason`)
-        const item = { id, cron: '0 18 * * FRI', duration: '62h', reason }
+        // By UTC where the project's zone cannot be read.
+        const now = new Date().toISOString()
+        const today = (localTime(now, zone) ?? now).slice(0, 10)
+        const next = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+        const after = new Date(Date.parse(`${next}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+        const item =
+            kind === 'freeze'
+                ? { id, cron: '0 18 * * FRI', duration: '62h', reason }
+                : {
+                      id,
+                      start: zonedTime(`${next}T00:00`, zone) ?? `${next}T00:00:00+00:00`,
+                      end: zonedTime(`${after}T00:00`, zone) ?? `${after}T00:00:00+00:00`,
+                      reason
+                  }
         setOpen({ added: windows.length })
         writeList([...windows, item])
     }
@@ -90,7 +112,10 @@ function Windows({ builder, environment, kind }: { builder: Builder; environment
                         const key = keyOf(item) as string
                         const opened = typeof open === 'object' ? at === open.added : open === key
                         const name = asWritten(item.reason) || asWritten(item.id) || t('environments.unnamed')
-                        const said = windowWords(item, zone, t, locale)
+                        const said =
+                            kind === 'freeze'
+                                ? windowWords(item, zone, t, locale)
+                                : dateWords(item, zone, locale, t)
 
                         return (
                             <li key={keyOf(item)}>
@@ -148,6 +173,7 @@ function Windows({ builder, environment, kind }: { builder: Builder; environment
                                         environment={environment}
                                         kind={kind}
                                         item={item}
+                                        zone={zone}
                                     />
                                 )}
                             </li>
@@ -185,12 +211,14 @@ function Fields({
     builder,
     environment,
     kind,
-    item
+    item,
+    zone
 }: {
     builder: Builder
     environment: Item
     kind: Kind
     item: Item
+    zone: string
 }) {
     const { t } = useTranslation('build')
     const at: Step[] = [
@@ -219,7 +247,11 @@ function Fields({
                     />
                 )}
             </Labelled>
-            <WeeklyFields item={item} set={set} found={found} />
+            {kind === 'freeze' ? (
+                <WeeklyFields item={item} set={set} found={found} />
+            ) : (
+                <DateFields item={item} set={set} found={found} zone={zone} />
+            )}
         </div>
     )
 }
@@ -355,5 +387,39 @@ function WeekTimeFields({
                 onWrite={(time) => onChange({ ...value, time })}
             />
         </fieldset>
+    )
+}
+
+function DateFields({ item, set, found, zone }: { item: Item; set: Set; found: Found; zone: string }) {
+    const { t } = useTranslation('build')
+
+    return (
+        <>
+            {(['start', 'end'] as const).map((field) => {
+                const shown = localTime(item[field], zone)
+
+                return (
+                    <Labelled key={field} label={t(`environments.freezes.${field}`)} found={found(field)}>
+                        {(tied) =>
+                            // What cannot be read as one instant stays as it is written.
+                            shown === undefined && item[field] !== undefined ? (
+                                <input {...tied} className="input" readOnly value={asWritten(item[field])} />
+                            ) : (
+                                <TimeBox
+                                    {...tied}
+                                    type="datetime-local"
+                                    value={shown ?? ''}
+                                    onWrite={(local) => {
+                                        const written = zonedTime(local, zone)
+                                        if (written) set(field, written)
+                                    }}
+                                />
+                            )
+                        }
+                    </Labelled>
+                )
+            })}
+            <p className="help">{t('environments.freezes.datesIn', { zone })}</p>
+        </>
     )
 }
