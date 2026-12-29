@@ -6,7 +6,7 @@ import { type CardIssue, renderGoogleChat } from '@grantgate/card-model'
 import { WarnIcon } from '@grantgate/ui'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { type Sampled, sampleCard, sampleLocale } from '../card-sample.ts'
+import { type Sampled, sampleCard, sampleLocale, sampleRunPlace } from '../card-sample.ts'
 import { ChatCard } from './card-chat.tsx'
 
 type Props = Omit<Sampled, 'baseUrl' | 'now'>
@@ -42,11 +42,32 @@ export function CardPreview({ document, project, event, card, channel, type }: P
         [document, project, event, card, channel, type, now]
     )
 
+    const asking = event === 'run.awaiting_approval'
+    const run = event.startsWith('run.') ? sampleRunPlace(document, type, asking) : undefined
+    const noRun = run !== undefined && !run.action
+    const noApproval = asking && !noRun && run?.approvals === 0
+
     return (
         <div className="space-y-4">
             <p className="soft">
-                {t(sampleLocale(channel) === 'th' ? 'cards.inThai' : 'cards.inEnglish')} {t('cards.madeUp')}
+                {t(sampleLocale(channel) === 'th' ? 'cards.inThai' : 'cards.inEnglish')}{' '}
+                {/* A run that cannot happen is not said to fit the project. */}
+                {!noRun && t(event.startsWith('run.') ? 'cards.madeUpRun' : 'cards.madeUp')}
             </p>
+            {(noRun || noApproval) && (
+                <p className="fault fault--care">
+                    <WarnIcon />
+                    <span>
+                        {t(
+                            noRun
+                                ? 'cards.noRun'
+                                : run?.hours
+                                  ? 'cards.noApprovalButHours'
+                                  : 'cards.noApprovalAsked'
+                        )}
+                    </span>
+                </p>
+            )}
             {!preview ? (
                 <p className="fault fault--care">
                     <WarnIcon />
@@ -61,10 +82,14 @@ export function CardPreview({ document, project, event, card, channel, type }: P
             {channel?.mode === 'webhook' ? (
                 <p className="soft small">{t('cards.webhook')}</p>
             ) : (
-                event === 'release.ready' && <p className="soft small">{t('cards.buttonsVary')}</p>
+                (event === 'release.ready' || event === 'run.finished') && (
+                    <p className="soft small">{t('cards.buttonsVary')}</p>
+                )
             )}
             {/* A webhook's card says what the rules recommend like any other. */}
-            {event === 'release.ready' && <p className="soft small">{t('cards.noRecommendations')}</p>}
+            {(event === 'release.ready' || event === 'run.finished') && (
+                <p className="soft small">{t('cards.noRecommendations')}</p>
+            )}
         </div>
     )
 }

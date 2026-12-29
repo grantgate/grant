@@ -22,12 +22,6 @@ export type PostedEvent = (typeof POSTED_EVENTS)[number]
 export const isPosted = (event: unknown): event is PostedEvent =>
     (POSTED_EVENTS as readonly unknown[]).includes(event)
 
-/** Of them, those of a release: the ones whose card the page draws. */
-export type ReleaseEvent = Extract<PostedEvent, `release.${string}`>
-
-export const isDrawn = (event: unknown): event is ReleaseEvent =>
-    event === 'release.ready' || event === 'release.failed'
-
 export const itemsAt = (document: unknown, name: string): Item[] => {
     const list = member(document, name)
 
