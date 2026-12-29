@@ -7,12 +7,15 @@ import { CARD_LIMITS } from './render.ts'
 import { WRITTEN_ORIGIN } from './text.ts'
 import {
     BLOCK_KINDS,
+    type BlockKind,
     type BlockTemplate,
     BUTTON_OPS,
     type ButtonOp,
     type CardEvent,
     type CardIssue,
-    type CardTemplate
+    type CardTemplate,
+    type LinkKind,
+    type ListSource
 } from './types.ts'
 
 export interface CardReferences {
@@ -46,10 +49,19 @@ const PROPS: Record<BlockTemplate['type'], { required: string[]; optional: strin
     links: { required: ['items'], optional: [] }
 }
 
-const LIST_SOURCES = ['changes', 'authors', 'pullRequests', 'approvals', 'custom']
-const LINK_KINDS = ['release_notes', 'build_log', 'run_log', 'open_in_grant']
+/** Where a list takes its lines from, and what a collapsible block can count. */
+export const LIST_SOURCES: readonly ListSource[] = [
+    'changes',
+    'authors',
+    'pullRequests',
+    'approvals',
+    'custom'
+]
+/** The links whose addresses Grant knows. */
+export const LINK_KINDS: readonly LinkKind[] = ['release_notes', 'build_log', 'run_log', 'open_in_grant']
 const OPS: readonly ButtonOp[] = BUTTON_OPS
-const CHILD_TYPES = new Set(['text', 'list', 'facts'])
+/** The kinds a collapsible block can hold. */
+export const CHILD_KINDS: readonly BlockKind[] = ['text', 'list', 'facts']
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -170,7 +182,7 @@ class Checker {
             return
         }
 
-        if (nested && !CHILD_TYPES.has(type)) {
+        if (nested && !CHILD_KINDS.includes(type)) {
             this.add(
                 'CARD-101',
                 `A collapsible block can hold text, list and facts blocks, not \`${type}\``,
@@ -233,7 +245,7 @@ class Checker {
                 break
             }
             case 'list':
-                if (!LIST_SOURCES.includes(raw.source as string)) {
+                if (!LIST_SOURCES.includes(raw.source as ListSource)) {
                     this.add(
                         'CARD-101',
                         `\`source\` must be one of ${LIST_SOURCES.join(', ')}`,
@@ -275,7 +287,7 @@ class Checker {
             case 'collapsible': {
                 this.template(raw.title, `${path}.title`, { required: true })
 
-                if (raw.countSource !== undefined && !LIST_SOURCES.includes(raw.countSource as string)) {
+                if (raw.countSource !== undefined && !LIST_SOURCES.includes(raw.countSource as ListSource)) {
                     this.add(
                         'CARD-101',
                         `\`countSource\` must be one of ${LIST_SOURCES.join(', ')}`,
@@ -416,7 +428,7 @@ class Checker {
                     const at = `${path}.items[${i}]`
 
                     if (typeof item === 'string') {
-                        if (!LINK_KINDS.includes(item)) {
+                        if (!LINK_KINDS.includes(item as LinkKind)) {
                             this.add(
                                 'CARD-101',
                                 `A link is one of ${LINK_KINDS.join(', ')} or \`{ label, url }\``,

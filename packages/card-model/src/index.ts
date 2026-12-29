@@ -37,4 +37,11 @@ export {
 } from './render.ts'
 export { elide, graphemeLength, plainText, richText, sanitizeValue, truncate } from './text.ts'
 export * from './types.ts'
-export { type CardReferences, OPS_BY_EVENT, validateCardTemplate } from './validate.ts'
+export {
+    type CardReferences,
+    CHILD_KINDS,
+    LINK_KINDS,
+    LIST_SOURCES,
+    OPS_BY_EVENT,
+    validateCardTemplate
+} from './validate.ts'

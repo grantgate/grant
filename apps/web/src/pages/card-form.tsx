@@ -2,12 +2,22 @@
 // The form of one block of a card: its boxes, each with the names it can be made of and what is wrong in it.
 // A text a block can be without is taken out once emptied; what no box shows is said under the block.
 
-import { type BlockKind, CARD_LIMITS, type CardIssue, isHowToApprove } from '@grantgate/card-model'
+import {
+    type BlockKind,
+    CARD_LIMITS,
+    type CardIssue,
+    CHILD_KINDS,
+    isHowToApprove,
+    LINK_KINDS,
+    LIST_SOURCES,
+    type ListSource
+} from '@grantgate/card-model'
 import { Button, ErrorIcon, PlusIcon } from '@grantgate/ui'
 import { useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isItemList, keyOf, type Path } from '../draft-document.ts'
+import { isItemList, isObject, keyOf, type Path } from '../draft-document.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { BlockList, found, LINK_WORDS } from './card-list.tsx'
 import { useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -64,14 +74,10 @@ interface BoxOf {
         | 'cards.factValue'
         | 'cards.listTitle'
         | 'cards.listItem'
+        | 'cards.foldedTitle'
     oneLine?: boolean
     optional?: boolean
 }
-
-export const found = (issues: CardIssue[], at: string) =>
-    issues
-        .filter((issue) => issue.path === at)
-        .map(({ code, message, severity }) => ({ code, message, severity: severity ?? ('error' as const) }))
 
 /** A box of the text at `field` of what is at `path`. */
 function Box({
@@ -114,6 +120,14 @@ function boxed({ kind, block, at }: FormProps) {
         fields.push(`${at}.title`, `${at}.item`, `${at}.maxItems`, `${at}.source`)
         if (Array.isArray(block.items)) fields.push(...block.items.map((_, i) => `${at}.items[${i}]`))
     }
+    if (kind === 'collapsible') fields.push(`${at}.title`, `${at}.countSource`, `${at}.preview`)
+    if (kind === 'links' && Array.isArray(block.items)) {
+        fields.push(
+            ...block.items.flatMap((_, i) =>
+                ['', '.label', '.url'].map((field) => `${at}.items[${i}]${field}`)
+            )
+        )
+    }
 
     return new Set(fields)
 }
@@ -123,8 +137,13 @@ export function BlockForm(props: FormProps) {
     const { t } = useTranslation('build')
     const { block, kind, at, issues, status, asking } = props
     const shown = boxed(props)
+    // What a collapsible block holds says its own.
+    const inner = kind === 'collapsible' ? `${at}.blocks` : undefined
     const elsewhere = issues.filter(
-        ({ path }) => (path === at || path?.startsWith(`${at}.`)) && !shown.has(path as string)
+        ({ path }) =>
+            (path === at || path?.startsWith(`${at}.`)) &&
+            !shown.has(path as string) &&
+            !(inner && path?.startsWith(inner))
     )
 
     return (
@@ -137,6 +156,8 @@ export function BlockForm(props: FormProps) {
             {asking && isHowToApprove(block) && <p className="help">{t('cards.approveLineGoes')}</p>}
             {kind === 'facts' && <Facts {...props} />}
             {kind === 'list' && <Lines {...props} />}
+            {kind === 'collapsible' && <Folded {...props} />}
+            {kind === 'links' && <Links {...props} />}
             <Problems
                 found={elsewhere.map(({ code, message, severity }) => ({
                     code,
@@ -287,12 +308,63 @@ function Facts(props: FormProps) {
     )
 }
 
-const SOURCES = {
+const SOURCES: Record<ListSource, `cards.source${string}`> = {
     changes: 'cards.sourceChanges',
     authors: 'cards.sourceAuthors',
+    pullRequests: 'cards.sourcePullRequests',
     approvals: 'cards.sourceApprovals',
     custom: 'cards.sourceCustom'
-} as const
+}
+
+/** Grant fills no pull requests, and only a run has decisions: offered only where there is something. */
+const filled = (ofRun: boolean, source: ListSource) =>
+    source !== 'pullRequests' && (source !== 'approvals' || ofRun)
+
+/** A choice among what is offered, and whatever else is written, as it is. */
+function Choice({
+    label,
+    value,
+    written,
+    options,
+    problems,
+    onChange
+}: {
+    label: string
+    value: string
+    /** What the draft holds, shown where it is none of the options. */
+    written: unknown
+    options: ReadonlyArray<readonly [value: string, label: string]>
+    problems?: ReturnType<typeof found>
+    onChange: (value: string) => void
+}) {
+    const { canEdit } = useBuilder()
+    const id = useId()
+
+    return (
+        <div className="control">
+            <label className="label" htmlFor={id}>
+                {label}
+            </label>
+            <select
+                id={id}
+                className="input"
+                value={value}
+                disabled={!canEdit}
+                onChange={(event) => onChange(event.target.value)}
+            >
+                {!options.some(([each]) => each === value) && (
+                    <option value={value}>{asWritten(written)}</option>
+                )}
+                {options.map(([each, words]) => (
+                    <option key={each} value={each}>
+                        {words}
+                    </option>
+                ))}
+            </select>
+            {problems && <Problems found={problems} />}
+        </div>
+    )
+}
 
 /** A list: where its lines come from, how each reads and how many are shown. */
 function Lines(props: FormProps) {
@@ -322,10 +394,7 @@ function Lines(props: FormProps) {
         })
         change([...path, 'items'], lines?.toSpliced(i, 1))
     }
-    // Grant fills no pull requests, and only a run has decisions.
-    const offered = (Object.keys(SOURCES) as Array<keyof typeof SOURCES>).filter(
-        (each) => each !== 'approvals' || ofRun || source === each
-    )
+    const offered = LIST_SOURCES.filter((each) => filled(ofRun, each) || source === each)
     const choose = (next: string) => {
         if (source === 'custom') held.current = block.items
         const items = next === 'custom' ? (block.items ?? held.current ?? ['']) : undefined
@@ -339,28 +408,14 @@ function Lines(props: FormProps) {
 
     return (
         <>
-            <div className="control">
-                <label className="label" htmlFor={`${id}-source`}>
-                    {t('cards.source')}
-                </label>
-                <select
-                    id={`${id}-source`}
-                    className="input"
-                    value={source}
-                    disabled={!canEdit}
-                    onChange={(event) => choose(event.target.value)}
-                >
-                    {!(offered as string[]).includes(source) && (
-                        <option value={source}>{source || asWritten(block.source)}</option>
-                    )}
-                    {offered.map((each) => (
-                        <option key={each} value={each}>
-                            {t(SOURCES[each])}
-                        </option>
-                    ))}
-                </select>
-                <Problems found={found(issues, `${at}.source`)} />
-            </div>
+            <Choice
+                label={t('cards.source')}
+                value={source}
+                written={block.source}
+                options={offered.map((each) => [each, t(SOURCES[each] as 'cards.sourceChanges')])}
+                problems={found(issues, `${at}.source`)}
+                onChange={choose}
+            />
             {source === 'custom' && (
                 <>
                     {!lines ? (
@@ -466,6 +521,199 @@ function Lines(props: FormProps) {
                 </p>
                 <Problems found={found(issues, `${at}.maxItems`)} />
             </div>
+        </>
+    )
+}
+
+/** A block that opens: its title, what it counts and shows before it is opened, and the blocks in it. */
+function Folded(props: FormProps) {
+    const { t } = useTranslation('build')
+    const { block, at, path, issues, ofRun, change } = props
+    const counted = block.countSource === undefined ? '' : textOf(block.countSource)
+    // What is written by hand is not counted.
+    const sources = LIST_SOURCES.filter(
+        (each) => (each !== 'custom' && filled(ofRun, each)) || counted === each
+    )
+    const blocks = block.blocks === undefined ? [] : isItemList(block.blocks) ? block.blocks : undefined
+
+    return (
+        <>
+            <Box {...props} of={{ field: 'title', label: 'cards.foldedTitle', oneLine: true }} held={block} />
+            <Choice
+                label={t('cards.counted')}
+                value={counted}
+                written={block.countSource}
+                options={[
+                    ['', t('cards.countedNone')],
+                    ...sources.map((each) => [each, t(SOURCES[each] as 'cards.sourceChanges')] as const)
+                ]}
+                problems={found(issues, `${at}.countSource`)}
+                onChange={(next) => change([...path, 'countSource'], next || undefined)}
+            />
+            <Choice
+                label={t('cards.preview')}
+                // Anything but a number stands as it is written, and choosing the number then writes one.
+                value={
+                    block.preview === undefined
+                        ? '0'
+                        : typeof block.preview === 'number'
+                          ? String(block.preview)
+                          : 'written'
+                }
+                written={typeof block.preview === 'number' ? block.preview : JSON.stringify(block.preview)}
+                options={Array.from({ length: CARD_LIMITS.collapsiblePreview + 1 }, (_, i) => [
+                    `${i}`,
+                    `${i}`
+                ])}
+                problems={found(issues, `${at}.preview`)}
+                onChange={(next) => change([...path, 'preview'], Number(next) || undefined)}
+            />
+            {!blocks ? (
+                <Unreadable />
+            ) : (
+                <BlockList
+                    blocks={blocks}
+                    at={`${at}.blocks`}
+                    path={[...path, 'blocks']}
+                    kinds={CHILD_KINDS}
+                    max={CARD_LIMITS.collapsibleChildren}
+                    issues={issues}
+                    change={change}
+                    form={(child) => <BlockForm {...props} {...child} />}
+                />
+            )}
+        </>
+    )
+}
+
+/** The links of a block, in their order: each one Grant knows the address of, or one written here. */
+function Links(props: FormProps) {
+    const { t } = useTranslation('build')
+    const { canEdit } = useBuilder()
+    const { block, at, path, issues, names, ofRun, change } = props
+    const list = useRef<HTMLOListElement>(null)
+    const add = useRef<HTMLButtonElement>(null)
+    const order = useOrder(list)
+    // By row, a link written here that something else was chosen in the place of.
+    const held = useRef<unknown[]>([])
+    const rows = block.items === undefined ? [] : Array.isArray(block.items) ? block.items : undefined
+    const items: Path = [...path, 'items']
+
+    if (!rows) return <Unreadable />
+
+    // Only a run has a log of its own.
+    const offered = LINK_KINDS.filter((kind) => kind !== 'run_log' || ofRun)
+    const set = (i: number, row: unknown, how: 'typing' | 'choice' = 'choice') =>
+        change(items, rows.with(i, row), how)
+    const move = (i: number, way: -1 | 1) => {
+        const next = [...rows]
+        next[i] = rows[i + way]
+        next[i + way] = rows[i]
+        const kept = held.current
+        ;[kept[i], kept[i + way]] = [kept[i + way], kept[i]]
+        change(items, next)
+        order.moved(String(i + way), way, t('cards.link', { position: i + 1 }), i + way + 1)
+    }
+    const remove = (i: number) => {
+        order.focusNext(() => {
+            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove-row]') ?? [])]
+            return left[Math.min(i, left.length - 1)] ?? add.current
+        })
+        held.current.splice(i, 1)
+        change(items, rows.toSpliced(i, 1))
+    }
+
+    return (
+        <>
+            <ol className="cardrows" ref={list}>
+                {rows.map((row, i) => {
+                    const name = t('cards.link', { position: i + 1 })
+                    const own = isObject(row) ? row : undefined
+                    const value = own ? 'own' : textOf(row)
+
+                    return (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: links go by where they are.
+                        <li key={i} data-key={i} className="cardrow">
+                            <fieldset className="cardblock__what">
+                                {/* Two links of one’s own have boxes of the same names. */}
+                                <legend className="sr-only">{name}</legend>
+                                <Choice
+                                    label={name}
+                                    value={value}
+                                    written={row}
+                                    options={[
+                                        ...LINK_KINDS.filter(
+                                            (kind) => offered.includes(kind) || kind === value
+                                        ).map((kind) => [kind, t(LINK_WORDS[kind])] as const),
+                                        ['own', t('cards.linkOwn')]
+                                    ]}
+                                    problems={found(issues, `${at}.items[${i}]`)}
+                                    onChange={(next) => {
+                                        if (own) held.current[i] = own
+                                        set(
+                                            i,
+                                            next === 'own'
+                                                ? (held.current[i] ?? { label: '', url: '' })
+                                                : next
+                                        )
+                                    }}
+                                />
+                                {own &&
+                                    (['label', 'url'] as const).map((field) => (
+                                        <TemplateField
+                                            key={field}
+                                            label={t(field === 'label' ? 'cards.linkLabel' : 'cards.linkUrl')}
+                                            into={name}
+                                            oneLine
+                                            context="card"
+                                            names={names}
+                                            disabled={!canEdit}
+                                            value={asWritten(own[field])}
+                                            problems={found(issues, `${at}.items[${i}].${field}`)}
+                                            onChange={(typed) => set(i, { ...own, [field]: typed }, 'typing')}
+                                        />
+                                    ))}
+                            </fieldset>
+                            {canEdit && (
+                                <span className="cardrow__do edits">
+                                    <OrderButtons
+                                        name={name}
+                                        first={i === 0}
+                                        last={i === rows.length - 1}
+                                        onMove={(way) => move(i, way)}
+                                    />
+                                    <Button
+                                        size="s"
+                                        variant="quiet"
+                                        data-remove-row
+                                        aria-label={t('cards.removeRow', { name })}
+                                        onClick={() => remove(i)}
+                                    >
+                                        {t('cards.remove')}
+                                    </Button>
+                                </span>
+                            )}
+                        </li>
+                    )
+                })}
+            </ol>
+            {order.status}
+            {canEdit && rows.length < CARD_LIMITS.links && (
+                <Button
+                    ref={add}
+                    size="s"
+                    className="edits"
+                    onClick={() =>
+                        change(items, [
+                            ...rows,
+                            offered.find((kind) => !rows.includes(kind)) ?? { label: '', url: '' }
+                        ])
+                    }
+                >
+                    <PlusIcon />
+                    {t('cards.addLink')}
+                </Button>
+            )}
         </>
     )
 }
