@@ -67,7 +67,8 @@
         "goneKept": "Someone else removed this item. What you typed is kept: put the item back to keep it.",
         "unfinishedChanged": "a condition was changed elsewhere",
         "unfinishedLong": "a condition is too long",
-        "unfinishedNot": "a condition is not finished"
+        "unfinishedNot": "a condition is not finished",
+        "unfinishedPattern": "a tag pattern that takes every tag is waiting for your answer"
     },
     "action": {
         "title": "Action",
@@ -1305,6 +1306,26 @@
         "idNamed": "Something in the configuration names it, so it stays.",
         "idBad": "Use small letters, digits and hyphens, starting with a letter, up to 40 characters.",
         "idTaken": "Another release type has this ID.",
-        "idPublished": "Another release type is published with this ID."
+        "idPublished": "Another release type is published with this ID.",
+        "arrivalTitle": "Arrival",
+        "narrowed": "This way names a repository or a workflow, which nothing sends, so it takes no release.",
+        "widen": "Take those names off",
+        "otherSource": "Also set in the JSON: {kind}. Grant does not detect releases from it yet.",
+        "tags": "Which tags",
+        "syntax": "Kind of pattern",
+        "glob": "With stars",
+        "regex": "Regular expression",
+        "patternRegex": "RE2 syntax, matched against the whole tag",
+        "takesAllHeld": "This pattern takes every tag, so a tag that another release type also takes is refused. It is not in the draft yet.",
+        "takesFlatHeld": "This pattern takes every tag that has no /, so such a tag that another release type also takes is refused. It is not in the draft yet.",
+        "takeAll": "Take every tag",
+        "takeFlat": "Take every tag without /",
+        "keepPattern": "Keep the earlier pattern",
+        "takesAll": "This pattern takes every tag.",
+        "takesFlat": "This pattern takes every tag that has no /.",
+        "paths": "Changed paths are set in the JSON. Grant does not read them when it decides which type takes a tag.",
+        "branches": "Branches",
+        "branchesHelp": "One a line. * stands for any text without a /, ** for any text. Checked when an announcement says which branch it was built from. Empty takes any branch.",
+        "branchSpaced": "“{branch}” has a space around it, so no branch matches it. Edit the list to take the space off."
     }
 }

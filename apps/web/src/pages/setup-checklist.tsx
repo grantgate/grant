@@ -59,7 +59,7 @@ function ItemLabel({
 }) {
     const { t } = useTranslation('settings')
 
-    if (item.key === 'source' || item.key === 'release_types' || item.key === 'channels') {
+    if (item.key === 'source' || item.key === 'channels') {
         return (
             <button type="button" className="underline text-start" onClick={focusEditor}>
                 {stepLabel(item.key, t)}
@@ -71,6 +71,25 @@ function ItemLabel({
         return (
             <Link to="/projects/$project/configure/environments" params={{ project }} className="underline">
                 {stepLabel('environments', t)}
+            </Link>
+        )
+    }
+
+    if (item.key === 'release_types') {
+        // To the type that nothing brings a release into, where that is what is left to do.
+        const type = item.facts?.withoutSource[0]
+
+        return type ? (
+            <Link
+                to="/projects/$project/configure/release-types/$type"
+                params={{ project, type }}
+                className="underline"
+            >
+                {stepLabel('release_types', t)}
+            </Link>
+        ) : (
+            <Link to="/projects/$project/configure/release-types" params={{ project }} className="underline">
+                {stepLabel('release_types', t)}
             </Link>
         )
     }

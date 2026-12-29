@@ -1243,3 +1243,12 @@
         }
     }
 }
+
+@layer components {
+    /* The buttons of a question asked under a field. */
+    .rtype__do {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+    }
+}

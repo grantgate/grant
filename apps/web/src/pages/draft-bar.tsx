@@ -32,7 +32,11 @@ export function why(error: unknown) {
 }
 
 /** Why a builder page says something is not in the draft yet. */
-export type UnfinishedWord = 'draft.unfinishedChanged' | 'draft.unfinishedLong' | 'draft.unfinishedNot'
+export type UnfinishedWord =
+    | 'draft.unfinishedChanged'
+    | 'draft.unfinishedLong'
+    | 'draft.unfinishedNot'
+    | 'draft.unfinishedPattern'
 
 export interface DraftBarProps {
     project: string
