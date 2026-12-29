@@ -163,15 +163,15 @@ describe('the setup checklist', () => {
         server.setupChecklist = mixed()
         await render('/projects/web')
 
-        for (const label of [
-            'Connect a source',
-            'Define environments',
-            'Describe your releases',
-            'Choose where cards go'
-        ]) {
+        for (const label of ['Connect a source', 'Describe your releases', 'Choose where cards go']) {
             await press(label)
             expect(document.activeElement).toBe(editor())
         }
+
+        // Environments have a page of their own.
+        expect(container.querySelector('a[href="/projects/web/configure/environments"]')?.textContent).toBe(
+            'Define environments'
+        )
 
         expect(
             container

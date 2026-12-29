@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The list of a project's environments (04 §7) against a scripted server.
+import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
-import { draftAt, render, scriptedPages, server } from './project-pages.fixtures.tsx'
+import { draftAt, render, scriptedPages, sent, server, settle, type } from './project-pages.fixtures.tsx'
 import { asPublished } from './published.fixtures.ts'
 
 scriptedPages()
@@ -33,6 +34,27 @@ const rows = () => [...window.document.querySelectorAll('.envbig')]
 const names = () => rows().map((row) => row.querySelector('h2 span')?.textContent)
 const row = (name: string) => rows().find((each) => each.querySelector('h2 span')?.textContent === name)
 const text = () => window.document.querySelector('main')?.textContent ?? ''
+const labelled = (label: string) =>
+    window.document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+const switchOf = (name: string) =>
+    window.document.querySelector<HTMLInputElement>(`input[aria-label="Protected: ${name}"]`)
+const click = async (target: HTMLElement | null | undefined) => {
+    if (!target) throw new Error(`Nothing to press in: ${window.document.body.textContent}`)
+    await act(async () => target.click())
+    await settle()
+}
+const dialog = () => window.document.querySelector('dialog')
+const inDialog = (label: string) =>
+    click([...(dialog()?.querySelectorAll('button') ?? [])].find((each) => each.textContent === label))
+const nameBox = () => dialog()?.querySelector('input:not([type])') as HTMLInputElement
+const colorBox = (name: string) =>
+    [...(dialog()?.querySelectorAll('.swatches label') ?? [])]
+        .find((each) => each.textContent === name)
+        ?.querySelector('input')
+const saved = () =>
+    (sent('PUT', '/draft').at(-1)?.body as { document: { environments: Record<string, unknown>[] } })
+        ?.document.environments
+
 afterEach(async () => {
     await chooseLocale('en', false)
 })
@@ -157,8 +179,8 @@ describe('the list of environments', () => {
         await open(withPlaces('production'))
 
         expect(text()).toContain('written in a way this page cannot show')
-        expect(rows()).toHaveLength(0)
-        expect(text()).not.toContain('No environment yet')
+        expect(labelled('Move Production up')).toBeNull()
+        expect(text()).not.toContain('Add an environment')
     })
 
     it('does not break on items of the wrong shape', async () => {
@@ -193,24 +215,325 @@ describe('the list of environments', () => {
     })
 })
 
-describe('who may only look', () => {
-    it('reads what is published', async () => {
+describe('adding an environment', () => {
+    it('offers the three usual ones in one press where there is none', async () => {
+        await open(withPlaces([]))
+        await click(
+            [...window.document.querySelectorAll('button')].find((each) =>
+                each.textContent?.startsWith('Add Development')
+            )
+        )
+
+        expect(saved()).toEqual([development, staging, production])
+        expect(names()).toEqual(['Development', 'Staging', 'Production'])
+        expect(window.document.activeElement?.tagName).toBe('H1')
+    })
+
+    it('keeps the keyboard on the page after adding the first one', async () => {
+        await open(withPlaces([]))
+        const add = [...window.document.querySelectorAll('button')].filter(
+            (each) => each.textContent === 'Add an environment'
+        )
+        add.at(-1)?.focus()
+        await click(add.at(-1))
+        await type(nameBox(), 'Production')
+        await inDialog('Add')
+
+        expect(window.document.activeElement?.tagName).toBe('H1')
+    })
+
+    it('makes the id from the name, with the colour chosen', async () => {
+        await open(withPlaces([production]))
+        await click(
+            [...window.document.querySelectorAll('button')].find(
+                (each) => each.textContent === 'Add an environment'
+            )
+        )
+        await type(nameBox(), 'Production')
+        await inDialog('Add')
+
+        // The name is taken: nothing is written.
+        expect(dialog()?.textContent).toContain('Another environment has this name')
+        expect(sent('PUT', '/draft')).toHaveLength(0)
+
+        await type(nameBox(), 'EU Production')
+        await click(colorBox('Violet'))
+        await inDialog('Add')
+
+        expect(saved()).toEqual([production, { id: 'eu-production', name: 'EU Production', color: 'violet' }])
+        expect(dialog()).toBeNull()
+    })
+
+    it('puts it last where the others say their places', async () => {
+        await open(
+            withPlaces([
+                { ...production, order: 5 },
+                { ...staging, order: 1 }
+            ])
+        )
+        await click(
+            [...window.document.querySelectorAll('button')].find(
+                (each) => each.textContent === 'Add an environment'
+            )
+        )
+        await type(nameBox(), 'Canary')
+        await inDialog('Add')
+
+        expect(saved()?.at(-1)).toMatchObject({ id: 'canary', order: 6 })
+        expect(names()).toEqual(['Staging', 'Production', 'Canary'])
+    })
+
+    it('refuses a name that is empty, and keeps the reserved ids out', async () => {
+        await open(withPlaces([production]))
+        await click(
+            [...window.document.querySelectorAll('button')].find(
+                (each) => each.textContent === 'Add an environment'
+            )
+        )
+        await inDialog('Add')
+        expect(dialog()?.textContent).toContain('Give the environment a name.')
+
+        await type(nameBox(), 'All')
+        await inDialog('Add')
+        expect(saved()?.at(-1)?.id).toBe('all-2')
+    })
+})
+
+describe('changing one', () => {
+    it('renames without changing the id, and writes only what changed', async () => {
+        await open(withPlaces([{ id: 'production', name: 'Production' }]))
+        await click(labelled('Name and colour of Production'))
+        expect(dialog()?.textContent).toContain('ID: production.')
+        await type(nameBox(), 'Live')
+        await inDialog('Save to draft')
+
+        expect(saved()).toEqual([{ id: 'production', name: 'Live' }])
+    })
+
+    it('writes the colour chosen', async () => {
+        await open(withPlaces([production]))
+        await click(labelled('Name and colour of Production'))
+        await click(colorBox('Red'))
+        await inDialog('Save to draft')
+
+        expect(saved()?.[0]).toMatchObject({ name: 'Production', color: 'red' })
+    })
+
+    it('protects, and takes the protection off by leaving the field out', async () => {
+        await open(withPlaces([staging]))
+        await click(switchOf('Staging'))
+        expect(saved()?.[0]?.protected).toBe(true)
+
+        await click(switchOf('Staging'))
+        expect(saved()?.[0]).toEqual(staging)
+    })
+
+    /** A project as it is once published: the draft opens with every default written. */
+    const openPublished = async (environment: Record<string, unknown>) => {
+        const document = asPublished(withPlaces([environment]))
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-01T10:00:00.000Z',
+            document
+        }
+        await open(document)
+
+        return document.environments[0]
+    }
+
+    it('protects a published one without the defaults holding it back, and back again', async () => {
+        const published = await openPublished(staging)
+        await click(switchOf('Staging'))
+
+        expect(saved()?.[0]?.protected).toBe(true)
+        expect(saved()?.[0]?.policies).not.toHaveProperty('stepUp')
+        expect(saved()?.[0]?.policies).not.toHaveProperty('approvals.required')
+        expect(row('Staging')?.textContent).toContain('A run waits for 1 approval.')
+        expect(row('Staging')?.textContent).not.toContain('requires no approvals')
+
+        await click(switchOf('Staging'))
+        expect(saved()?.[0]).toEqual(published)
+    })
+
+    it('takes the protection off a published one, with what it asked for by itself', async () => {
+        const published = await openPublished(production)
+        await click(switchOf('Production'))
+
+        expect(saved()?.[0]?.policies).not.toHaveProperty('stepUp')
+        expect(saved()?.[0]?.policies).not.toHaveProperty('approvals.required')
+        expect(row('Production')?.textContent).toContain('Nobody has to approve a run. It is open')
+
+        await click(switchOf('Production'))
+        expect(saved()?.[0]).toEqual(published)
+    })
+
+    it('keeps through protection what asks for more than it gives by itself', async () => {
+        await openPublished({ ...staging, policies: { approvals: { required: 2 }, stepUp: true } })
+        await click(switchOf('Staging'))
+        await click(switchOf('Staging'))
+
+        expect(saved()?.[0]?.policies).toMatchObject({ approvals: { required: 2 }, stepUp: true })
+    })
+
+    it('puts back on the way back what was never published', async () => {
+        const chosen = { ...staging, policies: { approvals: { required: 1 }, stepUp: true } }
+        await open(withPlaces([chosen]))
+        await click(switchOf('Staging'))
+        await click(switchOf('Staging'))
+
+        expect(saved()?.[0]).toEqual(chosen)
+    })
+
+    it('puts back on the way back what differs from what is published', async () => {
+        const document = asPublished(withPlaces([{ ...staging, policies: { stepUp: true } }]))
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-01T10:00:00.000Z',
+            document
+        }
+        const unticked = {
+            ...document.environments[0],
+            policies: { ...document.environments[0].policies, stepUp: false }
+        }
+        await open({ ...document, environments: [unticked] })
+        await click(switchOf('Staging'))
+        await click(switchOf('Staging'))
+
+        expect(saved()?.[0]).toEqual(unticked)
+    })
+
+    it('leaves on the way back what was changed since the press', async () => {
+        const chosen = { ...production, policies: { approvals: { required: 1 }, stepUp: true } }
+        const unprotected = { id: 'production', name: 'Production', color: 'orange' }
+        await open(withPlaces([development, chosen]))
+        await click(switchOf('Production'))
+        const theirs = { ...unprotected, policies: { approvals: { required: 3 } } }
+        server.draft = draftAt(5, withPlaces([development, theirs]))
+        await click(switchOf('Development'))
+        await click(switchOf('Production'))
+
+        expect(saved()?.[1]).toEqual({
+            ...production,
+            policies: { approvals: { required: 3 }, stepUp: true }
+        })
+    })
+
+    it('keeps in a draft that was never published what asks for more than protection does', async () => {
+        await open(withPlaces([{ ...production, policies: { approvals: { required: 2 }, stepUp: true } }]))
+        await click(switchOf('Production'))
+
+        expect(saved()?.[0]?.policies).toEqual({ approvals: { required: 2 } })
+    })
+
+    it('keeps a colour someone chose while only the name was changed', async () => {
+        const places = (color: string) => withPlaces([development, { ...staging, color }])
+        await open(places('yellow'))
+        await click(labelled('Name and colour of Staging'))
+        server.draft = draftAt(2, places('pink'))
+        await click(switchOf('Development'))
+        await type(nameBox(), 'Quality')
+        await inDialog('Save to draft')
+
+        expect(saved()?.[1]).toMatchObject({ name: 'Quality', color: 'pink' })
+    })
+
+    it('does not write back over what someone changed while the name was open', async () => {
+        const places = (name: string) => withPlaces([development, { ...staging, name }])
+        await open(places('Staging'))
+        await click(labelled('Name and colour of Staging'))
+        server.draft = draftAt(2, places('Quality'))
+        await click(switchOf('Development'))
+        await click(colorBox('Red'))
+        await inDialog('Save to draft')
+
+        expect(saved()?.[1]).toMatchObject({ name: 'Quality', color: 'red' })
+    })
+
+    it('keeps an off switch written where what is published writes it', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-01T10:00:00.000Z',
+            document: asPublished(withPlaces([{ ...staging, protected: false }]))
+        }
+        await open(withPlaces([{ ...staging, protected: true }]))
+        await click(switchOf('Staging'))
+
+        expect(saved()?.[0]?.protected).toBe(false)
+    })
+
+    it('moves one, keeping each colour with its place and the keyboard on the row', async () => {
+        await open(
+            withPlaces([
+                { id: 'a', name: 'A' },
+                { id: 'b', name: 'B' }
+            ])
+        )
+        await click(labelled('Move B up'))
+
+        // Written without colours: each keeps the one it showed.
+        expect(saved()).toEqual([
+            { id: 'b', name: 'B', color: 'yellow' },
+            { id: 'a', name: 'A', color: 'cyan' }
+        ])
+        expect(names()).toEqual(['B', 'A'])
+        expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Move B down')
+        expect(window.document.querySelector('[role="status"].sr-only')?.textContent).toBe(
+            'Moved B to position 1.'
+        )
+    })
+
+    it('moves by trading the places written, so the order holds with `order` too', async () => {
+        await open(
+            withPlaces([
+                { ...staging, order: 2 },
+                { ...development, order: 1 },
+                { ...production, order: 3 }
+            ])
+        )
+        await click(labelled('Move Production up'))
+
+        expect(names()).toEqual(['Development', 'Production', 'Staging'])
+        expect(saved()?.map(({ id, order }) => [id, order])).toEqual([
+            ['production', 2],
+            ['development', 1],
+            ['staging', 3]
+        ])
+    })
+
+    it('offers nothing to change to someone who may only look', async () => {
         server.permissions = []
         server.published = {
             revisionId: 'r-0',
             number: 1,
             publishedAt: '2026-12-01T10:00:00.000Z',
-            document: asPublished(withPlaces([production]))
+            document: asPublished(withPlaces([development, production]))
         }
         await render('/projects/web/configure/environments')
 
-        expect(names()).toEqual(['Production'])
+        expect(names()).toEqual(['Development', 'Production'])
+        expect(labelled('Move Development down')).toBeNull()
+        expect(labelled('Name and colour of Production')).toBeNull()
+        expect(switchOf('Production')?.disabled).toBe(true)
+        expect(text()).not.toContain('Add an environment')
     })
 
-    it('says where there is none', async () => {
-        await open(withPlaces([]))
+    it('offers nothing to change while a revision waits for approval', async () => {
+        server.draft = { ...draftAt(1, withPlaces([production])), status: 'pending_approval' }
+        await render('/projects/web/configure/environments')
 
-        expect(text()).toContain('No environment yet')
+        expect(switchOf('Production')?.disabled).toBe(true)
+        expect(labelled('Name and colour of Production')).toBeNull()
+    })
+
+    it('marks everything that changes a band as not for a narrow screen', async () => {
+        await open()
+
+        const controls = rows().flatMap((each) => [...each.querySelectorAll('button, input')])
+        expect(controls.length).toBeGreaterThan(0)
+        expect(controls.filter((each) => !each.closest('.edits'))).toEqual([])
     })
 })
 
