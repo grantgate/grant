@@ -42,6 +42,9 @@ describe('project roles over HTTP', () => {
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
     let events: ProjectAccessEvent[]
+    let peopleCalls: string[][]
+    let byEmailCalls: string[]
+    let peopleFail: boolean
     let meanwhile: (() => Promise<void>) | undefined
     const memberRows = new Map<string, string>()
     const org = ids.next()
@@ -63,6 +66,9 @@ describe('project roles over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
+        peopleCalls = []
+        byEmailCalls = []
+        peopleFail = false
         meanwhile = undefined
         app = createApp({
             version: '0.0.0-test',
@@ -96,6 +102,15 @@ describe('project roles over HTTP', () => {
                             meanwhile = undefined
                             await first?.()
                             return store.setProjectRoles(scope, write)
+                        },
+                        async listProjectAccessPeople(ids) {
+                            peopleCalls.push([...ids])
+                            if (peopleFail) throw new Error('the database went away')
+                            return store.listProjectAccessPeople(ids)
+                        },
+                        async memberByEmail(scope, email) {
+                            byEmailCalls.push(email)
+                            return store.memberByEmail(scope, email)
                         }
                     },
                     clock,
@@ -124,6 +139,15 @@ describe('project roles over HTTP', () => {
     const writeDraft = (who: Who) => call(who, 'PUT', '/web/config/draft', { document, baseRevisionId: null })
     const exportOf = (who: Who) => call(who, 'POST', '/web/export', {})
     const mine = async (who: Who) => (await call(who, 'GET', '/web/me')).json()
+    /** An account gone: its member row goes with it, while roles it held or granted stay. */
+    const removeAccount = (id: string) =>
+        (
+            store.authDatabase.db as {
+                $client: { prepare(statement: string): { run(...values: unknown[]): void } }
+            }
+        ).$client
+            .prepare('DELETE FROM auth_user WHERE id = ?')
+            .run(id)
 
     it('makes a member who creates a project its project_admin, and an owner nothing more than they are', async () => {
         const member = person('member')
@@ -142,9 +166,12 @@ describe('project roles over HTTP', () => {
             items: [
                 {
                     userId: member.id,
+                    name: 'member',
+                    email: `${member.id}@acme.test`,
                     roles: ['project_admin'],
                     expiresAt: null,
                     grantedBy: member.id,
+                    grantedByName: 'member',
                     grantedAt: now.toISOString()
                 }
             ]
@@ -185,10 +212,13 @@ describe('project roles over HTTP', () => {
         expect(granted.status).toBe(200)
         expect(await granted.json()).toEqual({
             userId: member.id,
+            name: 'member',
+            email: `${member.id}@acme.test`,
             roles: ['builder', 'deployer'],
             permissions: expect.arrayContaining(['project.configure', 'action.run']),
             expiresAt: null,
             grantedBy: admin.id,
+            grantedByName: 'admin',
             grantedAt: now.toISOString()
         })
         expect((await writeDraft(member)).status).toBe(201)
@@ -546,6 +576,152 @@ describe('project roles over HTTP', () => {
         expect(again.status).toBe(404)
         expect(await again.json()).toMatchObject({ title: 'No roles to take back' })
         expect(events).toHaveLength(2)
+    })
+
+    it('names the people in the access list once, and leaves a gone account unnamed', async () => {
+        const owner = person('owner')
+        const admin = person('admin')
+        const member = person('member')
+        await create(owner)
+        expect((await grant(owner, admin.id, { roles: ['project_admin'] })).status).toBe(200)
+        expect((await grant(admin, member.id, { roles: ['viewer'] })).status).toBe(200)
+        events.length = 0
+        peopleCalls.length = 0
+
+        const listed = (await (await call(owner, 'GET', '/web/access')).json()) as {
+            items: Array<Record<string, unknown>>
+        }
+        expect(listed.items).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    userId: member.id,
+                    name: 'member',
+                    email: `${member.id}@acme.test`,
+                    roles: ['viewer'],
+                    grantedBy: admin.id,
+                    grantedByName: 'admin'
+                }),
+                expect.objectContaining({
+                    userId: admin.id,
+                    name: 'admin',
+                    email: `${admin.id}@acme.test`,
+                    roles: ['project_admin'],
+                    grantedBy: owner.id,
+                    grantedByName: 'owner'
+                })
+            ])
+        )
+        expect(peopleCalls).toHaveLength(1)
+        expect(new Set(peopleCalls[0] ?? [])).toEqual(new Set([owner.id, admin.id, member.id]))
+        expect(events).toEqual([])
+
+        removeAccount(member.id)
+        removeAccount(admin.id)
+        peopleCalls.length = 0
+        const after = (await (await call(owner, 'GET', '/web/access')).json()) as {
+            items: Array<Record<string, unknown>>
+        }
+        expect(after.items.find((item) => item.userId === member.id)).toMatchObject({
+            name: null,
+            email: null,
+            grantedBy: admin.id,
+            grantedByName: null
+        })
+        expect(after.items.find((item) => item.userId === admin.id)).toMatchObject({
+            name: null,
+            email: null,
+            grantedBy: owner.id,
+            grantedByName: 'owner'
+        })
+        expect(peopleCalls).toHaveLength(1)
+    })
+
+    it('stores no roles when the names for the answer cannot be read', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        events.length = 0
+        peopleFail = true
+
+        expect((await grant(owner, member.id, { roles: ['viewer'] })).status).toBe(500)
+
+        expect(await mine(member)).toMatchObject({ roles: [] })
+        expect(events).toEqual([])
+    })
+
+    it('finds a member by exact account email for a project admin, and answers alike for anyone else', async () => {
+        const lead = person('member')
+        const target = person('member')
+        const builder = person('member')
+        const otherOrg = person('member', other)
+        await create(lead)
+        expect((await grant(lead, builder.id, { roles: ['viewer'] })).status).toBe(200)
+        events.length = 0
+        const email = `${target.id}@acme.test`
+        const otherEmail = `${otherOrg.id}@acme.test`
+        const find = (who: Who, query: string) => call(who, 'GET', `/web/access/people${query}`)
+
+        const found = await find(lead, `?email=${encodeURIComponent(email.toUpperCase())}`)
+        expect(found.status).toBe(200)
+        expect(found.headers.get('cache-control')).toBe('no-store')
+        expect(await found.json()).toEqual({ userId: target.id, name: 'member', email })
+        expect(events).toEqual([])
+
+        // No prefix, no other organization, no account that never existed: the same refusal.
+        const existing = await find(lead, `?email=${encodeURIComponent(otherEmail)}`)
+        const unknown = await find(lead, `?email=${encodeURIComponent('nobody-here@acme.test')}`)
+        expect(existing.status).toBe(404)
+        expect(existing.headers.get('cache-control')).toBe('no-store')
+        expect(unknown.status).toBe(404)
+        const said = (await existing.json()) as Record<string, unknown>
+        expect(said).toMatchObject({ code: 'access.not_a_member', title: 'Not a member' })
+        expect(String(said.hint)).toContain('owner or admin')
+        expect(String(said.hint)).toContain('invite')
+        expect(said).toEqual(await unknown.json())
+        expect(JSON.stringify(said)).not.toContain(otherEmail)
+        for (const query of [
+            `?email=${encodeURIComponent(`x-${email}`)}`,
+            `?email=${encodeURIComponent('member@acme.test')}`
+        ]) {
+            expect((await find(lead, query)).status).toBe(404)
+        }
+        expect((await find(lead, `?email=${encodeURIComponent(email.split('@')[0] as string)}`)).status).toBe(
+            422
+        )
+        expect(events).toEqual([])
+
+        byEmailCalls.length = 0
+        for (const [query, says] of [
+            ['', 'required'],
+            ['?email=', 'Not an email address'],
+            [`?email=${encodeURIComponent('not-an-email')}`, 'Not an email address'],
+            [`?email=${'a'.repeat(321)}@acme.test`, 'at most 320 characters'],
+            [`?email=${encodeURIComponent(email)}&email=${encodeURIComponent(email)}`, 'more than once'],
+            [`?email=${encodeURIComponent('a\u0000@acme.test')}`, 'Not an email address']
+        ] as const) {
+            const refused = await find(lead, query)
+            expect(refused.status, query).toBe(422)
+            expect(await refused.json()).toMatchObject({
+                code: 'validation.failed',
+                errors: [{ pointer: '/email', code: 'invalid', message: expect.stringContaining(says) }]
+            })
+        }
+        // Nothing that was refused was read from the store.
+        expect(byEmailCalls).toEqual([])
+
+        const forbidden = await find(builder, `?email=${encodeURIComponent(email)}`)
+        expect(forbidden.status).toBe(403)
+        expect(await forbidden.json()).toMatchObject({
+            code: 'auth.forbidden',
+            permission: 'project.access.manage'
+        })
+        expect(byEmailCalls).toEqual([])
+
+        const stranger = person('owner', other)
+        expect((await find(stranger, `?email=${encodeURIComponent(email)}`)).status).toBe(404)
+        const nobody = { id: 'x', headers: { origin: BASE } }
+        expect((await find(nobody, `?email=${encodeURIComponent(email)}`)).status).toBe(401)
+        expect(events).toEqual([])
     })
 
     it('refuses anyone who is not signed in', async () => {

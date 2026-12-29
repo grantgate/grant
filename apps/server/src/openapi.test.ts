@@ -463,6 +463,12 @@ describe('GET /api/v1/openapi.json', () => {
         ])
         expect(takes('POST /api/v1/projects/{project}/config/publish')).toContain('header If-Match!')
         expect(takes('GET /api/v1/projects')).toEqual(expect.arrayContaining(['query limit', 'query cursor']))
+        expect(takes('GET /api/v1/projects/{project}/access/people')).toEqual([
+            'path project!',
+            'query email!',
+            'header x-grant-organization',
+            'header x-grant-viewer'
+        ])
         // CI announces on this path and a signed-in person creates a release on it: both are described.
         expect(takes('POST /api/v1/projects/{project}/releases')).toEqual([
             'path project!',

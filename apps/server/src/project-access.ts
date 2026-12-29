@@ -7,13 +7,20 @@
 import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
 import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
-import type { ConfigStore, ProjectRoleStore, ProjectRow, RoleBindingRow } from '@grantgate/db'
+import type {
+    ConfigStore,
+    ProjectAccessPerson,
+    ProjectRoleStore,
+    ProjectRow,
+    RoleBindingRow
+} from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
+import { emailAddress, MAX_EMAIL } from './email-address.ts'
 import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { problem } from './problem.ts'
 import * as api from './project-access.docs.ts'
@@ -35,7 +42,14 @@ export type ProjectAccessEvent = {
 export interface ProjectAccessOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'findProject'> &
-        Pick<ProjectRoleStore, 'projectRolesOf' | 'listProjectRoles' | 'setProjectRoles'>
+        Pick<
+            ProjectRoleStore,
+            | 'projectRolesOf'
+            | 'listProjectRoles'
+            | 'setProjectRoles'
+            | 'memberByEmail'
+            | 'listProjectAccessPeople'
+        >
     clock: Clock
     ids: IdGenerator
     /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
@@ -58,14 +72,17 @@ const grantBody = z.strictObject({
 const GRANT_HINT = `Send {"roles": [...]} with one or more of ${PROJECT_ROLES.join(', ')}, and optionally "expiresAt" (an ISO 8601 time at most 30 days away, or null for no end).`
 
 /** One entry per user: their roles were written together, so they share an end and an author. */
-export function byUser(rows: readonly RoleBindingRow[]) {
+export function byUser(rows: readonly RoleBindingRow[], people: ReadonlyMap<string, ProjectAccessPerson>) {
     const users = new Map<
         string,
         {
             userId: string
+            name: string | null
+            email: string | null
             roles: ProjectRole[]
             expiresAt: string | null
             grantedBy: string | null
+            grantedByName: string | null
             grantedAt: string
         }
     >()
@@ -78,11 +95,17 @@ export function byUser(rows: readonly RoleBindingRow[]) {
             continue
         }
 
+        const person = people.get(row.userId.toLowerCase())
+        const granter = row.createdBy === null ? undefined : people.get(row.createdBy.toLowerCase())
+
         users.set(row.userId, {
             userId: row.userId,
+            name: person?.name ?? null,
+            email: person?.email ?? null,
             roles: [row.role],
             expiresAt: row.expiresAt?.toISOString() ?? null,
             grantedBy: row.createdBy,
+            grantedByName: granter?.name ?? null,
             grantedAt: row.createdAt.toISOString()
         })
     }
@@ -136,6 +159,13 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         return { ok: true, access, project }
     }
 
+    /** The accounts of these users, by lower-cased id: what the access answers name people with. */
+    async function peopleById(ids: readonly string[]) {
+        const people = await store.listProjectAccessPeople(ids)
+
+        return new Map(people.map((person) => [person.userId.toLowerCase(), person]))
+    }
+
     /** The person's project_admin binding in force, where they are one until `expiresAt` or longer. */
     async function adminAlready(
         { orgId }: OrgAccess,
@@ -187,8 +217,62 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             found.project.id,
             clock.now()
         )
+        const ids = new Set<string>()
+        for (const row of rows) {
+            ids.add(row.userId)
+            if (row.createdBy !== null) ids.add(row.createdBy)
+        }
+        const people = await peopleById([...ids])
 
-        return c.json({ items: byUser(rows) } satisfies z.infer<typeof api.holders>)
+        return c.json({ items: byUser(rows, people) } satisfies z.infer<typeof api.holders>)
+    })
+
+    app.get('/:project/access/people', describe(api.findPerson))
+    app.get('/:project/access/people', async (c) => {
+        // An address lookup is for no cache, whoever answers it.
+        c.header('cache-control', 'no-store')
+        const found = await projectFor(c, true)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const refuseEmail = (message: string) =>
+            problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid email',
+                detail: 'Send ?email=<address> once, with one email address.',
+                errors: [{ pointer: '/email', code: 'invalid', message }]
+            })
+        const [value, ...more] = c.req.queries('email') ?? []
+
+        if (more.length > 0) return refuseEmail('Given more than once: send it once.')
+        if (value === undefined) return refuseEmail('An email address is required.')
+        if (value.length > MAX_EMAIL) {
+            return refuseEmail(`Too long: an email address has at most ${MAX_EMAIL} characters.`)
+        }
+        if (UNSTORABLE.test(value) || !emailAddress.safeParse(value).success) {
+            return refuseEmail('Not an email address: write it whole, such as name@example.com.')
+        }
+
+        const person = await store.memberByEmail({ orgId: found.access.orgId }, value)
+
+        if (!person) {
+            return problem(c, {
+                status: 404,
+                code: 'access.not_a_member',
+                title: 'Not a member',
+                detail: 'No member of this organization has that email address.',
+                hint: 'Ask an owner or admin of the organization to invite them.'
+            })
+        }
+
+        return c.json({
+            userId: person.userId,
+            name: person.name,
+            email: person.email
+        } satisfies z.infer<typeof api.person>)
     })
 
     app.put('/:project/access/:userId', describe(api.grantAccess, grantBody))
@@ -283,6 +367,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 stillAdminUntil = held.expiresAt
             }
 
+            // Read before the write: a failed read must not answer an error for roles that were stored.
+            const people = await peopleById([userId, access.session.user.id])
+            const person = people.get(userId)
+            const granter = people.get(access.session.user.id.toLowerCase())
+
             const result = await store.setProjectRoles(
                 { orgId: access.orgId },
                 {
@@ -323,10 +412,13 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
 
             return c.json({
                 userId,
+                name: person?.name ?? null,
+                email: person?.email ?? null,
                 roles,
                 permissions: [...permissionsOfProjectRoles(roles)],
                 expiresAt: expiresAt?.toISOString() ?? null,
                 grantedBy: access.session.user.id,
+                grantedByName: granter?.name ?? null,
                 grantedAt: now.toISOString()
             } satisfies z.infer<typeof api.granted>)
         }

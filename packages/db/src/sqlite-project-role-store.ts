@@ -4,10 +4,11 @@
 
 import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import {
     groupApprovalCandidates,
+    type ProjectAccessPerson,
     type ProjectRoleStore,
     type ProjectRolesWrite,
     type ProjectRolesWriteResult
@@ -17,6 +18,9 @@ import { authMember, authUser } from './schema/sqlite-auth.ts'
 import { sqliteIsMember } from './sqlite-member-writes.ts'
 import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 import { iso, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
+
+/** D1 takes 100 bound values in a query. */
+const MAX_BOUND_IDS = 90
 
 export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleStore {
     const { db } = driver
@@ -80,6 +84,35 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                 .limit(1)
 
             return row?.userId
+        },
+
+        async memberByEmail({ orgId }, email) {
+            if (!isUuid(orgId)) return undefined
+            const [row] = await db
+                .select({ userId: authUser.id, name: authUser.name, email: authUser.email })
+                .from(authMember)
+                .innerJoin(authUser, eq(authUser.id, authMember.userId))
+                .where(
+                    and(eq(authMember.organizationId, sameId(orgId)), eq(authUser.email, email.toLowerCase()))
+                )
+                .limit(1)
+
+            return row
+        },
+
+        async listProjectAccessPeople(ids) {
+            const wanted = [...new Set(ids.filter(isUuid).map(sameId))]
+            const people: ProjectAccessPerson[] = []
+            for (let from = 0; from < wanted.length; from += MAX_BOUND_IDS) {
+                people.push(
+                    ...(await db
+                        .select({ userId: authUser.id, name: authUser.name, email: authUser.email })
+                        .from(authUser)
+                        .where(inArray(authUser.id, wanted.slice(from, from + MAX_BOUND_IDS))))
+                )
+            }
+
+            return people
         },
 
         async projectRolesOf(scope, projectId, userId, now) {

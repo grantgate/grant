@@ -19,6 +19,7 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
+import { emailAddress } from './email-address.ts'
 import { passHeaders } from './headers.ts'
 import type { InvitationTokens } from './invitation-token.ts'
 import * as api from './invitations.docs.ts'
@@ -50,7 +51,7 @@ const PER_INVITATION = 10
 /** Compared with where no invitation was found, so that both take the same work. */
 const NO_INVITATION = { id: '', organizationId: '', email: '', role: '' }
 
-const inviteBody = z.strictObject({ email: z.email().max(320), role: z.enum(ORG_ROLES) })
+const inviteBody = z.strictObject({ email: emailAddress, role: z.enum(ORG_ROLES) })
 const tokenBody = z.strictObject({ token: z.string().max(200) })
 
 const smallBody = bodyLimit({
