@@ -252,6 +252,10 @@ const TRAILS = {
     ],
     '/projects/$project/configure/rules': [['nav.configuration', '/projects/$project'], ['nav.rules']],
     '/projects/$project/configure/cards': [['nav.configuration', '/projects/$project'], ['nav.cards']],
+    '/projects/$project/configure/variables': [
+        ['nav.configuration', '/projects/$project'],
+        ['nav.variables']
+    ],
     '/projects/$project/access': [['nav.access']],
     '/projects/$project/configure/rules/$rule': [
         ['nav.configuration', '/projects/$project'],

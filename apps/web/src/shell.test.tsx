@@ -233,6 +233,7 @@ describe('the frame', () => {
             ['Actions', '/projects/web/configure/actions'],
             ['Rules', '/projects/web/configure/rules'],
             ['Cards', '/projects/web/configure/cards'],
+            ['Variables', '/projects/web/configure/variables'],
             ['Export', '/projects/web/export']
         ])
         expect(texts('.side [aria-current="page"]')).toEqual(['Releases'])

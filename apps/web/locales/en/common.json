@@ -29,7 +29,8 @@
         "organizationSuffix": ", organization",
         "allProjects": ", all projects",
         "access": "Access",
-        "releaseTypes": "Release types"
+        "releaseTypes": "Release types",
+        "variables": "Variables"
     },
     "menu": {
         "open": "Open menu",
