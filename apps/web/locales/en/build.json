@@ -1675,5 +1675,62 @@
         "placeChannel": "Channel {name}: its webhook address",
         "listChannels": "The channels",
         "listSecrets": "The list of secrets"
+    },
+    "channels": {
+        "title": "Channels",
+        "lede": "The chats this project’s cards go to, and what sends there.",
+        "unreadable": "The channels are written as something other than a list of channels. Correct them as JSON on the Configuration page.",
+        "none": "No channel yet",
+        "noneBody": "Nothing is posted to a chat until there is a channel and something sends to it. Channels are added as JSON on the Configuration page.",
+        "unnamed": "Without a name",
+        "loading": "Loading…",
+        "unchecked": "Not looked at",
+        "tryAgain": "Try again",
+        "noConnection": "No connection",
+        "gone": "A connection that is not there",
+        "cards": "Cards in {language}, times in {zone}",
+        "column": {
+            "channel": "Channel",
+            "target": "Where it posts",
+            "connection": "Connection",
+            "hears": "What sends there"
+        },
+        "kind": {
+            "google_chat": "Google Chat",
+            "slack": "Slack",
+            "teams": "Microsoft Teams",
+            "discord": "Discord",
+            "email": "Email",
+            "webhook": "Webhook"
+        },
+        "language": {
+            "en": "English",
+            "th": "Thai"
+        },
+        "target": {
+            "none": "Nowhere yet",
+            "space": "Space {space}",
+            "secret": "The webhook URL in the secret {name}",
+            "noButtons": "A webhook takes no presses: its cards have no buttons that act",
+            "aUrl": "A URL",
+            "url": "This is a URL, and a webhook’s URL holds its own key. Put it in the connection’s secrets, and write the secret’s name here."
+        },
+        "reach": {
+            "unsent": "Grant cannot post to {kind} yet, so nothing reaches this channel.",
+            "none": "Without a connection nothing reaches it.",
+            "gone": "Nothing reaches it until it has a connection that is there.",
+            "off": "The connection is turned off, so nothing reaches it.",
+            "other": "The connection is not a {kind} one, so nothing reaches it.",
+            "failing": "The last check of the connection found a problem.",
+            "unchecked": "The connection has not been checked yet."
+        },
+        "hears": {
+            "default": "Default: what no route takes",
+            "routes": "{count, plural, one {Route {names}} other {Routes {names}}}",
+            "actions": "{count, plural, one {The action {names}} other {The actions {names}}}",
+            "cards": "{count, plural, one {Has # card template of its own} other {Has # card templates of its own}}",
+            "nothing": "Nothing sends here",
+            "unnamedRoute": "without a name"
+        }
     }
 }

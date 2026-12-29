@@ -59,7 +59,7 @@ function ItemLabel({
 }) {
     const { t } = useTranslation('settings')
 
-    if (item.key === 'source' || item.key === 'channels') {
+    if (item.key === 'source') {
         return (
             <button type="button" className="underline text-start" onClick={focusEditor}>
                 {stepLabel(item.key, t)}
@@ -71,6 +71,14 @@ function ItemLabel({
         return (
             <Link to="/projects/$project/configure/environments" params={{ project }} className="underline">
                 {stepLabel('environments', t)}
+            </Link>
+        )
+    }
+
+    if (item.key === 'channels') {
+        return (
+            <Link to="/projects/$project/configure/channels" params={{ project }} className="underline">
+                {stepLabel('channels', t)}
             </Link>
         )
     }

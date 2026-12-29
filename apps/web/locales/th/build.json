@@ -1675,5 +1675,62 @@
         "placeChannel": "Channel {name}: ที่อยู่ webhook",
         "listChannels": "รายการ Channel",
         "listSecrets": "รายการ Secret"
+    },
+    "channels": {
+        "title": "Channels",
+        "lede": "แชตที่การ์ดของโปรเจกต์นี้ถูกส่งไป และสิ่งที่ส่งไปที่นั่น",
+        "unreadable": "Channel ถูกเขียนเป็นอย่างอื่นที่ไม่ใช่รายการ Channel แก้ได้ในแบบ JSON ที่หน้าการตั้งค่า",
+        "none": "ยังไม่มี Channel",
+        "noneBody": "จะไม่มีอะไรถูกโพสต์ในแชตจนกว่าจะมี Channel และมีสิ่งที่ส่งไป เพิ่ม Channel ได้ในแบบ JSON ที่หน้าการตั้งค่า",
+        "unnamed": "ไม่มีชื่อ",
+        "loading": "กำลังโหลด…",
+        "unchecked": "ยังไม่ได้ตรวจ",
+        "tryAgain": "ลองอีกครั้ง",
+        "noConnection": "ไม่มี Connection",
+        "gone": "Connection ที่ไม่มีอยู่แล้ว",
+        "cards": "การ์ดเป็นภาษา{language} เวลาตาม {zone}",
+        "column": {
+            "channel": "Channel",
+            "target": "โพสต์ที่",
+            "connection": "Connection",
+            "hears": "สิ่งที่ส่งมาที่นี่"
+        },
+        "kind": {
+            "google_chat": "Google Chat",
+            "slack": "Slack",
+            "teams": "Microsoft Teams",
+            "discord": "Discord",
+            "email": "อีเมล",
+            "webhook": "Webhook"
+        },
+        "language": {
+            "en": "อังกฤษ",
+            "th": "ไทย"
+        },
+        "target": {
+            "none": "ยังไม่มีปลายทาง",
+            "space": "Space {space}",
+            "secret": "URL ของ webhook ใน secret {name}",
+            "noButtons": "webhook รับการกดปุ่มไม่ได้ การ์ดจึงไม่มีปุ่มที่สั่งงาน",
+            "aUrl": "URL",
+            "url": "นี่คือ URL และ URL ของ webhook มี key อยู่ในตัว ให้ใส่ไว้ใน secret ของ Connection แล้วเขียนชื่อ secret ที่นี่"
+        },
+        "reach": {
+            "unsent": "Grant ยังโพสต์ไปที่ {kind} ไม่ได้ จึงไม่มีอะไรไปถึง Channel นี้",
+            "none": "เมื่อไม่มี Connection จะไม่มีอะไรไปถึง",
+            "gone": "จะไม่มีอะไรไปถึงจนกว่าจะมี Connection ที่มีอยู่จริง",
+            "off": "Connection ถูกปิดอยู่ จึงไม่มีอะไรไปถึง",
+            "other": "Connection นี้ไม่ใช่ของ {kind} จึงไม่มีอะไรไปถึง",
+            "failing": "การตรวจ Connection ครั้งล่าสุดพบปัญหา",
+            "unchecked": "ยังไม่ได้ตรวจ Connection นี้"
+        },
+        "hears": {
+            "default": "ค่าเริ่มต้น: สิ่งที่ไม่มี Route ใดรับ",
+            "routes": "{count, plural, other {Route {names}}}",
+            "actions": "{count, plural, other {Action {names}}}",
+            "cards": "{count, plural, other {มีเทมเพลตการ์ดของตัวเอง # แบบ}}",
+            "nothing": "ไม่มีอะไรส่งมาที่นี่",
+            "unnamedRoute": "ไม่มีชื่อ"
+        }
     }
 }

@@ -121,6 +121,10 @@ export const variablesChunk = chunkOf(() =>
 
 export const VariablesPage = () => <Chunk of={variablesChunk} />
 
+export const channelsChunk = chunkOf(() => import('./channels.tsx').then((module) => module.ProjectChannels))
+
+export const ChannelsPage = () => <Chunk of={channelsChunk} />
+
 /** On an action's page, its rules: what says them in words comes with them. */
 export const actionRulesChunk = chunkOf<SectionForm>(() =>
     import('./action-rules.tsx').then((module) => module.RulesSection)

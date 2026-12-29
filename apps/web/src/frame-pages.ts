@@ -17,6 +17,7 @@ import {
     ReleaseTypesIcon,
     RulesIcon,
     RunsIcon,
+    SendIcon,
     ShieldIcon,
     TokensIcon,
     VariablesIcon
@@ -41,6 +42,7 @@ export type FrameLabelKey =
     | 'nav.releaseTypes'
     | 'nav.actions'
     | 'nav.rules'
+    | 'nav.channels'
     | 'nav.cards'
     | 'nav.variables'
     | 'nav.access'
@@ -158,6 +160,13 @@ export const projectPages: FramePage[] = [
         labelKey: 'nav.rules',
         to: '/projects/$project/configure/rules',
         Icon: RulesIcon,
+        exact: false
+    },
+    {
+        id: 'channels',
+        labelKey: 'nav.channels',
+        to: '/projects/$project/configure/channels',
+        Icon: SendIcon,
         exact: false
     },
     {

@@ -43,6 +43,7 @@ import { ProjectAction } from './action.tsx'
 import { ProjectActions } from './actions.tsx'
 import { readAuditSearch, readProjectAuditSearch } from './audit-search.ts'
 import { ProjectCards } from './cards.tsx'
+import { ProjectChannels } from './channels.tsx'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ProjectEnvironments } from './environments.tsx'
@@ -1507,7 +1508,8 @@ export async function render(path: string, framed = false, prime?: (client: Quer
                     path: 'rules/$rule',
                     validateSearch: readAt,
                     component: ProjectRule
-                })
+                }),
+                createRoute({ getParentRoute: () => configure, path: 'channels', component: ProjectChannels })
             ])
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
