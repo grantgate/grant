@@ -59,6 +59,7 @@ const server = {
     link: { status: 200, body: view() as unknown as Record<string, unknown> } as Answer,
     /** What each `POST /runs` answers, in turn; the last one stays. */
     runs: [created] as Array<Answer | Promise<Answer>>,
+    meFails: false,
     requests: [] as Array<{ method: string; url: string; headers: Record<string, string>; body: unknown }>
 }
 
@@ -89,6 +90,7 @@ function respond(url: string, init: RequestInit = {}) {
             | Promise<Answer>
         return next instanceof Promise ? next.then(json) : json(next)
     }
+    if (url === '/api/v1/me' && server.meFails) return json(problem(500, 'internal', 'No.'))
     if (url === '/api/v1/me')
         return json({
             status: 200,
@@ -190,6 +192,7 @@ beforeEach(() => {
     server.link = { status: 200, body: view() as unknown as Record<string, unknown> }
     server.runs = [created]
     server.requests = []
+    server.meFails = false
     passkey.signIn.mockClear()
     vi.stubGlobal(
         'fetch',
@@ -982,6 +985,18 @@ describe('confirming a chat link', () => {
 
         expect(button('Run Ship')).toBeUndefined()
         expect(button('Switch to Other')).toBeDefined()
+    })
+
+    it('offers no switch before it is known who would be switching', async () => {
+        server.meFails = true
+        server.link = problem(409, 'auth.organization_changed', 'This link belongs to another one.', {
+            organizationId: 'o-2'
+        })
+
+        await render()
+
+        expect(button('Switch to that organization')?.disabled).toBe(true)
+        expect(container.textContent).toContain('No.')
     })
 
     it('says what is wrong with a link that does not open', async () => {

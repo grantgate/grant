@@ -11,7 +11,8 @@ import {
     type Errors,
     merged,
     type OwnRefusals,
-    type Parameter
+    type Parameter,
+    VIEWER_PARAMETER
 } from './api-docs.ts'
 import { ORGANIZATION_HEADER } from './org-access.ts'
 
@@ -90,10 +91,7 @@ const MEMBER_HEADERS: Parameter[] = [
         name: ORGANIZATION_HEADER,
         description: 'The id of the organization the request is meant for; refused when it is not that one.'
     },
-    {
-        name: 'x-grant-viewer',
-        description: 'The id of the person the request is made for; refused when someone else is signed in.'
-    }
+    VIEWER_PARAMETER
 ]
 
 const PATH_PARAMETERS: Record<string, string> = {

@@ -61,12 +61,21 @@ function respond(url: string, init: RequestInit = {}) {
         if (held) return held
 
         return server.signedIn
-            ? json(200, { user: { id: server.userId, email: 'alice@acme.test' }, organizations: [] })
+            ? json(200, {
+                  user: {
+                      id: server.userId,
+                      email: server.userId === 'u-1' ? 'alice@acme.test' : 'other@acme.test'
+                  },
+                  organizations: []
+              })
             : json(401, { code: 'unauthenticated', detail: 'Sign in.' })
     }
     if (url === '/api/auth/passkey/list-user-passkeys') return json(200, server.held)
     if (url === '/api/auth/passkey/delete-passkey') {
         server.viewers.push((init.headers as Record<string, string>)['x-grant-viewer'])
+        if (server.viewers.at(-1) !== server.userId) {
+            return json(409, { code: 'auth.session_changed', message: 'Another account is signed in now.' })
+        }
         const refused = server.refusal
         server.refusal = null
         if (refused) return json(403, refused)
@@ -251,6 +260,21 @@ describe('the passkeys page', () => {
         await refetchMe()
         expect(button('Confirm with your passkey')).toBeUndefined()
         expect(server.removed).toEqual([])
+    })
+
+    it('removes nothing once another is signed in, says why and shows their passkeys', async () => {
+        await render()
+        server.userId = 'u-2'
+        server.held = [laptop, phone]
+
+        await press('Remove Laptop')
+
+        expect(server.viewers).toEqual(['u-1'])
+        expect(server.removed).toEqual([])
+        expect(container.textContent).toContain('Another account is signed in now.')
+        expect(container.textContent).toContain('Unnamed passkey')
+        expect(queries.getQueryData<{ user: { id: string } }>(['me'])?.user.id).toBe('u-2')
+        expect(container.textContent).toContain('Signed in as other@acme.test.')
     })
 
     it('asks for a new press to add one after confirming, as browsers give a prompt only to a press', async () => {

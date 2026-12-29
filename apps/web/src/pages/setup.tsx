@@ -7,9 +7,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { api } from '../api.ts'
+import { ApiError, api, apiFor } from '../api.ts'
 import { Door } from '../door.tsx'
 import { useLocale } from '../i18n.ts'
+import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from '../setup-step.ts'
 import { forgetSetupToken, slugify, useSetupToken } from '../setup-token.ts'
@@ -50,6 +51,7 @@ export function Setup() {
     const token = taken.token
     const navigate = useNavigate()
     const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [name, setName] = useState('')
@@ -73,6 +75,9 @@ export function Setup() {
         enabled: Boolean(me.data) && meta.data?.auth?.passkey === true
     })
 
+    // For the person the page says is signed in: owning the organization cannot be undone.
+    const client = apiFor(undefined, me.data?.user.id)
+
     async function run(step: () => Promise<void>) {
         setBusy(true)
         setError(null)
@@ -81,6 +86,11 @@ export function Setup() {
         try {
             await step()
         } catch (caught) {
+            askAgain(caught)
+            // Someone else is signed in: their passkeys decide what comes next, not the ones read before.
+            if (caught instanceof ApiError && caught.code === 'auth.session_changed') {
+                void queryClient.invalidateQueries({ queryKey: ['passkeys'] })
+            }
             setError(caught)
         } finally {
             setBusy(false)
@@ -189,7 +199,7 @@ export function Setup() {
                         disabled={busy}
                         onClick={() =>
                             run(async () => {
-                                await registerPasskey(api, passkeyName(navigator.userAgent))
+                                await registerPasskey(client, passkeyName(navigator.userAgent))
                                 await queryClient.invalidateQueries({ queryKey: ['passkeys'] })
                             })
                         }
@@ -216,7 +226,7 @@ export function Setup() {
         run(async () => {
             // The organization step shows only with a token (setupStep). The server also makes the new
             // organization the active one, so once this answers, setup is done.
-            await api.finishSetup(token as string, { name, slug })
+            await client.finishSetup(token as string, { name, slug })
             forgetSetupToken(() => window.sessionStorage)
             // Not the token check: it is done, and the server limits how often it is asked. Refetching
             // never throws, so nothing here can leave the form up for a second, refused, try.

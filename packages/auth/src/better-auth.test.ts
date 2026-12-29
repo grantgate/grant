@@ -1553,6 +1553,28 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect((await b.fetch(`${url}/delete-passkey`, sentFor(userId, removal))).status).toBe(200)
         })
 
+        it('adds no first passkey for a page that was opened for someone else', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const userId = (await sessionOf(b))?.user.id as string
+            const response = await answered(b)
+            const addFor = (viewer: string) => {
+                const init = json({ response })
+                const headers = { ...(init.headers as Record<string, string>), 'x-grant-viewer': viewer }
+
+                return b.fetch(`${APP}/api/auth/passkey/verify-registration`, { ...init, headers })
+            }
+
+            expect(await codeOf(await addFor('someone-else'))).toEqual({
+                status: 409,
+                code: 'auth.session_changed'
+            })
+            expect(await listed(b)).toEqual([])
+            // Nothing holds the account for it: the person signed in adds one at once.
+            expect((await addFor(userId)).status).toBe(200)
+            expect(await listed(b)).toHaveLength(1)
+        })
+
         it('waits while another registration holds the account, and takes over one left behind', async () => {
             const { first, userId } = await twice()
             const response = await answered(first)

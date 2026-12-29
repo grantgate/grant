@@ -6,10 +6,11 @@ import type { CiTokenScope } from '@grantgate/config-model'
 import { Button, Field, WarnIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { type ApiTokenView, api } from '../api.ts'
+import { type ApiTokenView, api, apiFor } from '../api.ts'
 import { currentLocale, i18n } from '../i18n.ts'
+import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote, Page } from '../ui.tsx'
 
 const LIFETIMES = [30, 90, 180, 365] as const
@@ -52,6 +53,11 @@ export function Tokens() {
     const [copyFault, setCopyFault] = useState(false)
 
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+    const askAgain = useAskAgainWhenRefused()
+    // Who the page opened for. What is pressed here stays theirs, whoever signs in meanwhile.
+    const viewer = useRef<string>(undefined)
+    viewer.current ??= me.data?.user.id
+    const client = apiFor(undefined, viewer.current)
     const allowed = me.data?.workingOrganizationId != null && me.data.permissions.includes('token.manage')
     const projects = useQuery({
         queryKey: ['projects', me.data?.workingOrganizationId],
@@ -77,6 +83,7 @@ export function Tokens() {
         try {
             await step()
         } catch (caught) {
+            askAgain(caught)
             setError(caught)
         } finally {
             setBusy(false)
@@ -162,7 +169,7 @@ export function Tokens() {
     const submit = (event: FormEvent) => {
         event.preventDefault()
         run(async () => {
-            const result = await api.createToken({
+            const result = await client.createToken({
                 project: project as string,
                 name,
                 scopes: ['release.create'] satisfies CiTokenScope[],
@@ -309,7 +316,7 @@ export function Tokens() {
                                                     )
                                                 ) {
                                                     run(async () => {
-                                                        await api.revokeToken(token.id)
+                                                        await client.revokeToken(token.id)
                                                         await queryClient.invalidateQueries({
                                                             queryKey: ['tokens', project]
                                                         })

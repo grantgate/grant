@@ -256,6 +256,38 @@ describe('setup over HTTP', () => {
         expect((await app.request(`${BASE}/api/v1/setup`, { headers: bearer(token) })).status).toBe(404)
     })
 
+    it('makes nothing for a page that was opened for someone else', async () => {
+        const [shown, now] = [await user(), await user()]
+        const rows = async (table: 'auth_organization' | 'auth_member') => {
+            // biome-ignore lint/suspicious/noExplicitAny: the auth tables are typed per dialect.
+            const db = store.authDatabase.db as any
+            // biome-ignore lint/suspicious/noExplicitAny: as above.
+            return db.select().from(store.authDatabase.schema[table] as any)
+        }
+        const admins = async () => {
+            // biome-ignore lint/suspicious/noExplicitAny: the auth tables are typed per dialect.
+            const db = store.authDatabase.db as any
+            // biome-ignore lint/suspicious/noExplicitAny: as above.
+            const found = await db.select().from(store.authDatabase.schema.auth_user as any)
+
+            return (found as Array<{ isInstanceAdmin: unknown }>).filter((each) => each.isInstanceAdmin)
+        }
+
+        const refused = await finish(now, undefined, { 'x-grant-viewer': shown })
+
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toMatchObject({ code: 'auth.session_changed' })
+        expect(await rows('auth_organization')).toEqual([])
+        expect(await rows('auth_member')).toEqual([])
+        expect(await admins()).toEqual([])
+        expect(completed).toEqual([])
+        expect(activated).toEqual([])
+
+        // For the person who is signed in, it goes on, with the same token.
+        expect((await finish(now, undefined, { 'x-grant-viewer': now })).status).toBe(201)
+        expect(await admins()).toHaveLength(1)
+    })
+
     it('asks whoever is not signed in to sign in, but only with a valid token', async () => {
         const signIn = await finish(undefined)
 
