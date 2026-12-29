@@ -67,7 +67,8 @@
         "goneKept": "มีคนอื่นลบรายการนี้ สิ่งที่คุณพิมพ์ยังเก็บไว้ นำรายการกลับมาเพื่อเก็บไว้",
         "unfinishedChanged": "เงื่อนไขถูกเปลี่ยนที่อื่น",
         "unfinishedLong": "เงื่อนไขยาวเกินไป",
-        "unfinishedNot": "เงื่อนไขยังเขียนไม่เสร็จ"
+        "unfinishedNot": "เงื่อนไขยังเขียนไม่เสร็จ",
+        "unfinishedPattern": "tag pattern ที่รับทุก Tag ยังรอคำตอบ"
     },
     "action": {
         "title": "Action",
@@ -1305,6 +1306,26 @@
         "idNamed": "มีส่วนอื่นใน configuration อ้างถึงค่านี้ จึงเปลี่ยนไม่ได้",
         "idBad": "ใช้อักษรอังกฤษตัวเล็ก ตัวเลข และขีดกลาง ขึ้นต้นด้วยตัวอักษร ไม่เกิน 40 ตัว",
         "idTaken": "มี Release type อื่นใช้ ID นี้แล้ว",
-        "idPublished": "มี Release type อื่นที่ Publish แล้วใช้ ID นี้"
+        "idPublished": "มี Release type อื่นที่ Publish แล้วใช้ ID นี้",
+        "arrivalTitle": "การเข้ามาของ Release",
+        "narrowed": "ทางนี้ระบุ repository หรือ workflow ไว้ ซึ่งไม่มีอะไรส่งค่านี้มา จึงไม่รับ Release เลย",
+        "widen": "เอาชื่อเหล่านั้นออก",
+        "otherSource": "ตั้งไว้ใน JSON ด้วย: {kind} แต่ Grant ยังตรวจจับ Release จากทางนี้ไม่ได้",
+        "tags": "Tag ที่รับ",
+        "syntax": "ชนิดของ pattern",
+        "glob": "ใช้ดอกจัน",
+        "regex": "Regular expression",
+        "patternRegex": "ไวยากรณ์ RE2 เทียบกับ Tag ทั้งคำ",
+        "takesAllHeld": "pattern นี้รับทุก Tag จึงทำให้ Tag ที่ Release type อื่นรับด้วยถูกปฏิเสธ และยังไม่ได้อยู่ใน draft",
+        "takesFlatHeld": "pattern นี้รับทุก Tag ที่ไม่มี / จึงทำให้ Tag แบบนั้นที่ Release type อื่นรับด้วยถูกปฏิเสธ และยังไม่ได้อยู่ใน draft",
+        "takeAll": "รับทุก Tag",
+        "takeFlat": "รับทุก Tag ที่ไม่มี /",
+        "keepPattern": "ใช้ pattern เดิม",
+        "takesAll": "pattern นี้รับทุก Tag",
+        "takesFlat": "pattern นี้รับทุก Tag ที่ไม่มี /",
+        "paths": "ตั้ง path ที่เปลี่ยนไว้ใน JSON แต่ Grant ไม่ได้อ่านค่านี้ตอนตัดสินว่าชนิดไหนรับ Tag",
+        "branches": "Branch",
+        "branchesHelp": "บรรทัดละหนึ่งรายการ * แทนข้อความที่ไม่มี / ส่วน ** แทนข้อความอะไรก็ได้ ใช้ตรวจเมื่อการแจ้งบอกว่า build จาก branch ไหน เว้นว่างคือรับทุก branch",
+        "branchSpaced": "“{branch}” มีช่องว่างนำหน้าหรือต่อท้าย จึงไม่ตรงกับ branch ไหนเลย แก้รายการเพื่อเอาช่องว่างออก"
     }
 }

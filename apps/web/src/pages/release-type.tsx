@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One release type (04 §8): what it is as a sentence, then what it is made of.
+// One release type (04 §8): what it is as a sentence, then what it is made of. One part a section.
 
 import { slug } from '@grantgate/config-model'
 import { ErrorIcon } from '@grantgate/ui'
@@ -16,13 +16,14 @@ import { readAt, useFollowed } from './follow.ts'
 import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
+import { Arrival, Tags } from './release-type-tags.tsx'
 import { TypeSentence, UnreadableTypes } from './release-types.tsx'
 
 const ROUTE = '/projects/$project/configure/release-types/$type'
 type Item = Record<string, unknown>
 
 /** The members of a type that have a field here, which says what is wrong with it. */
-const FIELDS = ['id', 'name', 'description']
+const FIELDS = ['id', 'name', 'description', 'detection', 'matching']
 
 export function ProjectReleaseType() {
     const { t } = useTranslation('build')
@@ -90,7 +91,7 @@ export function Unwritable({ what }: { what: string }) {
 function Page({ type, alike, first }: { type: Item; alike: number; first: boolean }) {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { document: draft, published, canEdit, issues, edit } = builder
+    const { document: draft, published, canEdit, issues, edit, drops } = builder
     const [refused, setRefused] = useState<DraftWord>()
     const key = keyOf(type) as string
     const text = (value: unknown) => (typeof value === 'string' ? value : '')
@@ -99,6 +100,7 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
         setRefused(edit(['releaseTypes', { key }, ...path], value, kind))
     const found = (...path: string[]) => issuesAt(issues, ['releaseTypes', { key }, ...path])
     const live = typeItems(published).find((each) => each.id === type.id)
+    const form = { type, live, found, put }
     const listed = found().filter((issue) => !FIELDS.includes(String(issue.at[2])))
     const twin = typeItems(draft).some((each) => keyOf(each) !== key && each.id === type.id)
     // What goes by the id stays with the other of two that have it.
@@ -193,6 +195,13 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
                     ) : (
                         <Unwritable what={t('releaseTypes.description')} />
                     )}
+                </fieldset>
+                {/* What a box holds of its own starts over where what was not saved is dropped. */}
+                <fieldset key={drops} className="ruleform__part" disabled={!canEdit}>
+                    <h2 className="h">{t('releaseTypes.arrivalTitle')}</h2>
+                    <Arrival {...form} />
+                    <h2 className="h">{t('releaseTypes.tags')}</h2>
+                    <Tags {...form} />
                 </fieldset>
             </div>
         </div>

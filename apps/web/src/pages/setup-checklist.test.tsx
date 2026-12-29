@@ -163,7 +163,7 @@ describe('the setup checklist', () => {
         server.setupChecklist = mixed()
         await render('/projects/web')
 
-        for (const label of ['Connect a source', 'Describe your releases', 'Choose where cards go']) {
+        for (const label of ['Connect a source', 'Choose where cards go']) {
             await press(label)
             expect(document.activeElement).toBe(editor())
         }
@@ -178,6 +178,12 @@ describe('the setup checklist', () => {
                 .querySelector('a[href="/projects/web/configure/actions/deploy-production?section=guards"]')
                 ?.getAttribute('href')
         ).toBe('/projects/web/configure/actions/deploy-production?section=guards')
+
+        // Release types have their own page: the step leads there.
+        const described = [...container.querySelectorAll('a')].find(
+            (link) => link.textContent === 'Describe your releases'
+        )
+        expect(described?.getAttribute('href')).toBe('/projects/web/configure/release-types')
 
         // The page's editor is found by id even when its label is another one.
         const pageEditor = editor()
@@ -239,6 +245,23 @@ describe('the setup checklist', () => {
         expect(access).toContain('Deploy to production')
         expect(access).toContain('Production')
         expect(access).not.toContain('deploy-production')
+    })
+
+    it('leads to the release type that nothing brings a release into', async () => {
+        server.draft = draftAt(2, projectDocument)
+        const answer = mixed()
+        answer.items[2] = one('release_types', 'not_done', {
+            count: 1,
+            names: ['Container image'],
+            withoutSource: ['image'],
+            refused: []
+        })
+        server.setupChecklist = answer
+        await render('/projects/web')
+
+        expect(
+            container.querySelector('a[href="/projects/web/configure/release-types/image"]')?.textContent
+        ).toBe('Describe your releases')
     })
 
     it('offers the actions page when access names no action', async () => {
