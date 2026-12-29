@@ -213,6 +213,14 @@ export {
     versionSortKey
 } from './release-version.ts'
 export {
+    type RouteTrial,
+    type RouteTrialResult,
+    type RouteTried,
+    TRIED_EVENTS,
+    type TriedEvent,
+    tryRoutes
+} from './route-trial.ts'
+export {
     decideRunApproval,
     type RunApprovalDecision,
     type RunApprovalOutcome

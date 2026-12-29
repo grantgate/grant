@@ -285,7 +285,21 @@ function environmentOf({ run, config, admitted, now }: RunCardFacts) {
 
     if (!own || !timed) return null
 
-    const { environment, index } = own
+    return environmentNamespace(own.environment, own.index, timed, now)
+}
+
+type Environment = ProjectConfig['environments'][number]
+
+/**
+ * What an event holds of an environment (07 §4.3): as `timed` has its calendar at `now`, in the project's time
+ * zone.
+ */
+export function environmentNamespace(
+    environment: Environment,
+    index: number,
+    timed: { environment: Environment; timezone: string | undefined },
+    now: Date
+) {
     const judged = calendarAt(timed.environment, now, timed.timezone)
     const state = judged.kind === 'known' ? judged.state : null
 
@@ -305,6 +319,12 @@ function environmentOf({ run, config, admitted, now }: RunCardFacts) {
 
 export const actionIn = (config: ProjectConfig, id: string) =>
     config.actions.find((action) => action.id === id)
+
+/** The channels an action's `notify` adds for an event (03 D-03.6). */
+export const notifiedBy = (action: ProjectConfig['actions'][number] | undefined, event: CardEvent) =>
+    (action?.notify ?? []).flatMap((entry) =>
+        (entry.events as readonly CardEvent[]).includes(event) ? entry.channels : []
+    )
 
 function actionOf({ run, config, admitted }: RunCardFacts) {
     const action = actionIn(admitted, run.actionId) ?? actionIn(config, run.actionId)
@@ -409,10 +429,10 @@ export const OF_ONE_BUILD = [
 const UNCARRIED = ['changes', 'changesTruncated']
 
 /** Of the actor of a run's event, what is never put there: it is empty whatever the person holds. */
-const NOT_HELD = ['orgRole', 'roles', 'groups']
+export const NOT_HELD = ['orgRole', 'roles', 'groups']
 
 /** Of the environment, what its calendar says. */
-const OF_CALENDAR = ['frozen', 'freezeReason', 'withinBusinessHours']
+export const OF_CALENDAR = ['frozen', 'freezeReason', 'withinBusinessHours']
 
 /**
  * The names of a run's event that Grant cannot answer for: what a later build has replaced, a name, an address
@@ -473,11 +493,7 @@ export function routeRunEvent(facts: RunCardFacts, work?: WorkBudget): RoutedCha
     const action = actionIn(config, run.actionId) ?? actionIn(admitted, run.actionId)
     const ids = new Set(routed.channels.map((channel) => channel.id))
 
-    for (const entry of action?.notify ?? []) {
-        if (entry.events.includes(placement.event)) {
-            for (const id of entry.channels) ids.add(id)
-        }
-    }
+    for (const id of notifiedBy(action, placement.event)) ids.add(id)
 
     return {
         channels: [...ids].flatMap((id) => config.channels.filter((channel) => channel.id === id)),
