@@ -20,7 +20,7 @@ export type PaletteLoad = () => Promise<ComponentType<PaletteProps>>
 const loadChunk: PaletteLoad = () => import('./palette.tsx').then((module) => module.CommandPalette)
 
 /** Whether the keys say Command rather than Control. */
-const usesCommand = () =>
+export const usesCommand = () =>
     /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '')
 
 export function PaletteLauncher({

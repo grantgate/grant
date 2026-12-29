@@ -10,6 +10,7 @@
 @import "./run.css";
 @import "./overview.css";
 @import "./builder.css";
+@import "./help.css";
 
 @layer base {
     /* A plain `border` is the edge of a control, not the colour of the text. */
