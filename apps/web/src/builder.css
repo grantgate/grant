@@ -1332,6 +1332,59 @@
         text-decoration-thickness: 3px;
     }
 
+    .cardwork {
+        display: grid;
+        align-items: start;
+        gap: var(--s-4);
+    }
+
+    /* The blocks beside the card they make, which stays in view while they scroll. */
+    @media (min-width: 48rem) {
+        .cardwork--own {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: var(--s-6);
+        }
+
+        .cardwork--own > .cardwork__see {
+            position: sticky;
+            top: calc(var(--top) + var(--s-4));
+            max-height: calc(100dvh - var(--top) - 2 * var(--s-4));
+            overflow-y: auto;
+            /* Room for the focus ring of what is in it. */
+            padding: var(--s-1);
+        }
+
+        .cardjump {
+            display: none;
+        }
+    }
+
+    /* Under the bar of the draft too, where that one stays. */
+    @media (min-width: 64rem) {
+        .cardwork--own > .cardwork__see {
+            top: calc(var(--top) + var(--draftbar, 3.25rem) + var(--s-4));
+            max-height: calc(100dvh - var(--top) - var(--draftbar, 3.25rem) - 2 * var(--s-4));
+        }
+    }
+
+    /* With a card open there is no room for three until the page is wide: the messages go above. */
+    @media (min-width: 72rem) and (max-width: 79.99rem) {
+        .cardstudio--own {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    @media (min-width: 80rem) {
+        .cardstudio--own {
+            grid-template-columns: 12rem minmax(0, 1fr);
+        }
+    }
+
+    .cardjump {
+        justify-self: start;
+        text-decoration: underline;
+    }
+
     /* A card as chat shows it, with the colours of the chat. */
     .chat {
         max-width: 25rem;
@@ -1463,6 +1516,88 @@
         gap: var(--s-1) var(--s-3);
         color: var(--ink-soft);
         font-size: var(--size-s);
+    }
+
+    /* The blocks of a card of one's own. */
+    .cardblocks {
+        border-top: 1px solid var(--ink);
+    }
+
+    .cardblock {
+        display: flex;
+        /* Stretched, a press anywhere beside the block would be one on its Remove. */
+        align-items: start;
+        gap: var(--s-2);
+        padding-block: var(--s-2);
+        border-bottom: 1px solid var(--line);
+    }
+
+    /* Side by side, for a closed block to be one line. */
+    .cardblock > .orderbtns {
+        grid-auto-flow: column;
+    }
+
+    .cardblock > .orderbtns .iconbtn {
+        height: 2rem;
+    }
+
+    .cardblock__form {
+        display: grid;
+        gap: var(--s-3);
+        /* A group of boxes is otherwise as wide as the longest of them. */
+        min-width: 0;
+    }
+
+    /* As high as the arrows, so that its words are on one line with them. */
+    .cardblock > .btn {
+        min-height: 2rem;
+    }
+
+    /* A box of one line grows with what wraps in it, where the columns are narrow. */
+    .cardblock__form textarea[rows="1"] {
+        field-sizing: content;
+    }
+
+    .cardblock__line {
+        display: flex;
+        align-items: baseline;
+        gap: var(--s-3);
+        min-width: 0;
+        min-height: 2rem;
+        padding-block: 0.375rem;
+        text-align: start;
+    }
+
+    button.cardblock__line::before {
+        content: "▸" / "";
+    }
+
+    button.cardblock__line[aria-expanded="true"]::before {
+        content: "▾" / "";
+    }
+
+    .cardblock__line .name {
+        flex: none;
+    }
+
+    .cardblock__says {
+        flex: 1;
+        overflow: hidden;
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .cardblock__what {
+        display: grid;
+        flex: 1;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    .cardblock__code {
+        overflow-wrap: anywhere;
     }
 
     /* The project's cards of an event, under what is used. */

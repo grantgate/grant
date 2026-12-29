@@ -23,6 +23,7 @@ import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { CardBlocks, jumpTo } from './card-blocks.tsx'
 import { RemoveCard, WriteCard } from './card-own.tsx'
 import { CardPreview, type Platform } from './card-preview.tsx'
 import { useScopeWords } from './card-scope.tsx'
@@ -70,7 +71,9 @@ export function ProjectCards() {
     const [pressed, setPressed] = useState<{ event: PostedEvent; below: boolean }>()
     const show = (event: PostedEvent) => {
         choose({ event })
-        setPressed({ event, below: !window.matchMedia('(min-width: 72rem)').matches })
+        // With the blocks of a card open there is less room beside the list.
+        const beside = inForce(event) ? '(min-width: 80rem)' : '(min-width: 72rem)'
+        setPressed({ event, below: !window.matchMedia(beside).matches })
     }
     // The press the address has caught up with: the card drawn is then the one pressed.
     const answered = useRef<typeof pressed>(undefined)
@@ -147,7 +150,7 @@ export function ProjectCards() {
                     <span>{t('cards.unreadable')}</span>
                 </p>
             ) : (
-                <div className="cardstudio">
+                <div className={used ? 'cardstudio cardstudio--own' : 'cardstudio'}>
                     <ul className="actrows">
                         {POSTED_EVENTS.map((event) => {
                             const own = cards.filter((card) => card.event === event)
@@ -204,49 +207,83 @@ export function ProjectCards() {
                         <h2 className="h" id="card-shown" tabIndex={-1} ref={heading}>
                             {t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
                         </h2>
-                        {canEdit && (
-                            <div className="toolbar edits">
-                                {/* Over a card of the project it is for a narrower one: a quiet offer. */}
-                                {scopes.length > 0 && (
-                                    <Button
-                                        size="s"
-                                        variant={used ? 'quiet' : 'default'}
-                                        onClick={() => setWriting(true)}
-                                    >
-                                        {t('cards.writeOwn')}
-                                    </Button>
+                        <div className={used ? 'cardwork cardwork--own' : 'cardwork'}>
+                            <div className="space-y-4">
+                                {canEdit && (
+                                    <div className="edits">
+                                        <div className="flex flex-wrap gap-4">
+                                            {/* Over a card of the project it is for a narrower one: a quiet offer. */}
+                                            {scopes.length > 0 && (
+                                                <Button
+                                                    size="s"
+                                                    variant={used ? 'quiet' : 'default'}
+                                                    onClick={() => setWriting(true)}
+                                                >
+                                                    {t('cards.writeOwn')}
+                                                </Button>
+                                            )}
+                                            {used && (
+                                                <Button
+                                                    size="s"
+                                                    variant="quiet"
+                                                    onClick={() => setRemoving(keyOf(used))}
+                                                >
+                                                    {t('cards.back')}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                                {refused && (
+                                    <p role="alert" className="fault">
+                                        <ErrorIcon />
+                                        <span>{t(refused)}</span>
+                                    </p>
                                 )}
                                 {used && (
-                                    <Button size="s" variant="quiet" onClick={() => setRemoving(keyOf(used))}>
-                                        {t('cards.back')}
-                                    </Button>
+                                    <CardBlocks
+                                        key={keyOf(used)}
+                                        card={used}
+                                        sampled={{ document: draft, project, event: shown, channel, type }}
+                                    />
                                 )}
                             </div>
-                        )}
-                        {refused && (
-                            <p role="alert" className="fault">
-                                <ErrorIcon />
-                                <span>{t(refused)}</span>
-                            </p>
-                        )}
-                        <CardPreview
-                            document={draft}
-                            project={project}
-                            event={shown}
-                            card={used}
-                            channel={channel}
-                            type={type}
-                            platform={
-                                search.on === 'slack' || search.on === 'google_chat'
-                                    ? search.on
-                                    : channel?.kind === 'slack'
-                                      ? 'slack'
-                                      : 'google_chat'
-                            }
-                            onPlatform={(on) => choose({ on })}
-                            chosen={search.release}
-                            onChoose={(release) => choose({ release })}
-                        />
+                            <section
+                                aria-label={t('cards.seen')}
+                                className="cardwork__see space-y-4"
+                                id="card-seen"
+                                tabIndex={-1}
+                            >
+                                {used && <h3 className="h">{t('cards.seen')}</h3>}
+                                {used && (
+                                    <button
+                                        type="button"
+                                        className="cardjump"
+                                        onClick={() => jumpTo('card-blocks')}
+                                    >
+                                        {t('cards.toBlocks')}
+                                    </button>
+                                )}
+                                <CardPreview
+                                    document={draft}
+                                    project={project}
+                                    event={shown}
+                                    card={used}
+                                    channel={channel}
+                                    type={type}
+                                    platform={
+                                        search.on === 'slack' || search.on === 'google_chat'
+                                            ? search.on
+                                            : channel?.kind === 'slack'
+                                              ? 'slack'
+                                              : 'google_chat'
+                                    }
+                                    onPlatform={(on) => choose({ on })}
+                                    chosen={search.release}
+                                    onChoose={(release) => choose({ release })}
+                                />
+                            </section>
+                        </div>
                     </section>
                 </div>
             )}
