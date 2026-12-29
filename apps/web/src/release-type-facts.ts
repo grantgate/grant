@@ -2,7 +2,13 @@
 // What the builder says of the release types of a document, and the changes it makes to their list. The
 // document is a draft: any part of it may be missing, or of the wrong shape.
 
-import { canonicalJson, takesSent, type WrittenSource } from '@grantgate/config-model'
+import {
+    canonicalJson,
+    FORBIDDEN_KEYS,
+    GRANT_CONTEXT,
+    takesSent,
+    type WrittenSource
+} from '@grantgate/config-model'
 import { cut, freeId } from './action-facts.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
 
@@ -134,4 +140,82 @@ export function duplicatedType(types: readonly Item[], at: number, others: reado
     copy.name = `${cut(typeName(type, 'Release type'), NAME_LENGTH - ' copy'.length)} copy`
 
     return [...types.slice(0, at + 1), copy, ...types.slice(at + 1)]
+}
+
+export const fieldsOf = (type: Item) => itemsAt(type, 'fields')
+
+/** A key made from a label, which none of the fields has and the configuration takes. */
+export function fieldKeyFor(label: string, fields: readonly Item[]) {
+    const words = label
+        .normalize('NFD')
+        // The accents it took apart go, rather than each becoming an underscore.
+        .replace(/\p{M}/gu, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+    const base = (/^[a-z]/.test(words) ? words : ['field', words].filter(Boolean).join('_')).slice(0, 36)
+    const taken = new Set<unknown>([...fields.map((field) => field.key), ...FORBIDDEN_KEYS, GRANT_CONTEXT])
+    let key = base
+    for (let next = 2; taken.has(key); next += 1) key = `${base}_${next}`
+
+    return key
+}
+
+/** What of the configuration reads a release field, by where it stands. */
+export interface FieldUse {
+    kind: 'action' | 'rule' | 'card' | 'route' | 'other'
+    name: string
+}
+
+/** Each text written under `value`. */
+function* texts(value: unknown): Generator<string> {
+    if (typeof value === 'string') yield value
+    else if (Array.isArray(value)) for (const each of value) yield* texts(each)
+    else if (isObject(value)) for (const each of Object.values(value)) yield* texts(each)
+}
+
+const PARTS = { actions: 'action', rules: 'rule', cards: 'card', routing: 'route' } as const
+const NAMED_BY = { action: ['label', 'id'], rule: ['name', 'id'], card: ['event'], route: ['name', 'id'] }
+
+/** An entry without what only names it, from which no condition and no template is read. */
+const unnamed = (entry: unknown): unknown => {
+    if (!isObject(entry)) return entry
+    const { name, label, description, ...rest } = entry
+    // An action's inputs and their choices are named too.
+    for (const list of ['inputs', 'options']) {
+        const inner = rest[list]
+        if (Array.isArray(inner)) rest[list] = inner.map(unnamed)
+    }
+
+    return rest
+}
+
+/**
+ * Where `release.fields.<key>` is written in a condition or a template, or asked for with `in`. Conditions and
+ * templates are text, so every text outside the release types is read, but for names, labels and descriptions.
+ */
+export function fieldUses(document: unknown, key: string): FieldUse[] {
+    if (!key || !isObject(document)) return []
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const fields = 'release\\s*\\.\\s*fields'
+    const named = new RegExp(
+        [
+            `\\b${fields}\\s*(?:\\.\\s*${escaped}(?!\\w)|\\[\\s*(["'])${escaped}\\1\\s*\\])`,
+            `(["'])${escaped}\\2\\s*in\\s+(?:event\\s*\\.\\s*)?${fields}(?!\\w)`
+        ].join('|')
+    )
+    const reads = (value: unknown) => [...texts(value)].some((text) => named.test(text))
+    const read = (entry: unknown) => reads(unnamed(entry))
+
+    return Object.entries(document).flatMap(([part, value]): FieldUse[] => {
+        if (part === 'releaseTypes') return []
+        const kind = Object.hasOwn(PARTS, part) ? PARTS[part as keyof typeof PARTS] : undefined
+        if (!kind || !isItemList(value)) {
+            const found = Array.isArray(value) ? value.some(read) : read(value)
+
+            return found ? [{ kind: 'other', name: part }] : []
+        }
+
+        return value.filter(read).map((item) => ({ kind, name: called(item, ...NAMED_BY[kind]) }))
+    })
 }
