@@ -1476,4 +1476,46 @@
     .cardentries .chip {
         margin-inline-start: var(--s-2);
     }
+
+    /* Each variable: its name and its value, and what is wrong with it under them. */
+    .varrows {
+        border-top: 1px solid var(--ink);
+    }
+
+    .varrow {
+        display: grid;
+        grid-template-columns: minmax(10rem, 18rem) minmax(0, 40rem);
+        gap: var(--s-2) var(--s-4);
+        align-items: start;
+        padding-block: var(--s-4);
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+    }
+
+    .varrow__name {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+        min-width: 0;
+    }
+
+    .varrow__value {
+        display: grid;
+        min-width: 0;
+    }
+
+    .varrow__more {
+        grid-column: 2 / -1;
+    }
+
+    @media (max-width: 63.99rem) {
+        .varrow {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .varrow__more {
+            grid-column: 1;
+        }
+    }
 }

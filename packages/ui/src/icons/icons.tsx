@@ -196,6 +196,15 @@ export const ReleaseTypesIcon = () => (
     </Icon>
 )
 
+export const VariablesIcon = () => (
+    <Icon>
+        <path d="M8 21s-4-3-4-9 4-9 4-9" />
+        <path d="M16 3s4 3 4 9-4 9-4 9" />
+        <path d="m15 9-6 6" />
+        <path d="m9 9 6 6" />
+    </Icon>
+)
+
 export const PlusIcon = () => (
     <Icon>
         <path d="M5 12h14" />

@@ -18,7 +18,8 @@ import {
     RulesIcon,
     RunsIcon,
     ShieldIcon,
-    TokensIcon
+    TokensIcon,
+    VariablesIcon
 } from '@grantgate/ui'
 import type { LinkProps } from '@tanstack/react-router'
 import { AuditIcon } from './audit-icon.tsx'
@@ -41,6 +42,7 @@ export type FrameLabelKey =
     | 'nav.actions'
     | 'nav.rules'
     | 'nav.cards'
+    | 'nav.variables'
     | 'nav.access'
     | 'nav.export'
 
@@ -164,6 +166,13 @@ export const projectPages: FramePage[] = [
         to: '/projects/$project/configure/cards',
         Icon: ChatIcon,
         exact: true
+    },
+    {
+        id: 'variables',
+        labelKey: 'nav.variables',
+        to: '/projects/$project/configure/variables',
+        Icon: VariablesIcon,
+        exact: false
     },
     {
         id: 'access',

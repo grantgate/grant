@@ -24,7 +24,8 @@ import {
     ReleaseTypePage,
     ReleaseTypesPage,
     RulePage,
-    RulesPage
+    RulesPage,
+    VariablesPage
 } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
@@ -170,6 +171,11 @@ const cardsRoute = createRoute({
     validateSearch: readCardsAt,
     component: CardsPage
 })
+const variablesRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'variables',
+    component: VariablesPage
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -251,7 +257,8 @@ const router = createRouter({
             actionRoute,
             rulesRoute,
             ruleRoute,
-            cardsRoute
+            cardsRoute,
+            variablesRoute
         ]),
         releasesRoute,
         createReleaseRoute,

@@ -1491,5 +1491,28 @@
         "saysKeeps": "Older ones stay as they are.",
         "saysUpdates": "The same tag announced again updates it.",
         "saysRejects": "A different build of the same tag is refused."
+    },
+    "variables": {
+        "title": "Variables",
+        "lede": "Values that actions, rules and cards share. A template reads one as {template}, and a condition as {condition}.",
+        "notSecret": "Everyone in the organization can read these, and every revision keeps them. Do not put a password, token or key here.",
+        "phoneOnly": "To change the variables, open this on a wider screen.",
+        "max": "A project takes at most {count} variables. Remove one to add another.",
+        "new": "New variable",
+        "name": "Name",
+        "value": "Value",
+        "create": "Add variable",
+        "cancel": "Cancel",
+        "nameShape": "Capital letters, digits and _, starting with a letter, such as STORE_URL.",
+        "nameWrong": "Give a name of capital letters, digits and _ that starts with a letter, at most 64 characters.",
+        "nameTaken": "There is a variable {name} already. Give another name.",
+        "unnamed": "Unnamed",
+        "valueOf": "Value of {name}",
+        "notText": "This value is written as something else than text, so it is changed on the JSON page:",
+        "isNew": "New",
+        "changed": "Changed",
+        "unreadable": "The variables are written as something this page cannot show. Fix them on the JSON page.",
+        "emptyTitle": "No variable yet",
+        "emptyBody": "Keep a value here that several actions, rules or cards share, such as the address of your shop."
     }
 }

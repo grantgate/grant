@@ -61,6 +61,7 @@ import { ProjectRule } from './rule.tsx'
 import { ProjectRules } from './rules.tsx'
 import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
+import { ProjectVariables } from './variables.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
 
@@ -1496,6 +1497,11 @@ export async function render(path: string, framed = false, prime?: (client: Quer
                     component: ProjectCards
                 }),
                 createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'variables',
+                    component: ProjectVariables
+                }),
                 createRoute({
                     getParentRoute: () => configure,
                     path: 'rules/$rule',

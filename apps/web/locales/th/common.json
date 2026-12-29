@@ -29,7 +29,8 @@
         "organizationSuffix": ", องค์กร",
         "allProjects": ", Project ทั้งหมด",
         "access": "สิทธิ์เข้าถึง",
-        "releaseTypes": "Release type"
+        "releaseTypes": "Release type",
+        "variables": "Variable"
     },
     "menu": {
         "open": "เปิดเมนู",

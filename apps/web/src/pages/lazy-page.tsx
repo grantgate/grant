@@ -115,6 +115,12 @@ export const ruleChunk = chunkOf(() => import('./rule.tsx').then((module) => mod
 
 export const RulePage = () => <Chunk of={ruleChunk} />
 
+export const variablesChunk = chunkOf(() =>
+    import('./variables.tsx').then((module) => module.ProjectVariables)
+)
+
+export const VariablesPage = () => <Chunk of={variablesChunk} />
+
 /** On an action's page, its rules: what says them in words comes with them. */
 export const actionRulesChunk = chunkOf<SectionForm>(() =>
     import('./action-rules.tsx').then((module) => module.RulesSection)
