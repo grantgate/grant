@@ -22,7 +22,7 @@ import { requireFiniteConfigNumbers } from '../config-json.ts'
 import type { SettingsErrorWord } from '../error-words.ts'
 import { Markdown } from '../markdown.tsx'
 import { said } from '../notice.ts'
-import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote, Issues } from '../ui.tsx'
 
 export interface ImportSearch {
@@ -182,6 +182,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         enabled: templateId !== undefined && !stopped
     })
     useAskAgainOnError(template.error)
+    const askAgain = useAskAgainWhenRefused()
     const loadedTemplate = useRef<string | null>(null)
     const autoChecked = useRef<string | null>(null)
     const checkSeq = useRef(0)
@@ -242,6 +243,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             setValues(defaults)
             setReviewedFor(null)
         } catch (caught) {
+            askAgain(caught)
             if (seq !== checkSeq.current) return
             setCheckFailed(true)
             setError(caught)
@@ -331,6 +333,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 }
             })
         } catch (caught) {
+            askAgain(caught)
             setError(caught)
         } finally {
             setBusy(false)

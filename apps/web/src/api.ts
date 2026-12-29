@@ -1727,7 +1727,8 @@ export const api = createApi()
  * works in, is shared by every tab; the server refuses these requests once it works in another organization
  * (`auth.organization_changed`), so the page never reads or writes another organization's project of the
  * same slug, and once someone else is signed in (`auth.session_changed`), so nothing a page shows one person
- * is done as another. What changes something for whoever is signed in is sent with the viewer.
+ * is done as another. What changes something for whoever is signed in is sent with the viewer. The plain
+ * `api` reads, signs people in, and accepts an invitation, which the server holds to the invited address.
  */
 export const apiFor = (organizationId: string | undefined, viewer?: string) =>
     createApi((input, init = {}) =>

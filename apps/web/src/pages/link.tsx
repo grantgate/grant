@@ -110,10 +110,10 @@ function SwitchOrganization({ error }: { error: ApiError }) {
     return (
         <Single>
             <ErrorNote error={error} />
-            <Button disabled={me.isPending || change.isPending} onClick={() => change.mutate()}>
+            <Button disabled={!me.data || change.isPending} onClick={() => change.mutate()}>
                 {t('press.switchTo', { name: name ?? t('press.thatOrganization') })}
             </Button>
-            <ErrorNote error={change.error} />
+            <ErrorNote error={change.error ?? me.error} />
         </Single>
     )
 }

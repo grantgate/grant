@@ -534,6 +534,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         organization: headers.get('x-grant-organization')
     })
 
+    // In the server's order: who is signed in, then the organization they work in.
+    const viewer = headers.get('x-grant-viewer')
+    if (viewer !== null && viewer !== server.userId) {
+        return json(409, { code: 'auth.session_changed', detail: 'Open the project again.' })
+    }
+
     // A page that says which organization it is for is refused once the session works in another.
     const pinned = headers.get('x-grant-organization')
 
@@ -543,11 +549,6 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             detail: 'This session no longer works in the organization the request was made for.',
             organizationId: server.working
         })
-    }
-
-    const viewer = headers.get('x-grant-viewer')
-    if (viewer !== null && viewer !== server.userId) {
-        return json(409, { code: 'auth.session_changed', detail: 'Open the project again.' })
     }
 
     if (server.gone && url.startsWith('/api/v1/projects/web/')) {

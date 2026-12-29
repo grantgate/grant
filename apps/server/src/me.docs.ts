@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { VIEWER_HEADER } from '@grantgate/auth'
 import { PERMISSIONS } from '@grantgate/config-model'
 import { z } from 'zod'
-import type { RouteDoc } from './api-docs.ts'
+import { type RouteDoc, VIEWER_PARAMETER } from './api-docs.ts'
 
 export const signedIn = z.strictObject({
     user: z.strictObject({
@@ -33,13 +32,7 @@ export const chooseOrganization: RouteDoc = {
     id: 'chooseOrganization',
     summary: 'Choose the organization to work in.',
     caller: 'session',
-    headers: [
-        {
-            name: VIEWER_HEADER,
-            description:
-                'The id of the person the request is made for; refused when someone else is signed in.'
-        }
-    ],
+    headers: [VIEWER_PARAMETER],
     answers: { 200: chosen },
     errors: { 404: ['not_found'], 409: ['auth.session_changed'] }
 }

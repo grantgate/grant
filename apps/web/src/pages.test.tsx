@@ -62,10 +62,17 @@ const server = {
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-const ACTS = ['/api/auth/sign-out', '/api/auth/organization/leave', '/api/v1/me/active-org']
+/** What acts as whoever is signed in. */
+const ACTS = [
+    '/api/auth/sign-out',
+    '/api/auth/organization/leave',
+    '/api/v1/me/active-org',
+    '/api/auth/passkey/generate-register-options'
+]
+const WRITES = /^\/api\/v1\/(setup|tokens(\/[^/?]+)?)$/
 
 function respond(url: string, init?: RequestInit): Response | Promise<Response> {
-    if (ACTS.includes(url)) {
+    if (ACTS.includes(url) || (WRITES.test(url) && /^(POST|DELETE)$/.test(init?.method ?? ''))) {
         const viewer = new Headers(init?.headers).get('x-grant-viewer')
         server.viewers.push([url, viewer])
         if (viewer !== null && viewer !== server.userId) {
@@ -635,6 +642,42 @@ describe('setting up', () => {
         expect(window.sessionStorage.getItem('grant.setupToken')).toBeNull()
         expect(container.textContent).not.toContain('Finish setup')
     })
+
+    // Owning the first organization cannot be undone, and a passkey signs its holder in.
+    it.each([
+        ['finishes nothing', false, '/api/v1/setup'],
+        ['adds no passkey', true, '/api/auth/passkey/generate-register-options']
+    ])('%s once another is signed in, says why and shows who that is', async (_, passkeys, url) => {
+        vi.stubGlobal('isSecureContext', true)
+        Object.assign(server, { setupPasskey: passkeys, signedIn: true })
+        vi.mocked(registerPasskey).mockImplementationOnce(async (api) => {
+            await api.passkeyRegisterOptions()
+        })
+        await render('/setup')
+        await settle()
+        const listed = () =>
+            vi.mocked(fetch).mock.calls.filter(([at]) => at === '/api/auth/passkey/list-user-passkeys').length
+        const before = listed()
+
+        server.userId = 'u-2'
+        await act(async () => {
+            if (passkeys) return button('Add a passkey on this device').click()
+
+            for (const input of container.querySelectorAll('input')) {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'acme')
+                input.dispatchEvent(new Event('input', { bubbles: true }))
+            }
+        })
+        if (!passkeys) await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(server.viewers).toEqual([[url, 'u-1']])
+        expect(server.finished).toBe(0)
+        expect(container.textContent).toContain('Another account is signed in now.')
+        expect(container.textContent).toContain('Signed in as other@acme.test')
+        // Theirs are what decides the next step.
+        expect(listed()).toBe(passkeys ? before + 1 : before)
+    })
 })
 
 describe('API tokens', () => {
@@ -776,6 +819,36 @@ describe('API tokens', () => {
         await settle()
         expect(container.textContent).toMatch(/revoked/)
         expect(button('Revoke old pipeline')).toBeUndefined()
+    })
+
+    it.each([
+        ['creates no token', '/api/v1/tokens', () => createToken('ci')],
+        ['revokes none', '/api/v1/tokens/t-9', () => act(async () => button('Revoke old pipeline').click())]
+    ])('%s once another is signed in, though the page was read again since', async (_, url, ask) => {
+        const old = { id: 't-9', projectId: 'p-1', name: 'old pipeline', scopes: [], revokedAt: null }
+        server.tokens = [
+            { ...old, kind: 'ci', display: 'grant_ci_Old0…', expiresAt: '2027-03-09T10:00:00.000Z' }
+        ]
+        vi.stubGlobal('confirm', () => true)
+        await render('/tokens')
+        await settle()
+        // Read again, as when the tab is returned to.
+        server.userId = 'u-2'
+        await act(async () => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle()
+        const reads = () => vi.mocked(fetch).mock.calls.filter(([at]) => at === '/api/v1/me').length
+        const before = reads()
+
+        await ask()
+        await settle()
+
+        expect(server.viewers).toEqual([[url, 'u-1']])
+        expect(server.created).toEqual([])
+        expect(server.tokens).toEqual([expect.objectContaining({ id: 't-9', revokedAt: null })])
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'Another account is signed in now.'
+        )
+        expect(reads()).toBeGreaterThan(before)
     })
 
     it('explains that a token needs a project', async () => {

@@ -17,7 +17,7 @@ import {
     type ConnectorKindView
 } from '../api.ts'
 import { currentLocale } from '../i18n.ts'
-import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
 const MANAGE = 'org.connections.manage'
@@ -297,6 +297,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
+    const askAgain = useAskAgainWhenRefused()
     const kinds = useQuery({
         queryKey: ['connector-kinds', org],
         queryFn: () => client.connectorKinds(),
@@ -365,6 +366,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             await navigate({ to: '/connections/$connection', params: { connection: created.id } })
         } catch (caught) {
+            askAgain(caught)
             setFault(null)
             setError(caught)
         } finally {
@@ -666,6 +668,7 @@ function Changes({
     const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
+    const askAgain = useAskAgainWhenRefused()
     const connection = kind.connection as NonNullable<ConnectorKindView['connection']>
     // The version the form was filled from: a change made since is someone else's, and saving is refused.
     const [base, setBase] = useState(view.rowVersion)
@@ -753,6 +756,7 @@ function Changes({
             setRows([])
             onSaved(true)
         } catch (caught) {
+            askAgain(caught)
             setFault(null)
             setError(caught)
         } finally {
@@ -887,6 +891,7 @@ function Tester({
 }) {
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
+    const askAgain = useAskAgainWhenRefused()
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
 
@@ -912,6 +917,7 @@ function Tester({
 
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
         } catch (caught) {
+            askAgain(caught)
             setError(caught)
         } finally {
             setBusy(false)
@@ -964,6 +970,7 @@ function Deleter({
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
+    const askAgain = useAskAgainWhenRefused()
     const [asked, setAsked] = useState(false)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
@@ -1005,6 +1012,7 @@ function Deleter({
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             await navigate({ to: '/connections' })
         } catch (caught) {
+            askAgain(caught)
             setError(caught)
         } finally {
             setBusy(false)

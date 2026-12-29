@@ -5,10 +5,10 @@
 import { Button, Field, Stamp } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError, apiFor } from '../api.ts'
-import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { apiFor } from '../api.ts'
+import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
 export function Projects() {
@@ -58,22 +58,13 @@ function ProjectList({
         enabled: canCreate && canConfigure && !organization.stopped
     })
     useAskAgainOnError(templates.error)
+    const askAgain = useAskAgainWhenRefused()
     const connectorName = (kind: string) =>
         connectorKinds.data?.find((each) => each.kind === kind)?.name ?? kind
     const [slug, setSlug] = useState('')
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-
-    // A create refused because the session works in another organization now: the gate checks, and stops the
-    // page (the query cache does the same for the list).
-    const moved = error instanceof ApiError && error.code === 'auth.organization_changed'
-
-    useEffect(() => {
-        if (moved) {
-            void queryClient.invalidateQueries({ queryKey: ['me'] })
-        }
-    }, [moved, queryClient])
 
     const create = async (event: FormEvent) => {
         event.preventDefault()
@@ -88,6 +79,8 @@ function ProjectList({
             // Whoever may create a project runs the one they created (12 §12.3): its page is theirs.
             await navigate({ to: '/projects/$project', params: { project: project.slug } })
         } catch (caught) {
+            // Where the session changed, the gate checks and stops the page.
+            askAgain(caught)
             setError(caught)
         } finally {
             setBusy(false)

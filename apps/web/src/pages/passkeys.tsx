@@ -9,6 +9,7 @@ import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor } from '../api.ts'
 import { currentLocale } from '../i18n.ts'
+import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { passkeyBlocker } from '../setup-step.ts'
 import { ErrorNote, Page } from '../ui.tsx'
@@ -16,6 +17,7 @@ import { ErrorNote, Page } from '../ui.tsx'
 export function Passkeys() {
     const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     const viewer = me.data?.user.id
@@ -39,8 +41,10 @@ export function Passkeys() {
     // The server refuses a change once the session is not this person's.
     const client = apiFor(undefined, viewer)
 
-    // What one person was refused, or told, is not the next one's.
-    if (failed && failed.viewer !== viewer) setFailed(null)
+    // What one person was refused, or told, is not the next one's. That someone else signed in is said to
+    // whoever is here now.
+    const switched = failed?.error instanceof ApiError && failed.error.code === 'auth.session_changed'
+    if (failed && failed.viewer !== viewer && !switched) setFailed(null)
     if (notice && notice.viewer !== viewer) setNotice(null)
 
     async function run(step: () => Promise<unknown>, adds = false) {
@@ -52,6 +56,11 @@ export function Passkeys() {
             await step()
             await queryClient.invalidateQueries({ queryKey: ['passkeys'] })
         } catch (error) {
+            askAgain(error)
+            // The list is the other person's now.
+            if (error instanceof ApiError && error.code === 'auth.session_changed') {
+                void queryClient.invalidateQueries({ queryKey: ['passkeys'] })
+            }
             setFailed({ error: error as Error, step, viewer, adds })
         } finally {
             setBusy(false)
@@ -102,6 +111,7 @@ export function Passkeys() {
                     </Button>
                 )}
             </div>
+            {me.data && <p className="soft">{t('account.signedInAs', { email: me.data.user.email })}</p>}
             {blocked && (
                 <p role="alert" className="help">
                     {blocked}

@@ -2,6 +2,7 @@
 // What a route says about itself in the OpenAPI document. Its description is registered on the route's own
 // method and path, as a middleware that only passes the request on, and read back from `app.routes`.
 
+import { VIEWER_HEADER } from '@grantgate/auth'
 import type { MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import { DEFAULT_LIMIT, MAX_LIMIT } from './paging.ts'
@@ -27,6 +28,12 @@ export interface Parameter {
     description: string
     required?: boolean
     schema?: Record<string, unknown>
+}
+
+/** For a route that changes something for whoever the session cookie names. */
+export const VIEWER_PARAMETER: Parameter = {
+    name: VIEWER_HEADER,
+    description: 'The id of the person the request is made for; refused when someone else is signed in.'
 }
 
 /** Statuses a route refuses with, and under each the `code`s it answers. */

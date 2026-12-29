@@ -2,7 +2,7 @@
 // First-run setup over HTTP (.plan/12 §3.1, D-12.24). The setup token comes as a Bearer header and is checked
 // before anything else; finishing setup also needs the session of the person who signed in.
 
-import type { Auth } from '@grantgate/auth'
+import { type Auth, actsForAnother } from '@grantgate/auth'
 import {
     checkSetupToken,
     completeSetup,
@@ -18,6 +18,7 @@ import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { errorFields } from './error-text.ts'
 import { passHeaders } from './headers.ts'
+import { sessionChanged } from './org-access.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
 import * as api from './setup.docs.ts'
@@ -155,6 +156,10 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
             if (!session) {
                 return signInFirst(c)
             }
+
+            // Whoever makes the first organization stays its owner: not someone who signed in since the page
+            // said who it would be.
+            if (actsForAnother(c.req.raw.headers, session.user.id)) return sessionChanged(c)
 
             const parsed = await readBody(c, body)
 

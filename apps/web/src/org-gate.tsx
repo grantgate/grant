@@ -188,7 +188,8 @@ export function OrgGate({
             organization: {
                 id,
                 name: shown.organizations.find((each) => each.id === id)?.name ?? t('gate.itsOrganization'),
-                client: apiFor(id),
+                // Naming the person too: what the page sends is not done as whoever signs in later.
+                client: apiFor(id, shown.user.id),
                 viewer: shown.user.id
             },
             me: shown
