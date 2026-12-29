@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
-// The release types of a project (04 §8), listed and opened one at a time, against a scripted server.
+// The release types of a project (04 §8), listed, made, copied and removed, against a scripted server.
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
@@ -53,13 +53,26 @@ const rows = () => [...main().querySelectorAll('.actrow')]
 const names = () => rows().map((row) => row.querySelector('h2')?.textContent)
 const row = (name: string) =>
     rows().find((each) => each.querySelector('h2')?.textContent === name)?.textContent ?? ''
-const field = (label: string) => {
-    const found = [...main().querySelectorAll('label')].find((each) => each.textContent === label)
-    if (!found?.control) throw new Error(`No field "${label}" in: ${window.document.body.textContent}`)
-    return found.control as HTMLInputElement
+const dialog = () => window.document.querySelector('dialog')
+const button = (label: string, within: ParentNode = main()) =>
+    [...within.querySelectorAll('button')].find(
+        (each) => (each.getAttribute('aria-label') ?? each.textContent) === label
+    )
+const press = async (label: string, within?: ParentNode) => {
+    const target = button(label, within)
+    if (!target) throw new Error(`No button "${label}" in: ${window.document.body.textContent}`)
+    await act(async () => target.click())
+    await settle()
 }
-const fill = async (label: string, value: string) => {
-    await type(field(label), value)
+const inDialog = (label: string) => press(label, dialog() as HTMLElement)
+const box = (label: string, within: ParentNode = main()) => {
+    const found = [...within.querySelectorAll('label')].find((each) => each.textContent === label)
+    const field = found?.control ?? found?.querySelector('input')
+    if (!field) throw new Error(`No field "${label}" in: ${window.document.body.textContent}`)
+    return field as HTMLInputElement
+}
+const fill = async (label: string, value: string, within: ParentNode = dialog() as HTMLElement) => {
+    await type(box(label, within), value)
     await settle()
 }
 type Saved = { releaseTypes: Record<string, unknown>[] }
@@ -67,6 +80,23 @@ const saved = () => (sent('PUT', '/draft').at(-1)?.body as { document: Saved } |
 const typed = async () => {
     await waitInAct(() => new Promise((resolve) => setTimeout(resolve, 1500)))
     await settle()
+}
+
+const used = {
+    ...document_,
+    actions: [
+        {
+            id: 'deploy',
+            label: 'Deploy',
+            availability: { releaseTypes: ['release'], environments: ['production'] },
+            executor: { kind: 'manual.checklist' },
+            inputs: [
+                { key: 'to', label: 'Roll back to', type: 'release', filter: { releaseTypes: ['release'] } }
+            ]
+        }
+    ],
+    rules: [{ id: 'patch', name: 'Patches', when: 'true', appliesTo: { releaseTypes: ['release'] } }],
+    cards: [{ event: 'release.ready', releaseTypes: ['release'] }]
 }
 
 describe('the list of release types', () => {
@@ -140,25 +170,40 @@ describe('the list of release types', () => {
         expect(page()).toContain('2 release types have this ID. This is the first of them')
     })
 
-    it('says that the release types cannot be read, rather than that there are none', async () => {
+    it('says that the release types cannot be read, and offers no new one in their place', async () => {
         await open({ ...starter, releaseTypes: { web: {} } })
 
         expect(page()).toContain('written as something else than a list')
+        expect(button('New release type')).toBeUndefined()
         expect(page()).not.toContain('No release type yet')
     })
 
-    it('says that there is none yet', async () => {
+    it('says that there is none yet, and offers to make one', async () => {
         await open({ ...starter, releaseTypes: [] })
 
         expect(page()).toContain('No release type yet')
+        expect(button('New release type')).toBeTruthy()
     })
 
-    it('shows them to who may not configure', async () => {
+    it('only shows them to who may not configure', async () => {
         server.permissions = []
         published(document_)
         await render('/projects/web/configure/release-types')
 
         expect(names()).toEqual(['Release', 'Mobile'])
+        expect(button('New release type')).toBeUndefined()
+        expect(button('Duplicate Mobile')).toBeUndefined()
+        expect(button('Remove Mobile')).toBeUndefined()
+    })
+
+    it('copies one behind it under an id and a name of its own', async () => {
+        await open()
+        await press('Duplicate Release')
+
+        expect(names()).toEqual(['Release', 'Release copy', 'Mobile'])
+        expect(saved()?.releaseTypes[1]).toEqual({ ...plain, id: 'release-copy', name: 'Release copy' })
+        // The two take the same tags, which publishing warns of.
+        expect(row('Release copy')).toContain('1 warning')
     })
 
     it('marks nothing of a draft that starts from what is published', async () => {
@@ -174,7 +219,154 @@ describe('the list of release types', () => {
         await open()
 
         expect(row('Release')).toContain('Tag แบบ v* เป็น Release ของชนิดนี้ CI เป็นผู้แจ้ง')
+        expect(button('ลบ Mobile')).toBeTruthy()
         await chooseLocale('en', false)
+    })
+})
+
+describe('a new release type', () => {
+    it('is made with its name, its tags and how they arrive, and nothing else', async () => {
+        published({ ...starter, releaseTypes: [{ ...plain, id: 'ios' }] })
+        await open()
+        await press('New release type')
+        await fill('Name', 'iOS')
+        await fill('Tags that are releases', ' ios-v*.*.* ')
+        await act(async () => box('People make them by hand', dialog() as HTMLElement).click())
+        await inDialog('Create')
+
+        expect(saved()?.releaseTypes[2]).toEqual({
+            // `ios` is published for a type that is no longer in the draft: releases go by it.
+            id: 'ios-2',
+            name: 'iOS',
+            detection: { sources: [{ kind: 'api' }, { kind: 'manual' }] },
+            matching: { tagPattern: { value: 'ios-v*.*.*' } }
+        })
+        // Its page is opened.
+        expect(main().querySelector('h1')?.textContent).toBe('iOS')
+    })
+
+    it('asks for a name and a pattern, and says a wrong one at its field', async () => {
+        await open()
+        await press('New release type')
+        await inDialog('Create')
+
+        expect(dialog()?.textContent).toContain('Give it a name.')
+        expect(dialog()?.textContent).toContain('Say which tags are releases')
+
+        await fill('Name', 'Web')
+        await fill('Tags that are releases', 'v[0-')
+
+        expect(dialog()?.textContent).toContain('This pattern cannot be used:')
+        await inDialog('Create')
+        expect(dialog()).toBeTruthy()
+        expect(sent('PUT', '/draft')).toHaveLength(0)
+    })
+
+    it('asks before one that takes every tag', async () => {
+        await open()
+        await press('New release type')
+        await fill('Name', 'All')
+        await fill('Tags that are releases', '*')
+        await inDialog('Create')
+
+        // `*` stops at a `/`, and the words say so.
+        expect(dialog()?.textContent).toContain('This pattern takes every tag that has no /')
+        expect(sent('PUT', '/draft')).toHaveLength(0)
+
+        // Another pattern is another question.
+        await fill('Tags that are releases', '?*')
+        await inDialog('Create')
+        expect(sent('PUT', '/draft')).toHaveLength(0)
+
+        await fill('Tags that are releases', '**')
+        await inDialog('Create')
+        expect(dialog()?.textContent).toContain('This pattern takes every tag, so a tag')
+
+        await inDialog('Create, taking every tag')
+        expect(saved()?.releaseTypes[2]?.matching).toEqual({ tagPattern: { value: '**' } })
+    })
+
+    it('writes no list of ways where none is ticked', async () => {
+        await open()
+        await press('New release type')
+        await fill('Name', 'Later')
+        await fill('Tags that are releases', 'later-*')
+        await act(async () => box('CI announces them', dialog() as HTMLElement).click())
+        await inDialog('Create')
+
+        expect(saved()?.releaseTypes[2]?.detection).toEqual({})
+    })
+})
+
+describe('removing a release type', () => {
+    it('asks, says that releases stay, and takes the keyboard to the next', async () => {
+        await open()
+        await press('Remove Release')
+
+        expect(dialog()?.textContent).toContain('Releases already in Grant stay.')
+        expect(dialog()?.textContent).not.toContain('cannot be published')
+        await inDialog('Remove')
+
+        expect(names()).toEqual(['Mobile'])
+        expect(saved()?.releaseTypes).toEqual([mobile])
+        expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Remove Mobile')
+    })
+
+    it('says of the last one that a configuration needs one', async () => {
+        await open({ ...starter })
+        await press('Remove Release')
+
+        expect(dialog()?.textContent).toContain('A configuration cannot be published without a release type.')
+        await inDialog('Remove')
+        expect(page()).toContain('No release type yet')
+        expect(window.document.activeElement?.tagName).toBe('H1')
+    })
+
+    it('says of one of two with one id that what names it keeps naming the other', async () => {
+        // Named by a rule, which goes on naming the one that stays: nothing keeps the other from going.
+        const rules = [{ id: 'hot', name: 'Hot', when: 'true', appliesTo: { releaseTypes: ['mobile'] } }]
+        await open({ ...starter, rules, releaseTypes: [mobile, { ...mobile, name: 'Mobile two' }] })
+        await press('Remove Mobile')
+
+        expect(dialog()?.textContent).toContain('Another release type has the same ID')
+        await inDialog('Remove')
+        expect(saved()?.releaseTypes).toEqual([{ ...mobile, name: 'Mobile two' }])
+    })
+
+    it('lists what uses it instead, and removes nothing', async () => {
+        await open(used)
+        await press('Remove Release')
+
+        const said = dialog()?.textContent ?? ''
+        expect(dialog()?.querySelector('h2')?.textContent).toBe('Release is still used')
+        expect(said).toContain('Action Deploy is offered for it')
+        expect(said).toContain('The input Roll back to of action Deploy lists its releases')
+        expect(said).toContain('Rule Patches applies to it')
+        expect(said).toContain('A card for release.ready is for it')
+        expect(said).toContain('Take it out there first')
+        expect(button('Remove', dialog() as HTMLElement)).toBeUndefined()
+
+        const links = [...(dialog()?.querySelectorAll('a') ?? [])].map((each) => each.getAttribute('href'))
+        expect(links).toContain('/projects/web/configure/actions/deploy?section=availability')
+        expect(links).toContain('/projects/web/configure/rules/patch')
+
+        await inDialog('Close')
+        expect(names()).toEqual(['Release', 'Mobile'])
+    })
+
+    it.each([
+        ['the actions', { actions: 'none' }],
+        ['where an action is offered', { actions: [{ availability: { releaseTypes: 'release' } }] }],
+        ['the filter of an input', { actions: [{ inputs: [{ filter: 7 }] }] }],
+        ['what a rule applies to', { rules: [{ appliesTo: 'release' }] }],
+        ['the types of a card', { cards: [{ releaseTypes: [1] }] }]
+    ])('does not remove it while %s cannot be read', async (_, over) => {
+        await open({ ...document_, ...over })
+        await press('Remove Release')
+
+        expect(dialog()?.textContent).toContain('Release may still be used')
+        expect(dialog()?.textContent).toContain('cannot be read here and may name it')
+        expect(button('Remove', dialog() as HTMLElement)).toBeUndefined()
     })
 })
 
@@ -184,12 +376,12 @@ describe('the page of a release type', () => {
         const [, was] = stored.releaseTypes
         await open(stored, '/mobile')
 
-        await fill('Name', 'Phones')
-        await type(field('Description') as unknown as HTMLTextAreaElement, 'The apps')
+        await fill('Name', 'Phones', main())
+        await type(box('Description') as unknown as HTMLTextAreaElement, 'The apps')
         await typed()
         expect(saved()?.releaseTypes[1]).toEqual({ ...was, name: 'Phones', description: 'The apps' })
 
-        await type(field('Description') as unknown as HTMLTextAreaElement, '')
+        await type(box('Description') as unknown as HTMLTextAreaElement, '')
         await typed()
         // Published, the empty description is written: it goes back to that.
         expect(saved()?.releaseTypes[1]).toEqual({ ...was, name: 'Phones' })
@@ -198,38 +390,34 @@ describe('the page of a release type', () => {
     it('keeps the id of one that is published or named', async () => {
         await open(published(document_), '/release')
 
-        expect(field('ID').readOnly).toBe(true)
+        expect(box('ID').readOnly).toBe(true)
         expect(page()).toContain('Published, and releases go by it')
     })
 
     it('keeps the id of one that something names', async () => {
-        const rule = { id: 'hot', name: 'Hot', when: 'true' }
-        await open(
-            { ...document_, rules: [{ ...rule, appliesTo: { releaseTypes: ['release'] } }] },
-            '/release'
-        )
+        await open(used, '/release')
 
-        expect(field('ID').readOnly).toBe(true)
+        expect(box('ID').readOnly).toBe(true)
         expect(page()).toContain('Something in the configuration names it')
     })
 
     it('changes the id of one that nothing goes by yet, and stays on its page', async () => {
         await open(document_, '/mobile')
-        const id = field('ID')
+        const id = box('ID')
 
         await type(id, 'release')
         expect(page()).toContain('Another release type has this ID.')
         await type(id, 'Phones')
         expect(page()).toContain('Use small letters')
-        await type(field('ID'), 'phones')
+        await type(box('ID'), 'phones')
         await act(async () =>
-            field('ID').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+            box('ID').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
         )
         await settle()
 
         expect(saved()?.releaseTypes[1]).toEqual({ ...mobile, id: 'phones' })
         expect(main().querySelector('h1')?.textContent).toBe('Mobile')
-        expect(field('ID').value).toBe('phones')
+        expect(box('ID').value).toBe('phones')
     })
 
     it('says that there is no such type', async () => {
@@ -243,7 +431,7 @@ describe('the page of a release type', () => {
         server.draft = { ...draftAt(1, document_), status: 'pending_approval' }
         await render('/projects/web/configure/release-types/mobile')
 
-        expect(field('Name').closest('fieldset')?.disabled).toBe(true)
+        expect(box('Name').closest('fieldset')?.disabled).toBe(true)
     })
 
     it('shows a value of another kind as one set in the JSON', async () => {

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the builder says of the release types of a document. The document is a draft: any part of it may be missing, or of the wrong shape.
+// What the builder says of the release types of a document, and the changes it makes to their list. The
+// document is a draft: any part of it may be missing, or of the wrong shape.
 
 import { canonicalJson, takesSent, type WrittenSource } from '@grantgate/config-model'
+import { cut, freeId } from './action-facts.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
 
 type Item = Record<string, unknown>
@@ -119,3 +121,17 @@ export function typeChange(type: Item, published: unknown): 'new' | 'changed' | 
 
 /** The longest name the configuration takes. */
 export const NAME_LENGTH = 60
+
+/** The list with a copy of one type behind it, under an id and a name of its own. */
+export function duplicatedType(types: readonly Item[], at: number, others: readonly Item[]) {
+    const type = types[at]
+    if (!type) return null
+
+    // Through JSON, so that nothing in the copy has the key of what it was copied from.
+    const copy = JSON.parse(JSON.stringify(type)) as Item
+    const taken = new Set([...types, ...others].map((each) => each.id))
+    copy.id = freeId(typeof type.id === 'string' && type.id ? type.id : 'release-type', '-copy', taken)
+    copy.name = `${cut(typeName(type, 'Release type'), NAME_LENGTH - ' copy'.length)} copy`
+
+    return [...types.slice(0, at + 1), copy, ...types.slice(at + 1)]
+}
