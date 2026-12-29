@@ -3,7 +3,7 @@
 // never by looking for text, and what publishing says of a read once the variable is not there. The texts
 // walked are those `checkConfig` reads; the tests hold both to it.
 
-import { EXECUTOR_CAPABILITIES, type ExecutorKind } from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, type ExecutorKind, redactSecrets } from '@grantgate/config-model'
 import {
     allows,
     type ContextId,
@@ -17,6 +17,22 @@ import { fits, isItemList, isObject, keyOf, member, type Path, valueAt } from '.
 import { textOf } from './environment-facts.ts'
 
 type Item = Record<string, unknown>
+
+/**
+ * Webhook addresses that hold their own key, by their shapes: Google Chat, Slack, Discord, Teams and the
+ * workflows that took the place of its webhooks. Whoever reads one can post with it.
+ */
+const WEBHOOKS = [
+    /chat\.googleapis\.com\/v1\/spaces\/[\w-]+\/messages\?[^\s#]*\btoken=[\w%-]/i,
+    /hooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/\w+\/\w+\/[\w-]/i,
+    /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]/i,
+    /(?:\.webhook\.office\.com\/webhookb2|outlook\.office(?:365)?\.com\/webhook)\/[\w@-]+\/IncomingWebhook\/\w/i,
+    /(?:logic\.azure\.com|api\.powerplatform\.com)(?::\d+)?\/[^\s#]*[?&]sig=[\w%-]/i
+]
+
+/** Whether a value has the shape of a token, a private key, or an address with its own key. */
+export const holdsCredential = (value: string) =>
+    redactSecrets(value) !== value || WEBHOOKS.some((shape) => shape.test(value))
 
 /** What of its owner a text is. */
 export type Part =
@@ -32,8 +48,9 @@ export type Part =
     | 'route'
     | 'card'
     | 'issueUrl'
+    | 'channel'
 
-export type OwnerKind = 'action' | 'rule' | 'route' | 'card' | 'releaseType'
+export type OwnerKind = 'action' | 'rule' | 'route' | 'card' | 'releaseType' | 'channel' | 'secret'
 
 export interface Owner {
     kind: OwnerKind
@@ -62,9 +79,11 @@ export interface Text extends Place {
     cel: boolean
     /** An item of a checklist, which must come to some words. */
     item?: true
+    /** Of the settings of where an action runs: the executor they are part of. */
+    executor?: unknown
 }
 
-const owner = (kind: OwnerKind, item: Item, ...names: string[]): Owner => ({
+export const owner = (kind: OwnerKind, item: Item, ...names: string[]): Owner => ({
     kind,
     key: keyOf(item) ?? '',
     id: textOf(item.id),
@@ -96,7 +115,8 @@ function* leaves(
     }
 }
 
-function walk(document: unknown): Walk {
+/** Every condition and template of a document, and where one cannot be read. */
+export function walk(document: unknown): Walk {
     const out: Walk = { texts: [], unread: [] }
     /** A place that takes one text: nothing there is nothing read. */
     const one = (value: unknown, place: Omit<Text, 'source' | 'rest'>) => {
@@ -186,7 +206,13 @@ function walk(document: unknown): Walk {
         }
 
         const config = member(executor, 'config')
-        const settings = { owner: whose, part: 'settings', context: 'executor.config', cel: false } as const
+        const settings = {
+            owner: whose,
+            part: 'settings',
+            context: 'executor.config',
+            cel: false,
+            executor
+        } as const
         const at: Path = [...path, 'executor', 'config']
         if (kind === 'manual.checklist') {
             // Of a checklist, a run renders its words only.

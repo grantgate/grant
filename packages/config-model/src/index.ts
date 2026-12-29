@@ -124,6 +124,7 @@ export {
     resultModeOf,
     summarizeChanges
 } from './projections.ts'
+export { redactSecrets } from './redact.ts'
 export {
     EXECUTOR_CAPABILITIES,
     type Guardrails,
