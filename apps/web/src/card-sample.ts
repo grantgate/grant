@@ -11,7 +11,7 @@ import {
     type CardTemplate,
     defaultCards,
     defaultRunTitle,
-    howToApprove,
+    isHowToApprove,
     type Locale,
     type RenderedButton,
     renderCard,
@@ -695,12 +695,7 @@ export function sampleTemplate({
     // A release's card keeps every block; a run's says how to approve only while the run can be.
     if (!event.startsWith('run.') || event === 'run.awaiting_approval') return template
 
-    const how = howToApprove(locale)
-
-    return {
-        ...template,
-        blocks: template.blocks.filter((block) => block.type !== 'context' || block.text !== how)
-    }
+    return { ...template, blocks: template.blocks.filter((block) => !isHowToApprove(block)) }
 }
 
 /** The card as the server would make it of the sample, before a platform draws it. */

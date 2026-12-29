@@ -593,6 +593,11 @@ describe('the sample a card is drawn from', () => {
         expect(kept('run.awaiting_approval')).toBe(2)
         expect(kept('run.started')).toBe(1)
         expect(kept('run.finished')).toBe(1)
+        // Written in one language, it is posted to a channel of the other too.
+        const thai = { blocks: [{ type: 'context', text: howToApprove('th') }, { type: 'divider' }] }
+        expect(sampleTemplate({ event: 'run.started', card: thai, channel: undefined })?.blocks.length).toBe(
+            1
+        )
     })
 
     it('draws nothing of a card written as no card is', () => {
