@@ -654,6 +654,12 @@
         gap: var(--s-4);
     }
 
+    .ruleform div.ruleform__part {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
+    }
+
     .ruleform fieldset {
         display: grid;
         gap: var(--s-2);
