@@ -9,11 +9,13 @@ import type { HelpTexts } from './help-markdown.ts'
 import { setFollowing } from './help-state.ts'
 import { forgetHelpTexts, helpLoader } from './help-texts.ts'
 import { chooseLocale } from './i18n.ts'
-import { draftAt, render, scriptedPages, server, settle } from './pages/project-pages.fixtures.tsx'
+import { asStored, draftAt, render, scriptedPages, server, settle } from './pages/project-pages.fixtures.tsx'
+import { asPublished } from './pages/published.fixtures.ts'
 
 scriptedPages()
 
 const real = { ...helpLoader }
+const opens = 'When and how it opens: Production'
 const text = (title: string, more: Partial<HelpTexts[string]> = {}) => ({
     title,
     summary: `${title} in short.`,
@@ -45,6 +47,10 @@ afterEach(async () => {
     await chooseLocale('en', false)
 })
 
+const sheet = asStored({
+    ...starterDocument(1, { slug: 'web', name: 'Web' }),
+    environments: [{ id: 'production', name: 'Production', protected: true }]
+})
 const open = () => {
     server.draft = draftAt(1, starterDocument(1, { slug: 'web', name: 'Web' }))
     return render('/projects/web/configure/environments', true)
@@ -152,6 +158,37 @@ describe('the help drawer', () => {
         expect(panel()).not.toBeNull()
     })
 
+    it('is drawn in the dialog it was asked from, closes before it on Escape, and goes with it', async () => {
+        await open()
+        await click(buttonSaying(opens))
+        const dialog = () => window.document.querySelector<HTMLDialogElement>('dialog.sheet')
+        await focus(dialog()?.querySelector<HTMLElement>('select, input'))
+
+        await slash()
+        expect(panel()?.parentElement).toBe(dialog())
+
+        const pressed = await key({ key: 'Escape' })
+        expect(pressed.defaultPrevented).toBe(true)
+        expect(panel()).toBeNull()
+        expect(dialog()?.open).toBe(true)
+
+        await slash()
+        await click(buttonSaying('Done', dialog() as HTMLDialogElement))
+        expect(dialog()).toBeNull()
+        expect(panel()).toBeNull()
+
+        // Gone with it: the next press opens one, and does not close one that nobody sees.
+        await slash()
+        expect(panel()?.parentElement).toBe(window.document.body)
+    })
+
+    /** The first box of the environment's sheet, which is given a text of its own. */
+    const box = () => {
+        const found = window.document.querySelector<HTMLElement>('dialog.sheet select, dialog.sheet input')
+        found?.parentElement?.setAttribute('data-help', 'environment.protected')
+        return found as HTMLElement
+    }
+    const sheetDialog = () => window.document.querySelector<HTMLDialogElement>('dialog.sheet')
     const followSwitch = () => panel()?.querySelector<HTMLInputElement>('input[type="checkbox"]')
 
     it('opens what a ? says with the follow switch on, also from another text', async () => {
@@ -173,6 +210,79 @@ describe('the help drawer', () => {
 
         expect(title()).toBe('Places')
         expect(window.document.activeElement).toBe(panel()?.querySelector('h2'))
+    })
+
+    it('leaves the drawer where it is while a dialog opens, is followed in it, and goes', async () => {
+        helpLoader.en = async () => ({ default: linked })
+        await open()
+        await click(mark())
+        await click(followSwitch())
+
+        await click(buttonSaying(opens))
+        await focus(box())
+        expect(panel()?.parentElement).toBe(window.document.body)
+        expect(title()).toBe('Places')
+
+        await click(buttonSaying('Done', sheetDialog() as HTMLDialogElement))
+        expect(panel()?.parentElement).toBe(window.document.body)
+        expect(title()).toBe('Places')
+
+        // The first press in the sheet shows what the focus is in, though help is open behind it.
+        await click(buttonSaying(opens))
+        await focus(box())
+        await slash()
+        expect(panel()?.parentElement).toBe(sheetDialog())
+        expect(title()).toBe('Guarded')
+
+        await click(buttonSaying('Done', sheetDialog() as HTMLDialogElement))
+        expect(panel()?.parentElement).toBe(window.document.body)
+        expect(title()).toBe('Places')
+        expect(window.document.activeElement).not.toBe(panel()?.querySelector('h2'))
+    })
+
+    it('follows in a dialog only its own parts, not the page’s part around it', async () => {
+        helpLoader.en = async () => ({ default: linked })
+        await open()
+        await click(mark())
+        await click(followSwitch())
+        await click(buttonSaying(opens))
+        await focus(box())
+        await slash()
+        expect(title()).toBe('Guarded')
+
+        // A press on words of the sheet or of the drawer leaves the focus on the dialog itself.
+        sheetDialog()?.setAttribute('tabindex', '-1')
+        await focus(sheetDialog())
+        expect(window.document.activeElement).toBe(sheetDialog())
+        expect(title()).toBe('Guarded')
+
+        await focus(buttonSaying('Done', sheetDialog() as HTMLDialogElement))
+        expect(title()).toBe('Guarded')
+    })
+
+    it('is back as it was after Escape in the dialog that borrowed it, and gone with the page', async () => {
+        helpLoader.en = async () => ({ default: linked })
+        const router = await open()
+        await click(mark())
+        await click(buttonSaying(opens))
+        const inside = box()
+        await focus(inside)
+        await slash()
+
+        await key({ key: 'Escape' })
+
+        expect(panel()?.parentElement).toBe(window.document.body)
+        expect(title()).toBe('Places')
+        expect(window.document.activeElement).toBe(inside)
+        // The sheet's own now.
+        expect((await key({ key: 'Escape' })).defaultPrevented).toBe(false)
+
+        await slash()
+        await act(async () => {
+            router.history.push('/projects/web/configure/rules')
+        })
+        await settle()
+        expect(panel()).toBeNull()
     })
 
     it.each([
@@ -317,6 +427,49 @@ describe('the help drawer', () => {
         await focus(mark())
         await focus(add)
         expect(scroll).toHaveBeenCalledWith({ block: 'center' })
+    })
+
+    it('says what each part of the sheet is, also to someone who may only look', async () => {
+        server.permissions = []
+        server.published = asPublished(sheet)
+        await render('/projects/web/configure/environments', true)
+        await click(buttonSaying(opens))
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('dialog.sheet .helpbtn')]
+        expect(window.document.querySelector<HTMLFieldSetElement>('dialog.sheet fieldset')?.disabled).toBe(
+            true
+        )
+        expect(marks().map((each) => each.getAttribute('aria-label'))).toEqual([
+            'Help: Approvals',
+            'Help: Passkey',
+            'Help: Every week',
+            'Help: On dates',
+            'Help: Office hours'
+        ])
+
+        for (const [at, heading] of [
+            'Approvals',
+            'Passkey',
+            'Freezes every week',
+            'Freezes on dates',
+            'Office hours'
+        ].entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+    })
+
+    it('knows the switch and the parts of the sheet by the box that has the focus', async () => {
+        server.draft = draftAt(1, sheet)
+        await render('/projects/web/configure/environments', true)
+        await focus(window.document.querySelector<HTMLElement>('input[role="switch"]'))
+        await slash()
+        expect(title()).toBe('Protected')
+        await slash()
+
+        await click(buttonSaying(opens))
+        await focus(window.document.querySelector<HTMLElement>('dialog.sheet .freezes + .freezes button'))
+        await slash()
+        expect(title()).toBe('Freezes on dates')
     })
 
     it('is in Thai where the page is', async () => {

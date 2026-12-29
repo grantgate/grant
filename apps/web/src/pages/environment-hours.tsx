@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { isObject, member } from '../draft-document.ts'
 import { type Item, textOf } from '../environment-facts.ts'
 import { weekdayName } from '../freeze-words.ts'
+import { HelpButton } from '../help-button.tsx'
 import { useLocale } from '../i18n.ts'
 import type { Builder } from './configure.tsx'
 import { policyAt, policyIssues, policyWriter, publishedEnvironment, unset } from './environment-policy.ts'
@@ -74,8 +75,11 @@ export function EnvironmentHours({ builder, environment }: { builder: Builder; e
     }
 
     return (
-        <section>
-            <h3 className="h">{t('environments.hours.title')}</h3>
+        <section data-help="environment.policies.businessHours">
+            <div className="helphead">
+                <h3 className="h">{t('environments.hours.title')}</h3>
+                <HelpButton topic="environment.policies.businessHours" name={t('environments.hours.title')} />
+            </div>
             <label className="check">
                 <input type="checkbox" checked={on} onChange={(event) => turn(event.target.checked)} />
                 {t('environments.hours.only')}

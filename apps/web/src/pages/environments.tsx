@@ -357,7 +357,7 @@ function Row({
                     </Button>
                 </p>
                 <div className="facts-line">
-                    <label className="switch edits">
+                    <label className="switch edits" data-help="environment.protected">
                         <input
                             type="checkbox"
                             role="switch"

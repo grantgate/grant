@@ -12,6 +12,7 @@ import { ROLES } from '../action-sentence.ts'
 import { api, type Guardrails } from '../api.ts'
 import { asWritten, type Item } from '../environment-facts.ts'
 import { type Principals, principalsOf } from '../guard-facts.ts'
+import { HelpButton } from '../help-button.tsx'
 import { Named, readable, span } from './action-guards.tsx'
 import { Choices } from './choices.tsx'
 import type { Builder } from './configure.tsx'
@@ -50,8 +51,14 @@ export function EnvironmentApprovals({
     const approvals = policyAt(environment, 'approvals')
     if (!readablePolicy(approvals)) {
         return (
-            <section className="stack">
-                <h3 className="h">{t('environments.approvals.title')}</h3>
+            <section className="stack" data-help="environment.policies.approvals">
+                <div className="helphead">
+                    <h3 className="h">{t('environments.approvals.title')}</h3>
+                    <HelpButton
+                        topic="environment.policies.approvals"
+                        name={t('environments.approvals.title')}
+                    />
+                </div>
                 <p className="soft">{t('environments.policies.unreadablePart')}</p>
                 <Problems found={policyIssues(builder, environment, 'approvals')} />
             </section>
@@ -125,8 +132,11 @@ function Approvals({
     )
 
     return (
-        <section className="stack">
-            <h3 className="h">{t('environments.approvals.title')}</h3>
+        <section className="stack" data-help="environment.policies.approvals">
+            <div className="helphead">
+                <h3 className="h">{t('environments.approvals.title')}</h3>
+                <HelpButton topic="environment.policies.approvals" name={t('environments.approvals.title')} />
+            </div>
             <Labelled
                 label={t('environments.approvals.required')}
                 help={t('environments.approvals.more')}
@@ -290,8 +300,11 @@ export function EnvironmentPasskey({ builder, environment }: { builder: Builder;
     const found = policyIssues(builder, environment, 'stepUp')
 
     return (
-        <section className="stack">
-            <h3 className="h">{t('environments.passkey.title')}</h3>
+        <section className="stack" data-help="environment.policies.stepUp">
+            <div className="helphead">
+                <h3 className="h">{t('environments.passkey.title')}</h3>
+                <HelpButton topic="environment.policies.stepUp" name={t('environments.passkey.title')} />
+            </div>
             {guarded ? (
                 <p className="held">
                     <ShieldIcon />

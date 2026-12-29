@@ -7,11 +7,15 @@ import { useSyncExternalStore } from 'react'
 export interface OpenHelp {
     /** The text shown, last; the ones it was reached from before it. */
     trail: string[]
+    /** The modal dialog it was asked from: it has to be drawn in it, as all else there cannot be pressed. */
+    host: HTMLDialogElement | null
     opener: HTMLElement | null
     /** Counts what was asked for, to move the focus to the drawer once for each. */
     asked: number
     /** The title to say aloud, where the text changed without the focus moving. */
     followed: boolean
+    /** What was shown before a dialog borrowed the drawer: it is there again when the dialog goes. */
+    under: OpenHelp | null
 }
 
 let open: OpenHelp | null = null
@@ -33,9 +37,13 @@ export const useHelp = () => useSyncExternalStore(subscribe, () => open)
 export const useFollowing = () => useSyncExternalStore(subscribe, () => following)
 
 export const isHelpOpen = () => open !== null
+export const helpHost = () => open?.host ?? null
 
 export function openHelp(topic: string, from: HTMLElement | null) {
-    set({ trail: [topic], opener: from, asked: ++asked, followed: false })
+    const host = from?.closest('dialog') ?? null
+    // Another dialog borrows the drawer: what it showed until now is kept for its return.
+    const under = !host ? null : open?.host === host ? open.under : open
+    set({ trail: [topic], host, opener: from, asked: ++asked, followed: false, under })
 }
 
 export function linkHelp(topic: string) {
@@ -47,9 +55,12 @@ export function backHelp() {
         set({ ...open, trail: open.trail.slice(0, -1), asked: ++asked, followed: false })
 }
 
-/** The box of the page that has the focus now, with the follow switch on: the focus stays where it is. */
+/**
+ * The box that has the focus now, with the follow switch on: only where the drawer is, so that a dialog does
+ * not take it by opening. The focus stays where it is.
+ */
 export function followHelp(topic: string, at: Element) {
-    if (!open || !following || at.closest('dialog') || open.trail.at(-1) === topic) return
+    if (!open || !following || at.closest('dialog') !== open.host || open.trail.at(-1) === topic) return
 
     set({ ...open, trail: [topic], opener: at as HTMLElement, followed: true })
 }
@@ -59,16 +70,40 @@ export function setFollowing(on: boolean) {
     if (open) set({ ...open })
 }
 
-/** Closed; the keyboard goes back to where it was asked from, unless it is at work elsewhere already. */
+/**
+ * Closed; the keyboard goes back to where it was asked from, unless it is at work elsewhere already. In a
+ * dialog that borrowed the drawer, what was shown before is there again.
+ */
 export function closeHelp() {
     if (!open) return
 
-    const { opener } = open
+    const { opener, under } = open
     const at = document.activeElement
     const inside = at === document.body || at?.closest('.helppanel') !== null
-    set(null)
+    set(under)
     if (!inside) return
 
     const back = opener?.isConnected ? opener : document.getElementById('main')
     back?.focus()
+}
+
+/** The page is left, and all that was asked of it with it. */
+export function leaveHelp() {
+    if (open) set({ ...open, under: null })
+    closeHelp()
+}
+
+function without(layer: OpenHelp | null, dialog: HTMLDialogElement): OpenHelp | null {
+    if (!layer) return null
+
+    const under = without(layer.under, dialog)
+    if (layer.host === dialog) return under
+
+    return under === layer.under ? layer : { ...layer, under }
+}
+
+/** A dialog goes, and what was drawn in it with it. */
+export function closeHelpIn(dialog: HTMLDialogElement) {
+    const next = without(open, dialog)
+    if (next !== open) set(next)
 }
