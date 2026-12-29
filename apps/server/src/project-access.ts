@@ -66,10 +66,16 @@ const grantBody = z.strictObject({
         .min(1)
         .max(PROJECT_ROLES.length)
         .refine((roles) => new Set(roles).size === roles.length, 'Name each role once.'),
-    expiresAt: z.iso.datetime({ offset: true }).nullable().optional()
+    expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+    onlyNew: z
+        .boolean()
+        .optional()
+        .describe(
+            'Give the roles only if the person holds none in the project; otherwise 409 access.changed, with nothing written.'
+        )
 })
 
-const GRANT_HINT = `Send {"roles": [...]} with one or more of ${PROJECT_ROLES.join(', ')}, and optionally "expiresAt" (an ISO 8601 time at most 30 days away, or null for no end).`
+const GRANT_HINT = `Send {"roles": [...]} with one or more of ${PROJECT_ROLES.join(', ')}, and optionally "expiresAt" (an ISO 8601 time at most 30 days away, or null for no end) and "onlyNew": true (refused if they hold roles already).`
 
 /** One entry per user: their roles were written together, so they share an end and an author. */
 export function byUser(rows: readonly RoleBindingRow[], people: ReadonlyMap<string, ProjectAccessPerson>) {
@@ -383,6 +389,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     by: access.session.user.id,
                     now,
                     onlyMember: true,
+                    ...(body.value.onlyNew && { onlyNew: true }),
                     ...(stillAdminUntil !== undefined && { stillAdminUntil })
                 }
             )
@@ -394,7 +401,9 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     status: 409,
                     code: 'access.changed',
                     title: 'Their roles changed',
-                    detail: `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
+                    detail: body.value.onlyNew
+                        ? `User ${userId} holds roles in project ${project.slug} already, so nothing was written. Look at them, then send the request without onlyNew to replace them.`
+                        : `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
                 })
             }
             if (result.changed)

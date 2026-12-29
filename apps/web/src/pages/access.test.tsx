@@ -233,7 +233,8 @@ describe('the access page', () => {
         await press('Give roles')
         expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
             roles: ['approver'],
-            expiresAt: null
+            expiresAt: null,
+            onlyNew: true
         })
         expect(listed().join(' ')).toContain('Kim Duarte')
         expect(listed().join(' ')).toContain('Approver')
@@ -257,7 +258,8 @@ describe('the access page', () => {
         await press('Give roles')
         expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
             roles: ['builder'],
-            expiresAt: new Date(localValue(at)).toISOString()
+            expiresAt: new Date(localValue(at)).toISOString(),
+            onlyNew: true
         })
     })
 
@@ -307,7 +309,8 @@ describe('the access page', () => {
         await press('Give roles')
         expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
             roles: ['approver'],
-            expiresAt: null
+            expiresAt: null,
+            onlyNew: true
         })
         expect(server.requests.some(({ url }) => url === '/api/v1/org/members')).toBe(false)
     })
@@ -362,7 +365,11 @@ describe('the access page', () => {
         await press('Find person')
         await tick('Viewer')
         await press('Give roles')
-        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({ roles: ['viewer'], expiresAt: null })
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['viewer'],
+            expiresAt: null,
+            onlyNew: true
+        })
     })
 
     it('asks for a passkey confirmation, then sends the same request again', async () => {
@@ -619,7 +626,8 @@ describe('the access page', () => {
         expect(passkey.signIn).not.toHaveBeenCalled()
         expect(sent('PUT', '/access/u-kim')[1]?.body).toEqual({
             roles: ['viewer'],
-            expiresAt: null
+            expiresAt: null,
+            onlyNew: true
         })
     })
 
@@ -701,6 +709,117 @@ describe('the access page', () => {
             expect(dialog()).toBeNull()
         }
     )
+
+    /** Another admin's grant to Kim, made after the list was read; the server then refuses a new one. */
+    const givenMeanwhile = () => {
+        server.projectAccess = [person('u-kim', ['approver'])]
+        server.projectAccessWriteProblem = {
+            status: 409,
+            body: { code: 'access.changed', detail: 'User u-kim holds roles already.' },
+            times: 1
+        }
+    }
+    const said = 'Kim Duarte was given roles here in the meantime, so nothing was changed now.'
+
+    it('says someone gave them roles meanwhile, reads the list again and leaves the change to it', async () => {
+        managed()
+        server.permissions = ['org.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Deployer')
+        givenMeanwhile()
+
+        await press('Give roles')
+
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['deployer'],
+            expiresAt: null,
+            onlyNew: true
+        })
+        expect(dialogText()).toContain(said)
+        expect(dialogText()).not.toContain('holds roles already')
+        expect(listed()).toEqual([expect.stringContaining('Kim Duarte')])
+        // They are on offer no longer, so there is nothing to press, and no choice was forgotten.
+        expect(dialog()?.querySelector('select')?.value).toBe('')
+        expect(button('Give roles')?.disabled).toBe(true)
+        expect(dialogText()).not.toContain('Choose a person.')
+
+        await press('Cancel')
+        expect(dialog()).toBeNull()
+        expect(document.activeElement?.textContent).toBe('Change roles Kim Duarte')
+    })
+
+    it.each([true, false])(
+        'has nobody left to add once the last one holds roles (refused: %s)',
+        async (asked) => {
+            managed()
+            server.permissions = ['org.manage']
+            server.members = [owner, kim]
+            const others = [person(owner.userId, ['builder'])]
+            server.projectAccess = others
+            await render('/projects/web/access')
+            await press('Add people')
+            await choosePerson('u-kim')
+            await tick('Deployer')
+            givenMeanwhile()
+            server.projectAccess.push(...others)
+            if (asked) {
+                await press('Give roles')
+                expect(dialogText()).toContain(said)
+                // Going on in it puts the refusal away.
+                await tick('Viewer')
+                expect(dialogText()).not.toContain(said)
+            } else {
+                await act(async () => void queries.invalidateQueries())
+                await settle()
+            }
+
+            expect(dialog()?.querySelector('select')).toBeNull()
+            expect(button('Give roles')?.disabled).toBe(true)
+            await press('Cancel')
+            expect(button('Add people')).toBeUndefined()
+            const at = document.activeElement
+            if (asked) expect(at?.textContent).toBe('Change roles Kim Duarte')
+            else expect(at?.tagName).toBe('MAIN')
+        }
+    )
+
+    it('says it in Thai of someone found by email, and only once', async () => {
+        managed()
+        await chooseLocale('th', false)
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('เพิ่มคน')
+        await type(emailField(), 'kim@acme.test')
+        await press('ค้นหาบุคคล')
+        await tick('Deployer')
+        givenMeanwhile()
+
+        await press('ให้บทบาท')
+
+        expect(dialogText()).toContain('Kim Duarte ได้รับบทบาทที่นี่ไปแล้วในระหว่างนี้')
+        expect(dialogText()).not.toContain('คนนี้ถือบทบาทที่นี่แล้ว')
+
+        // Looked up again, they are someone who holds roles here, as anyone else is who does.
+        await press('ค้นหาบุคคล')
+        expect(dialogText()).not.toContain('ในระหว่างนี้')
+        expect(dialogText()).toContain('คนนี้ถือบทบาทที่นี่แล้ว')
+    })
+
+    it('sends a change of roles without expecting none', async () => {
+        managed()
+        server.projectAccess = [person('u-kim', ['approver'])]
+        await render('/projects/web/access')
+        await press('Change roles Kim Duarte')
+        await tick('Deployer')
+        await press('Save changes')
+
+        expect(sent('PUT', '/access/u-kim')[0]?.body).not.toHaveProperty('onlyNew')
+    })
 
     it('says a missing project instead of a role refusal', async () => {
         server.accessProblem = {
@@ -825,7 +944,8 @@ describe('the access page', () => {
         await press('Give roles')
         expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
             roles: ['builder'],
-            expiresAt: new Date(earliest).toISOString()
+            expiresAt: new Date(earliest).toISOString(),
+            onlyNew: true
         })
     })
 

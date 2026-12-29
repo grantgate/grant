@@ -343,6 +343,35 @@ describe('project roles over HTTP', () => {
         expect(await mine(member)).toMatchObject({ roles: [] })
     })
 
+    it('gives roles to someone thought to hold none only while that is so', async () => {
+        const owner = person('owner')
+        const member = person('member')
+        await create(owner)
+        const add = (roles: string[]) => grant(owner, member.id, { roles, onlyNew: true })
+        // Another admin gives them roles after this request was judged, before it writes.
+        meanwhile = async () => {
+            await grant(owner, member.id, { roles: ['deployer'] })
+        }
+
+        const late = await add(['viewer'])
+
+        expect(late.status).toBe(409)
+        expect(await late.json()).toMatchObject({
+            code: 'access.changed',
+            detail: `User ${member.id} holds roles in project web already, so nothing was written. Look at them, then send the request without onlyNew to replace them.`
+        })
+        expect(await mine(member)).toMatchObject({ roles: ['deployer'] })
+        expect(events).toHaveLength(1)
+        // Or before it was sent at all; left out, the roles replace what is held, as before.
+        expect((await add(['viewer'])).status).toBe(409)
+        expect((await grant(owner, member.id, { roles: ['viewer'], onlyNew: false })).status).toBe(200)
+        expect((await grant(owner, member.id, { roles: ['approver'] })).status).toBe(200)
+        expect((await call(owner, 'DELETE', `/web/access/${member.id}`)).status).toBe(204)
+        expect((await add(['viewer', 'builder'])).status).toBe(200)
+        expect(await mine(member)).toMatchObject({ roles: ['builder', 'viewer'] })
+        expect((await grant(owner, member.id, { roles: ['viewer'], onlyNew: 'yes' })).status).toBe(422)
+    })
+
     it('gives nothing to a person removed while the request ran, and says why', async () => {
         const owner = person('owner')
         const member = person('member')

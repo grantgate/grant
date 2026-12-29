@@ -1566,11 +1566,20 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                     `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access`
                 )
             ).items,
-        /** Replaces every role of one person at once, with an end or none. */
-        setProjectAccess: (project: string, userId: string, roles: ProjectRole[], expiresAt: string | null) =>
+        /**
+         * Replaces every role of one person at once, with an end or none. `onlyNew` is for someone thought
+         * to hold none: refused (`access.changed`) if they were given some meanwhile.
+         */
+        setProjectAccess: (
+            project: string,
+            userId: string,
+            roles: ProjectRole[],
+            expiresAt: string | null,
+            onlyNew?: boolean
+        ) =>
             call<ProjectAccessGrant>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access/${encodeURIComponent(userId)}`,
-                { method: 'PUT', body: JSON.stringify({ roles, expiresAt }) }
+                { method: 'PUT', body: JSON.stringify({ roles, expiresAt, ...(onlyNew && { onlyNew }) }) }
             ),
         /** Takes every role of one person away. */
         revokeProjectAccess: (project: string, userId: string) =>

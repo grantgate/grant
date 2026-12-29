@@ -957,6 +957,7 @@
         "giveRoles": "Give roles",
         "cancel": "Cancel",
         "alreadyHolds": "They already hold roles here. Change their roles from the list.",
+        "givenMeanwhile": "{name} was given roles here in the meantime, so nothing was changed now. Check them in the list.",
         "actions": "Actions",
         "change": "Change roles",
         "changeTitle": "Change their roles",
