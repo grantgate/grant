@@ -5,6 +5,11 @@
             "dependsOn": ["^build"],
             "outputs": ["dist/**"]
         },
+        "@grantgate/web#build": {
+            "dependsOn": ["^build"],
+            "outputs": ["dist/**"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/help/**"]
+        },
         "typecheck": {
             "dependsOn": ["^build"]
         },
@@ -31,6 +36,7 @@
             "inputs": [
                 "$TURBO_DEFAULT$",
                 "$TURBO_ROOT$/apps/docs/public/**",
+                "$TURBO_ROOT$/apps/docs/src/content/help/**",
                 "$TURBO_ROOT$/apps/docs/src/assets/**"
             ]
         },
