@@ -81,7 +81,7 @@ describe('the Cards page', () => {
     it('lists the five messages Grant posts, each with its own card, and says there is no channel', async () => {
         await open(starter)
 
-        expect([...main().querySelectorAll('h2')].map((each) => each.textContent)).toEqual([
+        expect([...main().querySelectorAll('.actrow h2')].map((each) => each.textContent)).toEqual([
             'A release is ready',
             'A build fails',
             'A run waits for approval',
@@ -247,5 +247,186 @@ describe('the Cards page', () => {
         expect(entries('release.ready')[0]).toBe('เขียนไว้สำหรับ Mobile ในทุก Channelใช้ที่นี่')
 
         await chooseLocale('en', false)
+    })
+})
+
+const shown = () => main().querySelector('section[aria-labelledby="card-shown"]') as HTMLElement
+const drawn = () => shown().querySelector('.chat') as HTMLElement
+const texts = (selector: string) => [...drawn().querySelectorAll(selector)].map((each) => each.textContent)
+const press = async (label: string, within: ParentNode = main()) => {
+    const button = [...within.querySelectorAll('button')].find((each) => each.textContent === label)
+    if (!button) throw new Error(`No button "${label}" in: ${window.document.body.textContent}`)
+    await act(async () => button.click())
+    await settle()
+}
+const manual = (id: string, label: string) => ({
+    id,
+    label,
+    availability: { releaseTypes: ['release'], environments: ['production'] },
+    executor: { kind: 'manual.checklist' }
+})
+
+describe('the card shown', () => {
+    it('is the one of a ready release, drawn from the message, with its changes folded', async () => {
+        await open({ ...starter, actions: [manual('deploy', 'Deploy'), manual('smoke', 'Smoke test')] })
+
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A release is ready')
+        expect(texts('.chat__title')).toEqual(['Release ready'])
+        expect(drawn().textContent).toContain('Web · v1.4.2')
+        expect(texts('.chat__btn')).toEqual([
+            'Deploy',
+            'Smoke test',
+            'Release notes',
+            'Build log',
+            'Open in Grant'
+        ])
+        expect(drawn().textContent).not.toContain('Cache the product list')
+
+        await press('Show more', drawn())
+
+        expect(drawn().textContent).toContain('1a2b3c4d5 Fix sign-in on small screens')
+        expect(drawn().textContent).toContain('Cache the product list')
+
+        await press('Show less', drawn())
+
+        expect(drawn().textContent).not.toContain('Cache the product list')
+        expect(drawn().querySelector('a')).toBeNull()
+        expect(drawn().querySelector('img')).toBeNull()
+    })
+
+    it('is that of the message chosen, which the address keeps', async () => {
+        await open()
+        expect(event('release.ready').querySelector('button')?.getAttribute('aria-pressed')).toBe('true')
+
+        await press('A build fails')
+
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A build fails')
+        expect(event('release.failed').querySelector('button')?.getAttribute('aria-pressed')).toBe('true')
+        expect(event('release.ready').querySelector('button')?.getAttribute('aria-pressed')).toBe('false')
+        expect(drawn().textContent).toContain('Failed')
+
+        // Another release type leaves the message as it is.
+        await choose('Release type', 'Mobile')
+
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A build fails')
+    })
+
+    it('opens at the message of its address', async () => {
+        await open(project, '?event=release.failed')
+
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A build fails')
+        expect(drawn().textContent).toContain('Failed')
+    })
+
+    it('draws none for a run yet, whose rows are not pressed', async () => {
+        await open(starter, '?event=run.started')
+
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A release is ready')
+        expect(event('run.started').querySelector('button')).toBeNull()
+    })
+
+    /** Presses a message of the list on a page with the card below it, or beside it. */
+    const pressed = async (name: string, beside: boolean) => {
+        vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: beside } as MediaQueryList)
+        const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+        const button = event(name).querySelector('button') as HTMLButtonElement
+        button.focus()
+        await act(async () => button.click())
+        await settle()
+
+        return { button, scrolled }
+    }
+    const heading = () => window.document.getElementById('card-shown') as HTMLElement
+    const told = () => main().querySelector('.cardstudio > [role="status"]')?.textContent
+
+    it('brings a card that is below the list into view, and the keyboard to its heading', async () => {
+        await open(starter)
+
+        const { scrolled } = await pressed('release.failed', false)
+
+        expect(scrolled).toHaveBeenCalledWith({ block: 'start' })
+        expect(window.document.activeElement).toBe(heading())
+        expect(heading().textContent).toContain('A build fails')
+        expect(told()).toBe('')
+    })
+
+    it('has the heading say the card pressed when it takes the keyboard, not the one before', async () => {
+        await open(starter)
+        const heard: Array<string | null> = []
+        heading().addEventListener('focus', () => heard.push(heading().textContent))
+
+        await pressed('release.failed', false)
+
+        expect(heard).toEqual(['The card: A build fails'])
+    })
+
+    it('stops saying which card is shown once the address changes by something else', async () => {
+        server.draft = draftAt(1, starter)
+        const router = await render('/projects/web/configure/cards')
+        await pressed('release.failed', true)
+        expect(told()).toContain('A build fails')
+
+        // As the menu's link to the page does, which names no message.
+        await act(() => router.navigate({ to: '.', search: {} }))
+        await settle()
+
+        expect(heading().textContent).toBe('The card: A release is ready')
+        expect(told()).toBe('')
+    })
+
+    it('moves nothing where the card is beside the list, and says which card is shown', async () => {
+        await open(starter)
+
+        const { button, scrolled } = await pressed('release.failed', true)
+
+        expect(scrolled).not.toHaveBeenCalled()
+        expect(window.document.activeElement).toBe(button)
+        expect(told()).toBe(heading().textContent)
+        expect(told()).toContain('A build fails')
+    })
+
+    it('says that what the rules recommend is not on the card, of a webhook channel too', async () => {
+        await open({ ...starter, channels: [{ ...chat, mode: 'webhook' }] })
+
+        expect(shown().textContent).toContain('What the rules recommend is not shown here.')
+        expect(shown().textContent).toContain('no buttons that run anything')
+    })
+
+    it('is the project’s own where that is in force, with what it was cut by said', async () => {
+        const blocks = [
+            { type: 'header', title: 'Ours: {{ release.tag }}' },
+            { type: 'text', text: 'word '.repeat(500) },
+            { type: 'text', text: '**Read** [the notes](https://example.com/notes) <b>not bold</b>' }
+        ]
+        await open({ ...starter, cards: [{ event: 'release.ready', blocks }] })
+
+        expect(texts('.chat__title')).toEqual(['Ours: v1.4.2'])
+        expect(shown().textContent).toContain('Text was shortened to fit the card')
+        expect(texts('b')).toEqual(['Read'])
+        expect(drawn().querySelector('.chat__link')?.getAttribute('title')).toBe('https://example.com/notes')
+        expect(drawn().textContent).toContain('<b>not bold</b>')
+    })
+
+    it('is in the language of the channel chosen, without buttons for a webhook', async () => {
+        const hook = { ...chat, id: 'hook', name: 'Hook', mode: 'webhook', locale: 'th' }
+        await open({ ...starter, channels: [chat, hook], actions: [manual('deploy', 'Deploy')] })
+        expect(shown().textContent).toContain('In English.')
+        expect(texts('.chat__btn')).toContain('Deploy')
+
+        await choose('Channel', 'Hook')
+
+        expect(shown().textContent).toContain('In Thai.')
+        expect(texts('.chat__btn')).not.toContain('Deploy')
+        expect(shown().textContent).toContain('A webhook channel cannot take a press back')
+    })
+
+    it('draws nothing of a card written as no card is, and says so', async () => {
+        await open({
+            ...starter,
+            cards: [{ event: 'release.ready', blocks: [{ type: 'header', title: 7 }] }]
+        })
+
+        expect(shown().textContent).toContain('This card cannot be drawn')
+        expect(drawn()).toBeNull()
     })
 })
