@@ -2,10 +2,10 @@
 
 title: Notify
 summary: Extra channels that are told of a run of this action.
-related: [action.result]
+related: [action.result, routing]
 ---
 
-The project's routing already decides which channels get the news of a run. A tick here **adds** a channel, and takes none away.
+The project's [routes](routing) already decide which channels get the news of a run. A tick here **adds** a channel, and takes none away.
 
 A channel can be told when a run needs approval, when it starts and when it ends.
 

@@ -10,6 +10,7 @@ import { channelItems } from '../channel-facts.ts'
 import { keyOf, member, type Step } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
+import { HelpBox } from '../help-button.tsx'
 import { Choices } from './choices.tsx'
 import type { Builder } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
@@ -74,6 +75,7 @@ export function RouteEditor({
                     when={textOf(route.when)}
                     document={draft}
                     scope="event"
+                    help="routing.when"
                     problems={found('when')}
                     disabled={!canEdit}
                     onWrite={(when, made) => put('when', when, made)}
@@ -88,16 +90,18 @@ export function RouteEditor({
                 disabled={!canEdit}
                 onChoose={(chosen) => put('channels', chosen)}
             />
-            <label className="check">
-                <input
-                    type="checkbox"
-                    checked={route.stop === true}
-                    disabled={!canEdit}
-                    onChange={(event) => put('stop', event.target.checked ? true : unstopped)}
-                />
-                {t('routes.edit.stop')}
-            </label>
-            <p className="help">{t('routes.edit.stopHelp')}</p>
+            <HelpBox topic="routing.stop" name={t('routes.edit.stop')}>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={route.stop === true}
+                        disabled={!canEdit}
+                        onChange={(event) => put('stop', event.target.checked ? true : unstopped)}
+                    />
+                    {t('routes.edit.stop')}
+                </label>
+                <p className="help">{t('routes.edit.stopHelp')}</p>
+            </HelpBox>
             <p>
                 <Button
                     size="s"

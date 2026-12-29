@@ -570,6 +570,57 @@ describe('the help drawer', () => {
         }
     })
 
+    it('says what each part of channels and routing is', async () => {
+        server.draft = draftAt(1, {
+            ...starterDocument(1, { slug: 'web', name: 'Web' }),
+            channels: [{ id: 'team', name: 'Team', kind: 'google_chat', target: 'spaces/AAAA' }],
+            routing: [{ id: 'all', when: 'true', channels: ['team'] }]
+        })
+        await render('/projects/web/configure/channels', true)
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const headings = ['Channels', 'Who hears it', 'Anything else goes to', 'Try it']
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+
+        // And in the boxes that are opened from it.
+        await click(buttonSaying('Change Team'))
+        const inside = () => [...window.document.querySelectorAll<HTMLElement>('dialog[open] .helpbtn')]
+        expect(inside().map((each) => each.getAttribute('aria-label'))).toEqual([
+            'Help: How it posts',
+            'Help: Space'
+        ])
+        await click(inside()[1])
+        expect(title()).toBe('Where it posts')
+        await click(buttonSaying('Cancel'))
+
+        await click(window.document.querySelector<HTMLElement>('.routes__do button[aria-label^="Change"]'))
+        for (const [name, heading] of [
+            ['When', 'When a route takes an event'],
+            ['Read no route after this one', 'Read no route after this one']
+        ]) {
+            await click(window.document.querySelector<HTMLElement>(`main [aria-label="Help: ${name}"]`))
+            expect(title()).toBe(heading)
+        }
+    })
+
+    it('says what each part of the cards page is', async () => {
+        server.draft = draftAt(1, {
+            ...starterDocument(1, { slug: 'web', name: 'Web' }),
+            cards: [{ event: 'release.ready', blocks: [{ type: 'divider' }] }]
+        })
+        await render('/projects/web/configure/cards', true)
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const headings = ['Cards', 'Which card is used', 'When there is more to say', 'The blocks of a card']
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+    })
+
     it('stands the ? of a box after the last line of its words, where they are drawn', async () => {
         server.draft = draftAt(1, {
             ...starterDocument(1, { slug: 'web', name: 'Web' }),

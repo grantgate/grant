@@ -2,10 +2,10 @@
 
 title: การแจ้งเตือน
 summary: Channel เพิ่มเติมที่จะรู้เรื่อง Run ของ Action นี้
-related: [action.result]
+related: [action.result, routing]
 ---
 
-routing ของโปรเจกต์กำหนดอยู่แล้วว่า Channel ใดได้ข่าวของ Run การติ๊กตรงนี้ **เพิ่ม** Channel ไม่ได้ตัดออก
+[Route](routing) ของโปรเจกต์กำหนดอยู่แล้วว่า Channel ใดได้ข่าวของ Run การติ๊กตรงนี้ **เพิ่ม** Channel ไม่ได้ตัดออก
 
 แจ้ง Channel ได้ตอน Run ต้องรออนุมัติ ตอนเริ่ม และตอนจบ
 

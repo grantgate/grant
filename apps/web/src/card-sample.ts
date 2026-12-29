@@ -294,7 +294,7 @@ const actionsFor = (document: unknown, type: Item | undefined) =>
 
 /**
  * A button for each action in each environment it runs in, as a ready release's card offers them. Which of
- * them a real card has is for the rules, guards and freezes to say, which only the server judges.
+ * them a real card has is for the actions and the rules to say, which only the server judges.
  */
 export function sampleButtons(document: unknown, type: Item | undefined): NonNullable<CardInput['buttons']> {
     const actions = actionsFor(document, type)

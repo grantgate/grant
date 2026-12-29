@@ -39,7 +39,19 @@ export const HELP_TOPICS = [
     'rule.appliesTo',
     'rule.when',
     'rule.then',
-    'rule.reason'
+    'rule.reason',
+    'channels',
+    'channel.default',
+    'channel.mode',
+    'channel.target',
+    'routing',
+    'routing.when',
+    'routing.stop',
+    'routing.try',
+    'cards',
+    'card.releaseTypes',
+    'card.blocks',
+    'card.updateMode'
 ] as const
 
 export type HelpTopic = (typeof HELP_TOPICS)[number]

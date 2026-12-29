@@ -719,7 +719,7 @@
         "madeUp": "The release on it is made up to fit this project.",
         "madeUpRun": "The release and the run on it are made up to fit this project.",
         "undrawable": "This card cannot be drawn: it is written in a way no card can be. Publishing says what is wrong with it.",
-        "buttonsVary": "The buttons are an example: which ones a card has is decided by the rules, guards and freezes at the time.",
+        "buttonsVary": "The buttons are an example: which ones a card has is decided by the actions and the rules at the time. Guards and freezes are checked when the press is confirmed.",
         "webhook": "A webhook channel cannot take a press back, so its card has no buttons that run anything.",
         "noRecommendations": "What the rules recommend is not shown here.",
         "buttons": "Buttons",

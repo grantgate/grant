@@ -17,6 +17,7 @@ import { sampleLocale } from '../card-sample.ts'
 import { Dialog } from '../dialog.tsx'
 import { keyOf } from '../draft-document.ts'
 import { textOf } from '../environment-facts.ts'
+import { HelpBox } from '../help-button.tsx'
 import { useScopeWords } from './card-scope.tsx'
 
 type Item = Record<string, unknown>
@@ -81,20 +82,22 @@ export function WriteCard({
             }
         >
             <p>{t(locale === 'th' ? 'cards.writeBodyThai' : 'cards.writeBodyEnglish')}</p>
-            <fieldset className="space-y-2">
-                <legend className="label">{t('cards.writeFor')}</legend>
-                {scopes.map((each, at) => (
-                    <label key={`${each.channel} ${each.types.join()}`} className="check">
-                        <input
-                            type="radio"
-                            name={name}
-                            checked={each === scope}
-                            onChange={() => setChosen(at)}
-                        />
-                        <span>{words(each)}</span>
-                    </label>
-                ))}
-            </fieldset>
+            <HelpBox topic="card.releaseTypes" name={t('cards.writeFor')}>
+                <fieldset className="space-y-2">
+                    <legend className="label">{t('cards.writeFor')}</legend>
+                    {scopes.map((each, at) => (
+                        <label key={`${each.channel} ${each.types.join()}`} className="check">
+                            <input
+                                type="radio"
+                                name={name}
+                                checked={each === scope}
+                                onChange={() => setChosen(at)}
+                            />
+                            <span>{words(each)}</span>
+                        </label>
+                    ))}
+                </fieldset>
+            </HelpBox>
             {others.length > 0 && (
                 <p className="fault fault--care" role="status">
                     <WarnIcon />

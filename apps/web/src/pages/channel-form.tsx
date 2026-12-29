@@ -14,6 +14,7 @@ import { Dialog } from '../dialog.tsx'
 import type { Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
+import { HelpBox } from '../help-button.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 import { TimeZone } from './time-zone.tsx'
@@ -178,48 +179,61 @@ export function ChannelForm({
                 </p>
                 {/* An address of email is posted to in one way only (03 §10.1). */}
                 {held.kind !== 'email' && held.kind !== 'webhook' && (
-                    <Ways
-                        legend={t('channels.form.mode')}
-                        name="mode"
-                        options={[
-                            ['app', t('channels.form.app'), t('channels.form.appWhat')],
-                            ['webhook', t('channels.form.webhook'), t('channels.form.webhookWhat')]
-                        ]}
-                        chosen={held.mode}
-                        onChoose={(mode) => turn(mode as Mode)}
-                        found={at('mode')}
-                    />
+                    <HelpBox topic="channel.mode" name={t('channels.form.mode')}>
+                        <Ways
+                            legend={t('channels.form.mode')}
+                            name="mode"
+                            options={[
+                                ['app', t('channels.form.app'), t('channels.form.appWhat')],
+                                ['webhook', t('channels.form.webhook'), t('channels.form.webhookWhat')]
+                            ]}
+                            chosen={held.mode}
+                            onChoose={(mode) => turn(mode as Mode)}
+                            found={at('mode')}
+                        />
+                    </HelpBox>
                 )}
-                <Labelled
-                    label={t(
+                <HelpBox
+                    topic="channel.target"
+                    name={t(
                         webhook
                             ? 'channels.form.secret'
                             : held.kind === 'google_chat'
                               ? 'channels.form.space'
                               : 'channels.form.address'
                     )}
-                    help={
-                        webhook
-                            ? t('channels.form.secretHelp')
-                            : held.kind === 'google_chat'
-                              ? t('channels.form.spaceHelp')
-                              : undefined
-                    }
-                    error={hidden ? t('channels.target.url') : tried ? targetError : undefined}
-                    found={at('target')}
                 >
-                    {(tied) => (
-                        <input
-                            {...tied}
-                            className="input input--code"
-                            spellCheck={false}
-                            list={webhook ? secrets : undefined}
-                            placeholder={hidden ? t('channels.target.aUrl') : undefined}
-                            value={hidden ? '' : held.target}
-                            onChange={(event) => write(event.target.value)}
-                        />
-                    )}
-                </Labelled>
+                    <Labelled
+                        label={t(
+                            webhook
+                                ? 'channels.form.secret'
+                                : held.kind === 'google_chat'
+                                  ? 'channels.form.space'
+                                  : 'channels.form.address'
+                        )}
+                        help={
+                            webhook
+                                ? t('channels.form.secretHelp')
+                                : held.kind === 'google_chat'
+                                  ? t('channels.form.spaceHelp')
+                                  : undefined
+                        }
+                        error={hidden ? t('channels.target.url') : tried ? targetError : undefined}
+                        found={at('target')}
+                    >
+                        {(tied) => (
+                            <input
+                                {...tied}
+                                className="input input--code"
+                                spellCheck={false}
+                                list={webhook ? secrets : undefined}
+                                placeholder={hidden ? t('channels.target.aUrl') : undefined}
+                                value={hidden ? '' : held.target}
+                                onChange={(event) => write(event.target.value)}
+                            />
+                        )}
+                    </Labelled>
+                </HelpBox>
                 {webhook && (
                     <datalist id={secrets}>
                         {row?.secrets
