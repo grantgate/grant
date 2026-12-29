@@ -13,6 +13,7 @@
         "dev": "turbo run dev --filter=@grantgate/server --filter=@grantgate/web",
         "typecheck": "turbo run typecheck",
         "test": "turbo run test",
+        "a11y": "turbo run a11y --filter=@grantgate/web",
         "lint": "biome check .",
         "format": "biome check --write .",
         "depcruise": "depcruise packages/*/dist apps/server/dist templates/index.js --config .dependency-cruiser.cjs",

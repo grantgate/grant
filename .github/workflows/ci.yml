@@ -40,6 +40,9 @@ jobs:
             - run: pnpm build
             - run: pnpm depcruise
             - run: pnpm test
+            # In the Chrome that the runner comes with.
+            - run: pnpm a11y
+              timeout-minutes: 10
 
     contract:
         name: Repository contract on Postgres

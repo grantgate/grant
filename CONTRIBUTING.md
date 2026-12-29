@@ -22,6 +22,17 @@ pnpm check
 This runs Biome, the SPDX header check, the banned-names check, TypeScript, the build, the package
 boundary rules (dependency-cruiser) and the unit tests.
 
+CI also checks every page of the dashboard for accessibility faults (axe), which `pnpm check` leaves out
+because it needs a browser. If you change a page, run it too:
+
+```bash
+pnpm a11y
+```
+
+It uses the Chrome of your machine. Without one, run
+`pnpm --filter @grantgate/web exec playwright-core install chromium` once. A new route needs a scene in
+`apps/web/a11y/`; `pnpm a11y -- --only=rules` runs the scenes with that in their name.
+
 ## Rules that CI enforces
 
 - **Formatting and lint:** Biome. Run `pnpm format` to fix most issues.

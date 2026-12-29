@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: Apache-2.0
+// axe on every page of the built dashboard, in a real browser: colour, size and layout are not there to be
+// measured without one. The server is not run: the browser's requests are answered here, from the build and
+// from the areas. `pnpm a11y` builds and runs it; `pnpm a11y -- --only=text` runs the scenes whose name has
+// that text.
+
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { extname, join, normalize } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseConfig } from '@grantgate/config-model'
+import { type Browser, chromium, type Page, type Request, type Route } from 'playwright-core'
+import { type Area, type Endpoint, Refused, type Scene, type State } from './area.ts'
+import { AT } from './data.ts'
+import { known } from './known.ts'
+import { waitingLines } from './loading.ts'
+import { organizationArea } from './organization.ts'
+
+const areas: Area[] = [organizationArea]
+const scenes = areas.flatMap((area) => area.scenes)
+const endpoints = new Map<string, Endpoint>(
+    areas.flatMap((area) => area.endpoints.map((each) => [`${each.method} ${each.path}`, each]))
+)
+
+// https, so the pages have what a browser keeps for a secure one, such as passkeys. No certificate is
+// needed: nothing leaves the browser.
+const ORIGIN = 'https://dashboard.test'
+const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
+const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js')
+const WIDTHS = { wide: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
+const LOCALES = ['en', 'th']
+/** The rules whose answer depends on the colours: all that the dark theme can change. */
+const COLOUR_RULES = ['color-contrast', 'link-in-text-block']
+/** What axe leaves off unless asked: the size of a target is WCAG 2.2. */
+const ALSO = { 'target-size': { enabled: true } }
+const AT_ONCE = 4
+/** How long a view may take to be read before it is told as one that never was. */
+const PATIENCE = 30_000
+const TYPES: Record<string, string> = {
+    '.css': 'text/css',
+    '.html': 'text/html; charset=utf-8',
+    '.ico': 'image/x-icon',
+    '.js': 'text/javascript',
+    '.json': 'application/json',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.woff2': 'font/woff2'
+}
+
+interface Violation {
+    id: string
+    impact: string | null
+    help: string
+    nodes: { target: string[]; failureSummary?: string }[]
+}
+
+interface Finding {
+    scene: string
+    locale: string
+    variant: string
+    rule: string
+    help: string
+    target: string
+    summary: string
+}
+
+async function launch(): Promise<Browser> {
+    const path = process.env.A11Y_BROWSER
+    if (path) return chromium.launch({ executablePath: path })
+    // The Chrome of the machine, which CI runners have; else a browser Playwright installed.
+    const failures: string[] = []
+    for (const options of [{ channel: 'chrome' }, {}]) {
+        try {
+            return await chromium.launch(options)
+        } catch (error) {
+            failures.push(String(error).split('\n')[0] ?? '')
+        }
+    }
+    throw new Error(
+        'No browser to check with. Install Chrome, run\n' +
+            '  pnpm --filter @grantgate/web exec playwright-core install chromium\n' +
+            `or set A11Y_BROWSER to the path of one.\n${failures.join('\n')}`
+    )
+}
+
+async function file(pathname: string) {
+    const path = join(DIST, normalize(pathname))
+    const found = extname(path) && existsSync(path) ? path : join(DIST, 'index.html')
+
+    return { body: await readFile(found), contentType: TYPES[extname(found)] ?? 'application/octet-stream' }
+}
+
+function serve(state: State, unknown: Set<string>) {
+    return async (route: Route) => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.origin !== ORIGIN) return route.abort()
+        if (!url.pathname.startsWith('/api/')) return route.fulfill(await file(url.pathname))
+
+        const path = url.pathname.replace(/^\/api\/(v1\/)?/, '')
+        const found = endpoints.get(`${request.method()} ${path}`)
+        if (!found) unknown.add(`${request.method()} ${url.pathname}`)
+        const body = found ? found.answer(state) : new Refused(404, 'not_found')
+
+        return route.fulfill({
+            status: body instanceof Refused ? body.status : 200,
+            contentType: 'application/json',
+            headers: found?.etag ? { etag: found.etag } : {},
+            body: JSON.stringify(body instanceof Refused ? { code: body.code } : body)
+        })
+    }
+}
+
+/** What the dashboard shows where something went wrong; a warning is none. */
+const ERRORS =
+    '.note--error:visible, .fault:not(.fault--care):visible, [role="alert"]:not(.fault--care):visible'
+
+async function violations(page: Page, rules?: string[]): Promise<Violation[]> {
+    const result = await page.evaluate(
+        async ({ only, also }) => {
+            const { axe } = window as unknown as {
+                axe: { run(context: Document, options: object): Promise<{ violations: Violation[] }> }
+            }
+
+            return axe.run(document, {
+                resultTypes: ['violations'],
+                rules: also,
+                ...(only ? { runOnly: { type: 'rule', values: only } } : {})
+            })
+        },
+        { only: rules, also: ALSO }
+    )
+
+    return result.violations.filter((found) => found.impact === 'serious' || found.impact === 'critical')
+}
+
+/** In the page: what on it still says that it waits, or nothing. */
+function stillWaiting(lines: string[]): string | null {
+    if (document.querySelector('[aria-busy="true"]')) return 'something marked as busy'
+    const waiting = lines.map((line) => new RegExp(line))
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? ''
+        const holder = node.parentElement
+        // An option is drawn by its box, and only the chosen one.
+        const drawn = holder instanceof HTMLOptionElement ? holder.selected && holder.parentElement : holder
+        if (drawn && drawn.getClientRects().length > 0 && waiting.some((line) => line.test(text))) return text
+    }
+
+    return null
+}
+
+/**
+ * The page shows what `ready` names, nothing on it says that it is loading, and no request of it is open.
+ * Waited for and not timed: a view that does not get there fails.
+ */
+async function settled(page: Page, ready: string, lines: string[], open: Set<Request>) {
+    await page.locator(ready).first().waitFor({ timeout: PATIENCE })
+    const deadline = Date.now() + PATIENCE
+    const left = async () =>
+        open.size > 0 ? `the request ${[...open][0]?.url()}` : await page.evaluate(stillWaiting, lines)
+
+    for (;;) {
+        if ((await left()) === null) {
+            // What an answer starts has started by the time the page has drawn twice.
+            await page.evaluate(
+                () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+            )
+            if ((await left()) === null) return
+        }
+        if (Date.now() > deadline) throw new Error(`the page never stopped waiting: ${await left()}`)
+        await new Promise((done) => setTimeout(done, 20))
+    }
+}
+
+/** A page as one person in one language at one width gets it. */
+async function visit(browser: Browser, state: State, locale: string, width: keyof typeof WIDTHS) {
+    const unknown = new Set<string>()
+    const broken: string[] = []
+    const open = new Set<Request>()
+    const context = await browser.newContext({
+        viewport: WIDTHS[width],
+        reducedMotion: 'reduce',
+        timezoneId: 'UTC'
+    })
+    context.setDefaultTimeout(PATIENCE)
+    await context.addInitScript((value) => localStorage.setItem('grant-locale', value), locale)
+    await context.route('**/*', serve(state, unknown))
+    const page = await context.newPage()
+    // The data is of one time, so the page is too: what has run out stays so, whatever the day.
+    await page.clock.setFixedTime(new Date(AT))
+    page.on('request', (request) => open.add(request))
+    page.on('requestfinished', (request) => open.delete(request))
+    page.on('requestfailed', (request) => open.delete(request))
+    page.on('pageerror', (error) => broken.push(error.message))
+    // What an error boundary caught is only said on the console. An answer that is meant to refuse is said
+    // there too, and is no fault.
+    page.on('console', (message) => {
+        const text = message.text()
+        if (message.type() === 'error' && !text.startsWith('Failed to load resource')) broken.push(text)
+    })
+
+    return { context, page, unknown, broken, open }
+}
+
+async function look(
+    browser: Browser,
+    scene: Scene,
+    locale: string,
+    width: keyof typeof WIDTHS
+): Promise<Finding[]> {
+    const variant = `${locale} ${width}`
+    const lines = waitingLines(locale)
+    const { context, page, unknown, broken, open } = await visit(browser, scene.state ?? {}, locale, width)
+    const sound = () => {
+        if (broken.length > 0) {
+            throw new Error(`the page reported an error: ${broken.join('; ').slice(0, 300)}`)
+        }
+        if (unknown.size > 0) throw new Error(`calls with no answer: ${[...unknown].join(', ')}`)
+    }
+
+    try {
+        await page.goto(`${ORIGIN}${scene.path}`)
+        await settled(page, scene.ready, lines, open)
+        if (scene.act) {
+            await scene.act(page)
+            await settled(page, scene.after ?? scene.ready, lines, open)
+        }
+        sound()
+        const error = page.locator(ERRORS).first()
+        if (!scene.expectsError && (await error.count()) > 0) {
+            throw new Error(`the page shows an error: ${(await error.textContent())?.slice(0, 200)}`)
+        }
+
+        await page.addScriptTag({ path: AXE })
+        const light = await violations(page)
+        await page.emulateMedia({ colorScheme: 'dark' })
+        const dark = await violations(page, COLOUR_RULES)
+
+        return [...found(light, variant), ...found(dark, `${variant} dark`)]
+    } catch (error) {
+        // What the page said or asked for says more than what was waited for in vain.
+        sound()
+        throw error
+    } finally {
+        await context.close()
+    }
+
+    function found(list: Violation[], of: string): Finding[] {
+        return list.flatMap((violation) =>
+            violation.nodes.map((node) => ({
+                scene: scene.name,
+                locale,
+                variant: of,
+                rule: violation.id,
+                help: violation.help,
+                target: node.target.join(' '),
+                summary: (node.failureSummary ?? '').replaceAll('\n', ' ')
+            }))
+        )
+    }
+}
+
+/** A page with a button that has no name has to fail, or a green run says nothing. */
+async function canary(browser: Browser) {
+    const page = await browser.newPage()
+
+    try {
+        await page.setContent(
+            '<!doctype html><html lang="en"><title>x</title><main><h1>x</h1><button></button>'
+        )
+        await page.addScriptTag({ path: AXE })
+        const ids = (await violations(page)).map((violation) => violation.id)
+        if (!ids.includes('button-name')) throw new Error('axe did not find a button with no name')
+    } finally {
+        await page.close()
+    }
+}
+
+/**
+ * The pages are given what the server could give, or they show the faults of the data instead of their own:
+ * each answer is parsed with the server's schema, and each configuration as publishing parses it.
+ */
+function validData() {
+    const wrong: string[] = []
+    const states: State[] = [
+        {},
+        { empty: true },
+        { readOnly: true },
+        { signedOut: true },
+        { setupRequired: true }
+    ]
+
+    for (const document of areas.flatMap((area) => area.documents ?? [])) {
+        const errors = parseConfig(document).issues.filter((issue) => issue.severity === 'error')
+        wrong.push(...errors.map((issue) => `a configuration: ${issue.path}: ${issue.message}`))
+    }
+    for (const [name, each] of endpoints) {
+        if (!('parse' in each.schema)) continue
+        for (const state of states) {
+            const body = each.answer(state)
+            if (body instanceof Refused) continue
+            try {
+                each.schema.parse(body)
+            } catch (error) {
+                wrong.push(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+                break
+            }
+        }
+    }
+    if (wrong.length > 0) throw new Error(`The data is not what the server answers:\n${wrong.join('\n')}`)
+}
+
+async function main() {
+    if (!existsSync(join(DIST, 'index.html'))) {
+        throw new Error('The dashboard is not built: run "pnpm a11y", which builds it first.')
+    }
+
+    const only = process.argv.find((argument) => argument.startsWith('--only='))?.slice('--only='.length)
+    const chosen = scenes.filter((scene) => !only || scene.name.includes(only))
+    if (chosen.length === 0) throw new Error(`No scene has "${only}" in its name.`)
+    const jobs = chosen.flatMap((scene) =>
+        LOCALES.flatMap((locale) =>
+            (['wide', 'phone'] as const)
+                .filter((width) => !scene.only || scene.only === width)
+                .map((width) => ({ scene, locale, width }))
+        )
+    )
+    const started = Date.now()
+    validData()
+    const browser = await launch()
+    const findings: Finding[] = []
+    const failed: string[] = []
+
+    try {
+        await canary(browser)
+        let next = 0
+        const worker = async () => {
+            for (let job = jobs[next++]; job; job = jobs[next++]) {
+                const { scene, locale, width } = job
+                try {
+                    findings.push(...(await look(browser, scene, locale, width)))
+                } catch (error) {
+                    const why = error instanceof Error ? error.message.split('\n').slice(0, 3).join(' ') : ''
+                    failed.push(`not checked: ${scene.name} (${locale} ${width}): ${why}`)
+                }
+            }
+        }
+        await Promise.all(Array.from({ length: AT_ONCE }, worker))
+    } finally {
+        await browser.close()
+    }
+
+    report(findings, failed, only === undefined)
+    console.log(`${jobs.length} views of ${chosen.length} scenes in ${(Date.now() - started) / 1000} s`)
+}
+
+/** What is new fails; so does an entry of the known list that nothing matches any more. */
+function report(findings: Finding[], failed: string[], whole: boolean) {
+    const used = new Set<(typeof known)[number]>()
+    const fresh = new Map<string, Finding & { variants: Set<string>; scenes: Set<string> }>()
+
+    for (const finding of findings) {
+        const entry = known.find(
+            (one) =>
+                one.rule === finding.rule &&
+                one.target === finding.target &&
+                (one.scene === undefined || one.scene === finding.scene) &&
+                (one.locale === undefined || one.locale === finding.locale)
+        )
+        if (entry) {
+            used.add(entry)
+            continue
+        }
+        const key = `${finding.rule} ${finding.target}`
+        const seen = fresh.get(key) ?? { ...finding, variants: new Set(), scenes: new Set() }
+        seen.variants.add(finding.variant)
+        seen.scenes.add(finding.scene)
+        fresh.set(key, seen)
+    }
+
+    for (const one of fresh.values()) {
+        console.error(`\n${one.rule}: ${one.help}\n  at ${one.target}\n  ${one.summary}`)
+        console.error(`  scenes: ${[...one.scenes].join(', ')}\n  views: ${[...one.variants].join(', ')}`)
+    }
+    for (const line of failed) console.error(`\n${line}`)
+
+    const stale = whole && failed.length === 0 ? known.filter((entry) => !used.has(entry)) : []
+    for (const entry of stale) {
+        console.error(`\nmended, so take it out of known.ts: ${entry.rule} at ${entry.target}`)
+    }
+
+    if (fresh.size + failed.length + stale.length > 0) process.exitCode = 1
+    console.log(`\n${fresh.size} new, ${failed.length} failed, ${used.size} of ${known.length} known`)
+}
+
+await main()
