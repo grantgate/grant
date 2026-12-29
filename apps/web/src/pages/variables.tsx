@@ -1,30 +1,95 @@
 // SPDX-License-Identifier: Apache-2.0
-// The values that actions, rules and cards share (04 §14.1). A variable is part of the draft, so anyone in
-// the organization can read it: it is no place for a secret.
+// The values that actions, rules and cards share (04 §14.1): each with its value, and what reads it. A
+// variable is part of the draft, so anyone in the organization can read it: it is no place for a secret.
 
 import { canonicalJson, LIMITS, VAR_NAME } from '@grantgate/config-model'
-import { Button, ErrorIcon, Field, PlusIcon } from '@grantgate/ui'
-import { type FormEvent, useId, useRef, useState } from 'react'
+import { Button, ErrorIcon, Field, Note, PlusIcon } from '@grantgate/ui'
+import { Link } from '@tanstack/react-router'
+import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { textOf } from '../environment-facts.ts'
+import { type Place, type Text, variableUses } from '../variable-facts.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
 
 type Item = Record<string, unknown>
 
+const PLACES = {
+    visible: 'variables.placeVisible',
+    inputDefault: 'variables.placeInputDefault',
+    inputVisible: 'variables.placeInputVisible',
+    remote: 'variables.placeRemote',
+    mapping: 'variables.placeMapping',
+    settings: 'variables.placeSettings',
+    result: 'variables.placeResult',
+    when: 'variables.placeWhen',
+    reason: 'variables.placeReason',
+    route: 'variables.placeRoute',
+    card: 'variables.placeCard',
+    issueUrl: 'variables.placeIssueUrl'
+} as const
+
+/** What stands in the whole of a list that is not one. */
+const LISTS = {
+    action: 'variables.listActions',
+    rule: 'variables.listRules',
+    route: 'variables.listRoutes',
+    card: 'variables.listCards',
+    releaseType: 'variables.listReleaseTypes'
+} as const
+
+const PAGES = {
+    action: '/projects/$project/configure/actions/$action',
+    rule: '/projects/$project/configure/rules/$rule',
+    releaseType: '/projects/$project/configure/release-types/$type'
+} as const
+
+/** Where a text stands, in words, with a way to what holds it where a page shows it. */
+function Where({ project, place }: { project: string; place: Place }) {
+    const { t } = useTranslation('build')
+    const { owner, part } = place
+
+    if (owner.whole) return t(LISTS[owner.kind])
+
+    const words = t(PLACES[part], { name: owner.name || t('variables.unnamed') })
+    const params = { project, action: owner.id, rule: owner.id, type: owner.id }
+
+    return owner.id && owner.kind in PAGES ? (
+        <Link to={PAGES[owner.kind as keyof typeof PAGES]} params={params} className="underline">
+            {words}
+        </Link>
+    ) : (
+        words
+    )
+}
+
+function Places({ project, places }: { project: string; places: readonly Place[] }) {
+    return (
+        <ul className="varplaces">
+            {places.map((place, at) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: two places may be called the same
+                <li key={at}>
+                    <Where project={project} place={place} />
+                </li>
+            ))}
+        </ul>
+    )
+}
+
 export function ProjectVariables() {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { document: draft, canEdit, edit } = builder
+    const { project, document: draft, canEdit, edit } = builder
     const written = member(draft, 'variables')
     // Written as something else, on the JSON page: not to be shown as no variables.
     const unreadable = written !== undefined && !isItemList(written)
     const variables = isItemList(written) ? written : []
+    const uses = useMemo(() => variableUses(draft), [draft])
     const [adding, setAdding] = useState(false)
     const [refused, setRefused] = useState<DraftWord>()
     const list = useRef<HTMLUListElement>(null)
@@ -70,6 +135,16 @@ export function ProjectVariables() {
             <Problems
                 found={issuesAt(builder.issues, ['variables']).filter((issue) => issue.at.length === 1)}
             />
+            {uses.unread.length > 0 && (
+                <Note tone="care" title={t('variables.unread')}>
+                    <Places project={project} places={uses.unread} />
+                </Note>
+            )}
+            {uses.unnamed.length > 0 && (
+                <Note title={t('variables.anyOfThem')}>
+                    <Places project={project} places={uses.unnamed} />
+                </Note>
+            )}
             {unreadable ? (
                 <p role="alert" className="fault">
                     <ErrorIcon />
@@ -91,6 +166,8 @@ export function ProjectVariables() {
                                 <Row
                                     builder={builder}
                                     variable={variable}
+                                    texts={uses.named.get(textOf(variable.key)) ?? []}
+                                    unsure={uses.unread.length > 0 || uses.unnamed.length > 0}
                                     onValue={(value) =>
                                         change(['variables', { key }, 'value'], value, 'typing')
                                     }
@@ -115,18 +192,25 @@ export function ProjectVariables() {
     )
 }
 
-/** Its name, its value, and what is wrong with it. */
+/** Its name, its value, what reads it, and what is wrong with it. */
 function Row({
     builder,
     variable,
+    texts,
+    unsure,
     onValue
 }: {
     builder: Builder
     variable: Item
+    texts: readonly Text[]
+    /** Something may read it without being seen to. */
+    unsure: boolean
     onValue: (value: string) => void
 }) {
     const { t } = useTranslation('build')
-    const { canEdit, published } = builder
+    const { project, canEdit, published } = builder
+    const [open, setOpen] = useState(false)
+    const reads = useId()
     const found = issuesAt(builder.issues, ['variables', { key: keyOf(variable) as string }])
     const written = variable.value
     const value = typeof written === 'string' ? written : ''
@@ -170,7 +254,27 @@ function Row({
                     </>
                 )}
             </div>
-            <div className="varrow__more">
+            <div className="varrow__reads">
+                {texts.length === 0 ? (
+                    <p className="soft">{t(unsure ? 'variables.noneSeen' : 'variables.none')}</p>
+                ) : (
+                    <Button
+                        variant="quiet"
+                        size="s"
+                        className="-ms-3"
+                        aria-expanded={open}
+                        aria-controls={open ? reads : undefined}
+                        aria-label={t('variables.readsOf', { name: called, count: texts.length })}
+                        onClick={() => setOpen(!open)}
+                    >
+                        {t('variables.reads', { count: texts.length })}
+                    </Button>
+                )}
+                {open && texts.length > 0 && (
+                    <div id={reads}>
+                        <Places project={project} places={texts} />
+                    </div>
+                )}
                 <Problems found={found} />
             </div>
         </>

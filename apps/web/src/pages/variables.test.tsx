@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
+// biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The variables of a project (04 §14.1) against a scripted server.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,12 +14,30 @@ scriptedPages()
 movedClock()
 
 const starter = starterDocument(1, { slug: 'web', name: 'Web' })
+const deploy = {
+    id: 'deploy',
+    label: 'Deploy',
+    availability: { releaseTypes: ['release'], environments: ['production'] },
+    executor: { kind: 'manual.checklist', config: { instructions: 'Open {{ project.vars.STORE_URL }}' } },
+    result: { note: 'See {{ project.vars.STORE_URL }}' }
+}
+const careful = {
+    id: 'careful',
+    name: 'Careful',
+    when: 'project.vars.APP_NAME == "shop"',
+    then: { warn: ['deploy'] },
+    reason: 'Why.'
+}
+const card = {
+    event: 'run.started',
+    blocks: [{ type: 'text', text: 'Open {{ project.vars.STORE_URL }}' }]
+}
 const variables = [
     { key: 'STORE_URL', value: 'https://store.acme.test' },
     { key: 'APP_NAME', value: 'shop' },
     { key: 'UNUSED', value: '' }
 ]
-const document_ = { ...starter, variables }
+const document_ = { ...starter, actions: [deploy], rules: [careful], cards: [card], variables }
 
 const published = (document: unknown) => {
     server.published = { revisionId: 'r-0', number: 1, publishedAt: '2026-12-01T10:00:00.000Z', document }
@@ -66,13 +85,35 @@ const field = (label: string) => {
 }
 
 describe('the variables of a project', () => {
-    it('lists each with its value, and says what a variable is for', async () => {
+    it('lists each with its value and how much reads it, and shows where', async () => {
         await open()
 
         expect(names()).toEqual(['STORE_URL', 'APP_NAME', 'UNUSED'])
         expect(box('STORE_URL')?.value).toBe('https://store.acme.test')
+        expect(row('STORE_URL')?.textContent).toContain('Read in 3 places')
+        expect(row('APP_NAME')?.textContent).toContain('Read in 1 place')
+        expect(row('UNUSED')?.textContent).toContain('Nothing reads it.')
         expect(page()).toContain('{{ project.vars.NAME }}')
         expect(page()).toContain('Do not put a password, token or key here.')
+
+        const reads = labelled('Read in 3 places: STORE_URL')
+        expect(reads?.getAttribute('aria-expanded')).toBe('false')
+        await press(reads)
+
+        const places = [...(row('STORE_URL')?.querySelectorAll('li') ?? [])]
+        expect(places.map((each) => each.textContent)).toEqual([
+            'Action Deploy: the settings of where it runs',
+            'Action Deploy: what is said of its result',
+            'Card for run.started'
+        ])
+        // The pages that exist are a press away; there is none for a card here.
+        expect(places.map((each) => each.querySelector('a')?.getAttribute('href') ?? null)).toEqual([
+            '/projects/web/configure/actions/deploy',
+            '/projects/web/configure/actions/deploy',
+            null
+        ])
+        await press(reads)
+        expect(row('STORE_URL')?.querySelectorAll('li')).toHaveLength(0)
     })
 
     it('saves a value as it is typed, and nothing else with it', async () => {
@@ -110,6 +151,37 @@ describe('the variables of a project', () => {
         await type(field('Name'), 'STORE_URL')
         await inDialog('Add variable')
         expect(dialog()?.textContent).toContain('There is a variable STORE_URL already.')
+    })
+
+    it('says where something may read a variable without being seen to', async () => {
+        await open({
+            ...document_,
+            rules: [
+                { ...careful, id: 'any', name: 'Any', when: 'size(project.vars) > 0' },
+                { ...careful, id: 'broken', name: 'Broken', when: 'project.vars.UNUSED ==' }
+            ]
+        })
+
+        expect(page()).toContain('Some parts cannot be read, so they may use any variable')
+        expect(page()).toContain('Rule Broken: its condition')
+        expect(page()).toContain('so they may read any of them')
+        expect(page()).toContain('Rule Any: its condition')
+        expect(row('UNUSED')?.textContent).toContain('Nothing is seen to read it.')
+    })
+
+    it('names a whole list that cannot be read', async () => {
+        await open({ ...starter, actions: {}, variables })
+
+        expect(page()).toContain('The actions')
+    })
+
+    it('names each item it can read beside one it cannot, though none has an id or a name', async () => {
+        const bare = { executor: { kind: 'http.request', config: { url: '{{ project.vars.STORE_URL }}' } } }
+        await open({ ...starter, actions: [null, bare], variables })
+        await press(labelled('Read in 1 place: STORE_URL'))
+
+        expect(row('STORE_URL')?.textContent).toContain('Action Unnamed: the settings of where it runs')
+        expect(page()).toContain('The actions')
     })
 
     it.each([{ STORE_URL: 'x' }, 'STORE_URL=x', [null]])(
@@ -172,7 +244,7 @@ describe('the variables of a project', () => {
         expect(box('APP_NAME')?.value).toBe('shop')
     })
 
-    it('offers nothing to change to someone who may only look', async () => {
+    it('offers nothing to change to someone who may only look, who can still see what reads each', async () => {
         server.permissions = []
         published(document_)
         await render('/projects/web/configure/variables')
@@ -181,15 +253,18 @@ describe('the variables of a project', () => {
         expect(box('STORE_URL')?.readOnly).toBe(true)
         expect(worded('New variable')).toBeUndefined()
         expect(page()).not.toContain('wider screen')
+
+        await press(labelled('Read in 3 places: STORE_URL'))
+        expect(row('STORE_URL')?.querySelectorAll('li')).toHaveLength(3)
     })
 
     it('is said in Thai', async () => {
         await chooseLocale('th')
         await open()
 
-        expect(page()).toContain('อย่าใส่รหัสผ่าน token หรือ key ที่นี่')
-        await press(worded('เพิ่ม Variable'))
-        expect(dialog()?.textContent).toContain('ตัวพิมพ์ใหญ่ ตัวเลข และ _')
+        expect(page()).toContain('มีที่อ่าน 3 แห่ง')
+        await press(labelled('มีที่อ่าน 3 แห่ง: STORE_URL'))
+        expect(row('STORE_URL')?.textContent).toContain('Action Deploy: ข้อความบอกผล')
         await chooseLocale('en', false)
     })
 

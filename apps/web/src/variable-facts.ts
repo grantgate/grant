@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+// What of a configuration reads a project variable (04 §14.1), found by the parsers publishing uses and
+// never by looking for text. The texts walked are those `checkConfig` reads; the tests hold that to it.
+
+import { EXECUTOR_CAPABILITIES, type ExecutorKind } from '@grantgate/config-model'
+import { allows, type ContextId, compileCel, mentionedNames, parseTemplate } from '@grantgate/expression'
+import { isItemList, isObject, keyOf, member, type Path } from './draft-document.ts'
+import { textOf } from './environment-facts.ts'
+
+type Item = Record<string, unknown>
+
+/** What of its owner a text is. */
+export type Part =
+    | 'visible'
+    | 'inputDefault'
+    | 'inputVisible'
+    | 'remote'
+    | 'mapping'
+    | 'settings'
+    | 'result'
+    | 'when'
+    | 'reason'
+    | 'route'
+    | 'card'
+    | 'issueUrl'
+
+export type OwnerKind = 'action' | 'rule' | 'route' | 'card' | 'releaseType'
+
+export interface Owner {
+    kind: OwnerKind
+    /** Its key in the draft. */
+    key: string
+    id: string
+    /** What people call it; empty where nothing does. */
+    name: string
+    /** The list itself, where it cannot be read as one of items. */
+    whole?: true
+}
+
+/** Somewhere a condition or a template stands. */
+export interface Place {
+    owner: Owner
+    part: Part
+}
+
+export interface Text extends Place {
+    /** What an edit of the draft can name, and the steps from there to the text. */
+    path: Path
+    rest: readonly (string | number)[]
+    source: string
+    context: ContextId
+    /** A CEL condition, or a `{{ path }}` template. */
+    cel: boolean
+    /** An item of a checklist, which must come to some words. */
+    item?: true
+}
+
+const owner = (kind: OwnerKind, item: Item, ...names: string[]): Owner => ({
+    kind,
+    key: keyOf(item) ?? '',
+    id: textOf(item.id),
+    name: names.map((name) => textOf(item[name])).find((said) => said !== '') ?? ''
+})
+
+interface Walk {
+    texts: Text[]
+    /** Where something stands that is not what can be read. */
+    unread: Place[]
+}
+
+/** Every string under `value`; a list that no edit can step into is written as a whole. */
+function* leaves(
+    value: unknown,
+    path: Path,
+    rest: readonly (string | number)[] = []
+): Generator<{ path: Path; rest: readonly (string | number)[]; source: string }> {
+    if (typeof value === 'string') yield { path, rest, source: value }
+    else if (isItemList(value) && rest.length === 0 && value.every((item) => keyOf(item) !== undefined)) {
+        for (const item of value) yield* leaves(item, [...path, { key: keyOf(item) as string }])
+    } else if (Array.isArray(value)) {
+        for (const [at, each] of value.entries()) yield* leaves(each, path, [...rest, at])
+    } else if (isObject(value)) {
+        for (const [name, each] of Object.entries(value)) {
+            if (rest.length === 0) yield* leaves(each, [...path, name])
+            else yield* leaves(each, path, [...rest, name])
+        }
+    }
+}
+
+function walk(document: unknown): Walk {
+    const out: Walk = { texts: [], unread: [] }
+    /** A place that takes one text: nothing there is nothing read. */
+    const one = (value: unknown, place: Omit<Text, 'source' | 'rest'>) => {
+        if (value === undefined || value === null) return
+        if (typeof value === 'string') out.texts.push({ ...place, rest: [], source: value })
+        else out.unread.push(place)
+    }
+    const many = (value: unknown, place: Omit<Text, 'source' | 'rest' | 'path'>, path: Path) => {
+        for (const leaf of leaves(value, path)) out.texts.push({ ...place, ...leaf })
+    }
+    /** The items of the list under `name`; what else stands there cannot be read. */
+    const items = (of: unknown, name: string, place: Place): Item[] => {
+        const list = member(of, name)
+        if (list === undefined) return []
+        if (!Array.isArray(list)) {
+            out.unread.push(place)
+            return []
+        }
+        if (!list.every(isObject)) out.unread.push(place)
+
+        return list.filter(isObject)
+    }
+    const nowhere = (kind: OwnerKind): Owner => ({ kind, key: '', id: '', name: '', whole: true })
+    const step = (item: Item) => ({ key: keyOf(item) ?? '' })
+
+    for (const type of items(document, 'releaseTypes', {
+        owner: nowhere('releaseType'),
+        part: 'issueUrl'
+    })) {
+        one(member(member(member(type, 'enrich'), 'issues'), 'urlTemplate'), {
+            owner: owner('releaseType', type, 'name', 'id'),
+            part: 'issueUrl',
+            path: ['releaseTypes', step(type), 'enrich', 'issues', 'urlTemplate'],
+            context: 'issue.url',
+            cel: false
+        })
+    }
+
+    for (const action of items(document, 'actions', { owner: nowhere('action'), part: 'visible' })) {
+        const whose = owner('action', action, 'label', 'id')
+        const path: Path = ['actions', step(action)]
+
+        one(member(member(action, 'availability'), 'visibleWhen'), {
+            owner: whose,
+            part: 'visible',
+            path: [...path, 'availability', 'visibleWhen'],
+            context: 'action.visibleWhen',
+            cel: true
+        })
+        for (const input of items(action, 'inputs', { owner: whose, part: 'inputVisible' })) {
+            const at: Path = [...path, 'inputs', step(input)]
+            one(member(member(input, 'default'), 'expr'), {
+                owner: whose,
+                part: 'inputDefault',
+                path: [...at, 'default', 'expr'],
+                context: 'input.default',
+                cel: true
+            })
+            one(member(input, 'visibleWhen'), {
+                owner: whose,
+                part: 'inputVisible',
+                path: [...at, 'visibleWhen'],
+                context: 'input.visibleWhen',
+                cel: true
+            })
+            one(member(member(member(input, 'options'), 'remote'), 'url'), {
+                owner: whose,
+                part: 'remote',
+                path: [...at, 'options', 'remote', 'url'],
+                context: 'input.remoteUrl',
+                cel: false
+            })
+        }
+
+        const executor = member(action, 'executor')
+        const kind = textOf(member(executor, 'kind'))
+        // What a run does not send is not read: a kind that takes no mapping sends none.
+        const mapped =
+            !Object.hasOwn(EXECUTOR_CAPABILITIES, kind) ||
+            EXECUTOR_CAPABILITIES[kind as ExecutorKind].mapping !== null
+        if (mapped) {
+            many(
+                member(action, 'mapping'),
+                { owner: whose, part: 'mapping', context: 'mapping', cel: false },
+                [...path, 'mapping']
+            )
+        }
+
+        const config = member(executor, 'config')
+        const settings = { owner: whose, part: 'settings', context: 'executor.config', cel: false } as const
+        const at: Path = [...path, 'executor', 'config']
+        if (kind === 'manual.checklist') {
+            // Of a checklist, a run renders its words only.
+            one(member(config, 'instructions'), { ...settings, path: [...at, 'instructions'] })
+            for (const each of items(config, 'items', { owner: whose, part: 'settings' })) {
+                one(member(each, 'text'), {
+                    ...settings,
+                    path: [...at, 'items', step(each), 'text'],
+                    item: true
+                })
+            }
+        } else {
+            many(config, settings, at)
+        }
+
+        const result = member(action, 'result')
+        const words = { owner: whose, part: 'result', context: 'result', cel: false } as const
+        const titles = member(result, 'titles')
+        for (const status of isObject(titles) ? Object.keys(titles) : []) {
+            one(member(titles, status), { ...words, path: [...path, 'result', 'titles', status] })
+        }
+        one(member(result, 'note'), { ...words, path: [...path, 'result', 'note'] })
+    }
+
+    for (const rule of items(document, 'rules', { owner: nowhere('rule'), part: 'when' })) {
+        const whose = owner('rule', rule, 'name', 'id')
+        one(member(rule, 'when'), {
+            owner: whose,
+            part: 'when',
+            path: ['rules', step(rule), 'when'],
+            context: 'rule.when',
+            cel: true
+        })
+        one(member(rule, 'reason'), {
+            owner: whose,
+            part: 'reason',
+            path: ['rules', step(rule), 'reason'],
+            context: 'rule.reason',
+            cel: false
+        })
+    }
+    for (const route of items(document, 'routing', { owner: nowhere('route'), part: 'route' })) {
+        one(member(route, 'when'), {
+            owner: owner('route', route, 'name', 'id'),
+            part: 'route',
+            path: ['routing', step(route), 'when'],
+            context: 'routing.when',
+            cel: true
+        })
+    }
+    for (const card of items(document, 'cards', { owner: nowhere('card'), part: 'card' })) {
+        many(
+            member(card, 'blocks'),
+            { owner: owner('card', card, 'event'), part: 'card', context: 'card', cel: false },
+            ['cards', step(card), 'blocks']
+        )
+    }
+
+    return out
+}
+
+/** What one name read is: `name` is undefined where which variable is only known when it is read. */
+type Read = { name: string | undefined }
+
+/** `project.vars.KEY`, or `project` and `project.vars` as a whole, which read any of them. */
+const variableOf = (path: readonly (string | number)[]) => {
+    if (path[0] !== 'project' || (path.length > 1 && path[1] !== 'vars')) return undefined
+
+    return { name: typeof path[2] === 'string' ? path[2] : undefined }
+}
+
+/** The variables `source` reads; undefined where it cannot be read. */
+export function readsIn(source: string, context: ContextId, cel: boolean): Read[] | undefined {
+    if (!allows(context, 'project')) return []
+
+    if (cel) {
+        if (!compileCel(source, context).program) return undefined
+
+        return mentionedNames(source, context).flatMap(({ path }) => {
+            const read = variableOf(path)
+            return read ? [read] : []
+        })
+    }
+    const { ast } = parseTemplate(source)
+    if (!ast) return undefined
+
+    return ast.parts.flatMap((part) => {
+        const read = part.kind === 'interpolation' ? variableOf(part.path) : undefined
+        return read ? [read] : []
+    })
+}
+
+export interface VariableUses {
+    /** The texts that read each variable by name, each text once. */
+    named: Map<string, Text[]>
+    /** Texts that read a variable without saying which. */
+    unnamed: Text[]
+    /** Where what stands cannot be read, so it may read any of them. */
+    unread: Place[]
+}
+
+export function variableUses(document: unknown): VariableUses {
+    const { texts, unread } = walk(document)
+    const named = new Map<string, Text[]>()
+    const unnamed: Text[] = []
+
+    for (const text of texts) {
+        const reads = readsIn(text.source, text.context, text.cel)
+        if (!reads) {
+            unread.push(text)
+            continue
+        }
+        for (const name of new Set(reads.map((read) => read.name))) {
+            if (name === undefined) unnamed.push(text)
+            else named.set(name, [...(named.get(name) ?? []), text])
+        }
+    }
+
+    return { named, unnamed, unread }
+}
