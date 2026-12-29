@@ -231,6 +231,10 @@ const TRAILS = {
     '/projects': [['nav.projects']],
     '/import': [['nav.projects', '/projects'], ['crumbs.importProject']],
     '/projects/$project': [['nav.configuration']],
+    '/projects/$project/configure/environments': [
+        ['nav.configuration', '/projects/$project'],
+        ['nav.environments']
+    ],
     '/projects/$project/configure/actions': [['nav.configuration', '/projects/$project'], ['nav.actions']],
     '/projects/$project/configure/actions/$action': [
         ['nav.configuration', '/projects/$project'],

@@ -552,6 +552,13 @@ export interface ConnectorKindView {
     } | null
 }
 
+/** What the organization requires, whatever a project's document says (12 §16). */
+export interface Guardrails {
+    minApprovalsOnProtected: number
+    preventSelfApprovalOnProtected: boolean
+    requireApprovalForProtectedScope: boolean
+}
+
 /** What testing a connection found: each check says what is wrong and how to fix it. */
 export interface ConnectionTest {
     status: 'ok' | 'degraded' | 'error'
@@ -1473,6 +1480,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        /** What the organization holds every configuration of the project to. */
+        guardrails: (project: string) => call<Guardrails>(configPath(project, '/guardrails')),
         /** What the project still needs; `check: 'workflow'` also reads its GitHub workflow files. */
         setupChecklist: (project: string, check?: 'workflow') =>
             call<SetupChecklistAnswer>(

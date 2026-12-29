@@ -87,6 +87,12 @@ export function Chunk<Props extends object = Record<never, never>>({
     )
 }
 
+export const environmentsChunk = chunkOf(() =>
+    import('./environments.tsx').then((module) => module.ProjectEnvironments)
+)
+
+export const EnvironmentsPage = () => <Chunk of={environmentsChunk} />
+
 export const rulesChunk = chunkOf(() => import('./rules.tsx').then((module) => module.ProjectRules))
 
 export const RulesPage = () => <Chunk of={rulesChunk} />

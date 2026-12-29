@@ -228,6 +228,7 @@ describe('the frame', () => {
             ['Releases', '/projects/web/releases'],
             ['Runs', '/projects/web/runs'],
             ['Configuration', '/projects/web'],
+            ['Environments', '/projects/web/configure/environments'],
             ['Actions', '/projects/web/configure/actions'],
             ['Rules', '/projects/web/configure/rules'],
             ['Export', '/projects/web/export']

@@ -44,6 +44,7 @@ import { ProjectActions } from './actions.tsx'
 import { readAuditSearch, readProjectAuditSearch } from './audit-search.ts'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
+import { ProjectEnvironments } from './environments.tsx'
 import { ExportProject } from './export.tsx'
 import { readAt } from './follow.ts'
 import { ImportProject, readImportSearch } from './import.tsx'
@@ -144,7 +145,14 @@ const doneChecklist = (): SetupChecklistAnswer => ({
     ).map((key) => ({ key, state: 'done' as const, skippable: false })) as SetupChecklistAnswer['items']
 })
 
+const defaultGuardrails = () => ({
+    minApprovalsOnProtected: 1,
+    preventSelfApprovalOnProtected: true,
+    requireApprovalForProtectedScope: true
+})
+
 export const server = {
+    guardrails: defaultGuardrails() as Record<string, unknown> | null,
     userId: 'u-owner',
     signOut: 200,
     permissions: [] as string[],
@@ -1057,6 +1065,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return answer
     }
 
+    if (url === `${config}/guardrails`) {
+        return server.guardrails
+            ? json(200, server.guardrails)
+            : json(500, { code: 'internal', detail: 'Something went wrong.' })
+    }
+
     if (url === config && server.configFailures > 0) {
         server.configFailures -= 1
         return json(503, { code: 'unavailable', detail: 'Down for a moment.' })
@@ -1441,6 +1455,11 @@ export async function render(path: string, framed = false, prime?: (client: Quer
             configure.addChildren([
                 createRoute({ getParentRoute: () => configure, path: '/', component: ConfigureIndex }),
                 createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'environments',
+                    component: ProjectEnvironments
+                }),
                 createRoute({ getParentRoute: () => configure, path: 'actions', component: ProjectActions }),
                 createRoute({
                     getParentRoute: () => configure,
@@ -1603,6 +1622,7 @@ export function scriptedPages() {
 
             templateProblem: null,
 
+            guardrails: defaultGuardrails(),
             setupChecklist: doneChecklist(),
             setupChecklistWorkflow: null,
             setupChecklistProblem: null,

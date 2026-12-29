@@ -8,6 +8,7 @@ import {
     ConfigureIcon,
     ConnectionsIcon,
     ExportIcon,
+    GlobeIcon,
     MembersIcon,
     PasskeyIcon,
     ProjectsIcon,
@@ -33,6 +34,7 @@ export type FrameLabelKey =
     | 'nav.releases'
     | 'nav.runs'
     | 'nav.configuration'
+    | 'nav.environments'
     | 'nav.actions'
     | 'nav.rules'
     | 'nav.access'
@@ -123,6 +125,13 @@ export const projectPages: FramePage[] = [
         to: '/projects/$project',
         Icon: ConfigureIcon,
         exact: true
+    },
+    {
+        id: 'environments',
+        labelKey: 'nav.environments',
+        to: '/projects/$project/configure/environments',
+        Icon: GlobeIcon,
+        exact: false
     },
     {
         id: 'actions',
