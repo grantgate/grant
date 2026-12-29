@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// What is done with a release: its page, the runs, and the page a chat link opens.
+
+import { pressed } from '../../server/src/link-routes.docs.ts'
+import { releaseActionsAnswer } from '../../server/src/release-action-routes.docs.ts'
+import { releaseDetail } from '../../server/src/release-reads.docs.ts'
+import { eventPage, oneRun, runFilters, runPage } from '../../server/src/run-read-routes.docs.ts'
+import { type Area, endpoint, has } from './area.ts'
+import { release } from './builder.ts'
+import { AT, LATER, organization, project } from './data.ts'
+import { waiting } from './organization.ts'
+
+const offer = (order: number) => ({
+    id: 'deploy',
+    label: 'Deploy',
+    style: 'primary' as const,
+    dangerous: false,
+    recommended: order === 0,
+    recommendReason: order === 0 ? 'Try it here first.' : null,
+    warnings: order === 1 ? [{ ruleId: 'careful', reason: 'A risky release.' }] : [],
+    inputs: [
+        {
+            key: 'reason',
+            label: 'Why now',
+            type: 'text' as const,
+            help: '',
+            required: true,
+            conditional: false,
+            supported: true,
+            default: null,
+            options: []
+        }
+    ],
+    confirm: order === 1 ? { kind: 'typed' as const, expected: 'v1.4.0', headerValue: 'v1.4.0' } : null,
+    reasonRequired: order === 1,
+    stepUp: false,
+    approvalsRequired: order,
+    blocked: null
+})
+
+export const operateArea: Area = {
+    endpoints: [
+        endpoint('GET', 'releases/rel-1', releaseDetail, () => ({
+            release,
+            changes: [
+                {
+                    sha: '9f2c1ab4e7d1',
+                    message: 'Make the cart faster',
+                    author: { name: 'Alice Moreau', login: 'alice' },
+                    pr: 12,
+                    prUrl: 'https://example.com/pull/12',
+                    issues: ['SHOP-3'],
+                    committedAt: AT
+                }
+            ],
+            project,
+            events: [{ id: 1, type: 'announced' as const, actor: 'token:t-1', payload: {}, createdAt: AT }],
+            olderEvents: false
+        })),
+        endpoint('GET', 'releases/rel-1/actions', releaseActionsAnswer, () => ({
+            releaseId: release.id,
+            releaseRevision: 1,
+            configRevisionId: 'r-0',
+            draftVersion: null,
+            incomplete: null,
+            places: ['staging', 'production'].map((id, order) => ({
+                environment: {
+                    id,
+                    name: order === 0 ? 'Staging' : 'Production',
+                    protected: order === 1,
+                    color: order === 0 ? ('blue' as const) : ('orange' as const),
+                    order
+                },
+                lastSucceeded: null,
+                blocked: null,
+                actions: [offer(order)]
+            }))
+        })),
+        endpoint('GET', 'runs', runPage, (state) => ({
+            items: state.empty ? [] : [waiting],
+            nextCursor: null
+        })),
+        endpoint('GET', 'projects/shop/runs/filters', runFilters, () => ({
+            requesters: { items: [{ id: 'u-bob', name: 'Bob Stone' }], more: false }
+        })),
+        endpoint('GET', 'projects/shop/runs/7', oneRun, () => ({
+            run: {
+                ...waiting,
+                environment: { id: 'production', name: 'Production', protected: true },
+                release: { ...waiting.release, commitSha: release.commitSha },
+                reason: 'The fix for the cart.',
+                inputs: [{ key: 'reason', label: 'Why now', value: 'The fix for the cart.' }],
+                releaseChanged: false,
+                executor: 'http.request' as const,
+                resultMode: 'fire_and_forget' as const,
+                timeoutAt: null,
+                result: null,
+                checklist: null,
+                approval: {
+                    required: 1,
+                    counting: 0,
+                    expiresAt: LATER,
+                    decisions: [],
+                    approvers: { roles: ['approver'], named: 0, unsupportedGroups: 0 },
+                    mine: { canApprove: true, canReject: true, blocked: null, rejectBlocked: null }
+                }
+            },
+            events: [],
+            olderEvents: false
+        })),
+        endpoint('GET', 'runs/run-1/events', eventPage, () => ({ events: [], newerEvents: false })),
+        endpoint('GET', 'links/token', pressed, () => ({
+            link: { id: 'l-1', expiresAt: LATER },
+            organizationId: organization.id,
+            requester: { id: 'u-alice', name: 'Alice Moreau', email: 'alice@acme.test' },
+            project,
+            release: {
+                id: release.id,
+                tag: release.tag,
+                version: release.version,
+                type: release.type,
+                status: release.status,
+                revision: release.revision
+            },
+            pressedRevision: 1,
+            configRevisionId: 'r-0',
+            action: { id: 'deploy', label: 'Deploy', style: 'primary' as const, inputs: [] },
+            environment: { id: 'production', name: 'Production', protected: true, color: 'orange' as const },
+            outdated: null
+        }))
+    ],
+    scenes: [
+        { name: 'confirm a link', path: '/l/token', ready: has('Production') },
+        { name: 'release', path: '/projects/shop/releases/rel-1', ready: has('Make the cart faster') },
+        { name: 'runs', path: '/projects/shop/runs', ready: has('#7') },
+        { name: 'runs empty', path: '/projects/shop/runs', state: { empty: true }, ready: 'main .empty' },
+        { name: 'run', path: '/projects/shop/runs/7', ready: has('The fix for the cart.') }
+    ]
+}
