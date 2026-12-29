@@ -20,6 +20,8 @@ import {
     zonedTime
 } from '../freeze-facts.ts'
 import { dateWords, inZone, weekdayName, weeklyWords } from '../freeze-words.ts'
+import { HelpButton } from '../help-button.tsx'
+import type { HelpTopic } from '../help-topics.ts'
 import { useLocale } from '../i18n.ts'
 import { span } from './action-guards.tsx'
 import type { Builder } from './configure.tsx'
@@ -39,7 +41,7 @@ export function EnvironmentFreezes({ builder, environment }: { builder: Builder;
     const behavior = policyAt(environment, 'freezeBehavior')
 
     return (
-        <section>
+        <section data-help="environment.policies.freeze">
             <h3 className="h">{t('environments.freezes.title')}</h3>
             <p className="help">{t('environments.freezes.blocks')}</p>
             {behavior !== undefined && behavior !== 'block' && (
@@ -106,8 +108,21 @@ function Windows({ builder, environment, kind }: { builder: Builder; environment
     }
 
     return (
-        <div className="freezes" ref={box}>
-            <h4 className="label">{t(`environments.freezes.${kind}Title`)}</h4>
+        <div className="freezes" ref={box} data-help={`environment.policies.${kind}` satisfies HelpTopic}>
+            <div className="helphead">
+                <h4 className="label">{t(`environments.freezes.${kind}Title`)}</h4>
+                {kind === 'freeze' ? (
+                    <HelpButton
+                        topic="environment.policies.freeze"
+                        name={t('environments.freezes.freezeTitle')}
+                    />
+                ) : (
+                    <HelpButton
+                        topic="environment.policies.freezeDates"
+                        name={t('environments.freezes.freezeDatesTitle')}
+                    />
+                )}
+            </div>
             {windows.length > 0 && (
                 <ul className="freezes__list">
                     {windows.map((item, at) => {

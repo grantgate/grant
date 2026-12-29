@@ -2,6 +2,7 @@
 // A question over the page: a modal dialog, so the browser holds the focus in it and closes it with Escape.
 // While what was asked is on its way it stays, as its answer is said in it.
 import { type ReactNode, type SyntheticEvent, useId, useLayoutEffect, useRef } from 'react'
+import { closeHelpIn } from './help-state.ts'
 
 interface DialogProps {
     /** The heading; a dialog with none says its name with a label instead. */
@@ -47,6 +48,7 @@ export function Dialog({
         const opener = document.activeElement as HTMLElement | null
         node.showModal()
         return () => {
+            closeHelpIn(node)
             node.close()
             // One opened again while what opened it was disabled has nowhere to give the focus back to: the
             // keyboard is then left in it, or on the body.

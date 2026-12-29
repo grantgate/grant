@@ -1776,3 +1776,39 @@
         }
     }
 }
+
+/* Help asked from a dialog is drawn in it (help.css has the drawer). */
+@layer components {
+    /* Beside a dialog down the right side. */
+    @media (min-width: 64rem) {
+        .dialog.sheet .helppanel {
+            inset-inline: auto 33rem;
+        }
+    }
+
+    @media (max-width: 63.99rem) {
+        /* The dialog keeps to the top half, and scrolls there. */
+        .dialog:has(.helppanel),
+        .dialog.sheet:has(.helppanel) {
+            height: 50dvh;
+            max-height: 50dvh;
+            margin-block: 0 auto;
+        }
+    }
+
+    /* A dialog in the middle of the window has no room beside it either. */
+    @media (min-width: 64rem) {
+        .dialog:not(.sheet) .helppanel {
+            inset: auto 0 0 0;
+            width: auto;
+            height: 40dvh;
+            border-inline-start: 0;
+            border-top: 1px solid var(--line);
+        }
+
+        .dialog:not(.sheet):has(.helppanel) {
+            max-height: 55dvh;
+            margin-block: var(--s-4) auto;
+        }
+    }
+}

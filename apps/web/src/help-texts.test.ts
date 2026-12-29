@@ -53,10 +53,17 @@ describe('the help texts', () => {
         expect([...reached].sort()).toEqual(Object.keys(en).sort())
     })
 
-    it('has no `?` named that no page draws', () => {
+    it('has no topic that no page draws, and no box that names another', () => {
         const source = Object.values(pages).join('\n')
 
-        for (const topic of HELP_TOPICS) expect(source, topic).toContain(`<HelpButton topic="${topic}"`)
+        for (const topic of HELP_TOPICS) {
+            const key = topic.replaceAll('.', '\\.')
+
+            expect(source, topic).toMatch(new RegExp(`<HelpButton\\s+topic="${key}"|data-help="${key}"`))
+        }
+        for (const [, named] of source.matchAll(/data-help="([^"]+)"/g)) {
+            expect(HELP_TOPICS as readonly string[]).toContain(named)
+        }
     })
 
     it.each([

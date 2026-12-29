@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The drawer that says what a thing is for (04 §3.5): beside the page on a wide screen, a sheet at the foot
-// of a small one. It is no dialog, so the page is edited with it open.
+// of a small one. It is no dialog, so the page is edited with it open. Asked from a modal dialog, it is drawn
+// inside that dialog, where it can be pressed.
 
 import { ArrowIcon, CloseIcon, ErrorIcon } from '@grantgate/ui'
 import { useLocation } from '@tanstack/react-router'
@@ -12,7 +13,9 @@ import {
     backHelp,
     closeHelp,
     followHelp,
+    helpHost,
     isHelpOpen,
+    leaveHelp,
     linkHelp,
     type OpenHelp,
     openHelp,
@@ -30,7 +33,7 @@ export function HelpPanel() {
 
     // What was asked of one page says nothing of the next.
     // biome-ignore lint/correctness/useExhaustiveDependencies: the address is what closes it
-    useEffect(() => () => closeHelp(), [pathname])
+    useEffect(() => () => leaveHelp(), [pathname])
 
     useEffect(() => {
         // The shortcut (04 §18.1): what types `/`, and the key in its place where that types no Latin
@@ -43,11 +46,13 @@ export function HelpPanel() {
 
             if (event.key === 'Escape') {
                 const at = event.target as Element
-                // Not from a dialog over the page, which Escape closes.
-                if (!isHelpOpen() || at.closest?.('dialog')) return
+                // From the drawer or from where it belongs, not from a dialog over it.
+                const host = at.closest?.('dialog') ?? null
+                if (!isHelpOpen() || !(at.closest?.('.helppanel') || host === helpHost())) return
                 // A menu opened since is what Escape closes, which the browser does if left to it.
                 if (document.querySelector('[popover]:popover-open')) return
 
+                // In a dialog, the dialog stays: Escape closes what was opened last.
                 event.preventDefault()
                 closeHelp()
                 return
@@ -56,15 +61,16 @@ export function HelpPanel() {
             if (!isSlash(event) || (event.shiftKey && event.key !== '/')) return
 
             const from = document.activeElement === document.body ? null : document.activeElement
-            // Behind a dialog the drawer cannot be read.
-            if (from?.closest('dialog')) return
-            if (isHelpOpen()) {
+            const dialog = from?.closest('dialog') ?? null
+            // It closes what is where the focus is. Behind a dialog nobody sees it: it is opened here.
+            if (isHelpOpen() && helpHost() === dialog) {
                 event.preventDefault()
                 closeHelp()
                 return
             }
+            // Within a dialog only what that dialog says of itself: the page behind it cannot be read.
             const area = from?.closest('[data-help]') ?? document.querySelector('main [data-help]')
-            if (!area) return
+            if (!area || (dialog && !dialog.contains(area) && !area.contains(dialog))) return
 
             event.preventDefault()
             openHelp(area.getAttribute('data-help') as string, from as HTMLElement | null)
@@ -74,10 +80,10 @@ export function HelpPanel() {
         return () => document.removeEventListener('keydown', onKey)
     }, [])
 
-    return open ? createPortal(<Panel open={open} />, document.body) : null
+    return open ? createPortal(<Panel open={open} />, open.host ?? document.body) : null
 }
 
-/** The focus is moved once for each time a text is asked for. */
+/** The focus is moved once for each time a text is asked for, also where the drawer is drawn anew. */
 let moved = 0
 
 /** What the box lies under is scrolled into sight: the drawer never covers what is being edited. */
@@ -107,7 +113,8 @@ function Panel({ open }: { open: OpenHelp }) {
     const text = loaded?.[topic]
 
     useEffect(() => {
-        if (moved === open.asked) return
+        // Not for what is back from under a dialog either: that was asked for before.
+        if (open.asked <= moved) return
 
         moved = open.asked
         heading.current?.focus()
@@ -121,8 +128,12 @@ function Panel({ open }: { open: OpenHelp }) {
 
             // A `?` says what it opens by being pressed, which the focus it takes first must not.
             const area = following && !at.closest('.helpbtn') ? at.closest('[data-help]') : null
-            if (area) followHelp(area.getAttribute('data-help') as string, at)
-            clearOf(panel.current, at)
+            // In a dialog only a part of it: the page's, around it, is not what is being edited. A press on
+            // words leaves the focus on the dialog itself.
+            const within = at.closest('dialog')
+            if (area && (!within || within.contains(area)))
+                followHelp(area.getAttribute('data-help') as string, at)
+            if (at.closest('dialog') === helpHost()) clearOf(panel.current, at)
         }
 
         document.addEventListener('focusin', onFocus)
