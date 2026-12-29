@@ -11,6 +11,7 @@ import { isItemList, isObject, keyOf, member, type Path, strings } from '../draf
 import type { Located } from '../draft-issues.ts'
 import { sourcesOf } from '../release-type-facts.ts'
 import { readPattern } from '../tag-pattern.ts'
+import { neverMatches } from '../tag-verdict.ts'
 import { useUnfinished } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
@@ -295,8 +296,8 @@ function Branches({ type, live, found, put }: TypeForm) {
         return <Unwritable what={t('releaseTypes.branches')} />
     }
     const wrong = list.map((glob) => readPattern('glob', glob).wrong).find(Boolean)
-    // The server matches a branch as it is written, and no branch has a space around its name.
-    const spaced = list.find((glob) => glob !== glob.trim())
+    // The server matches a branch as it is written: one that no branch's name can be is said to match none.
+    const dead = list.find(neverMatches)
 
     return (
         <>
@@ -326,10 +327,19 @@ function Branches({ type, live, found, put }: TypeForm) {
                     />
                 )}
             </Labelled>
-            {spaced !== undefined && (
+            {dead !== undefined && (
                 <p className="fault fault--care">
                     <WarnIcon />
-                    <span>{t('releaseTypes.branchSpaced', { branch: spaced })}</span>
+                    <span>
+                        {t(
+                            neverMatches(dead) === 'ref'
+                                ? 'releaseTypes.branchRef'
+                                : 'releaseTypes.branchSpaced',
+                            {
+                                branch: dead
+                            }
+                        )}
+                    </span>
                 </p>
             )}
         </>

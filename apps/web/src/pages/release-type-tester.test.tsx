@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { TestedTag } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
+import { coreAnswer } from '../tag-answer.fixtures.ts'
 import { movedClock } from './conditions.fixtures.tsx'
 import {
     asStored,
@@ -93,6 +94,20 @@ const problem = (status: number, body: Record<string, unknown>, headers: Record<
         headers: { 'content-type': 'application/problem+json', ...headers }
     })
 
+/** Answers as the server does of the document's types, by what announcing asks. */
+const announcing = (document: unknown) => {
+    const { releaseTypes } = asStored(document)
+    server.tagTest = async (body) => {
+        const results = await Promise.all(body.tags.map((tag) => coreAnswer(releaseTypes, tag)))
+        return new Response(JSON.stringify({ results }), { headers: { 'content-type': 'application/json' } })
+    }
+}
+/** Opens the page of `mobile` among types answered for as announcing has them. */
+const among = async (...releaseTypes: object[]) => {
+    announcing({ ...starter, releaseTypes })
+    await open({ ...starter, releaseTypes })
+}
+const typedSaid = () => tester()?.querySelector('.tagtest__typed')?.textContent ?? ''
 const releases = (...tags: Array<[string, string]>) => {
     server.releases = tags.map(([tag, type]) => releaseAt(tag, { type }))
 }
@@ -114,7 +129,6 @@ const open = async (document: unknown = document_) => {
 const main = () => window.document.querySelector('main') as HTMLElement
 const tester = () => main().querySelector('.tagtest') as HTMLElement | null
 const said = () => tester()?.textContent ?? ''
-const typedSaid = () => tester()?.querySelector('.tagtest__typed')?.textContent ?? ''
 const rows = () =>
     [...(tester()?.querySelectorAll('tbody tr') ?? [])].map((row) =>
         [...row.querySelectorAll('th, td')].map((cell) => cell.textContent)
@@ -144,19 +158,23 @@ describe('the tag tester', () => {
         expect(said()).toContain('Mobile takes 1 of the last 2 releases.')
     })
 
-    it('tries a typed tag, and says whether the type takes it', async () => {
-        answers(alone)
+    it('tries a typed tag, and says the version and what else takes it', async () => {
+        answers()
         await open()
         expect(said()).toContain('No release in Grant yet')
 
         await tryTag('  mobile-v1.4.2 ')
 
         expect(asked().at(-1)?.tags).toEqual(['mobile-v1.4.2'])
-        expect(typedSaid()).toContain('Mobile takes it')
+        expect(said()).toContain('Refused')
+        expect(said()).toContain('Web app also takes some of these tags, such as mobile-v1.4.2.')
+        // Why it is refused, and not only that another takes it, which would read as if it went there.
+        expect(said()).toContain('Web app also takes it, so it is refused when CI announces it.')
+        expect(said()).not.toContain('Web app takes it.')
 
         await tryTag('v3')
-        expect(typedSaid()).toContain('Not Mobile')
-        expect(typedSaid()).toContain('It does not match the tag pattern.')
+        expect(said()).toContain('Not Mobile')
+        expect(said()).toContain('Web app takes it.')
     })
 
     it('says the parts of the version where the type alone takes the tag', async () => {
@@ -168,16 +186,15 @@ describe('the tag tester', () => {
         expect(said()).toContain('Version read: 1.4.2 · major 1 · minor 4 · patch 2 · prerelease rc.1')
     })
 
-    it('says of a type that names branches that the test does not know the branch', async () => {
-        releases(['mobile-v2', 'mobile'])
+    it('says that the type takes a tag another type has a release of', async () => {
+        releases(['mobile-v9', 'web'])
         answers(alone)
         await open({
             ...starter,
-            releaseTypes: [{ ...mobile, matching: { ...mobile.matching, branches: ['main', 'release/*'] } }]
+            releaseTypes: [mobile, { ...web, matching: { tagPattern: { value: 'w*' } } }]
         })
 
-        expect(rows()).toEqual([['mobile-v2', 'Yes', '1.4.2']])
-        expect(said()).toContain('Mobile takes only builds from main and release/*.')
+        expect(said()).toContain('This type takes mobile-v9, which is a release of Web app already.')
     })
 
     it('asks about a type only people make releases of as one made by hand', async () => {
@@ -194,6 +211,7 @@ describe('the tag tester', () => {
         expect((asked()[0] as { type?: string }).type).toBe('mobile')
         expect(rows()).toEqual([['mobile-v2', 'Yes', '1.4.2']])
         expect(said()).not.toContain('Refused')
+        expect(said()).toContain('Whoever creates a release by hand picks its type.')
     })
 
     it('tries the draft again once a change is saved, keeping the last answer until then', async () => {
@@ -268,6 +286,153 @@ describe('the tag tester', () => {
         expect(rows()).toHaveLength(1)
     })
 
+    const on = (type: typeof mobile, ...branches: string[]) => ({
+        ...type,
+        matching: { ...type.matching, branches }
+    })
+    const decides = 'The test does not know the branch a build is from, and here that decides.'
+
+    it('says which branches give it to which, where two types are told apart by theirs', async () => {
+        releases(['mobile-v2.0.0', 'mobile'])
+        await among(on(mobile, 'main', 'develop'), on(web, 'release/*'))
+        await tryTag('mobile-v3.0.0')
+
+        expect(said()).not.toContain('Refused')
+        expect(typedSaid()).toContain('Depends on the branch')
+        expect(typedSaid()).toContain(
+            `${decides} Mobile takes it from main and develop. Web app takes it from release/*. A branch that both lists match is refused. With no branch named, an announcement is refused.`
+        )
+        // Said once: the sentences above name the branches.
+        expect(said()).not.toContain('Mobile takes only builds from')
+        expect(said()).toContain('Web app also takes some of these tags, such as mobile-v3.0.0.')
+        expect(said().split('Mobile takes it from main and develop.')).toHaveLength(2)
+        expect(rows()).toEqual([['mobile-v2.0.0', 'Depends on the branch', '2.0.0']])
+        expect(said()).toContain('Mobile takes 0 of the last 1 release. 1 more depends on the branch.')
+    })
+
+    const elsewhere = (name: string) =>
+        `${name} takes it from any other branch. From main, or with no branch named, an announcement is refused.`
+
+    it('gives the type for any branch what the one for some does not list', async () => {
+        await among(mobile, on(web, 'main'))
+        await tryTag('mobile-v3.0.0')
+
+        expect(typedSaid()).toContain('Depends on the branch')
+        expect(typedSaid()).toContain(elsewhere('Mobile'))
+    })
+
+    it('never gives the one for some branches a tag that one for any branch takes too', async () => {
+        releases(['mobile-v2.0.0', 'mobile'])
+        await among(on(mobile, 'main'), web)
+
+        expect(rows()).toEqual([['mobile-v2.0.0', 'No', elsewhere('Web app')]])
+        expect(said()).toContain('Mobile takes 0 of the last 1 release.')
+        expect(said()).not.toContain('depends on the branch.')
+        // With no tag typed, the warning is where who has it from where is said.
+        expect(said()).toContain(
+            `Web app also takes some of these tags, such as mobile-v2.0.0. ${elsewhere('Web app')}`
+        )
+        await tryTag('mobile-v3.0.0')
+        expect(typedSaid()).toContain('Not Mobile')
+        expect(typedSaid()).toContain(elsewhere('Web app'))
+    })
+
+    it('matches a branch written with a space around it to none, as announcing does', async () => {
+        await among(on(mobile, 'main '), web)
+        await tryTag('mobile-v3.0.0')
+
+        expect(typedSaid()).toContain('Not Mobile')
+        expect(typedSaid()).toContain(
+            'Web app takes it from any other branch. With no branch named, an announcement is refused.'
+        )
+    })
+
+    it('refuses what two types with the same branches take', async () => {
+        releases(['mobile-v2.0.0', 'mobile'])
+        await among(on(mobile, 'main'), on(web, 'main'))
+        await tryTag('mobile-v3.0.0')
+
+        expect(typedSaid()).toContain('Refused')
+        expect(typedSaid()).toContain('Web app also takes it, so it is refused when CI announces it.')
+        expect(said()).not.toContain('Depends on the branch')
+    })
+
+    it('says why a type does not take a tag that the branch decides between two others', async () => {
+        releases(['v1.0.0', 'web'], ['mobile-v1.0.0', 'mobile'])
+        const other = { ...on(web, 'release/*'), id: 'other', name: 'Other' }
+        const narrow = { ...on(web, 'main'), matching: { tagPattern: { value: 'v*' }, branches: ['main'] } }
+        await among(mobile, narrow, { ...other, matching: { ...narrow.matching, branches: ['release/*'] } })
+        await tryTag('v2.0.0')
+
+        expect(typedSaid()).toContain('Not Mobile')
+        expect(typedSaid()).toContain('It does not match the tag pattern.')
+        expect(said()).not.toContain('Depends on the branch')
+        expect(rows()[0]).toEqual(['v1.0.0', 'No', 'It does not match the tag pattern.'])
+        expect(said()).not.toContain('more depend')
+    })
+
+    it.each([[[]], [['main']]])(
+        'does not say that two types take a tag they tie for, where this one does not, on %j',
+        async (branches) => {
+            const tied = (id: string) => ({
+                ...web,
+                id,
+                name: id,
+                matching: { tagPattern: { value: 'v*' }, ...(branches.length > 0 && { branches }) }
+            })
+            await among(mobile, tied('web'), tied('api'))
+            await tryTag('v1.0.0')
+
+            expect(typedSaid()).toContain('Refused')
+            expect(typedSaid()).toContain('matches more than one release type')
+            expect(typedSaid()).toContain('It does not match the tag pattern.')
+            expect(typedSaid()).not.toContain('take it')
+        }
+    )
+
+    it('says who has a release’s tag from where, beside a typed tag that two others share', async () => {
+        releases(['mobile-v1.0.0', 'mobile'])
+        const other = { ...web, id: 'other', name: 'Other', matching: { tagPattern: { value: 'v*' } } }
+        await among(mobile, on(web, 'main'), on(other, 'release/*'))
+        await tryTag('v2.0.0')
+
+        expect(typedSaid()).toContain('Web app takes it from main.')
+        expect(said()).toContain(
+            `Web app also takes some of these tags, such as mobile-v1.0.0. ${elsewhere('Mobile')}`
+        )
+    })
+
+    it('warns first of a tag that is refused whatever the branch is', async () => {
+        releases(['mobile-v1.0.0', 'mobile'], ['hot-v1.0.0', 'mobile'])
+        const named = (id: string, value: string, ...branches: string[]) => ({
+            ...mobile,
+            id,
+            name: id,
+            matching: { tagPattern: { value }, branches }
+        })
+        await among(
+            { ...named('mobile', '*v*', 'main') },
+            named('web', 'mobile-*', 'release/*'),
+            named('hot', 'hot-*'),
+            named('fix', 'hot-*')
+        )
+
+        expect(said()).toContain('hot and fix also take some of these tags, such as hot-v1.0.0.')
+        expect(said()).toContain('is refused when CI announces it.')
+    })
+
+    it('says of a type that names branches that the test does not know the branch', async () => {
+        releases(['mobile-v2', 'mobile'])
+        answers(alone)
+        await open({
+            ...starter,
+            releaseTypes: [{ ...mobile, matching: { ...mobile.matching, branches: ['main', 'release/*'] } }]
+        })
+
+        expect(rows()).toEqual([['mobile-v2', 'Yes', '1.4.2']])
+        expect(said()).toContain('Mobile takes only builds from main and release/*.')
+    })
+
     it('does not say a tag is taken where the answer refuses it for another reason', async () => {
         releases(['mobile-v2', 'mobile'])
         const message = 'Release type web has a tag pattern that cannot be used.'
@@ -291,6 +456,18 @@ describe('the tag tester', () => {
         expect(typedSaid()).toContain('Refused')
         expect(typedSaid()).toContain(message)
     })
+
+    it.each([[['web', 'mobile']], [['mobile', 'web']]])(
+        'does not warn of a tag this type has a release of beside another, listed as %j',
+        async (types) => {
+            releases(...types.map((each): [string, string] => ['mobile-v9', each]))
+            answers(alone)
+            await open()
+
+            expect(rows()).toHaveLength(1)
+            expect(said()).not.toContain('which is a release of')
+        }
+    )
 
     const tagged = (count: number) =>
         Array.from({ length: count }, (_, at): [string, string] => [`mobile-v${at}`, 'mobile'])
