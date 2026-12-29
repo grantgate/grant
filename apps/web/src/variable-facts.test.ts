@@ -103,6 +103,21 @@ const TEMPLATES: Record<string, [Part, (text: string) => unknown]> = {
             }
             return document
         }
+    ],
+    'where the options of an input come from': [
+        'remote',
+        (text) =>
+            withInput({
+                type: 'select',
+                options: {
+                    remote: {
+                        url: `https://api.acme.test/${text}`,
+                        itemsPath: 'items',
+                        valueField: 'id',
+                        labelField: 'name'
+                    }
+                }
+            })
     ]
 }
 
@@ -182,12 +197,15 @@ describe('what reads a variable', () => {
         expect(judged(document)).toEqual([[part, published(document)]])
     })
 
-    it('finds it in the default of an input, which publishing takes without a word', () => {
-        const document = withInput({ default: { expr: 'project.vars.GONE' } })
+    it.each(['project.vars.GONE', 'has(project.vars.GONE) ? project.vars.GONE : "y"'])(
+        'finds it in the default of an input as %s, and says what publishing says',
+        (expr) => {
+            const document = withInput({ default: { expr } })
 
-        expect(judged(document)).toEqual([['inputDefault', 'silent']])
-        expect(published(document)).toBe('silent')
-    })
+            expect(judged(document)).toEqual([['inputDefault', published(document)]])
+            expect(published(document)).toBe('warns')
+        }
+    )
 
     it('is not misled by the name written as text, or read nowhere', () => {
         const uses = variableUses(

@@ -354,8 +354,6 @@ function blankWithout(ast: TemplateAst, name: string) {
 }
 
 export function whenMissing(text: Text, name: string): Missing {
-    if (text.part === 'result' || text.part === 'reason') return 'warns'
-
     if (CONDITIONS.includes(text.part)) {
         // As publishing judges it: only this name is not there.
         const { fails, reads } = judgeNames(text.source, text.context, (path, length) =>
@@ -365,10 +363,10 @@ export function whenMissing(text: Text, name: string): Missing {
 
         return fails && reads.some((read) => !read.asked) ? 'stops' : 'warns'
     }
-    if (text.part !== 'mapping' && text.part !== 'settings') return 'silent'
+    if (text.part !== 'mapping' && text.part !== 'settings') return 'warns'
 
     const { ast } = parseTemplate(text.source)
-    if (!ast) return 'silent'
+    if (!ast) return 'warns'
     const bare = (readsIn(text.source, text.context, false) ?? []).some(
         (read) => read.name === name && !read.fallback
     )
