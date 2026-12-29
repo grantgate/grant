@@ -30,6 +30,9 @@
             "env": ["GRANT_TEST_PG_URL", "GRANT_REQUIRE_PG"],
             "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/src/content/docs/**"]
         },
+        "@grantgate/web#typecheck": {
+            "dependsOn": ["^build", "@grantgate/server#build"]
+        },
         "@grantgate/web#test": {
             "dependsOn": ["^build"],
             "outputs": ["coverage/**"],
@@ -39,6 +42,11 @@
                 "$TURBO_ROOT$/apps/docs/src/content/help/**",
                 "$TURBO_ROOT$/apps/docs/src/assets/**"
             ]
+        },
+        "a11y": {
+            "dependsOn": ["build", "@grantgate/server#build"],
+            "cache": false,
+            "passThroughEnv": ["A11Y_BROWSER", "PLAYWRIGHT_BROWSERS_PATH"]
         },
         "dev": {
             "dependsOn": ["^build"],

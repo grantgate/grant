@@ -20,7 +20,7 @@ top of the CI a team already has. Each project designs its own environments, rel
 | Task                                                    | Command                                          |
 | ------------------------------------------------------- | ------------------------------------------------ |
 | Server (:8080) and dashboard (proxies `/api`, `/hooks`) | `pnpm dev`                                       |
-| Everything CI checks; run before you finish             | `pnpm check`                                     |
+| All CI checks but `pnpm a11y`; run before you finish    | `pnpm check`                                     |
 | Format and auto-fix lint                                | `pnpm format`                                    |
 | Build all packages and apps                             | `pnpm build`                                     |
 | Type-check                                              | `pnpm typecheck`                                 |
@@ -28,6 +28,7 @@ top of the CI a team already has. Each project designs its own environments, rel
 | One package                                             | `pnpm turbo run test --filter=@grantgate/<name>` |
 | Package boundaries (needs `pnpm build` first)           | `pnpm depcruise`                                 |
 | Banned names                                            | `pnpm terms`                                     |
+| Accessibility of every page; in CI, needs a browser     | `pnpm a11y`                                      |
 | Add a changeset                                         | `pnpm changeset`                                 |
 
 A task is not done until `pnpm check` exits 0.

@@ -9,8 +9,9 @@
         "build": "vite build",
         "dev": "vite",
         "preview": "vite preview",
-        "typecheck": "tsc -p tsconfig.json",
-        "test": "vitest run --passWithNoTests"
+        "typecheck": "tsc -p tsconfig.json && tsc -p a11y/tsconfig.json",
+        "test": "vitest run --passWithNoTests",
+        "a11y": "node a11y/check.ts"
     },
     "dependencies": {
         "@grantgate/card-model": "workspace:*",
@@ -34,6 +35,8 @@
         "@types/react": "19.3.3",
         "@types/react-dom": "19.3.0",
         "@vitejs/plugin-react": "6.3.0",
+        "axe-core": "4.14.1",
+        "playwright-core": "1.66.1",
         "tailwindcss": "4.3.5",
         "vite": "8.4.0"
     }
