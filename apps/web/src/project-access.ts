@@ -22,6 +22,8 @@ export interface ProjectAccess {
     permissions: readonly Permission[] | undefined
     /** What the last read failed with. */
     error: unknown
+    /** Waiting for the network before the first read. */
+    waiting: boolean
     /** Asks again, where that may help. */
     again: { asking: boolean; stopped: boolean; ask: () => void } | undefined
 }
@@ -73,6 +75,7 @@ export function useProjectPermissions(project: string, organization: PinnedOrgan
     return {
         state,
         permissions: state === 'known' ? held?.permissions : undefined,
+        waiting: access.isPaused,
         error,
         again:
             error && state !== 'refused'

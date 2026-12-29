@@ -25,7 +25,8 @@
         "chooseOrganization": "Choose an organization",
         "home": "Home",
         "organizationSuffix": ", organization",
-        "allProjects": ", all projects"
+        "allProjects": ", all projects",
+        "access": "Access"
     },
     "menu": {
         "open": "Open menu",
@@ -102,7 +103,8 @@
         "skip": "Skip to content"
     },
     "loading": {
-        "generic": "Loading…"
+        "generic": "Loading…",
+        "offline": "This browser is offline. The page is read once it is back online."
     },
     "gate": {
         "noOrganization": "You are not in an organization yet. Ask an admin of your organization to invite you.",

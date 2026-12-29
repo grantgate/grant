@@ -129,7 +129,11 @@ export function OrgGate({
     }
 
     if (me.isPending) {
-        return <Page title={title}>{t('loading.generic')}</Page>
+        return (
+            <Page title={title}>
+                {me.isPaused ? <p role="status">{t('loading.offline')}</p> : t('loading.generic')}
+            </Page>
+        )
     }
 
     const shown = me.data ?? known.current

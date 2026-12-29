@@ -122,7 +122,7 @@ const setupGets = () => sent('GET', '/setup-checklist').length
 describe('the setup checklist', () => {
     it('shows steps, names, reasons and ways to what is done', async () => {
         server.permissions = []
-        server.projectPermissions = ['project.configure']
+        server.projectPermissions = ['project.configure', 'project.access.manage']
         server.draft = draftAt(2, projectDocument)
         server.setupChecklist = mixed()
         await render('/projects/web')
@@ -152,6 +152,7 @@ describe('the setup checklist', () => {
             )
         ).not.toBeNull()
         expect(container.querySelector('a[href="/projects/web/configure/actions"]')).not.toBeNull()
+        expect(container.querySelector('a[href="/projects/web/access"]')).not.toBeNull()
         expect(container.querySelector('a[href="/projects/web/releases"]')).not.toBeNull()
         expect(container.querySelector('a[href="/connections"]')).not.toBeNull()
         expect(button('Check workflow files')).toBeDefined()
@@ -242,6 +243,7 @@ describe('the setup checklist', () => {
 
     it('offers the actions page when access names no action', async () => {
         server.draft = draftAt(2, projectDocument)
+        server.projectPermissions = ['project.access.manage']
         server.setupChecklist = {
             configuration: { from: 'draft', unreadable: [], checked: true },
             items: [one('access', 'not_done', { count: 0, nobodyRuns: [], tooFewApprovers: [] })]
@@ -254,6 +256,18 @@ describe('the setup checklist', () => {
                 'a[href="/projects/web/configure/actions/deploy-production?section=guards"]'
             )
         ).toBeNull()
+    })
+
+    it('leaves out the Access page link for someone who may not manage it', async () => {
+        server.draft = draftAt(2, projectDocument)
+        server.projectPermissions = []
+        server.setupChecklist = {
+            configuration: { from: 'draft', unreadable: [], checked: true },
+            items: [one('access', 'not_done', { count: 0, nobodyRuns: [], tooFewApprovers: [] })]
+        }
+        await render('/projects/web')
+
+        expect(container.querySelector('a[href="/projects/web/access"]')).toBeNull()
     })
 
     it('checks workflow files only when asked, and shows the answer', async () => {

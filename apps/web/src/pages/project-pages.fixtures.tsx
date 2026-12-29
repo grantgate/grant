@@ -24,6 +24,7 @@ import type {
     ListedRelease,
     MemberView,
     NewRelease,
+    ProjectAccessView,
     ReleaseChangeView,
     ReleaseEventView,
     ReleaseView,
@@ -37,6 +38,7 @@ import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
+import { ProjectAccess } from './access.tsx'
 import { ProjectAction } from './action.tsx'
 import { ProjectActions } from './actions.tsx'
 import { readAuditSearch, readProjectAuditSearch } from './audit-search.ts'
@@ -75,7 +77,15 @@ export interface OpenRevision {
  * The problem set for the next read of the history or of a document, if there is one. It runs out: the
  * last time it is answered, it is forgotten.
  */
-function problemToAnswer(of: 'historyProblem' | 'documentProblem' | 'accessProblem') {
+function problemToAnswer(
+    of:
+        | 'historyProblem'
+        | 'documentProblem'
+        | 'accessProblem'
+        | 'projectAccessProblem'
+        | 'projectAccessWriteProblem'
+        | 'projectPersonProblem'
+) {
     const problem = server[of]
 
     if (!problem) return null
@@ -273,6 +283,16 @@ export const server = {
     holdExport: null as Promise<void> | null,
     /** Holds the next read of the roles in the project, until released. */
     holdAccessGet: null as Promise<void> | null,
+    /** Who holds which roles in project web. */
+    projectAccess: [] as ProjectAccessView[],
+    /** What the next read of the roles answers instead. */
+    projectAccessProblem: null as (Problem & { times?: number }) | null,
+    /** What the next write of one person's roles answers instead. */
+    projectAccessWriteProblem: null as (Problem & { times?: number }) | null,
+    /** Holds the next write of one person's roles, answered as the server has it when released. */
+    holdProjectAccessWrite: null as Promise<void> | null,
+    /** What the next lookup of a member by email answers instead. */
+    projectPersonProblem: null as (Problem & { times?: number }) | null,
     /** The audit log, newest first. */
     audit: [] as AuditItem[],
     /** How many the audit list answers to a page; null: as many as asked. */
@@ -635,6 +655,104 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             workingOrganizationId: server.inOrganization ? server.working : null,
             permissions: server.permissions
         })
+    }
+
+    const accessPath = url.match(/^\/api\/v1\/projects\/[^/]+\/access$/)
+
+    if (accessPath && method === 'GET') {
+        const problem = problemToAnswer('projectAccessProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        return json(200, { items: server.projectAccess })
+    }
+
+    const peoplePath = url.match(/^\/api\/v1\/projects\/[^/]+\/access\/people(?:\?(.*))?$/)
+
+    if (peoplePath && method === 'GET') {
+        const problem = problemToAnswer('projectPersonProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        const email = new URLSearchParams(peoplePath[1] ?? '').get('email') ?? ''
+        const refuseEmail = (message: string) =>
+            json(422, {
+                code: 'validation.failed',
+                title: 'Invalid email',
+                detail: 'Send ?email=<address> once, with one email address.',
+                errors: [{ pointer: '/email', code: 'invalid', message }]
+            })
+
+        if (!email) return refuseEmail('An email address is required.')
+        if (email.length > 320) {
+            return refuseEmail('Too long: an email address has at most 320 characters.')
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return refuseEmail('Not an email address: write it whole, such as name@example.com.')
+        }
+        const member = server.members.find((each) => each.email.toLowerCase() === email.toLowerCase())
+
+        if (!member) {
+            return json(404, {
+                code: 'access.not_a_member',
+                title: 'Not a member',
+                detail: 'No member of this organization has that email address.',
+                hint: 'Ask an owner or admin of the organization to invite them.'
+            })
+        }
+        return json(200, { userId: member.userId, name: member.name, email: member.email })
+    }
+
+    const accessUser = url.match(/^\/api\/v1\/projects\/[^/]+\/access\/([^/?]+)$/)?.[1]
+
+    if (accessUser && method === 'PUT') {
+        const problem = problemToAnswer('projectAccessWriteProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        const asked = body as { roles: ProjectAccessView['roles']; expiresAt?: string | null }
+        const userId = decodeURIComponent(accessUser).toLowerCase()
+        const held = server.projectAccess.find((each) => each.userId === userId)
+        const member = server.members.find((each) => each.userId === userId)
+        const actor = server.members.find((each) => each.userId === server.userId)
+        const row: ProjectAccessView = {
+            userId,
+            name: member?.name ?? held?.name ?? null,
+            email: member?.email ?? held?.email ?? null,
+            roles: asked.roles,
+            expiresAt: asked.expiresAt ?? null,
+            grantedBy: server.userId,
+            grantedByName: actor?.name ?? null,
+            grantedAt: new Date().toISOString()
+        }
+        server.projectAccess = [...server.projectAccess.filter((each) => each.userId !== userId), row]
+        const answer = json(200, {
+            ...row,
+            permissions: [...server.permissions, ...server.projectPermissions]
+        })
+        const heldWrite = server.holdProjectAccessWrite
+        server.holdProjectAccessWrite = null
+        return heldWrite ? heldWrite.then(() => answer) : answer
+    }
+
+    if (accessUser && method === 'DELETE') {
+        const problem = problemToAnswer('projectAccessWriteProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        const written = decodeURIComponent(accessUser)
+        const held =
+            server.projectAccess.find((each) => each.userId === written) ??
+            server.projectAccess.find((each) => each.userId === written.toLowerCase())
+
+        if (!held) {
+            return json(404, {
+                code: 'not_found',
+                title: 'No roles to take back',
+                detail: `User ${written} holds no roles in project web, so nothing was changed.`
+            })
+        }
+        server.projectAccess = server.projectAccess.filter((each) => each !== held)
+        const answer = new Response(null, { status: 204 })
+        const heldWrite = server.holdProjectAccessWrite
+        server.holdProjectAccessWrite = null
+        return heldWrite ? heldWrite.then(() => answer) : answer
     }
 
     if (url === '/api/v1/org/members' && method === 'GET') {
@@ -1215,7 +1333,7 @@ function BuilderProbe() {
 }
 
 /** `framed`: inside the menu of the app, for a test that moves about by it. */
-export async function render(path: string, framed = false) {
+export async function render(path: string, framed = false, prime?: (client: QueryClient) => void) {
     const page = container
     // Had before it is drawn, so that no test depends on how soon the chunk comes.
     await actionRulesChunk.ask()
@@ -1314,6 +1432,11 @@ export async function render(path: string, framed = false) {
                 validateSearch: readProjectAuditSearch,
                 component: AuditProjectPage
             }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/access',
+                component: ProjectAccess
+            }),
             configure.addChildren([
                 createRoute({ getParentRoute: () => configure, path: '/', component: ConfigureIndex }),
                 createRoute({ getParentRoute: () => configure, path: 'probe', component: BuilderProbe }),
@@ -1337,6 +1460,7 @@ export async function render(path: string, framed = false) {
     })
     // As the app runs them, without waiting between tries.
     queries = createQueryClient({ retryDelay: 0 })
+    prime?.(queries)
 
     await act(async () => {
         root.render(
@@ -1520,6 +1644,11 @@ export function scriptedPages() {
             exportAnswer: null,
             holdExport: null,
             holdAccessGet: null,
+            projectAccess: [],
+            projectAccessProblem: null,
+            projectAccessWriteProblem: null,
+            holdProjectAccessWrite: null,
+            projectPersonProblem: null,
             audit: [],
             auditPageSize: null,
             auditFailures: 0,

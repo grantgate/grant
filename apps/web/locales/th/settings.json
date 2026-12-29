@@ -373,7 +373,8 @@
         "whatDraft": "ฉบับร่าง",
         "whatPublished": "ที่ Publish",
         "joinAnd": " และ ",
-        "connections": "Connections"
+        "connections": "Connections",
+        "accessPage": "ใครถือบทบาท"
     },
     "history": {
         "aria": "ประวัติรุ่น",

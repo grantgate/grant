@@ -8,6 +8,7 @@ import type {
     ConfigIssue,
     ExecutorKind,
     Permission,
+    ProjectRole,
     ReleaseEventType,
     ReleaseStatus,
     ResultMode,
@@ -719,6 +720,31 @@ export interface MemberView {
     name: string
     email: string
     role: string
+}
+
+/** A person's roles in a project, as the server holds them. */
+export interface ProjectAccessView {
+    userId: string
+    /** The account's name and email; null once the account is gone. */
+    name: string | null
+    email: string | null
+    roles: ProjectRole[]
+    expiresAt: string | null
+    grantedBy: string | null
+    grantedByName: string | null
+    grantedAt: string
+}
+
+/** What a write to a person's roles answered, with what the roles allow. */
+export interface ProjectAccessGrant extends ProjectAccessView {
+    permissions: Permission[]
+}
+
+/** One member found by the exact email address, for a project admin who may not list the members. */
+export interface ProjectAccessPerson {
+    userId: string
+    name: string
+    email: string
 }
 
 /** An open invitation; its link is sent only when it is made. */
@@ -1514,6 +1540,30 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             }),
         /** Who is in the organization, earliest first; for its owners and admins. */
         members: () => call<{ items: MemberView[] }>(`${API_BASE_PATH}/org/members`),
+        /** Who holds which roles in a project, for its admins and the organization's owners and admins. */
+        projectAccess: async (project: string) =>
+            (
+                await call<{ items: ProjectAccessView[] }>(
+                    `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access`
+                )
+            ).items,
+        /** Replaces every role of one person at once, with an end or none. */
+        setProjectAccess: (project: string, userId: string, roles: ProjectRole[], expiresAt: string | null) =>
+            call<ProjectAccessGrant>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access/${encodeURIComponent(userId)}`,
+                { method: 'PUT', body: JSON.stringify({ roles, expiresAt }) }
+            ),
+        /** Takes every role of one person away. */
+        revokeProjectAccess: (project: string, userId: string) =>
+            call<void>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access/${encodeURIComponent(userId)}`,
+                { method: 'DELETE' }
+            ),
+        /** The one member with exactly this email address, for a project admin who may not list them. */
+        findProjectPerson: (project: string, email: string) =>
+            call<ProjectAccessPerson>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/access/people?email=${encodeURIComponent(email)}`
+            ),
         /** Open invitations of the organization, newest first; for its owners and admins. */
         invitations: () => call<{ items: InvitationView[] }>(`${API_BASE_PATH}/org/invitations`),
         /** The link is in this answer only: Grant keeps no copy of it. */
