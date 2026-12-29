@@ -46,6 +46,7 @@ import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
+import { variableNameCheck } from './variable-names.ts'
 
 export { DEFAULT_GUARDRAILS } from '@grantgate/config-model'
 
@@ -431,9 +432,19 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
     const judge = expressionJudge(config, requireBound)
 
+    const variables = variableNameCheck(config)
+
     for (const expression of expressionsOf(config)) {
-        judge(expression, (found, forDraft) => add(expression.pointer, found, forDraft))
-        if (expression.target === undefined) cap.checked(expression.pointer)
+        const { pointer, source, context } = expression
+        judge(expression, (found, forDraft) => add(pointer, found, forDraft))
+        if (expression.target === undefined) cap.checked(pointer)
+
+        // Of these, nothing above speaks of a variable that is not there.
+        if (context === 'input.default') {
+            for (const found of variables.expression(source, context)) add(pointer, found)
+        } else if (context === 'issue.url' || context === 'input.remoteUrl') {
+            for (const found of variables.template(source)) add(pointer, found)
+        }
     }
 
     const patterns = readPatterns(config, requireBound, cap)
@@ -512,6 +523,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
             const pointer = ['cards', c, ...cardPointer(found.path)]
 
             issues.push(configIssue(config, found.code, pointer, found.message, undefined, found.severity))
+        }
+        // What a card writes is all text, so every text of it is read for a variable.
+        for (const { pointer, source } of stringLeaves(card.blocks, ['cards', c, 'blocks'])) {
+            for (const found of variables.card(source)) add(pointer, found)
         }
     }
 

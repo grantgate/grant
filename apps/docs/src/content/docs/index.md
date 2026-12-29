@@ -129,6 +129,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   renders: a missing or null name is empty or its `default` filter’s words, while a list or map Grant does not
   record yet is there as `[]` or a map, which a `default` filter does not fill. The warning says what may be
   written instead. Like every warning, it is acknowledged, not refused.
+- They warn too of a variable the project does not have where a card, the link of an issue, what an input starts
+  with or where its options are loaded from reads one (`CFG-718`). It is only ever a warning, so what was
+  published with one keeps running.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,
@@ -398,8 +401,8 @@ refused. One that may fail for some releases is a warning that says how to guard
 name nothing has. `environment != null` and the like vouch for the names under what may be absent; a
 condition is not narrowed by a release's type or status. A rule that reads a fact Grant does not record yet
 is a warning that says what the rule will then do to its actions, and a route's says what else gets nothing
-when it fails. Importing and exporting only warn. `default.expr` is not checked, nor is a namespace reached
-other than by its name, as in `dyn(environment).name`. The name at a position in a list, such as `changes[0]`,
+when it fails. Importing and exporting only warn. `default.expr` is checked only for a variable that is not
+there (`CFG-718`). Nor is a namespace checked that is reached other than by its name, as in `dyn(environment).name`. The name at a position in a list, such as `changes[0]`,
 is checked only in a list a release event always has empty: refused where the condition cannot succeed with
 it, and warned of where nothing else in the condition looks at the list.
 
