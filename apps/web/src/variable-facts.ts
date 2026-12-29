@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // What of a configuration reads a project variable (04 §14.1), found by the parsers publishing uses and
-// never by looking for text. The texts walked are those `checkConfig` reads; the tests hold that to it.
+// never by looking for text, and what publishing says of a read once the variable is not there. The texts
+// walked are those `checkConfig` reads; the tests hold both to it.
 
 import { EXECUTOR_CAPABILITIES, type ExecutorKind } from '@grantgate/config-model'
-import { allows, type ContextId, compileCel, mentionedNames, parseTemplate } from '@grantgate/expression'
-import { isItemList, isObject, keyOf, member, type Path } from './draft-document.ts'
+import {
+    allows,
+    type ContextId,
+    compileCel,
+    judgeNames,
+    mentionedNames,
+    parseTemplate,
+    type TemplateAst
+} from '@grantgate/expression'
+import { fits, isItemList, isObject, keyOf, member, type Path, valueAt } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
 
 type Item = Record<string, unknown>
@@ -240,7 +249,7 @@ function walk(document: unknown): Walk {
 }
 
 /** What one name read is: `name` is undefined where which variable is only known when it is read. */
-type Read = { name: string | undefined }
+type Read = { name: string | undefined; fallback: boolean }
 
 /** `project.vars.KEY`, or `project` and `project.vars` as a whole, which read any of them. */
 const variableOf = (path: readonly (string | number)[]) => {
@@ -248,6 +257,9 @@ const variableOf = (path: readonly (string | number)[]) => {
 
     return { name: typeof path[2] === 'string' ? path[2] : undefined }
 }
+
+const interpolations = (ast: TemplateAst) =>
+    ast.parts.flatMap((part) => (part.kind === 'interpolation' ? [part] : []))
 
 /** The variables `source` reads; undefined where it cannot be read. */
 export function readsIn(source: string, context: ContextId, cel: boolean): Read[] | undefined {
@@ -258,15 +270,15 @@ export function readsIn(source: string, context: ContextId, cel: boolean): Read[
 
         return mentionedNames(source, context).flatMap(({ path }) => {
             const read = variableOf(path)
-            return read ? [read] : []
+            return read ? [{ ...read, fallback: false }] : []
         })
     }
     const { ast } = parseTemplate(source)
     if (!ast) return undefined
 
-    return ast.parts.flatMap((part) => {
-        const read = part.kind === 'interpolation' ? variableOf(part.path) : undefined
-        return read ? [read] : []
+    return interpolations(ast).flatMap(({ path, filters }) => {
+        const read = variableOf(path)
+        return read ? [{ ...read, fallback: filters.some((filter) => filter.name === 'default') }] : []
     })
 }
 
@@ -297,4 +309,151 @@ export function variableUses(document: unknown): VariableUses {
     }
 
     return { named, unnamed, unread }
+}
+
+/** What publishing says of a read once the variable is not there. */
+export type Missing = 'stops' | 'warns' | 'silent'
+
+const CONDITIONS: readonly Part[] = ['visible', 'inputVisible', 'when', 'route']
+
+/** A checklist item that shows no words without the name is refused, default or not. */
+function blankWithout(ast: TemplateAst, name: string) {
+    return ast.parts.every((part) => {
+        if (part.kind === 'text') return part.value.trim() === ''
+        if (variableOf(part.path)?.name !== name) return false
+        const fallback = part.filters.find((filter) => filter.name === 'default')
+
+        return String(fallback?.args[0] ?? '').trim() === ''
+    })
+}
+
+export function whenMissing(text: Text, name: string): Missing {
+    if (text.part === 'result' || text.part === 'reason') return 'warns'
+
+    if (CONDITIONS.includes(text.part)) {
+        // As publishing judges it: only this name is not there.
+        const { fails, reads } = judgeNames(text.source, text.context, (path, length) =>
+            length === 3 && variableOf(path)?.name === name ? 'never' : 'always'
+        )
+        if (reads.length === 0) return 'silent'
+
+        return fails && reads.some((read) => !read.asked) ? 'stops' : 'warns'
+    }
+    if (text.part !== 'mapping' && text.part !== 'settings') return 'silent'
+
+    const { ast } = parseTemplate(text.source)
+    if (!ast) return 'silent'
+    const bare = (readsIn(text.source, text.context, false) ?? []).some(
+        (read) => read.name === name && !read.fallback
+    )
+
+    return bare || (text.item && blankWithout(ast, name)) ? 'stops' : 'warns'
+}
+
+const readNames = ({ context, cel }: Text, written: string) =>
+    readsIn(written, context, cel)?.map((read) => read.name)
+
+const put = (written: string, at: number, from: string, to: string) =>
+    written.slice(0, at) + to + written.slice(at + from.length)
+
+/**
+ * Where the name `from` is written in `text` as a read of it; undefined where the text cannot be read. Each
+ * place is tried by itself: it is a read where the parser then finds one more of another name and one fewer of
+ * `from`, so the same letters written as text are not one.
+ */
+function placesOf(text: Text, from: string): number[] | undefined {
+    const { source, cel } = text
+    const before = readNames(text, source)
+    if (!before || !from) return undefined
+    // As long as the name, so that no text grows past what is read.
+    const probe = from.slice(0, -1) + (from.endsWith('Z') ? 'Y' : 'Z')
+    const of = (names: readonly (string | undefined)[], name: string) =>
+        names.filter((each) => each === name).length
+    // Of a template only what stands between `{{` and `}}` reads anything.
+    const spans = cel
+        ? [{ start: 0, end: source.length }]
+        : interpolations(parseTemplate(source).ast as TemplateAst).map((part) => part.range)
+
+    const places: number[] = []
+    for (const { start, end } of spans) {
+        for (let at = source.indexOf(from, start); at >= 0 && at < end; at = source.indexOf(from, at + 1)) {
+            const tried = readNames(text, put(source, at, from, probe))
+            if (
+                tried &&
+                of(tried, from) === of(before, from) - 1 &&
+                of(tried, probe) === of(before, probe) + 1
+            ) {
+                places.push(at)
+            }
+        }
+    }
+
+    return places
+}
+
+/** `text` with `to` at `places`; undefined where it would then not read `to` wherever it read `from`. */
+function written(text: Text, places: readonly number[] | undefined, from: string, to: string) {
+    const before = places && readNames(text, text.source)
+    if (!places || !before) return undefined
+    // From the end, so that the places before stay where they were found.
+    const out = places.reduceRight((source, at) => put(source, at, from, to), text.source)
+    const after = readNames(text, out)
+    const meant = before.map((name) => (name === from ? to : name))
+
+    return after && after.length === meant.length && after.every((name, at) => name === meant[at])
+        ? out
+        : undefined
+}
+
+/** `text` reading `to` wherever it reads `from`, with nothing else in it changed. */
+export const renamed = (text: Text, from: string, to: string) => written(text, placesOf(text, from), from, to)
+
+/** `value` with `text` at `rest`, the rest of it shared. */
+function withText(value: unknown, rest: Text['rest'], text: string): unknown {
+    const [step, ...more] = rest
+    if (step === undefined) return text
+    if (Array.isArray(value)) {
+        return value.map((each, at) => (at === step ? withText(each, more, text) : each))
+    }
+    const object = value as Record<string, unknown>
+
+    return { ...object, [step]: withText(object[step], more, text) }
+}
+
+export interface Rewrite {
+    /** What to write, each where an edit of the draft puts it. */
+    edits: { path: Path; value: unknown }[]
+    /** The reads that stay as they are, to be changed by hand. */
+    left: Text[]
+}
+
+/**
+ * What renaming `from` writes in the texts that read it, for whatever new name. Where each text reads the
+ * name is found once, so that judging a name as it is typed reads each text once and no more.
+ */
+export function renamer(document: unknown, texts: readonly Text[], from: string) {
+    // In a list that no edit can step into, as one with an odd item, nothing is written from here.
+    const found = texts.map((text) => ({
+        text,
+        places: fits(document, text.path) ? placesOf(text, from) : undefined
+    }))
+
+    return (to: string): Rewrite => {
+        const edits = new Map<string, Rewrite['edits'][number]>()
+        const left: Text[] = []
+
+        for (const { text, places } of found) {
+            const out = written(text, places, from, to)
+            if (out === undefined) {
+                left.push(text)
+                continue
+            }
+            // Texts of one list are written together.
+            const at = JSON.stringify(text.path.map((step) => (typeof step === 'string' ? step : [step.key])))
+            const value = edits.get(at)?.value ?? valueAt(document, text.path)
+            edits.set(at, { path: text.path, value: withText(value, text.rest, out) })
+        }
+
+        return { edits: [...edits.values()], left }
+    }
 }

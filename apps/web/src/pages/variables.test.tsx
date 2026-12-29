@@ -153,6 +153,154 @@ describe('the variables of a project', () => {
         expect(dialog()?.textContent).toContain('There is a variable STORE_URL already.')
     })
 
+    it('says what reads one before removing it, by what publishing then says', async () => {
+        await open()
+
+        await press(labelled('Remove STORE_URL'))
+
+        const said = dialog()?.textContent ?? ''
+        expect(said).toContain('Remove STORE_URL?')
+        expect(said).toContain('Publishing stops until these are changed:')
+        expect(said.indexOf('settings of where it runs')).toBeGreaterThan(said.indexOf('Publishing stops'))
+        expect(said.indexOf('said of its result')).toBeGreaterThan(said.indexOf('only warns'))
+        expect(said.indexOf('Card for run.started')).toBeGreaterThan(said.indexOf('says nothing about'))
+
+        await inDialog('Cancel')
+        expect(names()).toHaveLength(3)
+        expect(sent('PUT', '/draft')).toEqual([])
+
+        await press(labelled('Remove STORE_URL'))
+        await inDialog('Remove')
+
+        expect(names()).toEqual(['APP_NAME', 'UNUSED'])
+        expect(window.document.activeElement).toBe(labelled('Remove APP_NAME'))
+        expect((await saved())?.variables).toEqual(variables.slice(1))
+    })
+
+    it('renames one and what reads it, and nothing else that looks like it', async () => {
+        const list = { id: 'list', name: 'List', when: 'true', then: { warn: ['deploy'] } }
+        await open({
+            ...document_,
+            rules: [careful, { ...list, reason: 'STORE_URL is {{ project.vars.STORE_URL }}' }]
+        })
+
+        await press(labelled('Rename STORE_URL'))
+        expect(dialog()?.textContent).toContain('The new name is written here too:')
+        expect(dialog()?.querySelectorAll('li')).toHaveLength(4)
+        await type(field('New name'), 'APP_NAME')
+        await inDialog('Rename')
+        expect(dialog()?.textContent).toContain('There is a variable APP_NAME already.')
+        expect(sent('PUT', '/draft')).toEqual([])
+
+        await type(field('New name'), 'SHOP_URL')
+        await inDialog('Rename')
+
+        expect(dialog()).toBeNull()
+        expect(names()).toEqual(['SHOP_URL', 'APP_NAME', 'UNUSED'])
+        expect(window.document.activeElement).toBe(labelled('Rename SHOP_URL'))
+        expect(row('SHOP_URL')?.textContent).toContain('Read in 4 places')
+        const out = await saved()
+        expect(JSON.stringify(out)).not.toContain('project.vars.STORE_URL')
+        expect(out?.actions).toEqual([
+            {
+                ...deploy,
+                executor: {
+                    ...deploy.executor,
+                    config: { instructions: 'Open {{ project.vars.SHOP_URL }}' }
+                },
+                result: { note: 'See {{ project.vars.SHOP_URL }}' }
+            }
+        ])
+        expect(out?.rules).toMatchObject([careful, { reason: 'STORE_URL is {{ project.vars.SHOP_URL }}' }])
+        expect(out?.cards).toMatchObject([{ blocks: [{ text: 'Open {{ project.vars.SHOP_URL }}' }] }])
+    })
+
+    it('leaves what reads a name two of them have, and says so', async () => {
+        const twins = [variables[0], { key: 'STORE_URL', value: 'other' }]
+        await open({ ...document_, variables: twins })
+
+        await press(labelled('Rename STORE_URL'))
+        expect(dialog()?.textContent).toContain('so these, which read STORE_URL, are left as they are:')
+        expect(dialog()?.textContent).toContain('Card for run.started')
+        expect(dialog()?.textContent).not.toContain('The new name is written here too:')
+        await type(field('New name'), 'SECOND')
+        await inDialog('Rename')
+
+        expect(names()).toEqual(['SECOND', 'STORE_URL'])
+        expect((await saved())?.actions).toEqual([deploy])
+    })
+
+    it('says what reads the new name already, before it gets this value, and renames all the same', async () => {
+        const hoping = { ...careful, id: 'hoping', name: 'Hoping', when: 'has(project.vars.SHOP)' }
+        await open({ ...document_, rules: [careful, hoping] })
+        const takes = 'These read SHOP already, and will read this variable from then on:'
+
+        await press(labelled('Rename APP_NAME'))
+        await type(field('New name'), 'SHOP_')
+        expect(dialog()?.textContent).not.toContain('will read this variable')
+        await type(field('New name'), 'SHOP')
+        expect(dialog()?.textContent).toContain(`${takes}Rule Hoping: its condition`)
+        await inDialog('Rename')
+
+        expect(names()).toContain('SHOP')
+        expect(row('SHOP')?.textContent).toContain('Read in 2 places')
+    })
+
+    it('renames though a list holds an odd item, and says which reads it cannot write there', async () => {
+        await open({ ...document_, actions: [null, deploy] })
+
+        await press(labelled('Rename STORE_URL'))
+        expect(dialog()?.textContent).toContain('These cannot be changed from here. Change them by hand:')
+        await type(field('New name'), 'SHOP_URL')
+        await inDialog('Rename')
+
+        expect(dialog()).toBeNull()
+        const out = await saved()
+        expect(out?.actions).toEqual([null, deploy])
+        expect(out?.cards).toMatchObject([{ blocks: [{ text: 'Open {{ project.vars.SHOP_URL }}' }] }])
+        expect(out?.variables).toMatchObject([{ key: 'SHOP_URL' }, {}, {}])
+    })
+
+    it('says what may read it and is not changed, and changes nothing where the draft refuses', async () => {
+        await open({ ...document_, rules: [{ ...careful, when: 'size(project.vars) > 0' }] })
+
+        await press(labelled('Rename APP_NAME'))
+        expect(dialog()?.textContent).toContain('These may read it too, and are not changed:')
+        const refusing = vi.spyOn(DraftSaver.prototype, 'edit').mockReturnValue('draft.readingAgain')
+        await type(field('New name'), 'SHOP')
+        await inDialog('Rename')
+        refusing.mockRestore()
+
+        expect(dialog()?.textContent).toContain('The draft is being read again.')
+        expect(names()).toContain('APP_NAME')
+    })
+
+    it('leaves no list behind when the last one goes, and keeps the keyboard on the page', async () => {
+        await open({ ...starter, variables: [{ key: 'UNUSED', value: 'x' }] })
+
+        await press(labelled('Remove UNUSED'))
+        expect(dialog()?.textContent).toContain('Nothing reads it.')
+        await inDialog('Remove')
+
+        expect(window.document.activeElement?.textContent).toBe('Variables')
+        expect(await saved()).not.toHaveProperty('variables')
+    })
+
+    it.each([
+        ['https://store.acme.test', 'with the same value, so what reads STORE_URL keeps it'],
+        ['https://shop.acme.test', 'with another value. What reads STORE_URL gets that one']
+    ])('says of one of two with a name what reads it and what it gets then (%s)', async (other, words) => {
+        await open({ ...document_, variables: [...variables, { key: 'STORE_URL', value: other }] })
+        expect(row('STORE_URL')?.textContent).toContain('Read in 3 places')
+
+        await press(labelled('Remove STORE_URL'))
+
+        expect(dialog()?.textContent).toContain(`Another variable is called STORE_URL too, ${words}`)
+        expect(dialog()?.textContent).toContain('Card for run.started')
+        expect(dialog()?.textContent).not.toContain('Nothing')
+        expect(dialog()?.textContent).not.toContain('Publishing')
+    })
+
     it('says where something may read a variable without being seen to', async () => {
         await open({
             ...document_,
@@ -167,6 +315,10 @@ describe('the variables of a project', () => {
         expect(page()).toContain('so they may read any of them')
         expect(page()).toContain('Rule Any: its condition')
         expect(row('UNUSED')?.textContent).toContain('Nothing is seen to read it.')
+
+        await press(labelled('Remove UNUSED'))
+        expect(dialog()?.textContent).toContain('These may read it too:')
+        expect(dialog()?.textContent).toContain('Rule Broken: its condition')
     })
 
     it('names a whole list that cannot be read', async () => {
@@ -237,11 +389,12 @@ describe('the variables of a project', () => {
         await open()
         const refusing = vi.spyOn(DraftSaver.prototype, 'edit').mockReturnValue('draft.readingAgain')
 
-        await type(box('APP_NAME'), 'market')
+        await press(labelled('Remove UNUSED'))
+        await inDialog('Remove')
         refusing.mockRestore()
 
         expect(page()).toContain('The draft is being read again.')
-        expect(box('APP_NAME')?.value).toBe('shop')
+        expect(names()).toHaveLength(3)
     })
 
     it('offers nothing to change to someone who may only look, who can still see what reads each', async () => {
@@ -252,6 +405,8 @@ describe('the variables of a project', () => {
         expect(names()).toHaveLength(3)
         expect(box('STORE_URL')?.readOnly).toBe(true)
         expect(worded('New variable')).toBeUndefined()
+        expect(labelled('Remove STORE_URL')).toBeNull()
+        expect(labelled('Rename STORE_URL')).toBeNull()
         expect(page()).not.toContain('wider screen')
 
         await press(labelled('Read in 3 places: STORE_URL'))
@@ -263,8 +418,8 @@ describe('the variables of a project', () => {
         await open()
 
         expect(page()).toContain('มีที่อ่าน 3 แห่ง')
-        await press(labelled('มีที่อ่าน 3 แห่ง: STORE_URL'))
-        expect(row('STORE_URL')?.textContent).toContain('Action Deploy: ข้อความบอกผล')
+        await press(labelled('ลบ STORE_URL'))
+        expect(dialog()?.textContent).toContain('จะ Publish ไม่ได้จนกว่าจะแก้ที่เหล่านี้')
         await chooseLocale('en', false)
     })
 

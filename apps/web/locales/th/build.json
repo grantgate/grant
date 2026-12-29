@@ -1511,6 +1511,16 @@
         "notText": "ค่านี้ไม่ได้เขียนเป็นข้อความ จึงต้องแก้ในหน้า JSON",
         "isNew": "ใหม่",
         "changed": "เปลี่ยนแล้ว",
+        "remove": "ลบ",
+        "removeNamed": "ลบ {name}",
+        "removeQuestion": "ลบ {name} หรือไม่?",
+        "removeSharedSame": "มี Variable อีกตัวชื่อ {name} ที่มีค่าเดียวกัน จุดที่อ่าน {name} จึงยังได้ค่าเดิม",
+        "removeSharedDiffers": "มี Variable อีกตัวชื่อ {name} แต่ค่าต่างกัน จุดที่อ่าน {name} จะได้ค่าของตัวนั้น",
+        "removeRead": "มีที่อ่านตัวนี้อยู่ เมื่อลบแล้วที่เหล่านั้นจะไม่มีค่าให้อ่าน",
+        "publishStops": "จะ Publish ไม่ได้จนกว่าจะแก้ที่เหล่านี้",
+        "publishWarns": "Publish ได้ โดยเตือนเรื่องที่เหล่านี้",
+        "publishSilent": "Publish ได้โดยไม่บอกอะไรเรื่องที่เหล่านี้ และที่เหล่านี้จะไม่ได้ค่า",
+        "mayRead": "ที่เหล่านี้อาจอ่านตัวนี้ด้วย",
         "reads": "{count, plural, other {มีที่อ่าน # แห่ง}}",
         "readsOf": "{count, plural, other {มีที่อ่าน # แห่ง: {name}}}",
         "none": "ไม่มีที่ใดอ่านตัวนี้",
@@ -1536,6 +1546,15 @@
         "listRules": "รายการ Rule",
         "listRoutes": "รายการ Route",
         "listCards": "รายการการ์ด",
-        "listReleaseTypes": "รายการ Release type"
+        "listReleaseTypes": "รายการ Release type",
+        "rename": "เปลี่ยนชื่อ",
+        "renameNamed": "เปลี่ยนชื่อ {name}",
+        "renameTitle": "เปลี่ยนชื่อ {name}",
+        "newName": "ชื่อใหม่",
+        "renameAlso": "ชื่อใหม่จะถูกเขียนที่เหล่านี้ด้วย",
+        "renameLeft": "ที่เหล่านี้แก้จากหน้านี้ไม่ได้ ให้แก้เอง",
+        "renameShared": "มี Variable อีกตัวชื่อ {name} เหมือนกัน จุดที่อ่าน {name} เหล่านี้จึงคงไว้ตามเดิม",
+        "renameTakes": "จุดเหล่านี้อ่าน {name} อยู่แล้ว และจะอ่าน Variable ตัวนี้นับจากนี้",
+        "renameMayRead": "ที่เหล่านี้อาจอ่านตัวนี้ด้วย และจะไม่ถูกแก้"
     }
 }

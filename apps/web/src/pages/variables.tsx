@@ -12,7 +12,7 @@ import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { textOf } from '../environment-facts.ts'
-import { type Place, type Text, variableUses } from '../variable-facts.ts'
+import { type Missing, type Place, renamer, type Text, variableUses, whenMissing } from '../variable-facts.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -91,17 +91,30 @@ export function ProjectVariables() {
     const variables = isItemList(written) ? written : []
     const uses = useMemo(() => variableUses(draft), [draft])
     const [adding, setAdding] = useState(false)
+    const [removing, setRemoving] = useState<string | null>(null)
+    const [naming, setNaming] = useState<string | null>(null)
     const [refused, setRefused] = useState<DraftWord>()
     const list = useRef<HTMLUListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     const focusNext = useFocusNext()
     const full = variables.length >= LIMITS.variables
-
+    const doomed = variables.find((variable) => keyOf(variable) === removing)
+    const moving = variables.find((variable) => keyOf(variable) === naming)
     const change = (path: Path, value: unknown, kind: 'typing' | 'choice' = 'choice') => {
         const no = edit(path, value, kind)
         setRefused(no)
 
         return !no
+    }
+    const remove = (key: string) => {
+        const at = variables.findIndex((variable) => keyOf(variable) === key)
+        // The button that is in its place then, or in the last one's; the heading where none is left.
+        focusNext(() => {
+            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove]') ?? [])]
+            return left[Math.min(at, left.length - 1)] ?? heading.current
+        })
+        // With none left the list is left out, as a document starts.
+        change(variables.length === 1 ? ['variables'] : ['variables', { key }], undefined)
     }
     const add = canEdit && !unreadable && !full && (
         <Button variant="main" className="edits" onClick={() => setAdding(true)}>
@@ -171,6 +184,8 @@ export function ProjectVariables() {
                                     onValue={(value) =>
                                         change(['variables', { key }, 'value'], value, 'typing')
                                     }
+                                    onRename={() => setNaming(key)}
+                                    onRemove={() => setRemoving(key)}
                                 />
                             </li>
                         )
@@ -188,6 +203,36 @@ export function ProjectVariables() {
                     }}
                 />
             )}
+            {moving && (
+                <Rename
+                    builder={builder}
+                    variable={moving}
+                    variables={variables}
+                    named={uses.named}
+                    others={[...uses.unnamed, ...uses.unread]}
+                    onClose={() => setNaming(null)}
+                    onRenamed={() => {
+                        setNaming(null)
+                        focusNext(() =>
+                            list.current?.querySelector<HTMLElement>(`[data-key="${naming}"] [data-rename]`)
+                        )
+                    }}
+                />
+            )}
+            {doomed && (
+                <Remove
+                    builder={builder}
+                    variable={doomed}
+                    variables={variables}
+                    texts={uses.named.get(textOf(doomed.key)) ?? []}
+                    others={[...uses.unnamed, ...uses.unread]}
+                    onClose={() => setRemoving(null)}
+                    onRemove={() => {
+                        setRemoving(null)
+                        remove(removing as string)
+                    }}
+                />
+            )}
         </div>
     )
 }
@@ -198,7 +243,9 @@ function Row({
     variable,
     texts,
     unsure,
-    onValue
+    onValue,
+    onRename,
+    onRemove
 }: {
     builder: Builder
     variable: Item
@@ -206,6 +253,8 @@ function Row({
     /** Something may read it without being seen to. */
     unsure: boolean
     onValue: (value: string) => void
+    onRename: () => void
+    onRemove: () => void
 }) {
     const { t } = useTranslation('build')
     const { project, canEdit, published } = builder
@@ -254,6 +303,32 @@ function Row({
                     </>
                 )}
             </div>
+            <div className="varrow__do">
+                {canEdit && (
+                    <Button
+                        variant="quiet"
+                        size="s"
+                        className="edits"
+                        data-rename
+                        aria-label={t('variables.renameNamed', { name: called })}
+                        onClick={onRename}
+                    >
+                        {t('variables.rename')}
+                    </Button>
+                )}
+                {canEdit && (
+                    <Button
+                        variant="quiet"
+                        size="s"
+                        className="edits"
+                        data-remove
+                        aria-label={t('variables.removeNamed', { name: called })}
+                        onClick={onRemove}
+                    >
+                        {t('variables.remove')}
+                    </Button>
+                )}
+            </div>
             <div className="varrow__reads">
                 {texts.length === 0 ? (
                     <p className="soft">{t(unsure ? 'variables.noneSeen' : 'variables.none')}</p>
@@ -294,6 +369,223 @@ function changeOf(variable: Item, published: unknown, t: ReturnType<typeof useTr
         : t('variables.changed')
 }
 
+const OUTCOMES = {
+    stops: 'variables.publishStops',
+    warns: 'variables.publishWarns',
+    silent: 'variables.publishSilent'
+} as const
+
+/** Asks before removing, with what reads it and what publishing then says of each. */
+function Remove({
+    builder,
+    variable,
+    variables,
+    texts,
+    others,
+    onClose,
+    onRemove
+}: {
+    builder: Builder
+    variable: Item
+    variables: readonly Item[]
+    /** What reads its name. */
+    texts: readonly Text[]
+    /** What may read it without saying so. */
+    others: readonly Place[]
+    onClose: () => void
+    onRemove: () => void
+}) {
+    const { t } = useTranslation('build')
+    const name = textOf(variable.key)
+    // Of two with one name, as a merge may leave, the other stays for what reads it.
+    const twins = name ? variables.filter((each) => each !== variable && each.key === name) : []
+    const said = (value: unknown) => canonicalJson(value ?? null)
+    const alike = twins.every((each) => said(each.value) === said(variable.value))
+    const lost = twins.length > 0 ? [] : texts
+    const after = (outcome: Missing) => lost.filter((text) => whenMissing(text, name) === outcome)
+
+    return (
+        <Dialog
+            title={t('variables.removeQuestion', { name: name || t('variables.unnamed') })}
+            onClose={onClose}
+            actions={
+                <>
+                    <Button onClick={onClose}>{t('variables.cancel')}</Button>
+                    <Button variant="danger-main" disabled={!builder.canEdit} onClick={onRemove}>
+                        {t('variables.remove')}
+                    </Button>
+                </>
+            }
+        >
+            {texts.length === 0 ? (
+                // As its row says it.
+                <p>{t(others.length > 0 ? 'variables.noneSeen' : 'variables.none')}</p>
+            ) : twins.length === 0 ? (
+                <p>{t('variables.removeRead')}</p>
+            ) : (
+                <div>
+                    <p>
+                        {t(alike ? 'variables.removeSharedSame' : 'variables.removeSharedDiffers', { name })}
+                    </p>
+                    <Places project={builder.project} places={texts} />
+                </div>
+            )}
+            {(['stops', 'warns', 'silent'] as const).map((outcome) => {
+                const places = after(outcome)
+
+                return places.length === 0 ? null : (
+                    <div key={outcome}>
+                        <p>{t(OUTCOMES[outcome])}</p>
+                        <Places project={builder.project} places={places} />
+                    </div>
+                )
+            })}
+            {others.length > 0 && (
+                <div>
+                    <p>{t('variables.mayRead')}</p>
+                    <Places project={builder.project} places={others} />
+                </div>
+            )}
+        </Dialog>
+    )
+}
+
+/** Why this is no name for a variable among these; undefined where it is one. */
+function useNameProblem(name: string, others: readonly Item[]) {
+    const { t } = useTranslation('build')
+    if (!VAR_NAME.test(name)) return t('variables.nameWrong')
+
+    return others.some((each) => each.key === name) ? t('variables.nameTaken', { name }) : undefined
+}
+
+/** A new name, written too wherever the old one is read. */
+function Rename({
+    builder,
+    variable,
+    variables,
+    named,
+    others,
+    onClose,
+    onRenamed
+}: {
+    builder: Builder
+    variable: Item
+    variables: readonly Item[]
+    /** What reads each name. */
+    named: ReadonlyMap<string, readonly Text[]>
+    /** What may read it without saying so. */
+    others: readonly Place[]
+    onClose: () => void
+    onRenamed: () => void
+}) {
+    const { t } = useTranslation('build')
+    const { project, document: draft, canEdit, edit } = builder
+    const form = useId()
+    const from = textOf(variable.key)
+    const [name, setName] = useState(from)
+    const [tried, setTried] = useState(false)
+    const [refused, setRefused] = useState<DraftWord>()
+    const problem = useNameProblem(
+        name,
+        variables.filter((each) => each !== variable)
+    )
+    const reading = named.get(from) ?? []
+    // Of two with one name, as a merge may leave, the other stays for what reads it.
+    const shared = from !== '' && variables.some((each) => each !== variable && each.key === from)
+    const rewriting = useMemo(
+        () => renamer(draft, shared ? [] : reading, from),
+        [draft, shared, reading, from]
+    )
+    const fresh = !problem && name !== from
+    // Judged without a new name until one is typed, so that what stays is said from the start.
+    const rewrite = rewriting(fresh ? name : from)
+    const changed = shared ? [] : reading.filter((text) => !rewrite.left.includes(text))
+    // What reads the new name already, and will read this variable.
+    const taken = fresh ? (named.get(name) ?? []) : []
+
+    const rename = (event: FormEvent) => {
+        event.preventDefault()
+        setTried(true)
+        if (!canEdit || problem) return
+        if (name === from) return onClose()
+
+        const key = keyOf(variable) as string
+        const edits = [...rewrite.edits, { path: ['variables', { key }, 'key'], value: name }]
+        for (const { path, value } of edits) {
+            const why = edit(path, value, 'choice')
+            setRefused(why)
+            if (why !== undefined) return
+        }
+        onRenamed()
+    }
+
+    return (
+        <Dialog
+            title={t('variables.renameTitle', { name: from || t('variables.unnamed') })}
+            onClose={onClose}
+            actions={
+                <>
+                    <Button onClick={onClose}>{t('variables.cancel')}</Button>
+                    <Button type="submit" form={form} variant="main" disabled={!canEdit}>
+                        {t('variables.rename')}
+                    </Button>
+                </>
+            }
+        >
+            <form id={form} className="newrule" onSubmit={rename} noValidate>
+                <Field
+                    label={t('variables.newName')}
+                    hint={t('variables.nameShape')}
+                    className="input--code"
+                    value={name}
+                    maxLength={64}
+                    spellCheck={false}
+                    autoCapitalize="characters"
+                    autoFocus
+                    onChange={(event) => setName(event.target.value)}
+                    error={tried ? problem : undefined}
+                />
+                {changed.length > 0 && (
+                    <div>
+                        <p>{t('variables.renameAlso')}</p>
+                        <Places project={project} places={changed} />
+                    </div>
+                )}
+                {rewrite.left.length > 0 && (
+                    <div>
+                        <p>{t('variables.renameLeft')}</p>
+                        <Places project={project} places={rewrite.left} />
+                    </div>
+                )}
+                {shared && reading.length > 0 && (
+                    <div>
+                        <p>{t('variables.renameShared', { name: from })}</p>
+                        <Places project={project} places={reading} />
+                    </div>
+                )}
+                {taken.length > 0 && (
+                    <div>
+                        <p>{t('variables.renameTakes', { name })}</p>
+                        <Places project={project} places={taken} />
+                    </div>
+                )}
+                {others.length > 0 && (
+                    <div>
+                        <p>{t('variables.renameMayRead')}</p>
+                        <Places project={project} places={others} />
+                    </div>
+                )}
+                {refused && (
+                    <p role="alert" className="fault">
+                        <ErrorIcon />
+                        <span>{t(refused)}</span>
+                    </p>
+                )}
+            </form>
+        </Dialog>
+    )
+}
+
 /** Its name and its value: what the name is cannot be told from anything else. */
 function NewVariable({
     builder,
@@ -313,11 +605,7 @@ function NewVariable({
     const [value, setValue] = useState('')
     const [tried, setTried] = useState(false)
     const [refused, setRefused] = useState<DraftWord>()
-    const problem = !VAR_NAME.test(name)
-        ? t('variables.nameWrong')
-        : variables.some((each) => each.key === name)
-          ? t('variables.nameTaken', { name })
-          : undefined
+    const problem = useNameProblem(name, variables)
 
     const create = (event: FormEvent) => {
         event.preventDefault()
