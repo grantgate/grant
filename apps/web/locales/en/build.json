@@ -1648,7 +1648,7 @@
         "placeWhen": "Rule {name}: its condition",
         "placeReason": "Rule {name}: its reason",
         "placeRoute": "Route {name}: its condition",
-        "placeCard": "Card for {name}",
+        "placeCard": "Card: {name}",
         "placeIssueUrl": "Release type {name}: the link of an issue",
         "listActions": "The actions",
         "listRules": "The rules",

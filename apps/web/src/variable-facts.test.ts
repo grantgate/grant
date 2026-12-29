@@ -277,7 +277,7 @@ describe('what reads a variable', () => {
 })
 
 describe('renaming a variable', () => {
-    const read = (source: string, cel = false) =>
+    const read = (source: string, cel = false, to = 'LINK') =>
         renamed(
             {
                 ...{ owner: { kind: 'rule', key: 'k', id: 'r', name: 'R' }, part: 'when' },
@@ -288,7 +288,7 @@ describe('renaming a variable', () => {
                 cel
             },
             'URL',
-            'LINK'
+            to
         )
 
     it.each([
@@ -320,6 +320,13 @@ describe('renaming a variable', () => {
         vi.mocked(parseTemplate).mockClear()
         expect(rewrite('LONGER').edits[0]?.value).toBe('{{ project.vars.LONGER }} A '.repeat(20))
         expect(parseTemplate).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves a read whose name is written with escapes, before a new name is typed too', () => {
+        const source = 'project.vars["\\u0055RL"] == "a"'
+        // Judged against itself, as the dialog does until a name is typed, and against another.
+        expect(read(source, true, 'URL')).toBeUndefined()
+        expect(read(source, true)).toBeUndefined()
     })
 
     it('leaves a text that cannot be read', () => {
@@ -364,6 +371,13 @@ describe('a value that is no place for a variable', () => {
         'Post to https://hooks.slack.com/services/EXAMPLE/EXAMPLE/example when done'
     ])('is told of: %s', (value) => {
         expect(holdsCredential(value)).toBe(true)
+    })
+
+    it('looks for an address only as far as a variable could ever reach', () => {
+        const address = 'https://hooks.slack.com/services/EXAMPLE/EXAMPLE/example'
+
+        expect(holdsCredential(`${' '.repeat(2048 - address.length)}${address}`)).toBe(true)
+        expect(holdsCredential(`${' '.repeat(5000)}${address}`)).toBe(false)
     })
 
     it.each([

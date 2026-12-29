@@ -30,9 +30,19 @@ const WEBHOOKS = [
     /(?:logic\.azure\.com|api\.powerplatform\.com)(?::\d+)?\/[^\s#]*[?&]sig=[\w%-]/i
 ]
 
+/**
+ * How much of a value is looked through for an address. A variable takes 2,048 characters, so only a
+ * hand-written document holds more, and there a long one would be slow to search.
+ */
+const SEARCHED = 4096
+
 /** Whether a value has the shape of a token, a private key, or an address with its own key. */
-export const holdsCredential = (value: string) =>
-    redactSecrets(value) !== value || WEBHOOKS.some((shape) => shape.test(value))
+export function holdsCredential(value: string) {
+    if (redactSecrets(value) !== value) return true
+    const head = value.slice(0, SEARCHED)
+
+    return WEBHOOKS.some((shape) => shape.test(head))
+}
 
 /** What of its owner a text is. */
 export type Part =
@@ -419,6 +429,8 @@ function placesOf(text: Text, from: string): number[] | undefined {
 function written(text: Text, places: readonly number[] | undefined, from: string, to: string) {
     const before = places && readNames(text, text.source)
     if (!places || !before) return undefined
+    // A read whose name is not written as it is, as with escapes, has no place to write another.
+    if (places.length !== before.filter((name) => name === from).length) return undefined
     // From the end, so that the places before stay where they were found.
     const out = places.reduceRight((source, at) => put(source, at, from, to), text.source)
     const after = readNames(text, out)

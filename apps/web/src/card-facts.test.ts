@@ -7,6 +7,7 @@ import { releaseCardEvent, routeEvent, runCardPlacements, selectCardTemplate } f
 import { describe, expect, it } from 'vitest'
 import {
     canPost,
+    cardAt,
     cardFor,
     cardInForce,
     channelName,
@@ -17,6 +18,7 @@ import {
     scopesToWrite
 } from './card-facts.ts'
 import { starterDocument } from './draft-data.ts'
+import { keyed, keyOf } from './draft-document.ts'
 
 type Config = Parameters<typeof selectCardTemplate>[0]
 type Channel = Parameters<typeof selectCardTemplate>[2]
@@ -280,5 +282,65 @@ describe('how a channel comes to be sent anything', () => {
         expect(sent('release.ready')).toEqual(['routed'])
         expect(sent('release.failed')).toEqual(['main'])
         for (const type of POSTED_EVENTS) expect(sent(type)).not.toContain('alone')
+    })
+})
+
+describe('where the Cards page shows a card', () => {
+    const channels = [{ id: 'team' }, { id: 'ops' }]
+    const releaseTypes = [{ id: 'web' }, { id: 'app' }]
+    const keyedDocument = (cards: unknown[], over: object = {}) => {
+        let made = 0
+        return keyed({ channels, releaseTypes, cards, ...over }, () => `k${++made}`) as {
+            cards: object[]
+        }
+    }
+    const at = (cards: unknown[], index: number, over: object = {}) => {
+        const document = keyedDocument(cards, over)
+        return cardAt(document, keyOf(document.cards[index]) as string)
+    }
+    const general = { event: 'run.started' }
+    const forOps = { event: 'run.started', channel: 'ops' }
+    const forApp = { event: 'run.started', releaseTypes: ['app'] }
+
+    it('names a channel and a release type where that card is the one used', () => {
+        expect(at([general, forOps, forApp], 0)).toEqual({
+            event: 'run.started',
+            channel: 'team',
+            type: 'web'
+        })
+        expect(at([general, forOps, forApp], 1)).toEqual({
+            event: 'run.started',
+            channel: 'ops',
+            type: 'web'
+        })
+        expect(at([general, forOps, forApp], 2)).toEqual({
+            event: 'run.started',
+            channel: 'team',
+            type: 'app'
+        })
+    })
+
+    it('takes a channel that Grant can post to before an earlier one that it cannot', () => {
+        const channels = [
+            { id: 'team', kind: 'slack' },
+            { id: 'ops', kind: 'google_chat', connection: 'c-1' }
+        ]
+
+        expect(at([general], 0, { channels })).toMatchObject({ channel: 'ops' })
+        // Where the card is used only in a channel that cannot be posted to, that one is named.
+        const forTeam = { event: 'run.started', channel: 'team' }
+        expect(at([forTeam], 0, { channels })).toMatchObject({ channel: 'team' })
+    })
+
+    it('leaves out what the project has none of', () => {
+        expect(at([general], 0, { channels: [], releaseTypes: 'x' })).toEqual({ event: 'run.started' })
+    })
+
+    it.each([
+        ['shows for no message Grant posts', [{ event: 'run.queued' }], 0],
+        ['is behind another for the same message', [general, { ...general }], 1],
+        ['is written for something unreadable', [{ ...general, releaseTypes: 'web' }], 0]
+    ])('has no place for a card that %s', (_, cards, index) => {
+        expect(at(cards, index)).toBeUndefined()
     })
 })
