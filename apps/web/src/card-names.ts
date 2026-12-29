@@ -24,3 +24,18 @@ export function cardNames(context: Readonly<Record<string, unknown>>) {
         .map(([namespace, value]) => ({ namespace, names: under(value, namespace) }))
         .filter(({ names }) => names.length > 0)
 }
+
+/** What one entry of each source of a list holds, for the line each is written as. */
+export function entryNames(lists: object | undefined) {
+    const named = Object.entries(lists ?? {}).map(([source, entries]) => {
+        // One entry may hold what another does not, as a change without a pull request.
+        const held = Object.assign({}, ...(entries as object[])) as Record<string, unknown>
+
+        return [
+            source,
+            Object.entries(held).map(([key, value]) => `item.${key}${Array.isArray(value) ? ' | join' : ''}`)
+        ]
+    })
+
+    return { ...Object.fromEntries(named), custom: ['item.value'] } as Record<string, string[]>
+}

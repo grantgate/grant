@@ -904,7 +904,7 @@ describe('the blocks of a card of one’s own', () => {
         const add = () => shown().querySelector('details.names.edits') as HTMLDetailsElement
         const kinds = () => [...add().querySelectorAll('button')].map((each) => each.textContent)
 
-        expect(kinds()).toEqual(['Title', 'Status', 'Text', 'Small print', 'Line'])
+        expect(kinds()).toEqual(['Title', 'Status', 'Text', 'Small print', 'Facts', 'List', 'Image', 'Line'])
         await press('Title', add())
 
         expect(names()).toEqual(['Text', 'Title'])
@@ -996,6 +996,35 @@ describe('the blocks of a card of one’s own', () => {
         expect(closed(1)).toBe(true)
     })
 
+    it('show on a block what only the server’s check finds in it, by where the block is now', async () => {
+        const warnings = [
+            {
+                code: 'CFG-718',
+                severity: 'warning',
+                path: 'cards[release.ready@*:*].blocks[1].text',
+                pointer: ['cards', 0, 'blocks', 1, 'text'],
+                message: 'There is no variable named nothing.'
+            }
+        ]
+        server.check = { valid: true, errors: [], warnings }
+        await open(own([header, words]))
+        await press('Check')
+
+        expect(opener(1).querySelector('.fault')).not.toBeNull()
+        expect(opener(0).querySelector('.fault')).toBeNull()
+        expect(form(1).textContent).toContain('There is no variable named nothing.')
+    })
+
+    it('name the arrows of two blocks of a kind by their places', async () => {
+        await open(own([header, words, words]))
+
+        const arrows = [...shown().querySelectorAll('.orderbtns button')].map((each) =>
+            each.getAttribute('aria-label')
+        )
+        expect(arrows).toContain('Move Text, block 3 up')
+        expect(arrows).toContain('Move Title down')
+    })
+
     it('tell the boxes of two blocks of a kind apart by their groups', async () => {
         await open(own([words, words]))
 
@@ -1058,5 +1087,159 @@ describe('the blocks of a card of one’s own', () => {
         expect(asked).toHaveBeenLastCalledWith('(min-width: 72rem)')
         expect(classed('.cardstudio--own')).toBeNull()
         expect(classed('.cardwork--own')).toBeNull()
+    })
+
+    const pick = async (label: string, value: string) => {
+        const select = box(label) as unknown as HTMLSelectElement
+        await act(async () => {
+            select.value = value
+            select.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+    }
+    const tick = (label: string) => box(label) as unknown as HTMLInputElement
+    const offered = (label: string) =>
+        [...(box(label) as unknown as HTMLSelectElement).options].map((each) => each.textContent)
+
+    it('writes the facts of a block, each with its label and value', async () => {
+        await open(own([{ type: 'facts', items: [{ label: 'Tag', value: '{{ release.tag }}' }] }]))
+
+        await type(box('Value'), 'v {{ release.tag }}')
+        expect(drawn().textContent).toContain('v v1.4.2')
+        await click(tick('In the style of code'))
+        await click(tick('The release’s fields first'))
+        const fact = { label: 'Tag', value: 'v {{ release.tag }}', mono: true }
+        await written([{ type: 'facts', items: [fact], includeReleaseFields: true }])
+
+        // What is not ticked is not written.
+        await click(tick('In the style of code'))
+        await click(tick('The release’s fields first'))
+        await written([{ type: 'facts', items: [{ label: 'Tag', value: 'v {{ release.tag }}' }] }])
+    })
+
+    it('adds, orders and removes facts, with the keyboard kept on them', async () => {
+        const [one, two] = [
+            { label: 'One', value: '1' },
+            { label: 'Two', value: '2' }
+        ]
+        await open(own([{ type: 'facts', items: [one, two] }]))
+
+        await click(labelled('Move Fact 1 down'))
+        expect(window.document.activeElement).toBe(labelled('Move Fact 2 up'))
+        await written([{ type: 'facts', items: [two, one] }])
+
+        await click(labelled('Remove Fact 1'))
+        expect(window.document.activeElement).toBe(labelled('Remove Fact 1'))
+        await written([{ type: 'facts', items: [one] }])
+
+        await press('Add a fact', rows()[0])
+        await written([{ type: 'facts', items: [one, { label: '', value: '' }] }])
+    })
+
+    it('adds no more facts than a block holds', async () => {
+        const items = Array.from({ length: 10 }, (_, i) => ({ label: `${i}`, value: 'x' }))
+        await open(own([{ type: 'facts', items }]))
+
+        expect(shown().textContent).not.toContain('Add a fact')
+    })
+
+    it('writes where the lines of a list come from, and keeps those written by hand while open', async () => {
+        await open(own([{ type: 'list', source: 'changes' }]))
+
+        await pick('Lines from', 'custom')
+        await written([{ type: 'list', source: 'custom', items: [''] }])
+        await type(box('Line 1'), 'Check {{ release.tag }}')
+        await press('Add a line', rows()[0])
+        await type(box('Line 2'), 'Then tell {{ project.vars.TEAM }}')
+        const items = ['Check {{ release.tag }}', 'Then tell {{ project.vars.TEAM }}']
+        await written([{ type: 'list', source: 'custom', items }])
+
+        await pick('Lines from', 'authors')
+        await written([{ type: 'list', source: 'authors' }])
+        await pick('Lines from', 'custom')
+        await written([{ type: 'list', source: 'custom', items }])
+
+        await click(labelled('Remove Line 1'))
+        await written([{ type: 'list', source: 'custom', items: [items[1]] }])
+    })
+
+    it('orders and removes written lines, with the keyboard kept on them at the limit too', async () => {
+        const items = Array.from({ length: 20 }, (_, i) => `Line ${i}`)
+        await open(own([{ type: 'list', source: 'custom', items }]))
+
+        await click(labelled('Move Line 1 down'))
+        expect(window.document.activeElement).toBe(labelled('Move Line 2 down'))
+        const moved = [items[1], items[0], ...items.slice(2)]
+        await written([{ type: 'list', source: 'custom', items: moved }])
+
+        await click(labelled('Remove Line 20'))
+        expect(window.document.activeElement).toBe(labelled('Remove Line 19'))
+        await written([{ type: 'list', source: 'custom', items: moved.slice(0, 19) }])
+    })
+
+    it('offers what one entry of the list holds, for how its lines read', async () => {
+        await open(own([{ type: 'list', source: 'changes' }]))
+        const names = () => [...shown().querySelectorAll('.names__list button')].map((b) => b.textContent)
+
+        expect(names()).toEqual(expect.arrayContaining(['item.message', 'item.author', 'item.shortSha']))
+        await pick('Lines from', 'authors')
+        expect(names()).toContain('item.name')
+        expect(names()).not.toContain('item.message')
+    })
+
+    it('offers the decisions only to the card of a run', async () => {
+        await open(own([{ type: 'list', source: 'changes' }]))
+
+        expect(offered('Lines from')).not.toContain('Who approved or rejected')
+    })
+
+    it('offers the decisions on the card of a run', async () => {
+        const list = { type: 'list', source: 'changes' }
+        await open(own([list], 'run.finished'), '?event=run.finished')
+
+        expect(offered('Lines from')).toContain('Who approved or rejected')
+    })
+
+    it('keeps a source it does not offer as the one chosen', async () => {
+        await open(own([{ type: 'list', source: 'approvals' }]))
+
+        expect((box('Lines from') as unknown as HTMLSelectElement).value).toBe('approvals')
+    })
+
+    it('writes how many lines are shown as a number, and keeps what is not one as typed', async () => {
+        const list = { type: 'list', source: 'changes' }
+        await open(own([list]))
+
+        await type(box('How many are shown') as never, '3')
+        await written([{ ...list, maxItems: 3 }])
+        await type(box('How many are shown') as never, 'all')
+        await written([{ ...list, maxItems: 'all' }])
+        expect(box('How many are shown').value).toBe('all')
+        await type(box('How many are shown') as never, '')
+        await written([list])
+    })
+
+    it('writes the address of an image and what it shows', async () => {
+        await open(own([{ type: 'image', url: '', alt: '' }]))
+
+        await type(box('Address of the image'), 'https://acme.example/logo.png')
+        await type(box('What the image shows'), 'The logo')
+
+        expect(drawn().textContent).toContain('The logo')
+        await written([{ type: 'image', url: 'https://acme.example/logo.png', alt: 'The logo' }])
+    })
+
+    it('says so where the rows of a block are written as something else, and keeps them', async () => {
+        const facts = { type: 'facts', items: 'none' }
+        const list = { type: 'list', source: 'custom', items: { a: 1 } }
+        const odd = { type: 'list', source: { toString: 1 } }
+        await open(own([facts, list, odd, header]))
+
+        expect(shown().textContent?.match(/written in a way this page cannot show\. Correct/g)).toHaveLength(
+            2
+        )
+        expect(shown().textContent).not.toContain('Add a fact')
+        await click(labelled('Move Title up'))
+        await written([facts, list, header, odd])
     })
 })

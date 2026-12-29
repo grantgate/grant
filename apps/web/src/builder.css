@@ -1596,6 +1596,30 @@
         min-width: 0;
     }
 
+    .cardrows {
+        display: grid;
+        gap: var(--s-4);
+    }
+
+    .cardrow {
+        display: flex;
+        align-items: start;
+        gap: var(--s-3);
+    }
+
+    .cardrow__do {
+        display: grid;
+        justify-items: center;
+        gap: var(--s-1);
+    }
+
+    /* The `display` above would win over `.edits` alone, being later in this layer. */
+    @media (max-width: 47.99rem) {
+        .cardrow__do.edits {
+            display: none;
+        }
+    }
+
     .cardblock__code {
         overflow-wrap: anywhere;
     }
