@@ -232,6 +232,7 @@ describe('the frame', () => {
             ['Release types', '/projects/web/configure/release-types'],
             ['Actions', '/projects/web/configure/actions'],
             ['Rules', '/projects/web/configure/rules'],
+            ['Channels', '/projects/web/configure/channels'],
             ['Cards', '/projects/web/configure/cards'],
             ['Variables', '/projects/web/configure/variables'],
             ['Export', '/projects/web/export']

@@ -262,6 +262,7 @@ const TRAILS = {
         ['nav.rules', '/projects/$project/configure/rules'],
         ['crumbs.rule']
     ],
+    '/projects/$project/configure/channels': [['nav.configuration', '/projects/$project'], ['nav.channels']],
     '/projects/$project/export': [['nav.export']],
     '/projects/$project/releases': [['nav.releases']],
     '/projects/$project/runs': [['nav.runs']],

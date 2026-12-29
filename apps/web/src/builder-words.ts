@@ -57,6 +57,10 @@ export const joinList = (words: readonly string[], t: TFunction<'build'>) =>
 export const joinAnd = (words: readonly string[], t: TFunction<'build'>) =>
     join(words, t('actions.asksJoinOther'), t('action.line.listAnd'))
 
+/** Names a sentence lists: "A, B and C", or "A B และ C", with the space a name in Latin letters needs. */
+export const joinNames = (words: readonly string[], t: TFunction<'build'>) =>
+    join(words, t('actions.asksJoinOther'), t('list.and'))
+
 /** What one place asks for, as a phrase of the action's page. */
 export function askWords({ confirm, passkey, approvals }: GuardAsk, t: TFunction<'build'>) {
     const parts = [

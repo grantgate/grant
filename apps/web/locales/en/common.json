@@ -30,7 +30,8 @@
         "allProjects": ", all projects",
         "access": "Access",
         "releaseTypes": "Release types",
-        "variables": "Variables"
+        "variables": "Variables",
+        "channels": "Channels"
     },
     "menu": {
         "open": "Open menu",

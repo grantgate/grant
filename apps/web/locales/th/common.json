@@ -30,7 +30,8 @@
         "allProjects": ", Project ทั้งหมด",
         "access": "สิทธิ์เข้าถึง",
         "releaseTypes": "Release type",
-        "variables": "Variable"
+        "variables": "Variable",
+        "channels": "Channels"
     },
     "menu": {
         "open": "เปิดเมนู",

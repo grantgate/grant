@@ -20,6 +20,7 @@ import {
     AuditOrganizationPage,
     AuditProjectPage,
     CardsPage,
+    ChannelsPage,
     EnvironmentsPage,
     ReleaseTypePage,
     ReleaseTypesPage,
@@ -165,6 +166,11 @@ const ruleRoute = createRoute({
     validateSearch: readAt,
     component: RulePage
 })
+const channelsRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'channels',
+    component: ChannelsPage
+})
 const cardsRoute = createRoute({
     getParentRoute: () => configureRoute,
     path: 'cards',
@@ -257,6 +263,7 @@ const router = createRouter({
             actionRoute,
             rulesRoute,
             ruleRoute,
+            channelsRoute,
             cardsRoute,
             variablesRoute
         ]),
