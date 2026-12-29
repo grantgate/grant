@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The Cards page: which card Grant uses for each message, against a scripted server.
+import { STATUS_ICONS } from '@grantgate/card-model'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
+import { STATUS_EMOJI } from './card-slack.tsx'
 import { movedClock } from './conditions.fixtures.tsx'
 import { asStored, draftAt, render, scriptedPages, server, settle } from './project-pages.fixtures.tsx'
 
@@ -463,5 +465,85 @@ describe('the card shown', () => {
 
         expect(shown().textContent).toContain('This card cannot be drawn')
         expect(drawn()).toBeNull()
+    })
+})
+
+describe('the card as Slack draws it', () => {
+    const on = async (label: string) => {
+        const radio = [...shown().querySelectorAll('.seg label')]
+            .find((each) => each.textContent === label)
+            ?.querySelector('input') as HTMLInputElement
+        await act(async () => radio.click())
+        await settle()
+    }
+
+    it('draws the emoji of a status, and leaves a name of anything else as text', async () => {
+        const blocks = [{ type: 'status' }, { type: 'text', text: ':x: *bold* and :tada:' }]
+        const failed = { ...starter, channels: [slack], cards: [{ event: 'release.failed', blocks }] }
+        await open(failed, '?event=release.failed&on=slack')
+
+        expect(drawn().textContent).toContain('\u274C Failed')
+        expect(drawn().textContent).not.toContain(':x: Failed')
+        expect(drawn().textContent).toContain(':tada:')
+    })
+
+    it('has a character for every name the renderer writes before a status', () => {
+        for (const { emoji } of Object.values(STATUS_ICONS)) expect(STATUS_EMOJI).toHaveProperty([emoji])
+    })
+
+    it('is drawn from Slack’s message, with what Slack cannot do said', async () => {
+        await open({ ...starter, actions: [manual('deploy', 'Deploy')] })
+        expect(drawn().textContent).not.toContain('See all in Grant')
+
+        await on('Slack')
+
+        expect(shown().textContent).toContain('Grant cannot post to Slack yet.')
+        expect(texts('.chat__title')).toEqual(['Release ready'])
+        expect(texts('.chat__btn')).toContain('Deploy')
+        // Fields are bold labels over their values, and a commit is code.
+        expect(texts('.chat__fields b')).toContain('Commit')
+        expect(texts('code')).toContain('8f14e45fc')
+        expect(shown().textContent).toContain('Slack cannot collapse sections; showing a preview instead')
+        expect(drawn().textContent).toContain('1a2b3c4d5 Fix sign-in on small screens')
+        expect(drawn().textContent).toContain('See all in Grant')
+        expect(drawn().textContent).not.toContain('Cache the product list')
+
+        await on('Google Chat')
+
+        expect(drawn().textContent).not.toContain('See all in Grant')
+    })
+
+    it('is shown first for a Slack channel, and where its address says', async () => {
+        await open({ ...starter, channels: [slack] })
+        expect(shown().textContent).toContain('Grant cannot post to Slack yet.')
+
+        await on('Google Chat')
+
+        expect(shown().textContent).not.toContain('Grant cannot post to Slack yet.')
+    })
+
+    it('reads what a value holds as itself', async () => {
+        const blocks = [
+            { type: 'header', title: 'Ours' },
+            {
+                type: 'text',
+                text: '**Bold** _lean_ [notes](https://example.com/a_b) {{ project.vars.RAW }}'
+            }
+        ]
+        const raw = '*stars* _lines_ `ticks` <!channel> & <https://evil.test|here>'
+        await open(
+            {
+                ...starter,
+                variables: [{ key: 'RAW', value: raw }],
+                cards: [{ event: 'release.ready', blocks }]
+            },
+            '?on=slack'
+        )
+
+        expect(texts('b')).toEqual(['Bold'])
+        expect(texts('i')).toEqual(['lean'])
+        expect(texts('code')).toEqual([])
+        expect(texts('.chat__link')).toEqual(['notes'])
+        expect(drawn().textContent).toContain(raw)
     })
 })
