@@ -47,8 +47,13 @@ export function ProjectCards() {
     const types = itemsAt(draft, 'releaseTypes').filter((each) => textOf(each.id) !== '')
     const channel = picked(channels, search.channel)
     const type = picked(types, search.type)
-    const choose = (chosen: { event?: string; channel?: string; type?: string; on?: Platform }) =>
-        void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
+    const choose = (chosen: {
+        event?: string
+        channel?: string
+        type?: string
+        on?: Platform
+        release?: string | undefined
+    }) => void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
     const shown: PostedEvent = isPosted(search.event) ? search.event : 'release.ready'
     const inForce = (event: PostedEvent) =>
         cardInForce(cards, event, textOf(channel?.id) || null, textOf(type?.id) || null)
@@ -106,7 +111,7 @@ export function ProjectCards() {
                             items={types}
                             chosen={type}
                             name={(each) => textOf(each.name) || textOf(each.id)}
-                            onChoose={(at) => choose({ type: at })}
+                            onChoose={(at) => choose({ type: at, release: undefined })}
                         />
                     )}
                 </div>
@@ -185,6 +190,8 @@ export function ProjectCards() {
                                       : 'google_chat'
                             }
                             onPlatform={(on) => choose({ on })}
+                            chosen={search.release}
+                            onChoose={(release) => choose({ release })}
                         />
                     </section>
                 </div>

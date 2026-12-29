@@ -19,8 +19,9 @@ import {
     validateCardTemplate
 } from '@grantgate/card-model'
 import { LIMITS, RELEASE_STATUSES } from '@grantgate/config-model'
-import { render, stringify } from '@grantgate/expression'
+import { MAX_FACT_CHANGES, render, stringify } from '@grantgate/expression'
 import { alsoKeys, environmentsOf, guardsAt, type Place } from './action-facts.ts'
+import type { ReleaseChangeView, ReleaseView } from './api.ts'
 import { isPosted, itemsAt, type PostedEvent } from './card-facts.ts'
 import { isObject, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
@@ -40,6 +41,46 @@ export interface Sampled {
     /** Where the dashboard is, for "Open in Grant". */
     baseUrl: string
     now: Date
+    /** A release of the project to draw in the place of the made-up one. */
+    release?: ReleaseFacts | undefined
+}
+
+/** What a card is drawn from of a release: what its row holds. */
+export interface ReleaseFacts {
+    id: string
+    releaseTypeId: string
+    tag: string
+    status: ReleaseView['status']
+    revision: number
+    source: string
+    url: string | null
+    buildUrl: string | null
+    createdAt: Date
+    version: {
+        scheme: 'semver' | 'calver' | 'regex' | 'none'
+        raw: string
+        major?: number
+        minor?: number
+        patch?: number
+        prerelease: string[]
+        build: string[]
+    }
+    commitSha: string | null
+    ref: string | null
+    buildPending?: boolean
+    fields: Record<string, unknown>
+    authors: Array<{ name: string; commits: number }>
+    changes: Array<{
+        sha: string
+        message: string
+        authorName: string | null
+        authorLogin: string | null
+        prNumber: number | null
+        prUrl: string | null
+        issueKeys: string[]
+        committedAt: Date | null
+    }>
+    changesCount: number
 }
 
 const MINUTE = 60_000
@@ -109,8 +150,53 @@ const CHANGES = [
     { message: 'Cache the product list', author: 'Alex Kim', pr: null }
 ]
 
-/** The release that is made up: what a release row holds. */
-export function sampleRelease(type: Item | undefined, event: PostedEvent, now: Date) {
+/**
+ * A release of the project as the API shows it. It does not hold the parts of the version a tag was read to,
+ * so those are left empty.
+ */
+export function releaseFromApi(
+    release: ReleaseView,
+    changes: readonly ReleaseChangeView[],
+    type: Item | undefined
+): ReleaseFacts {
+    const scheme = textOf(member(member(type, 'version'), 'scheme')) || 'semver'
+
+    return {
+        id: release.id,
+        releaseTypeId: release.type,
+        tag: release.tag,
+        status: release.status,
+        revision: release.revision,
+        source: release.source,
+        url: release.url,
+        buildUrl: release.buildUrl,
+        createdAt: new Date(release.createdAt),
+        version: {
+            scheme: scheme as ReleaseFacts['version']['scheme'],
+            raw: release.version,
+            prerelease: [],
+            build: []
+        },
+        commitSha: release.commitSha,
+        ref: release.ref,
+        fields: release.fields,
+        authors: release.authors,
+        changes: changes.map((change) => ({
+            sha: change.sha,
+            message: change.message,
+            authorName: change.author?.name ?? null,
+            authorLogin: change.author?.login ?? null,
+            prNumber: change.pr,
+            prUrl: change.prUrl,
+            issueKeys: change.issues,
+            committedAt: change.committedAt === null ? null : new Date(change.committedAt)
+        })),
+        changesCount: release.changesCount
+    }
+}
+
+/** The release that is made up. */
+export function sampleRelease(type: Item | undefined, event: PostedEvent, now: Date): ReleaseFacts {
     const tag = sampleTag(type)
     const fields = Object.fromEntries(
         itemsAt(type, 'fields')
@@ -150,8 +236,6 @@ export function sampleRelease(type: Item | undefined, event: PostedEvent, now: D
         changesCount: CHANGES.length
     }
 }
-
-type SampleRelease = ReturnType<typeof sampleRelease>
 
 const availability = (action: Item, name: string) => {
     const list = member(member(action, 'availability'), name)
@@ -307,12 +391,15 @@ function resultText(source: unknown, activation: Record<string, unknown>, timezo
 export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
     const { document, event, channel, type, now } = sampled
     const locale = sampleLocale(channel)
-    // A run's card is of a release in the status the run's action takes.
+    // A run's card is of a release in the status the run's action takes; a real one has its own.
     const place = event.startsWith('run.')
         ? sampleRunPlace(document, type, event === 'run.awaiting_approval')
         : undefined
     const made = sampleRelease(type, event, now)
-    const release = { ...made, ...(place && { status: place.status as typeof made.status }) }
+    const release = sampled.release ?? {
+        ...made,
+        ...(place && { status: place.status as typeof made.status })
+    }
     const projectWritten = member(document, 'project')
     const timezone = textOf(channel?.timezone) || textOf(member(projectWritten, 'timezone'))
     const projectValue = {
@@ -325,12 +412,13 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
         )
     }
     const releaseValue = releaseNamespace(release, sampled)
-    const changes = releaseValue.changes.map(({ sha, shortSha, message, author, pr }) => ({
+    const changes = releaseValue.changes.map(({ sha, shortSha, message, author, pr, issues }) => ({
         sha,
         shortSha,
         message,
-        author,
-        ...(pr !== null && { pr })
+        ...(author !== null && { author }),
+        ...(pr !== null && { pr }),
+        ...(issues.length > 0 && { issues })
     }))
     const releaseFields = itemsAt(type, 'fields')
         .filter((field) => field.showOnCard !== false && Object.hasOwn(release.fields, textOf(field.key)))
@@ -349,11 +437,15 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
         rev: 1,
         locale,
         ...(timezone && { timezone }),
-        lists: { changes, authors: releaseValue.authors },
+        lists: { changes, authors: releaseValue.authors.map(({ name, commits }) => ({ name, commits })) },
         totals: { changes: release.changesCount },
         releaseFields
     }
-    const urls = { openInGrant, releaseNotes: release.url, buildLog: release.buildUrl }
+    const urls = {
+        openInGrant,
+        ...(release.url && { releaseNotes: release.url }),
+        ...(release.buildUrl && { buildLog: release.buildUrl })
+    }
     const inEvent = { ...releaseValue, changes: [], changesTruncated: false }
     const none = { approval: null, result: null, freeze: null }
     // A webhook cannot take a press back, so its card has no buttons (08 §10.1).
@@ -530,7 +622,12 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
 }
 
 /** The `release` namespace (07 §4.1), every path there, as `core` fills it from a release row. */
-function releaseNamespace(release: SampleRelease, { document, type }: Pick<Sampled, 'document' | 'type'>) {
+function releaseNamespace(release: ReleaseFacts, { document, type }: Pick<Sampled, 'document' | 'type'>) {
+    const { commitSha: sha, ref } = release
+    // A tag names no branch, and nor does the tag's own name.
+    const branch =
+        !ref || ref === release.tag || ref.startsWith('refs/tags/') ? null : ref.replace(/^refs\/heads\//, '')
+
     return {
         id: release.id,
         tag: release.tag,
@@ -551,14 +648,9 @@ function releaseNamespace(release: SampleRelease, { document, type }: Pick<Sampl
             prerelease: null,
             build: null
         },
-        commit: {
-            sha: release.commitSha,
-            shortSha: release.commitSha.slice(0, 9),
-            message: null,
-            branch: 'main'
-        },
+        commit: { sha, shortSha: sha ? sha.slice(0, 9) : null, message: null, branch },
         fields: release.fields,
-        changes: release.changes.map((change) => ({
+        changes: release.changes.slice(0, MAX_FACT_CHANGES).map((change) => ({
             sha: change.sha,
             shortSha: change.sha.slice(0, 9),
             message: change.message,
@@ -566,7 +658,7 @@ function releaseNamespace(release: SampleRelease, { document, type }: Pick<Sampl
             pr: change.prNumber,
             issues: change.issueKeys
         })),
-        changesTruncated: false,
+        changesTruncated: release.changesCount > MAX_FACT_CHANGES,
         changedPaths: [],
         authors: release.authors,
         pullRequests: [],

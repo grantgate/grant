@@ -730,7 +730,12 @@
         "noApprovalAsked": "No action of this release type asks for an approval yet, so Grant posts no card that asks for one, unless a rule does. Here it is as it would look with one approval.",
         "noApprovalButHours": "No action of this release type asks for an approval by itself, but outside its office hours an environment asks for one, so Grant posts the card that asks then, or where a rule does. Here it is as it would look with one approval.",
         "platform": "Chat shown",
-        "slackNotYet": "Grant cannot post to Slack yet. This is how the card would look there."
+        "slackNotYet": "Grant cannot post to Slack yet. This is how the card would look there.",
+        "sample": "Release on the card",
+        "sampleMade": "A made-up one",
+        "real": "This is one of the project’s releases. In chat, passwords and tokens found in its values are hidden, and the parts of its version, such as the major number, are filled in. Neither is done here.",
+        "realRun": "This is one of the project’s releases, and the run on it is made up. In chat, passwords and tokens found in the release’s values are hidden, and the parts of its version, such as the major number, are filled in. Neither is done here.",
+        "releasesUnread": "The project’s releases cannot be read, so a made-up one is shown. Reload the page to try again."
     },
     "list": {
         "comma": ", ",
