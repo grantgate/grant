@@ -215,7 +215,7 @@ function expireRunsIf(
         (db) =>
             db.run(sql`
                 UPDATE run SET status = 'expired', finished_at = ${finished}, updated_at = ${finished},
-                               version = version + 1
+                               version = version + 1, op_token = ${token}
                 WHERE ${open}`)
     ]
 }
@@ -549,7 +549,12 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                 await restoreRest(id, write, now, token)
             }
 
-            return updated === 1 ? getRelease(scope, id) : undefined
+            const record = updated === 1 ? await getRelease(scope, id) : undefined
+            if (!record || !expireOpenRuns) return record
+            const expired = await db.all<{ id: string }>(sql`SELECT id FROM run
+                WHERE release_id = ${id} AND op_token = ${token} AND status = 'expired'`)
+
+            return expired.length > 0 ? { ...record, expired: expired.map((row) => row.id) } : record
         },
 
         async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]> {

@@ -1638,7 +1638,7 @@ describe('POST /api/v1/runs', () => {
         expect(await json(unavailable)).toMatchObject({ code: 'run.replay_unavailable' })
         expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
         expect(await store.listRunEvents(run.id)).toHaveLength(1)
-        expect(await store.expireDueApprovals(null, 10)).toBe(1)
+        expect(await store.expireDueApprovals(null, 10)).toHaveLength(1)
         const replayed = await start(owner, {}, headers)
         expect(replayed.status).toBe(200)
         expect(await json(replayed)).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })

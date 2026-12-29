@@ -153,7 +153,7 @@ describe('what a run with no start time says of itself', () => {
         const late = await waiting()
         const past = await databaseClock(-1000).now()
         exec('UPDATE run SET expires_at = ? WHERE id = ?', past.toISOString(), late)
-        expect(await store.expireDueApprovals(null, 10)).toBe(1)
+        expect(await store.expireDueApprovals(null, 10)).toHaveLength(1)
         expect(await told(late)).toEqual(['expired', 'never'])
     })
 

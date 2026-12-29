@@ -419,7 +419,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
 
     /** Ends `holder` through one of the writers, whose caller says it is `now`. */
     async function endRun(writer: string, holder: NewRun, now: Date) {
-        if (writer === 'sweep') expect(await store.expireDueApprovals(now, 1000)).toBeGreaterThan(0)
+        if (writer === 'sweep') expect(await store.expireDueApprovals(now, 1000)).not.toHaveLength(0)
         if (writer === 'scoped') expect(await store.expireRunApproval(scope, holder.id, now)).toBe(true)
         if (writer === 'release') await failRelease(now)
         if (writer === 'cancel')
@@ -441,7 +441,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             const publishRepair = writer === 'publish' ? await unreadableBase() : undefined
             const holder = await overdueRun()
             await writeTime(holder.id, 'updated_at', updated.toISOString())
-            if (publishRepair) await publishRepair()
+            if (publishRepair) expect(await publishRepair()).toEqual([holder.id])
             else await endRun(writer, holder, clock.now())
             expect(await store.getRun(holder.id)).toMatchObject({ status: 'expired', version: 2 })
             expect((await store.listRunEvents(holder.id)).at(-1)).toMatchObject({
@@ -2455,7 +2455,8 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                 actorId: `user:${userId}`,
                 ...(held === 'lock' && { lockKey: overdue.lockKey })
             }
-            expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+            const made = await store.createRun(input, [jobFor(input)])
+            expect(made).toMatchObject({ created: true, expired: [overdue.id] })
             expect(await store.getRun(overdue.id)).toMatchObject({ status: 'expired', version: 2 })
             expect((await store.listRunEvents(overdue.id)).slice(1)).toMatchObject([
                 {
@@ -2913,7 +2914,8 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                 ...press({ timeWindow: openWindow(), rerun: held === 'lock' ? 'always' : 'after_failure' }),
                 ...(held === 'lock' && { lockKey: holder.lockKey })
             }
-            expect(await store.createRun(next, [jobFor(next)])).toMatchObject({ created: true })
+            const made = await store.createRun(next, [jobFor(next)])
+            expect(made).toMatchObject({ created: true, expired: [holder.id] })
             expect((await store.getRun(holder.id))?.status).toBe('expired')
             expect((await store.listRunEvents(holder.id)).at(-1)).toMatchObject({
                 toStatus: 'expired',
@@ -2921,6 +2923,24 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             })
         }
     )
+
+    it('says which overdue approval it expired although it refused the run', async () => {
+        const waiting = await overdueRun()
+        // Neither is judged by the rerun rule, which would end the waiting run for its target alone.
+        const on = (lockKey: string) => ({ ...press({ rerun: 'always' }), lockKey, envKey: 'held' })
+        const deploying = { ...on('another'), envExclusive: true }
+        expect(await store.createRun(deploying)).not.toHaveProperty('expired')
+        const next = on(waiting.lockKey as string)
+
+        expect(await store.createRun(next)).toMatchObject({
+            created: false,
+            reason: 'locked',
+            expired: [waiting.id]
+        })
+        expect((await store.getRun(waiting.id))?.status).toBe('expired')
+        // Nothing left to expire: nothing is said.
+        expect(await store.createRun(next)).not.toHaveProperty('expired')
+    })
 
     it('judges the deadline of a windowed admission by the database clock, not the caller’s', async () => {
         const due = new Date(realNow() + 3_600_000)
@@ -2947,7 +2967,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             expect(await store.createRun(next)).toMatchObject({ created: false })
             expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
             // It was overdue all along: the sweep, which is not scoped, takes it.
-            expect(await store.expireDueApprovals(null, 1000)).toBeGreaterThan(0)
+            expect(await store.expireDueApprovals(null, 1000)).not.toHaveLength(0)
             expect((await store.getRun(holder.id))?.status).toBe('expired')
         }
     )
@@ -3501,6 +3521,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             })
         ).toMatchObject({ created: true })
 
+        /** Answers the runs the publish says it ended. */
         return async () => {
             const broken = JSON.stringify({ ...document, schemaVersion: 999 })
             if (dialect === 'postgres') {
@@ -3512,21 +3533,22 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                     sql`UPDATE config_revision SET document = ${broken} WHERE id = ${configRevisionId}`
                 )
             }
-            expect(
-                await store.publish({
-                    id: draft,
-                    expectedStatus: 'draft',
-                    expectedVersion: 1,
-                    document,
-                    documentHash: await documentHash(document),
-                    schemaVersion: SCHEMA_VERSION,
-                    changeSummary: summarizeChanges(diffConfig({}, document), undefined, document),
-                    projections: projectConfig(document),
-                    project: document.project,
-                    publishedBy: 'reviewer',
-                    now
-                })
-            ).toMatchObject({ published: true })
+            const result = await store.publish({
+                id: draft,
+                expectedStatus: 'draft',
+                expectedVersion: 1,
+                document,
+                documentHash: await documentHash(document),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, document), undefined, document),
+                projections: projectConfig(document),
+                project: document.project,
+                publishedBy: 'reviewer',
+                now
+            })
+            expect(result).toMatchObject({ published: true })
+
+            return result.published ? result.expired : undefined
         }
     }
 
@@ -4262,7 +4284,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                     }, options)
                 )
                 const expirer = createPgStore(sweepDb)
-                expect(await expirer.expireDueApprovals(now, 10)).toBe(1)
+                expect(await expirer.expireDueApprovals(now, 10)).toHaveLength(1)
                 expect(await expirer.expireRunApproval(scope, waiting.id, now)).toBe(false)
                 expect(levels).toEqual(['read committed', 'read committed'])
                 expect(await store.listRunEvents(waiting.id)).toHaveLength(2)
@@ -4806,7 +4828,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             expect(await store.listRunEvents(input.runId)).toHaveLength(1)
             expect(await jobsOf(input.runId)).toEqual([])
             // The independent sweep still handles the due run, even without the caller's authority.
-            expect(await store.expireDueApprovals(null, 1000)).toBeGreaterThan(0)
+            expect(await store.expireDueApprovals(null, 1000)).not.toHaveLength(0)
             expect(await store.getRun(input.runId)).toMatchObject({ status: 'expired', version: 2 })
         })
     })
@@ -4953,7 +4975,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             }
             expect(await store.getRun(waiting.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.listRunEvents(waiting.id)).toHaveLength(1)
-            expect(await store.expireDueApprovals(due, 10)).toBe(1)
+            expect(await store.expireDueApprovals(due, 10)).toHaveLength(1)
             expect(await store.getRun(waiting.id)).toMatchObject({ status: 'expired', version: 2 })
             expect(await store.listRunEvents(waiting.id)).toHaveLength(2)
             expect(await jobsOf(waiting.id)).toEqual([])
@@ -4993,7 +5015,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                     version: 1
                 })
                 expect(await store.listRunEvents(waiting.id)).toHaveLength(1)
-                expect(await store.expireDueApprovals(due, 10)).toBe(1)
+                expect(await store.expireDueApprovals(due, 10)).toHaveLength(1)
             } finally {
                 try {
                     await writer.query('ROLLBACK')
@@ -5129,7 +5151,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             vi.setSystemTime(new Date(before - 120_000))
             try {
                 if (mode === 'sweep') {
-                    expect(await store.expireDueApprovals(null, 10)).toBe(1)
+                    expect(await store.expireDueApprovals(null, 10)).toHaveLength(1)
                 } else {
                     expect(await store.expireRunApproval({ orgId: ids.next() }, overdue.id, null)).toBe(false)
                     expect(await store.expireRunApproval(scope, live.id, null)).toBe(false)
@@ -5238,12 +5260,16 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         for (const candidate of [first, second, live, noDeadline, queued]) {
             expect((await store.createRun(candidate)).created).toBe(true)
         }
-        expect(await store.expireDueApprovals(now, 2)).toBe(0)
-        expect(await store.expireDueApprovals(due, 1)).toBe(1)
+        expect(await store.expireDueApprovals(now, 2)).toHaveLength(0)
+        expect(await store.expireDueApprovals(due, 1)).toHaveLength(1)
         expect((await store.getRun(first.id))?.status).toBe('expired')
         expect((await store.getRun(second.id))?.status).toBe('awaiting_approval')
-        const counts = await Promise.all([store.expireDueApprovals(due, 5), store.expireDueApprovals(due, 5)])
-        expect(counts.reduce((sum, n) => sum + n, 0)).toBe(1)
+        const expired = await Promise.all([
+            store.expireDueApprovals(due, 5),
+            store.expireDueApprovals(due, 5)
+        ])
+        // Between them, the one that was still waiting, named once.
+        expect(expired.flat()).toEqual([second.id])
         for (const candidate of [first, second]) {
             expect(await store.getRunDetail(candidate.id)).toMatchObject({
                 status: 'expired',
@@ -5286,7 +5312,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             expect(await store.expireRunApproval(scope, holder.id, before)).toBe(false)
             if (path === 'scoped') expect(await store.expireRunApproval(scope, holder.id, cutoff)).toBe(true)
             if (path === 'database') expect(await store.expireRunApproval(scope, holder.id, null)).toBe(true)
-            if (path === 'sweep') expect(await store.expireDueApprovals(cutoff, 1)).toBe(1)
+            if (path === 'sweep') expect(await store.expireDueApprovals(cutoff, 1)).toHaveLength(1)
             if (path === 'admission') {
                 const next = { ...press(), lockKey: holder.lockKey }
                 expect(await store.createRun(next, [jobFor(next)])).toMatchObject({ created: true })
@@ -5524,7 +5550,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         expect((await store.createRun(next)).created).toBe(true)
         expect((await store.getRun(past.id))?.status).toBe('expired')
         expect((await store.getRun(unrelated.id))?.status).toBe('awaiting_approval')
-        expect(await store.expireDueApprovals(due, 1)).toBe(1)
+        expect(await store.expireDueApprovals(due, 1)).toHaveLength(1)
     })
 
     it('can admit against one release while a newer release supersedes it and expires its own requests', async () => {

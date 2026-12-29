@@ -283,9 +283,10 @@ export function expireApprovals(
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
     limit?: number,
-    guarded?: { runId: string; token: string }
+    guarded?: { runId: string; token: string },
+    /** Marks the rows this expires, for a caller that reads them in the same write. */
+    token: string = guarded?.token ?? crypto.randomUUID()
 ): Statement[] {
-    const token = guarded?.token ?? crypto.randomUUID()
     const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
     // Never move the run back in time, across clock skew or a wait behind an approval.
@@ -623,9 +624,14 @@ export function createSqliteStore(
         commitChecklistTick: (scope, input) => commitSqliteChecklistTick(driver, scope, input),
         commitRunFinish: (scope, input) => commitSqliteRunFinish(driver, scope, input),
         async expireDueApprovals(now, limit) {
-            if (!Number.isSafeInteger(limit) || limit < 1) return 0
-            const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))
-            return expired ?? 0
+            if (!Number.isSafeInteger(limit) || limit < 1) return []
+            // One event was written for each run expired, the last the group wrote.
+            const ids = await driver.atomicResult(
+                expireApprovals(now, sql`1 = 1`, 'approval_expired', limit),
+                sql`SELECT json_group_array(run_id) AS changed
+                    FROM (SELECT run_id FROM run_event ORDER BY id DESC LIMIT changes())`
+            )
+            return JSON.parse(String(ids ?? '[]')) as string[]
         },
         async expireRunApproval({ orgId }, id, now) {
             const [expired] = await driver.atomic(
@@ -831,9 +837,12 @@ export function createSqliteStore(
             const jobs = session ? captureSessionJobs(proposedJobs) : proposedJobs
             // Written out before any wait, as the rest of what was admitted is.
             const kept = a?.releaseSnapshot ? runReleaseSnapshotText(a.releaseSnapshot) : null
+            const expired: string[] = []
+            const answer = (result: CreateRunResult) => (expired.length > 0 ? { ...result, expired } : result)
 
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const token = crypto.randomUUID()
+                const expiredBy = crypto.randomUUID()
                 const checkedAt = session ? input.now : (a?.clock.now() ?? input.now)
                 const insertRun: Statement = (db) =>
                     db.run(sql`
@@ -872,7 +881,11 @@ export function createSqliteStore(
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
                         AND (${currentSnapshot(input, a)}) AND ${session ? sqliteApprovalSessionCurrent(session) : sql`1 = 1`}
                         AND (${currentProjectAccess(input, a.projectAccess, session ? databaseInstant : checkedAt)})
-                        AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}`
+                        AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}`,
+                          'approval_expired',
+                          undefined,
+                          undefined,
+                          expiredBy
                       )
                     : []
                 const changes = await driver.atomic([
@@ -891,14 +904,23 @@ export function createSqliteStore(
                     ...jobs.map((item) => jobIf(item, ownedBy(input.id, token)))
                 ])
 
+                // Looked for only where the write says there is one.
+                if (expiry.length > 0 && changes[0]) {
+                    const rows = await db.all<{ id: string }>(
+                        sql`SELECT id FROM run WHERE project_id = ${input.projectId} AND op_token = ${expiredBy}
+                            AND status = 'expired'`
+                    )
+                    expired.push(...rows.map((row) => row.id))
+                }
+
                 if (changes[expiry.length] === 1) {
-                    return { created: true, run: (await getRun(input.id)) as RunRow }
+                    return answer({ created: true, run: (await getRun(input.id)) as RunRow })
                 }
 
                 const conflict = await explain(input, session)
 
                 if (conflict) {
-                    return conflict
+                    return answer(conflict)
                 }
                 // Lost a run-number race, or the holder finished in between: try again.
             }

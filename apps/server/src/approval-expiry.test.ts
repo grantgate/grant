@@ -8,7 +8,7 @@ describe('approval expiry scheduler', () => {
         vi.useFakeTimers()
         const start = Date.UTC(2026, 11, 14, 10)
         vi.setSystemTime(start)
-        const expireDueApprovals = vi.fn(async () => 0)
+        const expireDueApprovals = vi.fn(async (): Promise<string[]> => [])
         const scheduler = createScheduler({
             clock: { now: () => new Date(Date.now() - (Date.now() === start ? 0 : 2000)) },
             // Make the scheduled poll arrive one millisecond before the elapsed deadline.
@@ -42,12 +42,12 @@ describe('approval expiry scheduler', () => {
             const maintenance = new Promise<void>((resolve) => {
                 releaseMaintenance = resolve
             })
-            const expiry = new Promise<number>((resolve) => {
-                releaseExpiry = () => resolve(0)
+            const expiry = new Promise<string[]>((resolve) => {
+                releaseExpiry = () => resolve([])
             })
             const expireDueApprovals = vi
-                .fn(async () => 0)
-                .mockResolvedValueOnce(0)
+                .fn(async (): Promise<string[]> => [])
+                .mockResolvedValueOnce([])
                 .mockImplementationOnce(() => expiry)
             const workerTask = vi.fn(() => maintenance)
             const schedules = startMaintenance(
@@ -93,7 +93,7 @@ describe('approval expiry scheduler', () => {
     it('sweeps bounded batches on startup and once per scheduler interval', async () => {
         const start = new Date('2026-12-14T10:00:00Z')
         let now = start
-        const expireDueApprovals = vi.fn(async () => 0)
+        const expireDueApprovals = vi.fn(async (): Promise<string[]> => [])
         const scheduler = createScheduler({
             clock: { now: () => now },
             tasks: [approvalExpiry({ expireDueApprovals })],

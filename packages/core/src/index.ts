@@ -48,6 +48,7 @@ export {
 } from './api-tokens.ts'
 export { type BusinessHoursOutcome, businessHoursAt } from './business-hours.ts'
 export { type CalendarOutcome, type CalendarState, calendarAt } from './calendar.ts'
+export { createChangeFeed } from './changes.ts'
 export {
     type ChecklistPerson,
     type ChecklistRules,
@@ -103,6 +104,8 @@ export type {
     ApiTokenRecord,
     ApiTokenRepository,
     ApiTokens,
+    Change,
+    ChangeFeed,
     Clock,
     CompleteSetupResult,
     CompleteSetupWrite,

@@ -658,7 +658,11 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 revision.baseRevisionId ? (previous?.document ?? null) : undefined,
                 input.document
             )
+            // Where the expiry is in the group, to tell by its count whether there is anything to name.
+            let expiryAt: number | undefined
+            const expiredBy = crypto.randomUUID()
             if (changed.all || changed.actions.length || changed.environments.length) {
+                expiryAt = statements.length
                 statements.push(
                     ...expireApprovals(
                         null,
@@ -666,7 +670,10 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                     AND project_id = ${projectId} AND ${owned}
                     AND (${changed.all ? 1 : 0} OR (config_revision_id IS NOT NULL AND (action_id IN (SELECT value FROM json_each(${json(changed.actions)}))
                       OR environment_id IN (SELECT value FROM json_each(${json(changed.environments)})))))`,
-                        'config_changed'
+                        'config_changed',
+                        undefined,
+                        undefined,
+                        expiredBy
                     )
                 )
             }
@@ -691,10 +698,10 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 )
             }
 
-            let changes: number | undefined
+            let changes: number[]
 
             try {
-                ;[changes] = await driver.atomic(statements)
+                changes = await driver.atomic(statements)
             } catch (error) {
                 // Another project took the slug after the check above.
                 if (isSlugClash(error)) {
@@ -707,11 +714,21 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 throw error
             }
 
-            if (changes !== 1) {
+            if (changes[0] !== 1) {
                 return explain(input)
             }
 
-            return { published: true, number: (await getRevision(input.id))?.number as number }
+            const expired =
+                expiryAt !== undefined && changes[expiryAt]
+                    ? await db.all<{ id: string }>(sql`SELECT id FROM run
+                          WHERE project_id = ${projectId} AND op_token = ${expiredBy} AND status = 'expired'`)
+                    : []
+
+            return {
+                published: true,
+                number: (await getRevision(input.id))?.number as number,
+                ...(expired.length > 0 && { expired: expired.map((row) => row.id) })
+            }
         },
 
         getRevision,
