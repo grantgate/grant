@@ -19,6 +19,7 @@ import type { ReleaseRecord } from './ports.ts'
 import type { KeptChange } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import type { FieldValue } from './release-type.ts'
+import { versionNamespace } from './release-version.ts'
 import { newWorkBudget } from './work-budget.ts'
 
 export { releaseCardEvent }
@@ -120,15 +121,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         url: release.url,
         buildUrl: release.buildUrl,
         createdAt: release.createdAt,
-        version: {
-            raw: release.version.raw,
-            scheme: release.version.scheme,
-            major: release.version.major ?? null,
-            minor: release.version.minor ?? null,
-            patch: release.version.patch ?? null,
-            prerelease: release.version.prerelease.join('.') || null,
-            build: release.version.build.join('.') || null
-        },
+        version: versionNamespace(release.version),
         commit: {
             sha,
             shortSha: sha ? sha.slice(0, 9) : null,
