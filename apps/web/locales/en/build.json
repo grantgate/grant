@@ -381,6 +381,43 @@
             "rules": "rules",
             "cards": "cards",
             "routes": "routes"
+        },
+        "open": "When and how it opens",
+        "openNamed": "When and how it opens: {name}",
+        "policies": {
+            "title": "When and how {name} opens",
+            "done": "Done",
+            "unreadable": "The policies of this environment are written in a way this page cannot show. They stay as they are; correct them in the JSON on the Configuration page.",
+            "unreadablePart": "Written in a way this page cannot show. It stays as it is."
+        },
+        "approvals": {
+            "title": "Approvals",
+            "required": "Approvals a run needs",
+            "unset": "Not set: none",
+            "unsetProtected": "Not set: {count}, as it is protected",
+            "more": "An action or a rule can ask for more.",
+            "who": "Who can approve",
+            "anyone": "Anyone who holds the Approver or Project admin role, and organization owners and admins",
+            "these": "Only these",
+            "ownList": "An action with a list of its own uses that instead.",
+            "roles": "Roles that can",
+            "tick": "Tick who can: until then anyone who holds the Approver or Project admin role can, and so can organization owners and admins.",
+            "groupsOnly": "Nobody can approve: the list names groups alone, and groups do not count yet.",
+            "self": "May whoever asked for a run approve it",
+            "selfNo": "No",
+            "selfYes": "Yes, unless the action says no",
+            "selfProtected": "Whoever asked for a run in a protected environment cannot approve it.",
+            "stands": "How long a request waits",
+            "standsHelp": "Such as 30m, 4h or 7d. From 1 minute to 30 days; 24h where empty. An action can say otherwise.",
+            "standsFor": "A request that nobody answers expires after {span}.",
+            "written": "Written as {value}",
+            "noneByRole": "None of the roles ticked approves by itself: whoever holds one needs the Approver or Project admin role too, or to be an organization owner or admin."
+        },
+        "passkey": {
+            "title": "Passkey",
+            "protected": "As it is protected, whoever starts a run or approves one confirms with a passkey.",
+            "ask": "Ask for a passkey before a run or an approval",
+            "off": "This Grant has passkeys turned off, so a run here would be refused."
         }
     },
     "newAction": {

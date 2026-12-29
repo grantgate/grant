@@ -122,7 +122,7 @@ interface Part {
 
 const PARTS = ['roles', 'users', 'groups']
 /** Whether a list of who may is one this can show, and write again without losing any of it. */
-const readable = (value: unknown) =>
+export const readable = (value: unknown) =>
     value === undefined ||
     (isObject(value) &&
         Object.entries(value).every(
@@ -286,7 +286,7 @@ function Approvers({ action, written, was, write, found, places, nowhere }: Part
 }
 
 /** The people and groups a list names, each once, with the way to take it out, and one to put in. */
-function Named({
+export function Named({
     list,
     onChange,
     what
@@ -484,7 +484,7 @@ const UNITS = [
 ] as const
 
 /** "1 day", "1 hour 30 minutes". */
-function span(ms: number, t: TFunction<'build'>) {
+export function span(ms: number, t: TFunction<'build'>) {
     let left = ms
     const parts = UNITS.flatMap(([size, name]) => {
         const count = Math.floor(left / size)
