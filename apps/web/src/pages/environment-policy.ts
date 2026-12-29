@@ -3,6 +3,7 @@
 // part it leaves with nothing in it, unless the published environment has that part written so.
 
 import { isObject, keyOf, member, type Step, valueAt } from '../draft-document.ts'
+import { issuesAt } from '../draft-issues.ts'
 import { environmentItems, type Item } from '../environment-facts.ts'
 import type { Builder } from './configure.tsx'
 
@@ -40,6 +41,10 @@ export const unset = (published: Item | undefined, path: readonly string[], itse
 /** What the draft holds at a path inside the policies of an environment. */
 export const policyAt = (environment: Item, ...path: string[]) =>
     path.reduce<unknown>(member, member(environment, 'policies'))
+
+/** The issues of a part of the policies. */
+export const policyIssues = (builder: Builder, environment: Item, ...path: string[]) =>
+    issuesAt(builder.issues, ['environments', { key: keyOf(environment) as string }, 'policies', ...path])
 
 /** Whether the policies, or the part of them named, can be shown field by field. */
 export const readablePolicy = (value: unknown) => value === undefined || isObject(value)

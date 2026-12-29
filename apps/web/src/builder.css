@@ -314,6 +314,34 @@
         gap: var(--s-3);
     }
 
+    .hours {
+        display: grid;
+        grid-template-columns: 9rem minmax(0, 1fr);
+        align-items: start;
+        gap: var(--s-2);
+    }
+
+    .hours__ranges {
+        display: grid;
+        justify-items: start;
+        gap: var(--s-2);
+    }
+
+    .hours__range {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .hours__range .input {
+        width: 6rem;
+    }
+
+    .hours__range input[type="date"] {
+        width: 11rem;
+    }
+
     .dialog__head {
         padding: var(--s-5) var(--s-6) 0;
     }

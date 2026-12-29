@@ -95,6 +95,8 @@ export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate 
 export { offeredNames } from './offered-names.ts'
 export { ENVIRONMENT_COLORS, type ParseResult, parseConfig } from './parse.ts'
 export {
+    BUSINESS_HOURS_END,
+    BUSINESS_HOURS_START,
     type CronMinute,
     compileCron,
     FORBIDDEN_KEYS,

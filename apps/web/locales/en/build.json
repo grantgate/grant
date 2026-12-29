@@ -418,6 +418,29 @@
             "protected": "As it is protected, whoever starts a run or approves one confirms with a passkey.",
             "ask": "Ask for a passkey before a run or an approval",
             "off": "This Grant has passkeys turned off, so a run here would be refused."
+        },
+        "hours": {
+            "title": "Office hours",
+            "only": "Runs only in office hours",
+            "zone": "Time zone of the hours",
+            "zoneHelp": "Such as Asia/Bangkok. Empty: {zone}, the project's.",
+            "how": "Hours as 09:00 and 18:00, on a 24 hour clock. The first minute counts and the last does not; 24:00 is the end of the day.",
+            "closed": "Closed all day",
+            "from": "{day} from",
+            "until": "{day} until",
+            "removeRange": "Remove hours {number} of {day}",
+            "more": "Add hours",
+            "moreOn": "Add hours on {day}",
+            "never": "No day has hours, so every run is outside office hours.",
+            "holidays": "Holidays",
+            "holidaysHelp": "Closed all day, by the date in the time zone of the hours.",
+            "addHoliday": "Add the date",
+            "outside": "Outside these hours",
+            "block": "No run starts",
+            "blockWhat": "No run starts, and nobody can give the approval that would send one, until the hours open.",
+            "ask": "Ask for an approval",
+            "askWhat": "A run waits for at least one approval. One that already needs approvals needs no more.",
+            "breakGlass": "Written as break_glass. Grant cannot override office hours yet, so no run starts."
         }
     },
     "newAction": {

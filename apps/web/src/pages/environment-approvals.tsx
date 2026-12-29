@@ -10,14 +10,19 @@ import { useTranslation } from 'react-i18next'
 import { inBox } from '../action-sections.ts'
 import { ROLES } from '../action-sentence.ts'
 import { api, type Guardrails } from '../api.ts'
-import { keyOf } from '../draft-document.ts'
-import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item } from '../environment-facts.ts'
 import { type Principals, principalsOf } from '../guard-facts.ts'
 import { Named, readable, span } from './action-guards.tsx'
 import { Choices } from './choices.tsx'
 import type { Builder } from './configure.tsx'
-import { policyAt, policyWriter, publishedEnvironment, readablePolicy, unset } from './environment-policy.ts'
+import {
+    policyAt,
+    policyIssues,
+    policyWriter,
+    publishedEnvironment,
+    readablePolicy,
+    unset
+} from './environment-policy.ts'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 
@@ -31,10 +36,6 @@ const WRITTEN = 'written'
 const minuteMs = 60_000
 const NOBODY: Principals = { roles: [], users: [], groups: [] }
 const nobody = (list: Principals) => !list.roles.length && !list.users.length && !list.groups.length
-
-/** The issues of a field of the policies. */
-const under = (builder: Builder, environment: Item, ...path: string[]) =>
-    issuesAt(builder.issues, ['environments', { key: keyOf(environment) as string }, 'policies', ...path])
 
 export function EnvironmentApprovals({
     builder,
@@ -52,7 +53,7 @@ export function EnvironmentApprovals({
             <section className="stack">
                 <h3 className="h">{t('environments.approvals.title')}</h3>
                 <p className="soft">{t('environments.policies.unreadablePart')}</p>
-                <Problems found={under(builder, environment, 'approvals')} />
+                <Problems found={policyIssues(builder, environment, 'approvals')} />
             </section>
         )
     }
@@ -129,7 +130,7 @@ function Approvals({
             <Labelled
                 label={t('environments.approvals.required')}
                 help={t('environments.approvals.more')}
-                found={under(builder, environment, 'approvals', 'required')}
+                found={policyIssues(builder, environment, 'approvals', 'required')}
             >
                 {(tied) => (
                     <select
@@ -208,7 +209,7 @@ function Approvals({
                             {list.groups.length > 0 && <p className="help">{t('guards.run.groups')}</p>}
                         </Choices>
                     )}
-                    <Problems found={under(builder, environment, 'approvals', 'approvers')} />
+                    <Problems found={policyIssues(builder, environment, 'approvals', 'approvers')} />
                 </fieldset>
             ) : (
                 <p className="soft">{t('environments.policies.unreadablePart')}</p>
@@ -222,7 +223,7 @@ function Approvals({
                 <Labelled
                     label={t('environments.approvals.self')}
                     help={guarded ? t('environments.approvals.selfProtected') : undefined}
-                    found={under(builder, environment, 'approvals', 'preventSelfApproval')}
+                    found={policyIssues(builder, environment, 'approvals', 'preventSelfApproval')}
                 >
                     {(tied) => (
                         <select
@@ -248,7 +249,7 @@ function Approvals({
             <Labelled
                 label={t('environments.approvals.stands')}
                 help={t('environments.approvals.standsHelp')}
-                found={under(builder, environment, 'approvals', 'expiresAfter')}
+                found={policyIssues(builder, environment, 'approvals', 'expiresAfter')}
             >
                 {(tied) => (
                     <input
@@ -286,7 +287,7 @@ export function EnvironmentPasskey({ builder, environment }: { builder: Builder;
     const stepUp = policyAt(environment, 'stepUp')
     const published = publishedEnvironment(builder, environment)
     const asked = guarded || stepUp === true
-    const found = under(builder, environment, 'stepUp')
+    const found = policyIssues(builder, environment, 'stepUp')
 
     return (
         <section className="stack">
