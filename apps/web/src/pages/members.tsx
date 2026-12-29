@@ -104,6 +104,7 @@ export function Members() {
     return (
         <OrgGate
             title={t('people.membersTitle')}
+            help="access.members"
             permission={MANAGE}
             wide
             denied={<p>{t('people.membersDenied')}</p>}

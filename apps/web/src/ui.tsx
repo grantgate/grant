@@ -7,16 +7,21 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
 import { errorHint, errorWord } from './error-text.ts'
+import { HelpButton } from './help-button.tsx'
+import type { HelpTopic } from './help-topics.ts'
 import { signInWithPasskey } from './passkey.ts'
 
 export function Page({
     title,
+    help,
     children,
     wide,
     broad
 }: {
     /** Left out where the content writes its own heading. */
     title?: string
+    /** The text on the page as a whole: its `?` stands right after the heading. */
+    help?: HelpTopic
     children: ReactNode
     wide?: boolean
     /** As wide as the design lets a page be, for what stands side by side. */
@@ -27,8 +32,18 @@ export function Page({
     return (
         // Where the skip link of the frame lands.
         <main id="main" tabIndex={-1} className={`${wide ? 'page page--wide' : 'page'}${width}`}>
-            {title !== undefined && <h1 className="title">{title}</h1>}
-            <div className={title === undefined ? 'space-y-4' : 'mt-6 space-y-4'}>{children}</div>
+            {title !== undefined &&
+                (help ? (
+                    <div className="helphead">
+                        <h1 className="title">{title}</h1>
+                        <HelpButton topic={help} name={title} />
+                    </div>
+                ) : (
+                    <h1 className="title">{title}</h1>
+                ))}
+            <div className={title === undefined ? 'space-y-4' : 'mt-6 space-y-4'} data-help={help}>
+                {children}
+            </div>
         </main>
     )
 }

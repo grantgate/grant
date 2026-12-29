@@ -11,6 +11,7 @@ import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { textOf } from '../environment-facts.ts'
+import { HelpBox, HelpButton } from '../help-button.tsx'
 import {
     holdsCredential,
     type Missing,
@@ -71,11 +72,14 @@ export function ProjectVariables() {
     )
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="variables">
             <div className="toolbar">
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('variables.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('variables.title')}
+                    </h1>
+                    <HelpButton topic="variables" name={t('variables.title')} />
+                </div>
                 {add}
             </div>
             <p className="lede">
@@ -602,18 +606,20 @@ function NewVariable({
             }
         >
             <form id={form} className="newrule" onSubmit={create} noValidate>
-                <Field
-                    label={t('variables.name')}
-                    hint={t('variables.nameShape')}
-                    className="input--code"
-                    value={name}
-                    maxLength={64}
-                    spellCheck={false}
-                    autoCapitalize="characters"
-                    autoFocus
-                    onChange={(event) => setName(event.target.value)}
-                    error={tried ? problem : undefined}
-                />
+                <HelpBox topic="variable.key" name={t('variables.name')}>
+                    <Field
+                        label={t('variables.name')}
+                        hint={t('variables.nameShape')}
+                        className="input--code"
+                        value={name}
+                        maxLength={64}
+                        spellCheck={false}
+                        autoCapitalize="characters"
+                        autoFocus
+                        onChange={(event) => setName(event.target.value)}
+                        error={tried ? problem : undefined}
+                    />
+                </HelpBox>
                 <Field
                     label={t('variables.value')}
                     hint={t('variables.notSecret')}

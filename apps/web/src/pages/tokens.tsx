@@ -184,7 +184,7 @@ export function Tokens() {
     }
 
     return (
-        <Page title={t('account.tokensTitle')} wide>
+        <Page title={t('account.tokensTitle')} help="access.tokens" wide>
             <div className="control narrow">
                 <label className="label" htmlFor="token-project">
                     {t('account.project')}

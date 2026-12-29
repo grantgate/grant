@@ -12,6 +12,22 @@
         gap: var(--s-2);
     }
 
+    /* A heading that wraps keeps its ? after its last word: a flex row would leave it at the far end. The ?
+       takes no width of its own, in room kept for it, so it never drops to a line alone. */
+    .helphead:has(> :is(h1, h2, h3, h4)) {
+        display: block;
+        padding-inline-end: calc(var(--control-s) + var(--s-2));
+    }
+
+    .helphead > :is(h1, h2, h3, h4) {
+        display: inline;
+    }
+
+    .helphead > :is(h1, h2, h3, h4) + .helpbtn {
+        margin-inline: var(--s-2) calc(-1 * (var(--control-s) + var(--s-2)));
+        vertical-align: middle;
+    }
+
     /* A box with its ? after its words, where they are drawn, and beside the box where they are not. */
     .helpbox {
         display: grid;
@@ -152,6 +168,11 @@
     @media (min-width: 64rem) {
         body:has(> .helppanel) .app {
             padding-inline-end: var(--help);
+        }
+
+        /* A table gives up width too: a long address breaks rather than run under the drawer. */
+        body:has(> .helppanel) .ledger__free {
+            min-width: 7rem;
         }
     }
 

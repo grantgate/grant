@@ -6,7 +6,7 @@ description: Which changes need a passkey confirmation, how to add a passkey, an
 
 Some changes need you to confirm that it is you, now, with a passkey. This is called step-up. It covers:
 
-- publishing or approving a configuration change that can affect a protected environment;
+- approving a configuration change that can affect a protected environment;
 - starting, approving or rejecting a run in a protected environment, or of an action or environment with a
   step-up guard;
 - making someone an owner or admin of an organization, by changing their role or inviting them as one

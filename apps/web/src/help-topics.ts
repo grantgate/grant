@@ -51,7 +51,19 @@ export const HELP_TOPICS = [
     'cards',
     'card.releaseTypes',
     'card.blocks',
-    'card.updateMode'
+    'card.updateMode',
+    'variables',
+    'variable.key',
+    'secret.name',
+    'connections',
+    'connection.secrets',
+    'connection.github',
+    'connection.googleChat',
+    'connection.http',
+    'access.roles',
+    'access.members',
+    'access.passkeys',
+    'access.tokens'
 ] as const
 
 export type HelpTopic = (typeof HELP_TOPICS)[number]

@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { HelpButton } from '../help-button.tsx'
 import { heldBy, type NamedSecret, type SecretReader, secretUses } from '../secret-facts.ts'
 import { ErrorNote } from '../ui.tsx'
 import { useBuilder } from './configure.tsx'
@@ -31,10 +32,13 @@ export function ProjectSecrets() {
     const heading = useId()
 
     return (
-        <section className="space-y-4" aria-labelledby={heading}>
-            <h2 className="h h--l" id={heading}>
-                {t('variables.secrets')}
-            </h2>
+        <section className="space-y-4" aria-labelledby={heading} data-help="secret.name">
+            <div className="helphead">
+                <h2 className="h h--l" id={heading}>
+                    {t('variables.secrets')}
+                </h2>
+                <HelpButton topic="secret.name" name={t('variables.secrets')} />
+            </div>
             <p className="soft">{t('variables.secretsLede', { template: '{{ secrets.NAME }}' })}</p>
             <ErrorNote error={connections.error}>
                 <button type="button" className="underline" onClick={() => void connections.refetch()}>

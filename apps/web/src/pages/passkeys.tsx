@@ -85,7 +85,7 @@ export function Passkeys() {
 
     if (!enabled) {
         return (
-            <Page title={t('account.passkeysTitle')}>
+            <Page title={t('account.passkeysTitle')} help="access.passkeys">
                 <p>{t('account.passkeysOff')}</p>
             </Page>
         )
@@ -96,7 +96,7 @@ export function Passkeys() {
     const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
     return (
-        <Page title={t('account.passkeysTitle')} wide>
+        <Page title={t('account.passkeysTitle')} help="access.passkeys" wide>
             <div className="toolbar">
                 <p className="lede">{t('account.passkeysLede')}</p>
                 {!blocked && (
