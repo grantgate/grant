@@ -82,3 +82,17 @@ describe('signing out of a page with unsaved edits', () => {
         expect(container.querySelector('textarea')).not.toBeNull()
     })
 })
+
+describe('signing out once someone else is signed in', () => {
+    it('is refused for the person the menu shows, and the page asks who is signed in', async () => {
+        await render('/projects/web', true)
+        const shown = server.userId
+        server.userId = 'u-2'
+        const read = sent('GET', '/api/v1/me').length
+
+        await press('Sign out')
+
+        expect(sent('POST', '/api/auth/sign-out').map((request) => request.viewer)).toEqual([shown])
+        expect(sent('GET', '/api/v1/me').length).toBeGreaterThan(read)
+    })
+})

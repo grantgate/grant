@@ -8,7 +8,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError, api, type LinkView } from '../api.ts'
+import { ApiError, api, apiFor, type LinkView } from '../api.ts'
+import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
 import { AskedFor, RunForm } from './run-form.tsx'
 
@@ -96,15 +97,20 @@ function SwitchOrganization({ error }: { error: ApiError }) {
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     const id = String(error.body.organizationId)
     const name = me.data?.organizations.find((organization) => organization.id === id)?.name
+    const askAgain = useAskAgainWhenRefused()
+    // Whoever was first read here: a switch is for them, not for who signed in since.
+    const viewer = useRef<string>(undefined)
+    viewer.current ??= me.data?.user.id
     const change = useMutation({
-        mutationFn: () => api.setActiveOrganization(id),
-        onSuccess: () => queryClient.resetQueries()
+        mutationFn: () => apiFor(undefined, viewer.current).setActiveOrganization(id),
+        onSuccess: () => queryClient.resetQueries(),
+        onError: askAgain
     })
 
     return (
         <Single>
             <ErrorNote error={error} />
-            <Button disabled={change.isPending} onClick={() => change.mutate()}>
+            <Button disabled={me.isPending || change.isPending} onClick={() => change.mutate()}>
                 {t('press.switchTo', { name: name ?? t('press.thatOrganization') })}
             </Button>
             <ErrorNote error={change.error} />

@@ -57,4 +57,5 @@ export {
     RUN_TOKEN_PREFIX,
     verifyRunToken
 } from './run-token.ts'
+export { actsForAnother, SESSION_CHANGED, VIEWER_HEADER } from './session-viewer.ts'
 export { createSetupTokens, SETUP_TOKEN_PREFIX } from './setup-token.ts'

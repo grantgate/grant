@@ -34,7 +34,8 @@ export function useLeaveOrganization({
     const [asking, setAsking] = useState(false)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-    const client = apiFor(organization.id, viewer)
+    // Who was asked. Someone else may be signed in by the time it is confirmed, and the page say so.
+    const [askedFor, setAskedFor] = useState(viewer)
 
     useEffect(() => {
         if (enabled) return
@@ -45,6 +46,7 @@ export function useLeaveOrganization({
     const open = () => {
         if (busy) return
         setError(null)
+        setAskedFor(viewer)
         setAsking(true)
     }
 
@@ -59,7 +61,7 @@ export function useLeaveOrganization({
         setError(null)
 
         try {
-            await client.leaveOrganization(organization.id)
+            await apiFor(organization.id, askedFor).leaveOrganization(organization.id)
             if (shown.current) {
                 setAsking(false)
                 // Go first, then reset: resetting ['me'] puts the page back to loading and takes this
