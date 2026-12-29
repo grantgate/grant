@@ -6,14 +6,15 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
-import { startSetup, uuidv7Generator } from '@grantgate/core'
+import { createChangeFeed, startSetup, uuidv7Generator } from '@grantgate/core'
 import {
     type GuardedCallbackResultStore,
     openPg,
     openSqlite,
     type RunDecisionStore,
     type RunWorkStore,
-    type Store
+    type Store,
+    telling
 } from '@grantgate/db'
 import { serve } from '@hono/node-server'
 import { pino } from 'pino'
@@ -45,6 +46,7 @@ import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { createLinkTokens } from './link-token.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
+import { tellingMembers } from './member-changes.ts'
 import type { ReleaseCardOptions } from './release-cards.ts'
 import { runCardScan } from './run-card-scan.ts'
 import { composeRuns } from './run-composition.ts'
@@ -113,10 +115,13 @@ async function openStore(url: string): Promise<ServerStore> {
     throw new ConfigError('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
 }
 
+// What pages follow is told here once it is committed, by requests and jobs alike (09 §10).
+const changes = createChangeFeed((error) => log.error(logFields(error), 'a listener for changes failed'))
+
 let store: ServerStore
 
 try {
-    store = await openStore(config.GRANT_DATABASE_URL)
+    store = telling(await openStore(config.GRANT_DATABASE_URL), changes)
 } catch (error) {
     log.fatal(
         logFields(error),
@@ -184,7 +189,10 @@ async function webApp() {
         database: store.authDatabase,
         baseURL: config.GRANT_BASE_URL,
         secret: deriveSubkey(config.GRANT_MASTER_KEY, 'auth'),
-        ...memberReports((event) => also(event)),
+        ...tellingMembers(
+            memberReports((event) => also(event)),
+            changes
+        ),
         ...login.auth,
         passkeyProblem: passkeyIssue,
         // Instance admins create organizations; everyone else is invited (12 §3.2).

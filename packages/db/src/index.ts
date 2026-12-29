@@ -147,6 +147,7 @@ export {
     type StoredRunDetail,
     type Transition
 } from './store.ts'
+export { telling } from './telling.ts'
 
 export const DIALECTS = ['sqlite', 'postgres', 'd1'] as const
 export type Dialect = (typeof DIALECTS)[number]

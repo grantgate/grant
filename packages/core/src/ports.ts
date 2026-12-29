@@ -158,6 +158,8 @@ export interface RunTransition {
     patch?: RunPatch
     /** Written in the same atomic group, and only when this transition wins. */
     events?: readonly NewRunEvent[]
+    /** A page shows the run otherwise after this write, though its status stands and no event is written. */
+    shown?: boolean
 }
 
 export interface RunDetail {

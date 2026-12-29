@@ -2,6 +2,8 @@
 // What the composition root logs when it cannot start, and after: main.ts itself runs, over a database and
 // an HTTP server that are stand-ins.
 
+import type { AuthConfig } from '@grantgate/auth'
+import type { Change, ChangeFeed } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import type { AppOptions } from './app.ts'
 import { DRIVER, driverError, SECRET } from './leak.fixtures.ts'
@@ -11,7 +13,9 @@ const state = vi.hoisted(() => ({
     openSqlite: (() => ({})) as () => unknown,
     openPg: ((_url: string, _options: unknown) => ({})) as (url: string, options: any) => unknown,
     startSetup: (async () => ({ state: 'done' })) as () => Promise<unknown>,
-    app: undefined as unknown
+    app: undefined as unknown,
+    auth: undefined as unknown,
+    feed: undefined as unknown
 }))
 
 vi.mock('pino', async (original) => {
@@ -30,11 +34,26 @@ vi.mock('@grantgate/db', async (original) => ({
     openSqlite: () => state.openSqlite(),
     openPg: (url: string, options: unknown) => state.openPg(url, options)
 }))
-vi.mock('@grantgate/auth', async (original) => ({ ...(await original<object>()), createAuth: () => ({}) }))
-vi.mock('@grantgate/core', async (original) => ({
+vi.mock('@grantgate/auth', async (original) => ({
     ...(await original<object>()),
-    startSetup: () => state.startSetup()
+    createAuth: (options: unknown) => {
+        state.auth = options
+        return {}
+    }
 }))
+vi.mock('@grantgate/core', async (original) => {
+    const actual = await original<typeof import('@grantgate/core')>()
+
+    return {
+        ...actual,
+        createChangeFeed: (failed: (error: unknown) => void) => {
+            const feed = actual.createChangeFeed(failed)
+            state.feed = feed
+            return feed
+        },
+        startSetup: () => state.startSetup()
+    }
+})
 vi.mock('@hono/node-server', () => ({ serve: () => ({ close: (done: () => void) => done() }) }))
 vi.mock('./app.ts', () => ({
     createApp: (options: unknown) => {
@@ -331,5 +350,23 @@ describe('running runs', () => {
         expect(cards.mock.calls.map(([options]) => options.runActions)).toEqual(role === 'web' ? [] : [true])
         expect(app?.runs !== undefined).toBe(serves)
         expect(app?.identity?.hooks?.runActions).toBe(serves ? true : undefined)
+    })
+})
+
+describe('what pages follow', () => {
+    it('is told of a write through the store the routes are given, and of sign-in’s member writes', async () => {
+        state.openSqlite = () => store({ discardDraft: async () => true })
+        await start()
+        const heard: Change[] = []
+        ;(state.feed as ChangeFeed).listen((change) => heard.push(change))
+
+        await (state.app as AppOptions).identity?.projects?.store.discardDraft('d1', 1, new Date())
+        const members = state.auth as AuthConfig
+        members.onMemberRemoved?.({ organizationId: 'o1', userId: 'u1' } as never)
+
+        expect(heard).toEqual([
+            { kind: 'draft', revisionId: 'd1' },
+            { kind: 'access', orgId: 'o1', userId: 'u1' }
+        ])
     })
 })

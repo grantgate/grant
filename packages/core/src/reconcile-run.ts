@@ -478,7 +478,9 @@ async function lookLater(
         now: at,
         expectedVersion: run.version,
         patch: { nextReconcileAt: next, executorState: { ...run.executorState, statusCheck } },
-        events
+        events,
+        // Heard from again: what says the run has gone quiet goes by this.
+        ...(last.error && !failed && { shown: true })
     })
 
     return won ? { kind: 'checked' } : { kind: 'skipped', status: 'changed' }

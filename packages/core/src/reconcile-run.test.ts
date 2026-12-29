@@ -175,6 +175,23 @@ describe('a running run the provider is asked about', () => {
         expect(run()).toMatchObject({ status: 'running', result: null })
     })
 
+    it('says a page shows the run otherwise once its status is read again, with nothing new', async () => {
+        running({ timeoutAt: at(24 * HOUR) })
+        const written = vi.spyOn(runs, 'transition')
+        const answering = answers(() => said('running', { providerStatus: 'in_progress' }))
+
+        for (const target of [answering, fails(failure('unavailable')), answering, answering]) {
+            await reconcile(target)
+        }
+
+        expect(written.mock.calls.map(([write]) => [write.events?.length, write.shown])).toEqual([
+            [1, undefined],
+            [1, undefined],
+            [0, true],
+            [0, undefined]
+        ])
+    })
+
     it('looks again at its time limit when that comes before the next look', async () => {
         running({ timeoutAt: at(10_000) })
 
