@@ -34,6 +34,11 @@ export interface ProjectRolesWrite {
      * that was checked before. Removing a member takes their roles with them, and none may come after.
      */
     onlyMember?: boolean
+    /**
+     * Give the roles only if the person holds none in force in the project as they are written, for a
+     * grant to someone who was not among its holders when it was asked for: nothing given since is replaced.
+     */
+    onlyNew?: boolean
 }
 
 export interface ApprovalCandidateRow {
@@ -118,8 +123,8 @@ export interface ProjectRoleStore {
     listProjectRoles(scope: OrgScope, projectId: string, now: Date): Promise<RoleBindingRow[]>
     /**
      * Replaces the user's roles in the project, all at once. Reports the roles it replaced, read in the
-     * same transaction; `written` is false, with nothing written, where `stillAdminUntil` or `onlyMember`
-     * does not hold.
+     * same transaction; `written` is false, with nothing written, where `stillAdminUntil`, `onlyMember` or
+     * `onlyNew` does not hold.
      */
     setProjectRoles(scope: OrgScope, write: ProjectRolesWrite): Promise<ProjectRolesWriteResult>
 }

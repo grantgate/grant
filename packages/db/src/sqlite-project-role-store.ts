@@ -163,7 +163,18 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                     : sql`EXISTS (SELECT 1 FROM role_binding WHERE ${theirs} AND ${judged})`
             const onlyMember = write.onlyMember === true && write.roles.length > 0
             const member = onlyMember ? sqliteIsMember(orgId, write.userId) : sql`1 = 1`
-            const held = sql`${asJudged} AND ${member}`
+            const onlyNew = write.onlyNew === true && write.roles.length > 0
+            // Judged by every statement, so the rows this write makes are not counted as what was held.
+            const nothingHeld = onlyNew
+                ? sql`NOT EXISTS (SELECT 1 FROM role_binding WHERE ${theirs}
+                    AND (expires_at IS NULL OR expires_at > ${iso(write.now)})
+                    AND id NOT IN (${sql.join(
+                        write.ids.map((id) => sql`${id}`),
+                        sql`, `
+                    )}))`
+                : sql`1 = 1`
+            const allowed = sql`${member} AND ${nothingHeld}`
+            const held = sql`${asJudged} AND ${allowed}`
             const others = until === undefined ? held : sql`role <> 'project_admin' AND ${held}`
             const insert = (role: string, index: number) => (tx: SqliteDb) =>
                 tx.run(sql`
@@ -175,12 +186,12 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
             /** With a binding to keep to, its own row is the last written: until then `held` is true. */
             const last = (tx: SqliteDb) =>
                 admin < 0
-                    ? tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${judged} AND ${member}`)
+                    ? tx.run(sql`DELETE FROM role_binding WHERE ${theirs} AND ${judged} AND ${allowed}`)
                     : tx.run(sql`
                         UPDATE role_binding SET id = ${write.ids[admin]},
                             expires_at = ${write.expiresAt ? iso(write.expiresAt) : null},
                             created_by = ${write.by}, created_at = ${iso(write.now)}
-                        WHERE ${theirs} AND ${judged} AND ${member}`)
+                        WHERE ${theirs} AND ${judged} AND ${allowed}`)
             const { rows, changes } = await driver.atomicTaking(
                 (tx) =>
                     tx
@@ -204,7 +215,7 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
             )
 
             // Where there is a condition, the last statement writes a row only if it held.
-            const written = (until === undefined && !onlyMember) || changes.at(-1) === 1
+            const written = (until === undefined && !onlyMember && !onlyNew) || changes.at(-1) === 1
             const heldRows = rows as { role: string; expiresAt: string | null }[]
             const before = heldRows.map((row) => row.role as ProjectRole)
             const after = [...write.roles].sort()

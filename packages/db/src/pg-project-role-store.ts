@@ -196,6 +196,8 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                         )
                     )
                     .orderBy(asc(roleBinding.role))
+                // The project row is held, so what was just read is what the write replaces.
+                if (write.onlyNew && write.roles.length > 0 && held.length > 0) return none
                 await tx.delete(roleBinding).where(theirs)
 
                 if (write.roles.length > 0) {

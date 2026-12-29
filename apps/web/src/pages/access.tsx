@@ -7,7 +7,7 @@ import { Button, Note } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import type { TFunction } from 'i18next'
-import { type ReactNode, useId, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ROLES } from '../action-sentence.ts'
 import {
@@ -215,6 +215,8 @@ function AccessList({
     const [confirming, setConfirming] = useState(false)
     const busyRef = useRef(false)
     const failedRequest = useRef<{ write: Write; kind: 'add' | 'change' } | null>(null)
+    /** Who was refused in the open dialog, as they were given roles meanwhile: their row is where to go on. */
+    const refused = useRef<string | null>(null)
     const tbody = useRef<HTMLTableSectionElement>(null)
     const addButton = useRef<HTMLButtonElement>(null)
 
@@ -234,6 +236,7 @@ function AccessList({
 
     function openAdd() {
         clearFailure()
+        refused.current = null
         setAdding(true)
     }
 
@@ -271,7 +274,14 @@ function AccessList({
         failedRequest.current = { write, kind }
 
         try {
-            const grant = await client.setProjectAccess(project, write.userId, write.roles, write.expiresAt)
+            const grant = await client.setProjectAccess(
+                project,
+                write.userId,
+                write.roles,
+                write.expiresAt,
+                // Someone added was not among the holders: what another gave them since must not be lost.
+                kind === 'add'
+            )
 
             if (stoppedRef.current) return
             failedRequest.current = null
@@ -292,7 +302,8 @@ function AccessList({
             if (stoppedRef.current) return
             askAgain(caught)
             setFailed(caught)
-            if (caught instanceof ApiError && caught.code === 'access.changed') {
+            if (givenMeanwhile(caught)) {
+                refused.current = write.userId
                 void queryClient.invalidateQueries({ queryKey: key })
             }
         } finally {
@@ -368,6 +379,9 @@ function AccessList({
 
     const closeAdd = () => {
         if (busyRef.current || confirming) return
+        // What opened the dialog is gone once everyone holds roles.
+        if (refused.current) focusRow(refused.current)
+        else if (noOthers) focusMain()
         setAdding(false)
         clearFailure()
     }
@@ -644,6 +658,9 @@ function EndChoice({
     )
 }
 
+/** The refusal to give roles to someone who was given some since the list was read. */
+const givenMeanwhile = (failed: unknown) => failed instanceof ApiError && failed.code === 'access.changed'
+
 function endProblem(noEnd: boolean, end: string, t: TFunction<'operate'>) {
     if (noEnd) return undefined
 
@@ -708,8 +725,12 @@ function AddDialog({
     const [looked, setLooked] = useState(false)
 
     const offered = members.filter((each) => !holders.some((row) => row.userId === each.userId))
+    // Someone who has been given roles since they were picked is not on offer any more.
+    const chosen = offered.some((each) => each.userId === person) ? person : ''
+    const meanwhile = givenMeanwhile(failed)
+    const askedAbout = byEmail ? found : members.find((each) => each.userId === person)
     const already = found !== null && holders.some((row) => row.userId === found.userId)
-    const readyForRoles = byEmail ? found !== null && !already : person.trim() !== ''
+    const readyForRoles = byEmail ? found !== null && !already : chosen !== ''
     const emailError = looked && byEmail && email.trim() === '' ? t('access.emailRequired') : undefined
     const emailIssues =
         lookupError instanceof ApiError && Array.isArray(lookupError.body.errors)
@@ -717,7 +738,10 @@ function AddDialog({
             : []
     const emailFault = emailIssues.find((issue) => issue.pointer === '/email')?.message
     const emailProblem = emailError ?? emailFault
-    const personError = tried && !byEmail && person.trim() === '' ? t('access.personRequired') : undefined
+    // The person refused is no longer on offer, which is not a choice this person forgot to make.
+    const nobodyLeft = meanwhile && !byEmail && chosen === ''
+    const personError =
+        tried && !byEmail && chosen === '' && !nobodyLeft ? t('access.personRequired') : undefined
     const rolesError = tried && readyForRoles && roles.length === 0 ? t('access.rolesRequired') : undefined
     const endError = tried && readyForRoles ? endProblem(noEnd, end, t) : undefined
     const showRoles = byEmail ? found !== null && !already : true
@@ -727,6 +751,8 @@ function AddDialog({
         setLookupError(null)
         setFound(null)
         if (looking || busy || email.trim() === '') return
+        // That refusal was about the last find: this one says for itself what they hold.
+        if (meanwhile) onEdit()
 
         const asking = email.trim()
         setLooking(true)
@@ -753,9 +779,9 @@ function AddDialog({
             onSave({ userId: found.userId, roles, expiresAt: noEnd ? null : instant(end) })
             return
         }
-        if (person.trim() === '' || roles.length === 0) return
+        if (chosen === '' || roles.length === 0) return
         if (endProblem(noEnd, end, t) !== undefined) return
-        onSave({ userId: person.trim(), roles, expiresAt: noEnd ? null : instant(end) })
+        onSave({ userId: chosen, roles, expiresAt: noEnd ? null : instant(end) })
     }
 
     return (
@@ -772,14 +798,37 @@ function AddDialog({
                         type="submit"
                         form="access-add"
                         variant="main"
-                        disabled={stopped || busy || looking || membersLoading || (byEmail && !readyForRoles)}
+                        disabled={
+                            stopped ||
+                            busy ||
+                            looking ||
+                            membersLoading ||
+                            nobodyLeft ||
+                            (!byEmail && offered.length === 0) ||
+                            (byEmail && !readyForRoles)
+                        }
                     >
                         {t('access.giveRoles')}
                     </Button>
                 </>
             }
         >
-            <ErrorNote error={failed} confirm={confirm} />
+            {meanwhile ? (
+                <Note
+                    tone="error"
+                    title={
+                        <Trans
+                            i18nKey="access.givenMeanwhile"
+                            ns="operate"
+                            values={{
+                                name: <Fragment key="name">{askedAbout?.name || askedAbout?.email}</Fragment>
+                            }}
+                        />
+                    }
+                />
+            ) : (
+                <ErrorNote error={failed} confirm={confirm} />
+            )}
             {byEmail ? (
                 <>
                     <Labelled label={t('access.email')} help={byEmailHelp} error={emailProblem}>
@@ -822,7 +871,7 @@ function AddDialog({
                             <span className="soft">{found.email}</span>
                         </p>
                     )}
-                    {already && <p className="help">{t('access.alreadyHolds')}</p>}
+                    {already && !meanwhile && <p className="help">{t('access.alreadyHolds')}</p>}
                 </>
             ) : (
                 <>
@@ -836,7 +885,7 @@ function AddDialog({
                                 <select
                                     {...tied}
                                     className="input"
-                                    value={person}
+                                    value={chosen}
                                     disabled={stopped || busy || membersLoading}
                                     onChange={(event) => {
                                         setPerson(event.target.value)

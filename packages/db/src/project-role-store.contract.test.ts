@@ -70,6 +70,29 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
             expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         })
 
+        scenario('gives nothing new where roles were given while it waited', async () => {
+            await store.createProject({ id: project, orgId: org, slug: 'web', name: 'Web', now: clock.now() })
+            const holder = await locks.connect()
+            const writer = await locks.connect('repeatable read')
+            await holder.client.query('BEGIN')
+            await holder.client.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [project])
+            const roles = createPgProjectRoleStore(writer.db)
+            const writing = locks.start(
+                roles.setProjectRoles({ orgId: org }, { ...write('alice', ['viewer']), onlyNew: true })
+            )
+            await locks.waitsFor(writer.pid, holder.pid)
+            await holder.client.query(
+                `INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role, created_by, created_at)
+                VALUES ($1, $2, $3, 'user', 'alice', 'deployer', 'admin-1', $4)`,
+                [ids.next(), org, project, clock.now()]
+            )
+            await holder.client.query('COMMIT')
+            expect(await writing).toMatchObject({ written: false, changed: false })
+            expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([
+                'deployer'
+            ])
+        })
+
         scenario('writes nothing where the admin role judged was revoked while it waited', async () => {
             await store.createProject({ id: project, orgId: org, slug: 'web', name: 'Web', now: clock.now() })
             await store.setProjectRoles({ orgId: org }, write('alice', ['project_admin']))
@@ -272,6 +295,65 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
         expect((await keep(['viewer'], later)).written).toBe(false)
         expect((await keep(['viewer'], sooner)).written).toBe(true)
         expect(await rows()).toEqual([['viewer', null]])
+    })
+
+    scenario('gives roles to someone thought to hold none only while that is so', async () => {
+        const held = () => store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())
+        const give = (roles: ProjectRolesWrite['roles'], expiresAt: Date | null = null) =>
+            store.setProjectRoles({ orgId: org }, { ...write('alice', roles, expiresAt), onlyNew: true })
+        // What another person holds, or this one elsewhere, is not theirs here.
+        await store.setProjectRoles({ orgId: org }, write('bob', ['viewer']))
+        await store.setProjectRoles({ orgId: org }, { ...write('alice', ['viewer']), projectId: ids.next() })
+
+        // Every role of the write is made: its own first row does not count as held.
+        expect(await give(['viewer', 'deployer', 'approver'])).toEqual({
+            written: true,
+            before: [],
+            changed: true
+        })
+        expect(await held()).toEqual(['approver', 'deployer', 'viewer'])
+
+        // Held now: nothing is written, not even over the same roles.
+        for (const roles of [['builder'], ['approver', 'deployer', 'viewer']] as const) {
+            expect(await give(roles)).toMatchObject({ written: false, changed: false })
+        }
+        expect(await held()).toEqual(['approver', 'deployer', 'viewer'])
+
+        // Nor where a condition on an admin role holds.
+        await store.setProjectRoles({ orgId: org }, write('alice', ['project_admin']))
+        for (const roles of [['project_admin', 'builder'], ['builder']] as const) {
+            const both = { ...write('alice', roles), onlyNew: true, stillAdminUntil: null }
+            expect((await store.setProjectRoles({ orgId: org }, both)).written).toBe(false)
+        }
+        expect(await held()).toEqual(['project_admin'])
+    })
+
+    scenario('holds nothing against a new grant once what was held has ended', async () => {
+        const until = new Date(clock.now().getTime() + 60_000)
+        await store.setProjectRoles({ orgId: org }, write('alice', ['deployer'], until))
+        const at = (now: Date) =>
+            store.setProjectRoles({ orgId: org }, { ...write('alice', ['viewer']), now, onlyNew: true })
+
+        expect((await at(new Date(until.getTime() - 1))).written).toBe(false)
+        expect(await at(until)).toEqual({ written: true, before: [], changed: true })
+        expect(await store.projectRolesOf({ orgId: org }, project, 'alice', until)).toEqual(['viewer'])
+    })
+
+    scenario('lets one of two new grants to the same person be written', async () => {
+        const give = (role: ProjectRolesWrite['roles'][number]) =>
+            store.setProjectRoles({ orgId: org }, { ...write('alice', [role]), onlyNew: true })
+        await store.createProject({
+            id: project,
+            orgId: org,
+            slug: `p-${project}`,
+            name: 'Web',
+            now: clock.now()
+        })
+
+        const written = await Promise.all([give('deployer'), give('approver')])
+
+        expect(written.map((result) => result.written).sort()).toEqual([false, true])
+        expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toHaveLength(1)
     })
 
     scenario('lists who holds what in a project, and keeps each project and organization apart', async () => {
