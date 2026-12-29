@@ -7,15 +7,12 @@ import { BLOCK_KINDS, CARD_LIMITS, type CardIssue, validateCardTemplate } from '
 import { ErrorIcon } from '@grantgate/ui'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { itemsAt, type PostedEvent } from '../card-facts.ts'
+import { hasButtons, type PostedEvent } from '../card-facts.ts'
 import { cardNames, entryNames } from '../card-names.ts'
-import { type Sampled, sampleInput } from '../card-sample.ts'
-
+import { cardRefs, type Sampled, sampleInput } from '../card-sample.ts'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
-
 import type { DraftWord } from '../draft-saver.ts'
-import { textOf } from '../environment-facts.ts'
 import { BlockForm } from './card-form.tsx'
 import { BlockList } from './card-list.tsx'
 import { useBuilder } from './configure.tsx'
@@ -93,14 +90,7 @@ export function CardBlocks({
         )
     }
 
-    const actions = itemsAt(draft, 'actions')
-    const own = validateCardTemplate(
-        { event, blocks },
-        {
-            actions: actions.map((action) => textOf(action.id)),
-            environments: itemsAt(draft, 'environments').map((each) => textOf(each.id))
-        }
-    )
+    const own = validateCardTemplate({ event, blocks }, cardRefs(draft))
     const issues = [...own, ...checked(told, card, own)]
     // What a card of this message is drawn from, by which the names on offer are told.
     const sample = sampleInput({ ...sampled, baseUrl: window.location.origin, now })
@@ -124,7 +114,8 @@ export function CardBlocks({
                 blocks={blocks}
                 at="blocks"
                 path={path}
-                kinds={BLOCK_KINDS}
+                // Buttons only where Grant puts some.
+                kinds={BLOCK_KINDS.filter((kind) => kind !== 'actions' || hasButtons(event))}
                 max={CARD_LIMITS.blocks}
                 issues={issues}
                 change={change}
@@ -135,6 +126,7 @@ export function CardBlocks({
                         names={names}
                         itemNames={entries}
                         ofRun={event.startsWith('run.')}
+                        buttoned={hasButtons(event)}
                         status={sample.status}
                         asking={event === 'run.awaiting_approval'}
                         change={change}

@@ -6,6 +6,7 @@ import type { BlockKind, CardIssue, LinkKind } from '@grantgate/card-model'
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { itemsAt } from '../card-facts.ts'
 import { isObject, keyOf, type Path, type Step } from '../draft-document.ts'
 import { textOf } from '../environment-facts.ts'
 import { i18n } from '../i18n.ts'
@@ -25,6 +26,7 @@ const NEW_BLOCKS: Partial<Record<BlockKind, Item>> = {
     list: { type: 'list', source: 'changes' },
     collapsible: { type: 'collapsible', title: '', blocks: [{ type: 'text', text: '' }] },
     image: { type: 'image', url: '', alt: '' },
+    actions: { type: 'actions', items: 'auto' },
     links: { type: 'links', items: ['open_in_grant'] },
     divider: { type: 'divider' }
 }
@@ -62,14 +64,20 @@ export const found = (issues: CardIssue[], at: string) =>
         .map(({ code, message, severity }) => ({ code, message, severity: severity ?? ('error' as const) }))
 
 /** What a block says first, as written, for its line while it is closed. */
-function saysOf(block: Item, linkName: (link: string) => string, comma: string) {
+function saysOf(
+    block: Item,
+    /** The words for what a block only names: a link Grant knows, or an action of the project. */
+    named: { link: (link: string) => string; action: (id: string) => string },
+    comma: string
+) {
     const own = [block.title, block.text, block.alt, block.url].map(textOf).find(Boolean)
     const items = Array.isArray(block.items) ? block.items : []
     // Without a text of its own, it is told by what it holds.
     const held = items.map((item) => {
+        if (block.type === 'actions') return isObject(item) ? named.action(textOf(item.actionId)) : ''
         if (isObject(item)) return textOf(item.label)
         // A link Grant knows the address of is told by its name.
-        if (block.type === 'links') return linkName(textOf(item))
+        if (block.type === 'links') return named.link(textOf(item))
 
         return block.type === 'list' ? textOf(item) : ''
     })
@@ -106,7 +114,7 @@ export interface ListProps {
 
 export function BlockList({ blocks, at, path, kinds, max, issues, change, form }: ListProps) {
     const { t } = useTranslation('build')
-    const { canEdit } = useBuilder()
+    const { document: draft, canEdit } = useBuilder()
     const list = useRef<HTMLOListElement>(null)
     const adding = useRef<HTMLDetailsElement>(null)
     const order = useOrder(list)
@@ -119,8 +127,14 @@ export function BlockList({ blocks, at, path, kinds, max, issues, change, form }
             if (!next.delete(key)) next.add(key)
             return next
         })
-    const linkName = (link: string) =>
-        Object.hasOwn(LINK_WORDS, link) ? t(LINK_WORDS[link as LinkKind]) : ''
+    const named = {
+        link: (link: string) => (Object.hasOwn(LINK_WORDS, link) ? t(LINK_WORDS[link as LinkKind]) : ''),
+        action: (id: string) => {
+            const action = itemsAt(draft, 'actions').find((each) => textOf(each.id) === id)
+
+            return textOf(action?.label ?? action?.name) || id
+        }
+    }
     const word = (kind: BlockKind | undefined) => (kind ? t(BLOCK_WORDS[kind]) : t('cards.blockOther'))
     const move = (i: number, way: -1 | 1) => {
         const next = [...blocks]
@@ -184,7 +198,9 @@ export function BlockList({ blocks, at, path, kinds, max, issues, change, form }
                         <>
                             <span className="name">{name}</span>{' '}
                             <span className="cardblock__says">
-                                {saysOf(block, linkName, t('list.comma'))}
+                                {block.type === 'actions' && block.items === 'auto'
+                                    ? t('cards.buttonsAuto')
+                                    : saysOf(block, named, t('list.comma'))}
                             </span>
                             {worst && (
                                 <span className={worst === 'error' ? 'fault' : 'fault fault--care'}>

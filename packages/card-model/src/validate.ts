@@ -339,10 +339,14 @@ class Checker {
                     break
                 }
 
-                if (!Array.isArray(raw.items) || raw.items.length === 0 || raw.items.length > 10) {
+                if (
+                    !Array.isArray(raw.items) ||
+                    raw.items.length === 0 ||
+                    raw.items.length > CARD_LIMITS.chosenButtons
+                ) {
                     this.add(
                         'CARD-101',
-                        '`items` must be `auto` or a list of 1 to 10 buttons',
+                        `\`items\` must be \`auto\` or a list of 1 to ${CARD_LIMITS.chosenButtons} buttons`,
                         `${path}.items`
                     )
                     break

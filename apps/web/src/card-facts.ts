@@ -20,6 +20,9 @@ export const POSTED_EVENTS = [
 ] as const satisfies readonly CardEvent[]
 export type PostedEvent = (typeof POSTED_EVENTS)[number]
 
+/** The messages Grant puts buttons on: a ready release's, and that of a run that ended. */
+export const hasButtons = (event: string) => event === 'release.ready' || event === 'run.finished'
+
 export const isPosted = (event: unknown): event is PostedEvent =>
     (POSTED_EVENTS as readonly unknown[]).includes(event)
 
@@ -137,3 +140,44 @@ export const channelName = (channel: Item) => textOf(channel.name) || textOf(cha
 
 /** The project's cards for an event Grant does not post, or for none it knows: kept, and said. */
 export const notPosted = (cards: readonly Item[]) => cards.filter((card) => !isPosted(card.event))
+
+/**
+ * How a channel comes to be sent the message of an event, by the rules the server routes by: the project's
+ * default channel takes what no route sends elsewhere; a route names a channel for any message, an action's
+ * `notify` for the messages of its runs that it lists. A channel told that a run started is also told how it
+ * ended, in that message, where the server edits it. `other`: only actions name it, and nothing of this comes.
+ * Undefined where the draft does not say in a way that can be read.
+ */
+export function reachOf(
+    document: unknown,
+    channel: string,
+    event: PostedEvent,
+    type: string | null
+): 'default' | 'named' | 'other' | 'nothing' | undefined {
+    if (channel === '') return undefined
+    if (member(member(document, 'project'), 'defaultChannel') === channel) return 'default'
+
+    const names = (entries: unknown) =>
+        isItemList(entries) &&
+        entries.some((entry) => Array.isArray(entry.channels) && entry.channels.includes(channel))
+    if (names(member(document, 'routing'))) return 'named'
+    const notify = itemsAt(document, 'actions').map((action) => action.notify)
+    const listed = (of: PostedEvent) =>
+        notify.some(
+            (entries) =>
+                isItemList(entries) &&
+                names(entries.filter((entry) => Array.isArray(entry.events) && entry.events.includes(of)))
+        )
+    if (event.startsWith('run.') && listed(event)) return 'named'
+    // The start's message is edited where both cards say so and the channel can: a webhook cannot.
+    const edits = (of: PostedEvent) =>
+        (cardInForce(itemsAt(document, 'cards'), of, channel, type)?.updateMode ?? 'in_place') === 'in_place'
+    const webhook = itemsAt(document, 'channels').some(
+        (each) => each.id === channel && each.mode === 'webhook'
+    )
+    const ending = event === 'run.finished' && listed('run.started')
+    if (ending && !webhook && edits('run.started') && edits('run.finished')) return 'named'
+    if (unreadableList(document, 'routing') || unreadableList(document, 'actions')) return undefined
+
+    return notify.some(names) ? 'other' : 'nothing'
+}

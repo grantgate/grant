@@ -914,6 +914,7 @@ describe('the blocks of a card of one’s own', () => {
             'Line',
             'Image',
             'Small print',
+            'Buttons',
             'Links'
         ])
         await press('Title', add())
@@ -1100,6 +1101,22 @@ describe('the blocks of a card of one’s own', () => {
         await open(own([{ type: 'links', items }]))
 
         expect(said()).toEqual(['Release notes, Runbook, Open in Grant'])
+    })
+
+    it('name on a closed line the buttons of a block, by their actions', async () => {
+        const chosen = [
+            { op: 'run', actionId: 'deploy' },
+            { op: 'run', actionId: 'gone' }
+        ]
+        await open({
+            ...own([
+                { type: 'actions', items: 'auto' },
+                { type: 'actions', items: chosen }
+            ]),
+            actions: [manual('deploy', 'Deploy')]
+        })
+
+        expect(said()).toEqual(['Every action that can be run then', 'Deploy, gone'])
     })
 
     it('say on a closed line that something is wrong in the block', async () => {
@@ -1396,5 +1413,238 @@ describe('the blocks of a card of one’s own', () => {
         expect(rows()[0]?.textContent).toContain('A link is one of')
         await click(labelled('Move Title up'))
         await written([header, links])
+    })
+
+    const release = starter.releaseTypes[0]?.id
+    const env = (id: string, name: string, order: number) => ({ id, name, order })
+    const act_ = (id: string, label: string, environments: string[]) => ({
+        ...manual(id, label),
+        availability: { releaseTypes: [release], environments }
+    })
+    const withActions = (blocks: unknown[], event = 'release.ready') => ({
+        ...own(blocks, event),
+        environments: [env('dev', 'Development', 1), env('prod', 'Production', 2)],
+        actions: [act_('note', 'Write the note', []), act_('ship', 'Ship it', ['dev', 'prod'])]
+    })
+    const chosen = (...items: object[]) => ({ type: 'actions', items })
+
+    it('writes the buttons chosen by hand, and goes back to those of the rules', async () => {
+        await open(withActions([{ type: 'actions', items: 'auto' }]))
+
+        await pick('Which buttons', 'list')
+        await written([chosen({ op: 'run', actionId: 'note' })])
+        expect(texts('.chat__btn')).toContain('Write the note')
+
+        await pick('Action', 'ship')
+        // No environment is picked for the person.
+        await written([chosen({ op: 'run', actionId: 'ship' })])
+        await pick('Environment', 'prod')
+        await written([chosen({ op: 'run', actionId: 'ship', environmentId: 'prod' })])
+
+        await pick('Which buttons', 'auto')
+        await written([{ type: 'actions', items: 'auto' }])
+        await pick('Which buttons', 'list')
+        await written([chosen({ op: 'run', actionId: 'ship', environmentId: 'prod' })])
+    })
+
+    it('gives a button back the environment it had, after another action was passed over', async () => {
+        const staged = chosen({ op: 'request', actionId: 'ship', environmentId: 'prod' })
+        await open(withActions([staged]))
+
+        await pick('Action', 'note')
+        await written([chosen({ op: 'request', actionId: 'note' })])
+
+        await pick('Action', 'ship')
+        await written([staged])
+    })
+
+    it('says at the box of the environment that none is chosen', async () => {
+        await open(withActions([chosen({ op: 'run', actionId: 'ship' })]))
+        const select = box('Environment') as unknown as HTMLSelectElement
+
+        const control = select.closest('.control') as HTMLElement
+        expect(control.textContent).toContain('runs in more than one environment')
+        expect(rows()[0]?.textContent?.split('runs in more than one environment')).toHaveLength(2)
+    })
+
+    it('gives a new button no environment, and says at the card that it is left off', async () => {
+        const several = withActions([{ type: 'actions', items: 'auto' }])
+        await open({ ...several, actions: several.actions.toReversed() })
+        const said = () => page().split('the button is left off').length - 1
+
+        await pick('Which buttons', 'list')
+        await written([chosen({ op: 'run', actionId: 'ship' })])
+        // Under its message in the list, and beside the card.
+        expect(said()).toBe(2)
+
+        await press('Add a button', rows()[0])
+        await written([chosen({ op: 'run', actionId: 'ship' }, { op: 'run', actionId: 'ship' })])
+
+        await click(labelled('Remove Button 2'))
+        await pick('Environment', 'prod')
+        await written([chosen({ op: 'run', actionId: 'ship', environmentId: 'prod' })])
+        expect(said()).toBe(0)
+    })
+
+    it('says it of a card of a message that is not open, under that message', async () => {
+        const unplaced = chosen({ op: 'run', actionId: 'ship' })
+        const document = withActions([header])
+        const cards = [...document.cards, { event: 'run.finished', blocks: [unplaced] }]
+        await open({ ...document, cards })
+
+        expect(event('run.finished').textContent).toContain('the button is left off')
+        expect(event('release.ready').textContent).not.toContain('the button is left off')
+    })
+
+    it('adds, orders and removes chosen buttons', async () => {
+        await open(withActions([chosen({ op: 'request', actionId: 'note' })]))
+
+        await press('Add a button', rows()[0])
+        await pick('Action', 'note')
+        const [asked, run] = [
+            { op: 'request', actionId: 'note' },
+            { op: 'run', actionId: 'note' }
+        ]
+        await written([chosen(asked, run)])
+
+        await click(labelled('Move Button 2 up'))
+        await written([chosen(run, asked)])
+        await click(labelled('Remove Button 1'))
+        expect(window.document.activeElement).toBe(labelled('Remove Button 1'))
+        await written([chosen(asked)])
+    })
+
+    it('asks which environment, of an action that runs in several', async () => {
+        await open(withActions([chosen({ op: 'run', actionId: 'ship' })]))
+
+        expect((box('Environment') as unknown as HTMLSelectElement).value).toBe('')
+        expect(rows()[0]?.textContent).toContain('runs in more than one environment')
+    })
+
+    it('keeps a button of an action that is gone, and says what is wrong with it', async () => {
+        const gone = chosen({ op: 'run', actionId: 'gone' })
+        await open(withActions([gone, header]))
+
+        expect((box('Action') as unknown as HTMLSelectElement).value).toBe('gone')
+        expect(rows()[0]?.textContent).toContain('gone does not exist')
+        await click(labelled('Move Title up'))
+        await written([header, gone])
+    })
+
+    it('says of buttons on a message that has none that they show nothing, and adds none there', async () => {
+        const block = { type: 'actions', items: 'auto' }
+        await open(withActions([block], 'run.started'), '?event=run.started')
+
+        expect(rows()[0]?.textContent).toContain('Grant puts no buttons on this message')
+        expect(box('Which buttons')).toBeUndefined()
+        const add = shown().querySelector('details.names.edits') as HTMLElement
+        expect([...add.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Buttons')
+    })
+})
+
+describe('where the chosen channel gets cards from', () => {
+    const on = (document: object) => ({ ...starter, channels: [chat], ...document })
+
+    it('says of the default channel what it takes', async () => {
+        await open(on({ project: { ...starter.project, defaultChannel: 'team' } }))
+
+        expect(page()).toContain('This is the default channel')
+        expect(page()).not.toContain('Nothing sends to')
+    })
+
+    it('says that nothing sends to a channel neither a route nor an action names', async () => {
+        await open(on({}))
+
+        expect(page()).toContain('Nothing sends to Team')
+    })
+
+    it('says of a channel only actions name which messages do not reach it', async () => {
+        const notify = [{ events: ['run.started'], channels: ['team'] }]
+        await open(on({ actions: [{ ...manual('deploy', 'Deploy'), notify }] }))
+
+        expect(page()).toContain('This message does not reach Team')
+
+        await press('A run starts')
+
+        expect(page()).not.toContain('does not reach')
+        expect(page()).not.toContain('Nothing sends to')
+
+        // Its message is edited to say how the run ended.
+        await press('A run ends')
+
+        expect(page()).not.toContain('does not reach')
+    })
+
+    it('says neither of a channel a route names', async () => {
+        await open(on({ routing: [{ id: 'all', when: 'true', channels: ['team'] }] }))
+
+        expect(page()).not.toContain('Nothing sends to')
+        expect(page()).not.toContain('This is the default channel')
+    })
+})
+
+describe('what a card of one’s own does when there is more to say', () => {
+    const own = (event: string, more: object = {}, channel: object = chat) => ({
+        ...starter,
+        channels: [channel],
+        cards: [{ event, blocks: [{ type: 'divider' }], ...more }]
+    })
+    const mode = () =>
+        [...shown().querySelectorAll('label')].find(
+            (each) => each.textContent === 'When there is more to say'
+        )?.control as HTMLSelectElement
+    const set = async (value: string) => {
+        await act(async () => {
+            mode().value = value
+            mode().dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+        await waitInAct(() => vi.advanceTimersByTimeAsync(TYPING_MS + 100))
+        await settle()
+    }
+    const saved = () => (server.draft?.document as { cards?: object[] } | undefined)?.cards?.[0]
+
+    it('is written where it is not the usual one, and taken out where it is again', async () => {
+        await open(own('release.ready'))
+
+        expect(mode().value).toBe('in_place')
+        await set('thread')
+        expect(saved()).toMatchObject({ updateMode: 'thread' })
+        await set('in_place')
+        expect(saved()).not.toHaveProperty('updateMode')
+    })
+
+    it('says of a card that asks what is never brought up to date', async () => {
+        await open(own('run.awaiting_approval', { updateMode: 'new' }), '?event=run.awaiting_approval')
+
+        expect(shown().textContent).toContain('it goes on saying that it waits')
+    })
+
+    it('says of a webhook channel that it cannot edit, and what comes of that', async () => {
+        await open(own('release.ready', {}, { ...chat, mode: 'webhook' }))
+
+        expect(shown().textContent).toContain('a webhook, which cannot edit a message')
+        expect(shown().textContent).toContain('Each later build of the release is another message')
+        expect(shown().textContent).not.toContain('edits the same message')
+    })
+
+    it('says so of Grant’s own card too, which asks in such a channel and is never brought up to date', async () => {
+        const hook = { ...chat, mode: 'webhook' }
+        await open({ ...starter, channels: [hook] }, '?event=run.awaiting_approval')
+
+        expect(mode()).toBeUndefined()
+        expect(shown().textContent).toContain('it goes on saying that it waits')
+    })
+
+    it('keeps a way this page does not know as what is written', async () => {
+        await open(own('release.ready', { updateMode: 'often' }))
+
+        expect(mode().value).toBe('often')
+    })
+
+    it('is not asked of Grant’s own card', async () => {
+        await open({ ...starter, channels: [chat] })
+
+        expect(mode()).toBeUndefined()
     })
 })

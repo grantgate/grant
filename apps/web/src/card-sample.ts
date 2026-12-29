@@ -22,8 +22,8 @@ import { LIMITS, RELEASE_STATUSES } from '@grantgate/config-model'
 import { MAX_FACT_CHANGES, render, stringify } from '@grantgate/expression'
 import { alsoKeys, environmentsOf, guardsAt, type Place } from './action-facts.ts'
 import type { ReleaseChangeView, ReleaseView } from './api.ts'
-import { isPosted, itemsAt, type PostedEvent } from './card-facts.ts'
-import { isObject, member } from './draft-document.ts'
+import { hasButtons, isPosted, itemsAt, type PostedEvent } from './card-facts.ts'
+import { isItemList, isObject, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
 
 type Item = Record<string, unknown>
@@ -90,7 +90,7 @@ const DURATION = { seconds: 192n, en: '3m 12s', th: '3นาที 12วิ' }
 export const sampleLocale = (channel: Item | undefined): Locale => (channel?.locale === 'th' ? 'th' : 'en')
 
 /** By `order`, and as the document has them where it says none. */
-const inOrder = (items: Item[]) =>
+export const inOrder = (items: Item[]) =>
     items.toSorted(
         (a, b) => (typeof a.order === 'number' ? a.order : 0) - (typeof b.order === 'number' ? b.order : 0)
     )
@@ -243,6 +243,37 @@ const availability = (action: Item, name: string) => {
     return Array.isArray(list) ? list : undefined
 }
 
+/** The environments an action runs in: none for one that runs in no environment. */
+export const runsIn = (action: Item) => availability(action, 'environments') ?? []
+
+/** What `card-model` checks a card's references against. */
+export function cardRefs(document: unknown) {
+    const actions = itemsAt(document, 'actions')
+
+    return {
+        actions: actions.map((action) => textOf(action.id)),
+        environments: itemsAt(document, 'environments').map((each) => textOf(each.id)),
+        actionEnvironments: new Map(
+            actions.map((action) => [
+                textOf(action.id),
+                runsIn(action).filter((id) => typeof id === 'string')
+            ])
+        )
+    }
+}
+
+/** Whether a button chosen on the card is left off for want of an environment, as `card-model` says. */
+export function leftOff(document: unknown, card: Item | undefined, event: PostedEvent) {
+    const blocks = card && hasButtons(event) && isItemList(card.blocks) ? card.blocks : undefined
+
+    return (
+        blocks !== undefined &&
+        validateCardTemplate({ event, blocks: blocks as never }, cardRefs(document)).some(
+            ({ code }) => code === 'CARD-110'
+        )
+    )
+}
+
 /** The actions that can run a release of the type, in whatever status, in the order they are shown. */
 const runnable = (document: unknown, type: Item | undefined) =>
     inOrder(itemsAt(document, 'actions')).filter(
@@ -271,7 +302,7 @@ export function sampleButtons(document: unknown, type: Item | undefined): NonNul
     const offered = places.flatMap((place) =>
         actions
             .filter((action) => {
-                const runs = availability(action, 'environments') ?? []
+                const runs = runsIn(action)
 
                 return place ? runs.includes(place.id) : runs.length === 0
             })
@@ -309,7 +340,7 @@ export function sampleButtons(document: unknown, type: Item | undefined): NonNul
         auto,
         resolve: ({ op, actionId, environmentId }) => {
             const action = actions.find((each) => each.id === actionId)
-            const runs = action && availability(action, 'environments')
+            const runs = action && runsIn(action)
 
             if ((op !== 'run' && op !== 'request') || !runs) return undefined
             // An item naming no environment means the action's only one, never one of several.
@@ -337,7 +368,7 @@ export function sampleRunPlace(document: unknown, type: Item | undefined, asking
     const places = environmentsOf(document)
     const can = runnable(document, type).flatMap((action) => {
         const status = statusFor(action)
-        const runs = availability(action, 'environments') ?? []
+        const runs = runsIn(action)
         const at = runs.length ? environments.filter((each) => runs.includes(each.id)) : [undefined]
 
         return (status ? at : []).map((environment) => {

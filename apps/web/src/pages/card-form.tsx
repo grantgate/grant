@@ -15,6 +15,8 @@ import {
 import { Button, ErrorIcon, PlusIcon } from '@grantgate/ui'
 import { useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { itemsAt } from '../card-facts.ts'
+import { inOrder, runsIn } from '../card-sample.ts'
 import { isItemList, isObject, keyOf, type Path } from '../draft-document.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
 import { BlockList, found, LINK_WORDS } from './card-list.tsx'
@@ -38,6 +40,8 @@ export interface FormProps {
     itemNames: Readonly<Record<string, readonly string[]>>
     /** Whether the message is a run's, which alone has decisions. */
     ofRun: boolean
+    /** Whether Grant puts buttons on the message. */
+    buttoned: boolean
     /** Of the sample's card: null where the message has none. */
     status: unknown
     /** Whether the message is the one that asks for an approval. */
@@ -120,6 +124,13 @@ function boxed({ kind, block, at }: FormProps) {
         fields.push(`${at}.title`, `${at}.item`, `${at}.maxItems`, `${at}.source`)
         if (Array.isArray(block.items)) fields.push(...block.items.map((_, i) => `${at}.items[${i}]`))
     }
+    if (kind === 'actions' && isItemList(block.items)) {
+        fields.push(
+            ...block.items.flatMap((_, i) =>
+                ['', '.actionId', '.environmentId'].map((field) => `${at}.items[${i}]${field}`)
+            )
+        )
+    }
     if (kind === 'collapsible') fields.push(`${at}.title`, `${at}.countSource`, `${at}.preview`)
     if (kind === 'links' && Array.isArray(block.items)) {
         fields.push(
@@ -158,6 +169,7 @@ export function BlockForm(props: FormProps) {
             {kind === 'list' && <Lines {...props} />}
             {kind === 'collapsible' && <Folded {...props} />}
             {kind === 'links' && <Links {...props} />}
+            {kind === 'actions' && <Buttons {...props} />}
             <Problems
                 found={elsewhere.map(({ code, message, severity }) => ({
                     code,
@@ -712,6 +724,179 @@ function Links(props: FormProps) {
                 >
                     <PlusIcon />
                     {t('cards.addLink')}
+                </Button>
+            )}
+        </>
+    )
+}
+
+/** The buttons of a block: those the rules offer, or ones chosen here. */
+function Buttons(props: FormProps) {
+    const { t } = useTranslation('build')
+    const { document: draft, canEdit } = useBuilder()
+    const { block, at, path, issues, buttoned, change } = props
+    const list = useRef<HTMLOListElement>(null)
+    const add = useRef<HTMLButtonElement>(null)
+    const order = useOrder(list)
+    // Those chosen by hand, kept while the rules' are chosen in their place.
+    const held = useRef<unknown>(undefined)
+    // The environment each row had for each action it has been of: passing over an action loses nothing.
+    const chosenFor = useRef(new Map<string, Map<string, unknown>>())
+    const rows = isItemList(block.items) ? block.items : undefined
+    const items: Path = [...path, 'items']
+    const actions = inOrder(itemsAt(draft, 'actions')).filter((action) => textOf(action.id) !== '')
+    const environments = inOrder(itemsAt(draft, 'environments'))
+    const actionOf = (id: unknown) => actions.find((action) => action.id === id)
+    const named = (item: Item, id: unknown) => textOf(item.label ?? item.name) || textOf(id)
+    const first = textOf(actions[0]?.id)
+    // A new one names no environment: where its action runs in several, the person picks.
+    const button = () => ({ op: 'run', actionId: first })
+
+    if (!buttoned) {
+        return (
+            <>
+                <p className="help">{t('cards.noButtons')}</p>
+                {block.items !== 'auto' && <code className="cardblock__code">{JSON.stringify(block)}</code>}
+            </>
+        )
+    }
+
+    const move = (i: number, way: -1 | 1) => {
+        const next = [...(rows as Item[])]
+        const [row, other] = [next[i] as Item, next[i + way] as Item]
+        next[i] = other
+        next[i + way] = row
+        change(items, next)
+        order.moved(keyOf(row) as string, way, t('cards.button', { position: i + 1 }), i + way + 1)
+    }
+    const remove = (i: number) => {
+        order.focusNext(() => {
+            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove-row]') ?? [])]
+            return left[Math.min(i, left.length - 1)] ?? add.current
+        })
+        change([...items, { key: keyOf(rows?.[i]) as string }], undefined)
+    }
+    const chosen = block.items === 'auto' ? 'auto' : 'list'
+
+    return (
+        <>
+            <Choice
+                label={t('cards.whichButtons')}
+                value={chosen}
+                written={chosen}
+                options={[
+                    ['auto', t('cards.buttonsAuto')],
+                    ...(first || rows ? [['list', t('cards.buttonsChosen')] as const] : [])
+                ]}
+                onChange={(next) => {
+                    if (next === 'auto') held.current = block.items
+                    change(items, next === 'auto' ? 'auto' : (held.current ?? [button()]))
+                }}
+            />
+            {chosen === 'list' && !rows && <Unreadable />}
+            {rows && (
+                <ol className="cardrows" ref={list}>
+                    {rows.map((row, i) => {
+                        const key = keyOf(row) as string
+                        const name = t('cards.button', { position: i + 1 })
+                        const action = actionOf(row.actionId)
+                        const places = action ? runsIn(action) : []
+                        const where = `${at}.items[${i}]`
+                        const set = (next: Item) => change([...items, { key }], next)
+                        // Where no environment is named for an action of several, that is said at its box.
+                        const said = found(issues, where)
+                        const unnamed =
+                            places.length > 1 && row.environmentId === undefined
+                                ? said.filter(({ code }) => code === 'CARD-110')
+                                : []
+
+                        return (
+                            <li key={key} data-key={key} className="cardrow">
+                                <fieldset className="cardblock__what">
+                                    <legend className="help">{name}</legend>
+                                    <Choice
+                                        label={t('cards.buttonAction')}
+                                        value={textOf(row.actionId)}
+                                        written={row.actionId}
+                                        options={actions.map((each) => [
+                                            textOf(each.id),
+                                            named(each, each.id)
+                                        ])}
+                                        problems={found(issues, `${where}.actionId`)}
+                                        // No environment is filled in that was not picked for that action.
+                                        onChange={(next) => {
+                                            const { environmentId, actionId: _, ...rest } = row
+                                            const had = chosenFor.current.get(key) ?? new Map()
+                                            chosenFor.current.set(key, had)
+                                            had.set(textOf(row.actionId), environmentId)
+                                            const back = had.get(next)
+                                            set({
+                                                ...rest,
+                                                actionId: next,
+                                                ...(back !== undefined && { environmentId: back })
+                                            })
+                                        }}
+                                    />
+                                    {(places.length > 1 || row.environmentId !== undefined) && (
+                                        <Choice
+                                            label={t('cards.buttonEnvironment')}
+                                            value={textOf(row.environmentId)}
+                                            written={row.environmentId}
+                                            options={[
+                                                ['', t('cards.buttonPick')],
+                                                ...environments
+                                                    .filter((each) => places.includes(each.id))
+                                                    .map(
+                                                        (each) =>
+                                                            [textOf(each.id), named(each, each.id)] as const
+                                                    )
+                                            ]}
+                                            problems={[
+                                                ...found(issues, `${where}.environmentId`),
+                                                ...unnamed
+                                            ]}
+                                            onChange={(next) => {
+                                                const { environmentId: _, ...rest } = row
+                                                set(next ? { ...rest, environmentId: next } : rest)
+                                            }}
+                                        />
+                                    )}
+                                    <Problems found={said.filter((each) => !unnamed.includes(each))} />
+                                </fieldset>
+                                {canEdit && (
+                                    <span className="cardrow__do edits">
+                                        <OrderButtons
+                                            name={name}
+                                            first={i === 0}
+                                            last={i === rows.length - 1}
+                                            onMove={(way) => move(i, way)}
+                                        />
+                                        <Button
+                                            size="s"
+                                            variant="quiet"
+                                            data-remove-row
+                                            aria-label={t('cards.removeRow', { name })}
+                                            onClick={() => remove(i)}
+                                        >
+                                            {t('cards.remove')}
+                                        </Button>
+                                    </span>
+                                )}
+                            </li>
+                        )
+                    })}
+                </ol>
+            )}
+            {order.status}
+            {canEdit && rows && first && rows.length < CARD_LIMITS.chosenButtons && (
+                <Button
+                    ref={add}
+                    size="s"
+                    className="edits"
+                    onClick={() => change(items, [...rows, button()])}
+                >
+                    <PlusIcon />
+                    {t('cards.addButton')}
                 </Button>
             )}
         </>

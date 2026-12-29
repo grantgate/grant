@@ -3,7 +3,7 @@
 // What the Cards page says of a project's cards, held against what the server does with them.
 import { defaultCards } from '@grantgate/card-model'
 import { parseConfig, RELEASE_STATUSES, RUN_STATUSES, validateReferences } from '@grantgate/config-model'
-import { releaseCardEvent, runCardPlacements, selectCardTemplate } from '@grantgate/core'
+import { releaseCardEvent, routeEvent, runCardPlacements, selectCardTemplate } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
 import {
     canPost,
@@ -12,6 +12,7 @@ import {
     channelName,
     notPosted,
     POSTED_EVENTS,
+    reachOf,
     scopeOf,
     scopesToWrite
 } from './card-facts.ts'
@@ -207,5 +208,77 @@ describe('a card that can be written', () => {
 
         expect(card).toEqual({ event: 'run.started', blocks: defaultCards('th')['run.started'].blocks })
         expect(card.blocks).not.toBe(defaultCards('th')['run.started'].blocks)
+    })
+})
+
+describe('how a channel comes to be sent anything', () => {
+    const starter = starterDocument(1, { slug: 'web', name: 'Web' })
+    const channel = (id: string) => ({
+        id,
+        name: id,
+        kind: 'google_chat',
+        connection: '0c3a1f10-0000-4000-8000-000000000001',
+        target: 'spaces/A'
+    })
+    const document = {
+        ...starter,
+        project: { ...starter.project, defaultChannel: 'main' },
+        channels: ['main', 'routed', 'told', 'alone'].map(channel),
+        routing: [{ id: 'r', when: 'event.type == "release.ready"', channels: ['routed'] }],
+        actions: [
+            {
+                id: 'deploy',
+                label: 'Deploy',
+                availability: { releaseTypes: ['release'] },
+                executor: { kind: 'manual.checklist' },
+                notify: [{ events: ['run.started'], channels: ['told'] }]
+            }
+        ]
+    }
+
+    it('is by default, by name, or not at all', () => {
+        const reach = (id: string, from: unknown = document) => reachOf(from, id, 'run.started', 'web')
+
+        expect(['main', 'routed', 'told', 'alone'].map((id) => reach(id))).toEqual([
+            'default',
+            'named',
+            'named',
+            'nothing'
+        ])
+        expect(reach('')).toBeUndefined()
+        expect(reach('alone', { ...document, routing: 'all' })).toBeUndefined()
+        expect(reach('alone', { ...document, actions: 'none' })).toBeUndefined()
+        expect(reach('alone', {})).toBe('nothing')
+        // An action names a channel for the messages of its runs that it lists, and no other.
+        for (const event of ['release.ready', 'release.failed', 'run.awaiting_approval'] as const) {
+            expect(reachOf(document, 'told', event, 'web')).toBe('other')
+        }
+        expect(reachOf(document, 'routed', 'release.ready', 'web')).toBe('named')
+    })
+
+    it('has the end of a run reach a channel told of its start, where that message is edited', () => {
+        const ends = (more: object) => reachOf({ ...document, ...more }, 'told', 'run.finished', 'web')
+        const written = (event: string, updateMode: string, releaseTypes: string[] = []) => ({
+            cards: [{ event, releaseTypes, updateMode, blocks: [] }]
+        })
+
+        expect(ends({})).toBe('named')
+        for (const event of ['run.started', 'run.finished']) {
+            expect(ends(written(event, 'thread'))).toBe('other')
+            expect(ends(written(event, 'new'))).toBe('other')
+            expect(ends(written(event, 'in_place'))).toBe('named')
+            expect(ends(written(event, 'new', ['mobile']))).toBe('named')
+        }
+        expect(ends({ channels: [{ id: 'told', mode: 'webhook' }] })).toBe('other')
+    })
+
+    it('agrees with where the server’s routes send an event', () => {
+        const config = parseConfig(document).config as Config
+        const sent = (type: string) =>
+            routeEvent(config, { event: { type }, project: {}, now: new Date(0) }).channels.map((c) => c.id)
+
+        expect(sent('release.ready')).toEqual(['routed'])
+        expect(sent('release.failed')).toEqual(['main'])
+        for (const type of POSTED_EVENTS) expect(sent(type)).not.toContain('alone')
     })
 })
