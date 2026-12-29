@@ -257,10 +257,10 @@ describe('approvals of an environment', () => {
         expect(text()).toContain('expires after 1 day.')
 
         await type(control<HTMLInputElement>(STANDS), '90m')
-        await settle()
-        await act(async () => control<HTMLInputElement>(STANDS).blur())
+        await saved()
 
         expect(text()).toContain('expires after 1 hour 30 minutes.')
+        expect(policies()).toEqual({ approvals: { expiresAfter: '90m' } })
     })
 
     it('does not break on approvals of the wrong shape', async () => {
@@ -331,5 +331,202 @@ describe('in Thai', () => {
 
         expect(text()).toContain('Production เปิดเมื่อไรและอย่างไร')
         expect(text()).toContain('คนที่ขอ Run ใน Environment แบบ Protected อนุมัติของตัวเองไม่ได้')
+    })
+})
+
+describe('office hours', () => {
+    const ONLY = 'Runs only in office hours'
+    const week = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri'].map((d) => [d, [['09:00', '18:00']]]))
+    const hours = (businessHours: unknown) => ({ ...staging, policies: { businessHours } })
+    const box = (label: string) => dialog().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+    const labelled = (label: string) =>
+        dialog().querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+    const written = () => (policies() as { businessHours?: Record<string, unknown> })?.businessHours
+
+    it('turns on for the working week, and off without a trace', async () => {
+        await open(staging)
+        await click(control<HTMLInputElement>(ONLY))
+        expect(written()).toEqual({ days: week })
+
+        await click(control<HTMLInputElement>(ONLY))
+        expect(policies()).toBeUndefined()
+    })
+
+    it('keeps a written null where what is published writes one', async () => {
+        await openPublished(staging)
+        await click(control<HTMLInputElement>(ONLY))
+        await click(control<HTMLInputElement>(ONLY))
+
+        expect(written()).toBeNull()
+    })
+
+    it('gets back what stood there when switched off and on again', async () => {
+        const schedule = {
+            timezone: 'Asia/Bangkok',
+            days: { mon: [['10:00', '16:00']], sat: [['09:00', '12:00']] },
+            holidays: ['2027-04-13'],
+            outside: 'require_approval'
+        }
+        const before = await openPublished(hours(schedule))
+        await click(control<HTMLInputElement>(ONLY))
+        await click(control<HTMLInputElement>(ONLY))
+        expect(policies()).toEqual(before)
+
+        await click(control<HTMLInputElement>('Saturday'))
+        await click(control<HTMLInputElement>('Saturday'))
+        expect(policies()).toEqual(before)
+    })
+
+    it('brings back a day that was unticked, also after all of it was off', async () => {
+        await open(hours({ days: { mon: [['10:00', '16:00']] } }))
+        await click(control<HTMLInputElement>('Monday'))
+        await click(control<HTMLInputElement>(ONLY))
+        await click(control<HTMLInputElement>(ONLY))
+        await click(control<HTMLInputElement>('Monday'))
+
+        expect(written()?.days).toEqual({ mon: [['10:00', '16:00']] })
+    })
+
+    /** A draft that differs from what is published only in the office hours. */
+    const changed = async (live: unknown, now: unknown) => {
+        const document = published([hours(live)])
+        const [environment] = document.environments
+        server.draft = draftAt(1, {
+            ...document,
+            environments: [{ ...environment, policies: { ...environment.policies, businessHours: now } }]
+        })
+        await open(staging)
+
+        return environment.policies
+    }
+
+    it('turns on with the published hours where the draft has none', async () => {
+        const before = await changed({ days: { sat: [['10:00', '14:00']] }, holidays: ['2027-04-13'] }, null)
+        await click(control<HTMLInputElement>(ONLY))
+
+        expect(policies()).toEqual(before)
+    })
+
+    it('ticks a day with the hours it has where published', async () => {
+        const live = { days: { mon: [['10:00', '16:00']] } }
+        await changed(live, { days: {} })
+        await click(control<HTMLInputElement>('Monday'))
+
+        expect(written()?.days).toEqual(live.days)
+    })
+
+    it('lists a holiday written twice once, and removes both', async () => {
+        await open(hours({ days: {}, holidays: ['2027-04-13', '2027-04-13', '2027-05-01'] }))
+        const listed = () => [...dialog().querySelectorAll('.named li span')].map((each) => each.textContent)
+        expect(listed()).toEqual(['2027-04-13', '2027-05-01'])
+
+        await click(labelled('Remove 2027-04-13'))
+        expect(listed()).toEqual(['2027-05-01'])
+        expect(written()?.holidays).toEqual(['2027-05-01'])
+    })
+
+    it('starts more hours where the last end, and offers none after the end of the day', async () => {
+        await open(hours({ days: { mon: [['09:00', '20:00']] } }))
+        await click(labelled('Add hours on Monday'))
+
+        expect(written()).toHaveProperty('days.mon', [
+            ['09:00', '20:00'],
+            ['20:00', '24:00']
+        ])
+        expect(labelled('Add hours on Monday')).toBeNull()
+        await click(labelled('Remove hours 1 of Monday'))
+        expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Monday from')
+    })
+
+    it('opens and closes a day, adds hours to one and takes them away', async () => {
+        await open(hours({ days: { mon: [['09:00', '18:00']] } }))
+        await click(control<HTMLInputElement>('Saturday'))
+        expect(written()?.days).toEqual({ mon: [['09:00', '18:00']], sat: [['09:00', '18:00']] })
+
+        await click(labelled('Add hours on Monday'))
+        expect(written()).toHaveProperty('days.mon', [
+            ['09:00', '18:00'],
+            ['18:00', '24:00']
+        ])
+        await click(labelled('Remove hours 2 of Monday'))
+        expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Add hours on Monday')
+
+        await click(control<HTMLInputElement>('Monday'))
+        await click(control<HTMLInputElement>('Saturday'))
+        expect(written()).toEqual({ days: {} })
+        expect(text()).toContain('every run is outside office hours')
+    })
+
+    it('writes what is typed, and says what is wrong with it at its day', async () => {
+        await open(hours({ days: { mon: [['09:00', '18:00']] } }))
+        await type(box('Monday until') as HTMLInputElement, '08:00')
+        await saved()
+
+        expect(written()).toHaveProperty('days.mon', [['09:00', '08:00']])
+        expect(box('Monday until')?.getAttribute('aria-invalid')).toBe('true')
+        expect(box('Monday until')?.closest('fieldset')?.textContent).toContain(
+            '`from` must be before `to`'.replaceAll('`', '')
+        )
+    })
+
+    it('names the project’s time zone where none is written', async () => {
+        server.draft = draftAt(1, {
+            ...starter,
+            project: { ...(starter.project as object), timezone: 'Asia/Bangkok' },
+            environments: [hours({ days: {} })]
+        })
+        await open(staging)
+
+        expect(text()).toContain('Empty: Asia/Bangkok, the project')
+    })
+
+    it('adds a holiday once and removes it', async () => {
+        await open(hours({ days: {}, holidays: ['2027-04-13'] }))
+        const date = dialog().querySelector<HTMLInputElement>('input[type="date"]') as HTMLInputElement
+        const add = () =>
+            click(
+                [...dialog().querySelectorAll('button')].find((each) => each.textContent === 'Add the date')
+            )
+        await type(date, '2027-01-01')
+        await add()
+        expect(written()?.holidays).toEqual(['2027-01-01', '2027-04-13'])
+
+        await click(labelled('Remove 2027-01-01'))
+        await click(labelled('Remove 2027-04-13'))
+        expect(written()).toEqual({ days: {} })
+        expect(window.document.activeElement).toBe(date)
+    })
+
+    it('leaves blocking unwritten, and writes asking for an approval', async () => {
+        await open(hours({ days: {} }))
+        await click(control<HTMLInputElement>('Ask for an approval'))
+        expect(written()?.outside).toBe('require_approval')
+
+        await click(control<HTMLInputElement>('No run starts'))
+        expect(written()).toEqual({ days: {} })
+    })
+
+    it('says a written break glass for what it does', async () => {
+        await open(hours({ days: {}, outside: 'break_glass' }))
+
+        expect(text()).toContain('Written as break_glass. Grant cannot override office hours yet')
+        expect(control<HTMLInputElement>('No run starts').checked).toBe(false)
+    })
+
+    it('leaves a schedule it cannot show as it is', async () => {
+        await open(hours({ days: { mon: ['09:00-18:00'] } }))
+
+        expect(text()).toContain('Written in a way this page cannot show')
+        expect(dialog().querySelector('input[type="date"]')).toBeNull()
+        expect(control<HTMLInputElement>(ONLY).checked).toBe(true)
+    })
+
+    it('names the days in Thai', async () => {
+        await chooseLocale('th', false)
+        server.draft = draftAt(1, { ...starter, environments: [hours({ days: {} })] })
+        await render('/projects/web/configure/environments')
+        await click(window.document.querySelector<HTMLElement>('button[aria-label^="เปิดเมื่อไร"]'))
+
+        expect(text()).toContain('วันจันทร์')
     })
 })

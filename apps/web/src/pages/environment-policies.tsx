@@ -5,12 +5,12 @@ import { Button } from '@grantgate/ui'
 import { useTranslation } from 'react-i18next'
 import type { Guardrails } from '../api.ts'
 import { Dialog } from '../dialog.tsx'
-import { keyOf, member } from '../draft-document.ts'
-import { issuesAt } from '../draft-issues.ts'
+import { member } from '../draft-document.ts'
 import type { Item } from '../environment-facts.ts'
 import type { Builder } from './configure.tsx'
 import { EnvironmentApprovals, EnvironmentPasskey } from './environment-approvals.tsx'
-import { readablePolicy } from './environment-policy.ts'
+import { EnvironmentHours } from './environment-hours.tsx'
+import { policyIssues, readablePolicy } from './environment-policy.ts'
 import { Problems } from './problems.tsx'
 
 export function EnvironmentPolicies({
@@ -28,11 +28,7 @@ export function EnvironmentPolicies({
 }) {
     const { t } = useTranslation('build')
     const readable = readablePolicy(member(environment, 'policies'))
-    const found = issuesAt(builder.issues, [
-        'environments',
-        { key: keyOf(environment) as string },
-        'policies'
-    ])
+    const found = policyIssues(builder, environment)
 
     return (
         <Dialog
@@ -49,6 +45,7 @@ export function EnvironmentPolicies({
                 <fieldset className="sheet__fields" disabled={!builder.canEdit}>
                     <EnvironmentApprovals builder={builder} environment={environment} rails={rails} />
                     <EnvironmentPasskey builder={builder} environment={environment} />
+                    <EnvironmentHours builder={builder} environment={environment} />
                 </fieldset>
             ) : (
                 <>
