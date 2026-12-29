@@ -48,6 +48,7 @@ const identity: Everything = {
     },
     releaseActions: stores,
     ruleTest: { ...stores, roles: unused },
+    routeTest: { ...stores, roles: unused },
     setupChecklist: { ...stores, roles: unused },
     runReads: stores,
     overview: stores,

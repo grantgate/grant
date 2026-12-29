@@ -294,6 +294,7 @@ async function webApp() {
             overview: { store, clock, ids, log },
             releaseActions: { store, clock, log },
             ruleTest: { store, roles: store, clock },
+            routeTest: { store, roles: store, clock },
             setupChecklist: { store, roles: store, clock, log: connectorLog },
             links: { store, tokens: linkTokens },
             legacyRelease: {

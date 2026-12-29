@@ -53,6 +53,7 @@ import { type ReleaseActionOptions, releaseActionRoutes } from './release-action
 import { releaseByHand } from './release-by-hand.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { type ReleaseRouteOptions, releaseRoutes } from './releases.ts'
+import { type RouteTestOptions, routeTestRoutes } from './route-test.ts'
 import { type RuleTestOptions, ruleTestRoutes } from './rule-test.ts'
 import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
 import { type RunReadOptions, runReadRoutes } from './run-read-routes.ts'
@@ -120,6 +121,7 @@ export interface AppOptions {
         dryRun?: Omit<DryRunOptions, 'auth' | 'checks'>
         /** What each rule of a draft says of the latest releases. */
         ruleTest?: Omit<RuleTestOptions, 'auth'>
+        routeTest?: Omit<RouteTestOptions, 'auth'>
         /** The front page of an organization. */
         overview?: Omit<OverviewOptions, 'auth'>
         /** What a project still needs before its buttons work. */
@@ -435,6 +437,10 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.ruleTest) {
             app.route('/api/v1/projects', ruleTestRoutes({ auth: identity.auth, ...identity.ruleTest }))
+        }
+
+        if (identity.routeTest) {
+            app.route('/api/v1/projects', routeTestRoutes({ auth: identity.auth, ...identity.routeTest }))
         }
 
         if (identity.setupChecklist) {
