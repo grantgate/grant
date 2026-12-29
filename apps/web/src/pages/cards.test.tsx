@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The Cards page: which card Grant uses for each message, against a scripted server.
-import { defaultCards, STATUS_ICONS } from '@grantgate/card-model'
+import { defaultCards, howToApprove, STATUS_ICONS } from '@grantgate/card-model'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
+import { TYPING_MS } from '../draft-saver.ts'
 import { chooseLocale } from '../i18n.ts'
 import { STATUS_EMOJI } from './card-slack.tsx'
 import { movedClock } from './conditions.fixtures.tsx'
@@ -16,6 +17,7 @@ import {
     scriptedPages,
     server,
     settle,
+    type,
     waitInAct
 } from './project-pages.fixtures.tsx'
 
@@ -795,5 +797,266 @@ describe('a card of one’s own', () => {
         expect(labels).not.toContain('Write a card of your own')
         expect(labels).not.toContain('Back to Grant’s own')
         expect(labels).not.toContain('Remove')
+    })
+})
+
+describe('the blocks of a card of one’s own', () => {
+    const own = (blocks: unknown[], event = 'release.ready') => ({
+        ...starter,
+        variables: [{ key: 'TEAM', value: 'payments' }],
+        cards: [{ event, blocks }]
+    })
+    const rows = () => [...shown().querySelectorAll('.cardblock')]
+    const names = () => rows().map((row) => row.querySelector('.name')?.textContent)
+    const blocks = () =>
+        (server.draft?.document as { cards?: Array<{ blocks: unknown[] }> } | undefined)?.cards?.[0]?.blocks
+    const box = (label: string, within: ParentNode = shown()) => {
+        const found = [...within.querySelectorAll('label')].find((each) => each.textContent === label)
+
+        return found?.control as HTMLTextAreaElement
+    }
+    const labelled = (label: string) => shown().querySelector(`[aria-label="${label}"]`) as HTMLButtonElement
+    const click = async (target: HTMLElement) => {
+        await act(async () => target.click())
+        await settle()
+    }
+    /** What is saved, once what was typed has stopped long enough. */
+    const written = async (expected: unknown[]) => {
+        await waitInAct(() => vi.advanceTimersByTimeAsync(TYPING_MS + 100))
+        await settle()
+        expect(blocks()).toEqual(expected)
+    }
+    const header = { type: 'header', title: 'Ours' }
+    const line = { type: 'divider' }
+    const form = (at: number) => rows()[at]?.querySelector('.cardblock__form') as HTMLElement
+    const opener = (at: number) => rows()[at]?.querySelector('button.cardblock__line') as HTMLButtonElement
+    const closed = (at: number) => form(at).hasAttribute('hidden')
+    const said = () => rows().map((row) => row.querySelector('.cardblock__says')?.textContent)
+    const words = { type: 'text', text: 'Read this' }
+
+    it('are listed top to bottom with their texts, and the preview follows what is typed', async () => {
+        await open(own([header, words, line]))
+
+        expect(names()).toEqual(['Title', 'Text', 'Line'])
+        await type(box('Title'), 'Ship {{ release.tag }}')
+
+        expect(texts('.chat__title')).toEqual(['Ship v1.4.2'])
+        await written([{ type: 'header', title: 'Ship {{ release.tag }}' }, words, line])
+    })
+
+    it('takes a text a block can be without out of it, once it is emptied', async () => {
+        await open(own([{ ...header, subtitle: 'Small' }]))
+
+        await type(box('Under the title'), '')
+        await written([header])
+
+        // What it cannot be without stays, empty.
+        await type(box('Title'), '')
+        await written([{ type: 'header', title: '' }])
+    })
+
+    it('offers the names a card of the message holds, to put into a box', async () => {
+        await open(own([words]))
+        const offered = () =>
+            [...shown().querySelectorAll('.cardblock .names__list button')].map((b) => b.textContent)
+
+        expect(offered()).toContain('release.tag')
+        expect(offered()).toContain('project.vars.TEAM')
+        expect(offered()).toContain('recommendations | join')
+        expect(offered()).not.toContain('run.reason')
+        expect(offered()).not.toContain('release.commit.message')
+
+        await press('release.tag', rows()[0])
+
+        await written([{ type: 'text', text: 'Read this{{ release.tag }}' }])
+    })
+
+    it('says at the box what publishing would refuse of it', async () => {
+        await open(own([header, words]))
+
+        await type(box('Text'), '{{ nothing.here }}')
+
+        const described = box('Text').getAttribute('aria-describedby') ?? ''
+        expect(window.document.getElementById(described.split(' ')[0] as string)?.textContent).toContain(
+            'nothing'
+        )
+        expect(box('Text').getAttribute('aria-invalid')).toBe('true')
+    })
+
+    it('are moved and removed, with the keyboard kept on them', async () => {
+        await open(own([header, words, line]))
+
+        await click(labelled('Move Title down'))
+
+        expect(names()).toEqual(['Text', 'Title', 'Line'])
+        expect(window.document.activeElement).toBe(labelled('Move Title down'))
+        await written([words, header, line])
+
+        await click(labelled('Remove Title, block 2'))
+
+        expect(names()).toEqual(['Text', 'Line'])
+        expect(window.document.activeElement).toBe(labelled('Remove Line, block 2'))
+        await written([words, line])
+    })
+
+    it('are added at the end, a title only where there is none', async () => {
+        await open(own([words]))
+        const add = () => shown().querySelector('details.names.edits') as HTMLDetailsElement
+        const kinds = () => [...add().querySelectorAll('button')].map((each) => each.textContent)
+
+        expect(kinds()).toEqual(['Title', 'Status', 'Text', 'Small print', 'Line'])
+        await press('Title', add())
+
+        expect(names()).toEqual(['Text', 'Title'])
+        // The new one is open, and the other one is as it was.
+        expect([closed(0), closed(1)]).toEqual([true, false])
+        expect(window.document.activeElement).toBe(box('Title'))
+        expect(kinds()).not.toContain('Title')
+        await written([words, { type: 'header', title: '' }])
+    })
+
+    it('says of a status on a message that has none that it shows nothing', async () => {
+        await open(own([{ type: 'status' }]))
+
+        expect(shown().textContent).toContain('This message has no status')
+    })
+
+    it('says nothing of that on a message that has one', async () => {
+        await open(own([{ type: 'status' }], 'release.failed'), '?event=release.failed')
+
+        expect(rows()).toHaveLength(1)
+        expect(shown().textContent).not.toContain('This message has no status')
+    })
+
+    it('keeps one it cannot show, as what it is, and moves it with the rest', async () => {
+        const odd = { type: 'table', rows: 3 }
+        await open(own([header, odd]))
+
+        expect(names()).toEqual(['Title', 'A block this page cannot show'])
+        expect(shown().textContent).toContain('{"type":"table","rows":3}')
+        expect(shown().textContent).toContain('Unknown block type')
+
+        await click(labelled('Move A block this page cannot show up'))
+
+        await written([odd, header])
+    })
+
+    it('says so where they are written as something else', async () => {
+        await open(own([null, header]))
+
+        expect(shown().textContent).toContain(
+            'The blocks of this card are written in a way this page cannot show.'
+        )
+    })
+
+    it('are only read by who may only look', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-01T10:00:00.000Z',
+            document: asStored(own([header, words]))
+        }
+
+        await render('/projects/web/configure/cards')
+
+        expect(names()).toEqual(['Title', 'Text'])
+        expect(box('Title').disabled).toBe(true)
+        expect(shown().querySelector('.orderbtns')).toBeNull()
+        expect(shown().querySelector('[aria-label^="Remove"]')).toBeNull()
+        expect(shown().querySelector('details.names')).toBeNull()
+
+        await click(opener(0))
+
+        expect(closed(0)).toBe(false)
+    })
+
+    it('are one line each until pressed, which says what the block says', async () => {
+        const facts = { type: 'facts', items: [{ label: 'Commit' }, { label: 'Image' }] }
+        await open(own([header, words, line, facts, { type: 'list', items: ['First', 7] }]))
+
+        expect(said()).toEqual(['Ours', 'Read this', '', 'Commit, Image', 'First'])
+        expect(closed(0)).toBe(true)
+        expect(opener(0).getAttribute('aria-expanded')).toBe('false')
+        // A line across the card has nothing to open.
+        expect(opener(2)).toBeNull()
+
+        await click(opener(0))
+
+        expect([closed(0), closed(1)]).toEqual([false, true])
+        expect(opener(0).getAttribute('aria-expanded')).toBe('true')
+        expect(opener(0).getAttribute('aria-controls')).toBe(form(0).id)
+        await type(box('Title'), 'Ours, new')
+        expect(said()[0]).toBe('Ours, new')
+
+        await click(labelled('Move Title down'))
+        expect([closed(0), closed(1)]).toEqual([true, false])
+
+        await click(opener(1))
+        expect(closed(1)).toBe(true)
+    })
+
+    it('tell the boxes of two blocks of a kind apart by their groups', async () => {
+        await open(own([words, words]))
+
+        expect(rows().map((row) => row.querySelector('legend')?.textContent)).toEqual([
+            'Text, block 1',
+            'Text, block 2'
+        ])
+    })
+
+    it('put the keyboard on a new block that has no box, never on its Remove', async () => {
+        await open(own([words]))
+
+        await press('Line', shown().querySelector('details.names.edits') as HTMLElement)
+
+        expect(window.document.activeElement).toBe(rows()[1]?.querySelector('.cardblock__line'))
+    })
+
+    it('say what becomes of the line on how to approve, on the card that asks', async () => {
+        const how = { type: 'context', text: howToApprove('th') }
+        await open(own([how], 'run.awaiting_approval'), '?event=run.awaiting_approval')
+
+        expect(shown().textContent).toContain('Grant takes this line off')
+
+        await type(box('Small print'), `${how.text}!`)
+
+        expect(shown().textContent).not.toContain('Grant takes this line off')
+    })
+
+    it('say nothing of that on another message, which keeps the line', async () => {
+        await open(own([{ type: 'context', text: howToApprove('en') }]))
+
+        expect(shown().textContent).not.toContain('Grant takes this line off')
+    })
+
+    it('say on a closed line that something is wrong in the block', async () => {
+        await open(own([header, { type: 'text', text: '{{ nothing.here }}' }]))
+
+        expect(closed(1)).toBe(true)
+        expect(opener(1).querySelector('.fault')?.textContent).not.toBe('')
+        expect(opener(0).querySelector('.fault')).toBeNull()
+    })
+
+    it('leave the card its own column, and lead to it where it is under them', async () => {
+        await open(own([words]))
+        const classed = (name: string) => window.document.querySelector(name)
+
+        expect(classed('.cardstudio--own')).not.toBeNull()
+        expect(classed('.cardwork--own > .cardwork__see .chat')).not.toBeNull()
+
+        await press('See how it looks')
+        expect(window.document.activeElement).toBe(window.document.getElementById('card-seen'))
+        await press('Back to the blocks')
+        expect(window.document.activeElement).toBe(window.document.getElementById('card-blocks'))
+
+        // The list is beside the card only from a wider page, so that is what a press of it asks about.
+        const asked = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+        await click(event('release.ready').querySelector('button') as HTMLButtonElement)
+        expect(asked).toHaveBeenLastCalledWith('(min-width: 80rem)')
+        await click(event('run.started').querySelector('button') as HTMLButtonElement)
+        expect(asked).toHaveBeenLastCalledWith('(min-width: 72rem)')
+        expect(classed('.cardstudio--own')).toBeNull()
+        expect(classed('.cardwork--own')).toBeNull()
     })
 })
