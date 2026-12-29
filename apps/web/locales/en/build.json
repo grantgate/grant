@@ -1326,6 +1326,20 @@
         "paths": "Changed paths are set in the JSON. Grant does not read them when it decides which type takes a tag.",
         "branches": "Branches",
         "branchesHelp": "One a line. * stands for any text without a /, ** for any text. Checked when an announcement says which branch it was built from. Empty takes any branch.",
-        "branchSpaced": "“{branch}” has a space around it, so no branch matches it. Edit the list to take the space off."
+        "branchSpaced": "“{branch}” has a space around it, so no branch matches it. Edit the list to take the space off.",
+        "version": "Version",
+        "versionRead": "How the version is read from a tag",
+        "semver": "SemVer",
+        "semverWhat": "Such as 1.4.2 or 2.0.0-rc.1, wherever it stands in the tag.",
+        "calver": "CalVer",
+        "calverWhat": "A date and a number, in the format you give.",
+        "byRegex": "Your own expression",
+        "byRegexWhat": "Named groups of a regular expression pick the parts out.",
+        "noVersion": "No version",
+        "noVersionWhat": "The tag is the version, and rules have no numbers to compare.",
+        "calverFormat": "CalVer format",
+        "calverFormatHelp": "Of YYYY, YY, MM, 0M, DD, 0D, MINOR and MICRO.",
+        "versionPattern": "Version pattern",
+        "versionPatternHelp": "RE2 syntax, with a named group major or value, as in {example}."
     }
 }

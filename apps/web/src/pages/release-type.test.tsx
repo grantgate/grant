@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
-// One release type (04 §8): how its releases arrive and which tags it takes.
+// One release type (04 §8): how its releases arrive, which tags it takes and how a version is read.
 import { parseConfig } from '@grantgate/config-model'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -326,14 +326,67 @@ describe('which tags', () => {
     })
 })
 
+describe('the version', () => {
+    it('writes the scheme with its own setting, and leaves SemVer out', async () => {
+        await open()
+        expect(field('SemVer').checked).toBe(true)
+
+        await click(field('CalVer'))
+        expect(saved().version).toEqual({ scheme: 'calver' })
+        await fill('CalVer format', 'YY.0M.MICRO')
+        expect(saved().version).toEqual({ scheme: 'calver', calverFormat: 'YY.0M.MICRO' })
+
+        await click(field('Your own expression'))
+        expect(saved().version).toEqual({ scheme: 'regex' })
+        expect(page()).toContain('as in v(?P<major>\\d+).')
+        await fill('Version pattern', 'v(\\d+')
+        expect(page()).toContain('This pattern cannot be used: missing closing )')
+
+        await click(field('SemVer'))
+        expect(saved()).toEqual(base)
+    })
+
+    it('loses nothing when a scheme is passed over', async () => {
+        const version = { scheme: 'regex', pattern: 'v(?P<major>\\d+)' }
+        await open({ ...base, version })
+
+        await click(field('CalVer'))
+        await fill('CalVer format', 'YY.MICRO')
+        await click(field('SemVer'))
+        await click(field('Your own expression'))
+        expect(saved().version).toEqual(version)
+
+        await click(field('CalVer'))
+        expect(saved().version).toEqual({ scheme: 'calver', calverFormat: 'YY.MICRO' })
+    })
+
+    it('brings the published setting back with its scheme', async () => {
+        const version = { scheme: 'calver', calverFormat: 'YYYY.MM' }
+        const stored = published({ ...base, version })
+        await open(stored)
+
+        await click(field('No version'))
+        await click(field('CalVer'))
+
+        expect(saved().version).toEqual(version)
+    })
+})
+
 describe('a draft that starts from what is published', () => {
     it('shows no default as one somebody chose', async () => {
-        await open(published(base))
+        await open(published({ ...base, version: { scheme: 'calver' } }))
 
         expect(page()).not.toContain('set in the JSON')
         expect(field('CI announces them').checked).toBe(true)
         expect(field('With stars').checked).toBe(true)
+        expect(field('CalVer format').value).toBe('')
+        expect(field('CalVer format').placeholder).toBe('YYYY.MM.DD')
         expect(sent('PUT', '/draft')).toHaveLength(0)
+
+        // Typed, it is shown as typed, the same as the default or not.
+        await fill('CalVer format', 'YYYY.MM')
+        await fill('CalVer format', 'YYYY.MM.DD')
+        expect(field('CalVer format').value).toBe('YYYY.MM.DD')
     })
 
     it('comes back to what is published after every switch, and stays publishable', async () => {
@@ -346,6 +399,9 @@ describe('a draft that starts from what is published', () => {
         await click(field('CI announces them'))
         await click(field('Regular expression'))
         await click(field('With stars'))
+        await click(field('CalVer'))
+        await click(field('No version'))
+        await click(field('SemVer'))
         await fill('Branches', 'main')
         await fill('Branches', '')
         await fill('Description', 'x')
@@ -361,12 +417,20 @@ describe('what cannot be shown', () => {
         ['detection', { detection: 'api' }, 'How releases arrive'],
         ['the matching', { matching: 'v*' }, 'Which tags'],
         ['the tag pattern', { matching: { tagPattern: { value: 3 } } }, 'Tags that are releases'],
-        ['the branches', { matching: { ...base.matching, branches: 'main' } }, 'Branches']
+        ['the branches', { matching: { ...base.matching, branches: 'main' } }, 'Branches'],
+        ['the version', { version: 'semver' }, 'Version'],
+        ['the CalVer format', { version: { scheme: 'calver', calverFormat: 4 } }, 'CalVer format']
     ])('is left as it is where %s is of another kind', async (_, over, what) => {
         await open({ ...base, ...over })
 
         expect(page()).toContain(`${what} is written as something else in this draft.`)
         expect(sent('PUT', '/draft')).toHaveLength(0)
+    })
+
+    it('shows a scheme the configuration does not take as it is written', async () => {
+        await open({ ...base, version: { scheme: 'date' } })
+
+        expect(page()).toContain('"date"')
     })
 
     it('can only be looked at by who may not configure', async () => {
@@ -384,7 +448,7 @@ describe('what cannot be shown', () => {
         await open({ ...base, name: 7, detection: { sources: [{ kind: 'ci_run' }] } })
 
         expect(page()).toContain('ตั้งไว้ใน JSON ด้วย: ci_run แต่ Grant ยังตรวจจับ Release จากทางนี้ไม่ได้')
-        expect(page()).toContain('Tag ที่เป็น Release')
+        expect(page()).toContain('อ่าน version จาก Tag อย่างไร')
         await chooseLocale('en', false)
     })
 })
