@@ -6,11 +6,12 @@
 import { Button, Stamp, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, apiFor, type InvitationView, type MemberView, ORG_ROLES, type OrgRole } from '../api.ts'
 import { Dialog } from '../dialog.tsx'
 import { currentLocale, i18n } from '../i18n.ts'
+import { LeaveOrganizationDialog, useLeaveOrganization } from '../leave-organization.tsx'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Labelled } from './labelled.tsx'
@@ -86,10 +87,7 @@ const rolePower = (role: string) =>
 const knownRole = (role: string): OrgRole => ROLES.find((each) => roleParts(role).includes(each)) ?? 'member'
 
 /** What a person is asked before a member write. */
-type MemberAsk =
-    | { kind: 'role'; member: MemberView; role: OrgRole }
-    | { kind: 'remove'; member: MemberView }
-    | { kind: 'leave' }
+type MemberAsk = { kind: 'role'; member: MemberView; role: OrgRole } | { kind: 'remove'; member: MemberView }
 
 /** What went through, kept as words' data so a language switch follows. */
 type MemberDone = { kind: 'role'; name: string; role: OrgRole } | { kind: 'removed'; name: string }
@@ -169,7 +167,6 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     const confirmingRef = useRef(false)
     const wasStopped = useRef(stopped)
     const epoch = useRef(0)
-    const busy = pending > 0
 
     createdRef.current = created
     askingRef.current = asking
@@ -210,6 +207,13 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
     const ownerCount =
         members.data?.items.filter((member) => roleParts(member.role).includes('owner')).length ?? 0
     const viewerIsLastOwner = viewerIsOwner && ownerCount === 1
+    const leaveOrg = useLeaveOrganization({
+        organization: { id: org, name: organization.name },
+        viewer,
+        enabled: canManage && !stopped && !members.isPending && !viewerIsLastOwner,
+        onLeft: () => navigate({ to: '/organizations' })
+    })
+    const busy = pending > 0 || leaveOrg.busy
     const offered = viewerIsOwner ? ROLES : ROLES.filter((each) => each !== 'owner')
     const chosen = offered.some((each) => each === role) ? role : 'member'
 
@@ -367,7 +371,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
 
     const mayChangeRole = (member: MemberView) => {
         const targetIsOwner = roleParts(member.role).includes('owner')
-        const base = canManage && !stopped && !busy && !confirming
+        const base = canManage && !stopped
 
         return base && (viewerIsOwner || !targetIsOwner) && !(member.userId === viewer && viewerIsLastOwner)
     }
@@ -378,8 +382,6 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         return (
             canManage &&
             !stopped &&
-            !busy &&
-            !confirming &&
             member.userId !== viewer &&
             (viewerIsOwner || !targetIsOwner) &&
             !(targetIsOwner && ownerCount <= 1)
@@ -420,7 +422,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                 }
                 void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
                 setDone({ kind: 'role', name: ask.member.name, role: knownRole(role) })
-            } else if (ask.kind === 'remove') {
+            } else {
                 await client.removeMember(organization.id, ask.member.id)
 
                 if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
@@ -429,13 +431,6 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                 )
                 setDone({ kind: 'removed', name: ask.member.name })
                 void queryClient.invalidateQueries({ queryKey: ['invitations', org, viewer] })
-            } else {
-                await client.leaveOrganization(organization.id)
-
-                if (stoppedRef.current || !canManageRef.current || epoch.current !== at) return
-                queryClient.clear()
-                await navigate({ to: '/organizations' })
-                return
             }
 
             if (askingRef.current === ask) {
@@ -448,9 +443,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
             setMemberError(caught)
         } finally {
             finishWork()
-            if (ask.kind !== 'leave') {
-                void queryClient.invalidateQueries({ queryKey: ['members', org, viewer] })
-            }
+            void queryClient.invalidateQueries({ queryKey: ['members', org, viewer] })
         }
     }
 
@@ -527,24 +520,31 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
         ? currentRoleParts.length !== 1 || currentRoleParts.some((part) => !Object.hasOwn(ROLE_KEY, part))
         : false
     const rolePasskey = askingRole ? rolePower(askingRole.member.role) < ROLE_POWER[askingRole.role] : false
+    const selfLowerKey =
+        askingRole &&
+        askingRole.member.userId === viewer &&
+        ROLE_POWER[askingRole.role] < rolePower(askingRole.member.role)
+            ? askingRole.role === 'member'
+                ? roleParts(askingRole.member.role).includes('owner')
+                    ? 'people.manage.selfLowerOwnerMember'
+                    : 'people.manage.selfLowerAdminMember'
+                : 'people.manage.selfLowerOwnerAdmin'
+            : undefined
     const askingTitle = asking ? (
         asking.kind === 'role' ? (
             <Trans
                 i18nKey="people.manage.changeRoleFor"
                 ns="operate"
-                values={{ name: <>{asking.member.name}</> }}
-            />
-        ) : asking.kind === 'remove' ? (
-            <Trans
-                i18nKey="people.manage.removeTitle"
-                ns="operate"
-                values={{ name: <>{asking.member.name}</>, organization: <>{organization.name}</> }}
+                values={{ name: <Fragment key="name">{asking.member.name}</Fragment> }}
             />
         ) : (
             <Trans
-                i18nKey="people.manage.leaveTitle"
+                i18nKey="people.manage.removeTitle"
                 ns="operate"
-                values={{ organization: <>{organization.name}</> }}
+                values={{
+                    name: <Fragment key="name">{asking.member.name}</Fragment>,
+                    organization: <Fragment key="organization">{organization.name}</Fragment>
+                }}
             />
         )
     ) : undefined
@@ -559,13 +559,19 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                         <Trans
                             i18nKey="people.manage.roleChanged"
                             ns="operate"
-                            values={{ name: <>{done.name}</>, role: roleName(done.role) }}
+                            values={{
+                                name: <Fragment key="name">{done.name}</Fragment>,
+                                role: roleName(done.role)
+                            }}
                         />
                     ) : (
                         <Trans
                             i18nKey="people.manage.memberRemoved"
                             ns="operate"
-                            values={{ name: <>{done.name}</>, organization: <>{organization.name}</> }}
+                            values={{
+                                name: <Fragment key="name">{done.name}</Fragment>,
+                                organization: <Fragment key="organization">{organization.name}</Fragment>
+                            }}
                         />
                     )}
                 </p>
@@ -779,6 +785,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                                             variant="quiet"
                                                             data-member-action
                                                             data-member-role
+                                                            disabled={busy || confirming}
                                                             aria-label={t('people.manage.changeRoleFor', {
                                                                 name: member.name
                                                             })}
@@ -798,6 +805,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                                             size="s"
                                                             variant="danger"
                                                             data-member-action
+                                                            disabled={busy || confirming}
                                                             aria-label={t('people.manage.removeFor', {
                                                                 name: member.name
                                                             })}
@@ -829,10 +837,15 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                     disabled={
                         busy || confirming || stopped || !canManage || viewerIsLastOwner || members.isPending
                     }
-                    onClick={() => openAsk({ kind: 'leave' })}
+                    onClick={leaveOrg.open}
                 >
                     {t('people.manage.leaveAction')}
                 </Button>
+                <LeaveOrganizationDialog
+                    leave={leaveOrg}
+                    organization={organization}
+                    onClose={leaveOrg.close}
+                />
             </section>
 
             {asking && (
@@ -863,9 +876,7 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                             >
                                 {asking.kind === 'role'
                                     ? t('people.manage.changeRole')
-                                    : asking.kind === 'remove'
-                                      ? t('people.manage.removeConfirm')
-                                      : t('people.manage.leaveConfirm')}
+                                    : t('people.manage.removeConfirm')}
                             </Button>
                         </>
                     }
@@ -877,25 +888,21 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                     <Trans
                                         i18nKey={currentRoleKey}
                                         ns="operate"
-                                        values={{ name: <>{asking.member.name}</> }}
+                                        values={{
+                                            name: <Fragment key="name">{asking.member.name}</Fragment>
+                                        }}
                                     />
                                 ) : (
                                     <Trans
                                         i18nKey="people.manage.roleChanged"
                                         ns="operate"
                                         values={{
-                                            name: <>{asking.member.name}</>,
+                                            name: <Fragment key="name">{asking.member.name}</Fragment>,
                                             role: roleWords(asking.member.role)
                                         }}
                                     />
                                 )}
                             </p>
-                            <p>
-                                <Trans i18nKey={NEXT_ROLE_KEY[asking.role]} ns="operate" />
-                            </p>
-                            {roleReplaces && <p className="soft">{t('people.manage.roleReplaces')}</p>}
-                            {rolePasskey && <p className="help">{t('people.manage.rolePasskey')}</p>}
-                            <p className="soft">{t('people.manage.roleAtOnce')}</p>
                             <Labelled label={t('people.manage.newRole')}>
                                 {(tied) => (
                                     <select
@@ -917,16 +924,25 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                     </select>
                                 )}
                             </Labelled>
+                            <p>
+                                <Trans i18nKey={NEXT_ROLE_KEY[asking.role]} ns="operate" />
+                            </p>
+                            {selfLowerKey && <p className="help">{t(selfLowerKey)}</p>}
+                            {roleReplaces && <p className="soft">{t('people.manage.roleReplaces')}</p>}
+                            {rolePasskey && <p className="help">{t('people.manage.rolePasskey')}</p>}
+                            <p className="soft">{t('people.manage.roleAtOnce')}</p>
                         </>
-                    ) : asking.kind === 'remove' ? (
+                    ) : (
                         <>
                             <p>
                                 <Trans
                                     i18nKey="people.manage.removeAtOnce"
                                     ns="operate"
                                     values={{
-                                        name: <>{asking.member.name}</>,
-                                        organization: <>{organization.name}</>
+                                        name: <Fragment key="name">{asking.member.name}</Fragment>,
+                                        organization: (
+                                            <Fragment key="organization">{organization.name}</Fragment>
+                                        )
                                     }}
                                 />
                             </p>
@@ -934,24 +950,11 @@ function MemberList({ organization, canManage }: { organization: PinnedOrganizat
                                 <Trans
                                     i18nKey="people.manage.removeProjectRoles"
                                     ns="operate"
-                                    values={{ organization: <>{organization.name}</> }}
-                                />
-                            </p>
-                        </>
-                    ) : (
-                        <>
-                            <p>
-                                <Trans
-                                    i18nKey="people.manage.leaveAtOnce"
-                                    ns="operate"
-                                    values={{ organization: <>{organization.name}</> }}
-                                />
-                            </p>
-                            <p className="soft">
-                                <Trans
-                                    i18nKey="people.manage.leaveProjectRoles"
-                                    ns="operate"
-                                    values={{ organization: <>{organization.name}</> }}
+                                    values={{
+                                        organization: (
+                                            <Fragment key="organization">{organization.name}</Fragment>
+                                        )
+                                    }}
                                 />
                             </p>
                         </>
