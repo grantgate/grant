@@ -728,7 +728,9 @@
         "showLess": "Show less",
         "noRun": "No action can run for this release type, so Grant posts no card of a run for it. The card here is only an example.",
         "noApprovalAsked": "No action of this release type asks for an approval yet, so Grant posts no card that asks for one, unless a rule does. Here it is as it would look with one approval.",
-        "noApprovalButHours": "No action of this release type asks for an approval by itself, but outside its office hours an environment asks for one, so Grant posts the card that asks then, or where a rule does. Here it is as it would look with one approval."
+        "noApprovalButHours": "No action of this release type asks for an approval by itself, but outside its office hours an environment asks for one, so Grant posts the card that asks then, or where a rule does. Here it is as it would look with one approval.",
+        "platform": "Chat shown",
+        "slackNotYet": "Grant cannot post to Slack yet. This is how the card would look there."
     },
     "list": {
         "comma": ", ",

@@ -21,7 +21,7 @@ import {
 import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
-import { CardPreview } from './card-preview.tsx'
+import { CardPreview, type Platform } from './card-preview.tsx'
 import { useBuilder } from './configure.tsx'
 
 type Item = Record<string, unknown>
@@ -47,7 +47,7 @@ export function ProjectCards() {
     const types = itemsAt(draft, 'releaseTypes').filter((each) => textOf(each.id) !== '')
     const channel = picked(channels, search.channel)
     const type = picked(types, search.type)
-    const choose = (chosen: { event?: string; channel?: string; type?: string }) =>
+    const choose = (chosen: { event?: string; channel?: string; type?: string; on?: Platform }) =>
         void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
     const shown: PostedEvent = isPosted(search.event) ? search.event : 'release.ready'
     const inForce = (event: PostedEvent) =>
@@ -177,6 +177,14 @@ export function ProjectCards() {
                             card={inForce(shown)}
                             channel={channel}
                             type={type}
+                            platform={
+                                search.on === 'slack' || search.on === 'google_chat'
+                                    ? search.on
+                                    : channel?.kind === 'slack'
+                                      ? 'slack'
+                                      : 'google_chat'
+                            }
+                            onPlatform={(on) => choose({ on })}
                         />
                     </section>
                 </div>

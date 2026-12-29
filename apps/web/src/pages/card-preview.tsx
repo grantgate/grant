@@ -2,44 +2,49 @@
 // The card of one event as chat shows it: drawn from a made-up release by the renderers the server uses, and
 // beside it what was cut or left out to make it fit (.plan/08 §12).
 
-import { type CardIssue, renderGoogleChat } from '@grantgate/card-model'
+import { type CardIssue, renderGoogleChat, renderSlack } from '@grantgate/card-model'
 import { WarnIcon } from '@grantgate/ui'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type Sampled, sampleCard, sampleLocale, sampleRunPlace } from '../card-sample.ts'
 import { ChatCard } from './card-chat.tsx'
+import { SlackCard } from './card-slack.tsx'
 
-type Props = Omit<Sampled, 'baseUrl' | 'now'>
+export const PLATFORMS = { google_chat: 'Google Chat', slack: 'Slack' } as const
+export type Platform = keyof typeof PLATFORMS
+
+type Props = Omit<Sampled, 'baseUrl' | 'now'> & {
+    platform: Platform
+    onPlatform: (platform: Platform) => void
+}
 
 /** What a platform makes of the sample's card, or undefined where nothing can be drawn of what is written. */
-function drawn(sampled: Sampled) {
+function drawn(sampled: Sampled, platform: Platform) {
     const card = sampleCard(sampled)
 
     if (!card) return undefined
 
     const mode = sampled.channel?.mode === 'webhook' ? 'webhook' : 'app'
-    const { message, warnings } = renderGoogleChat(card, { mode, buttonFunction: 'grant' })
+    const rendered =
+        platform === 'slack'
+            ? renderSlack(card, { mode })
+            : renderGoogleChat(card, { mode, buttonFunction: 'grant' })
 
-    return { message, warnings: [...card.warnings, ...warnings] }
+    return { message: rendered.message, warnings: [...card.warnings, ...rendered.warnings] }
 }
 
-export function CardPreview({ document, project, event, card, channel, type }: Props) {
+export function CardPreview({ document, project, event, card, channel, type, platform, onPlatform }: Props) {
     const { t } = useTranslation('build')
+    const name = useId()
     // One time for as long as the page is open: the times on the card do not move as one reads it.
     const [now] = useState(() => new Date())
     const preview = useMemo(
         () =>
-            drawn({
-                document,
-                project,
-                event,
-                card,
-                channel,
-                type,
-                baseUrl: window.location.origin,
-                now
-            }),
-        [document, project, event, card, channel, type, now]
+            drawn(
+                { document, project, event, card, channel, type, baseUrl: window.location.origin, now },
+                platform
+            ),
+        [document, project, event, card, channel, type, now, platform]
     )
 
     const asking = event === 'run.awaiting_approval'
@@ -49,6 +54,28 @@ export function CardPreview({ document, project, event, card, channel, type }: P
 
     return (
         <div className="space-y-4">
+            <fieldset>
+                <legend className="sr-only">{t('cards.platform')}</legend>
+                <div className="seg">
+                    {(Object.keys(PLATFORMS) as Platform[]).map((each) => (
+                        <label key={each}>
+                            <input
+                                type="radio"
+                                name={name}
+                                checked={platform === each}
+                                onChange={() => onPlatform(each)}
+                            />
+                            {PLATFORMS[each]}
+                        </label>
+                    ))}
+                </div>
+            </fieldset>
+            {platform === 'slack' && (
+                <p className="fault fault--care">
+                    <WarnIcon />
+                    <span>{t('cards.slackNotYet')}</span>
+                </p>
+            )}
             <p className="soft">
                 {t(sampleLocale(channel) === 'th' ? 'cards.inThai' : 'cards.inEnglish')}{' '}
                 {/* A run that cannot happen is not said to fit the project. */}
@@ -75,7 +102,11 @@ export function CardPreview({ document, project, event, card, channel, type }: P
                 </p>
             ) : (
                 <>
-                    <ChatCard message={preview.message} />
+                    {'cardsV2' in preview.message ? (
+                        <ChatCard message={preview.message} />
+                    ) : (
+                        <SlackCard message={preview.message} />
+                    )}
                     <Cut warnings={preview.warnings} />
                 </>
             )}
