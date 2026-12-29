@@ -2,15 +2,16 @@
 // The audit log, for the organization and for one project: who changed what, when and from where, newest
 // first. Each row is one sentence with its time, and its details open below it.
 
-import { GateIcon, SearchIcon } from '@grantgate/ui'
+import { Button, GateIcon, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, isRefused } from '../api.ts'
 import { AuditSentence } from '../audit-words.tsx'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { AuditDetails } from './audit-details.tsx'
 import { type AuditSearch, auditQueryKey, filterOf } from './audit-search.ts'
 import { isWaiting, tryAgain } from './release-runs.tsx'
 import { Waiting } from './releases.tsx'
@@ -132,8 +133,19 @@ function AuditList({ title, organization, search, onSearch, projectSlug, onName 
         if (found && onName) onName({ project: projectSlug as string, name: found.name })
     }, [found, projectSlug, onName])
 
+    const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
     const items = audit.data?.pages.flatMap((page) => page.items) ?? []
     const narrowed = Object.keys(search).length > 0
+    const detailsId = (id: string) => `audit-details-${id}`
+    const sentenceId = (id: string) => `audit-sentence-${id}`
+    const toggle = (id: string) =>
+        setOpen((was) => {
+            const next = new Set(was)
+
+            if (!next.delete(id)) next.add(id)
+
+            return next
+        })
     const badFilter = audit.error instanceof ApiError && audit.error.status === 422
     const refused = isRefused(audit.error)
     const reset = () => onSearch({})
@@ -178,37 +190,60 @@ function AuditList({ title, organization, search, onSearch, projectSlug, onName 
                             <th scope="col">{t('columns.time')}</th>
                             <th scope="col">{t('columns.what')}</th>
                             {!projectSlug && <th scope="col">{t('columns.project')}</th>}
+                            <th scope="col" className="ledger__end">
+                                {t('columns.details')}
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
                         {items.map((item) => (
-                            <tr key={item.id}>
-                                <td data-label={t('columns.time')} className="text-ink-soft">
-                                    <time dateTime={item.at} title={timeText(item.at)}>
-                                        {dayText(item.at)}
-                                    </time>
-                                </td>
-                                <th scope="row">
-                                    <AuditSentence item={item} />
-                                </th>
-                                {!projectSlug && (
-                                    <td data-label={t('columns.project')}>
-                                        {item.project ? (
-                                            <Link
-                                                to="/projects/$project"
-                                                params={{ project: item.project.slug }}
-                                                className="underline"
-                                            >
-                                                {item.project.name}
-                                            </Link>
-                                        ) : (
-                                            <span className="text-ink-soft" title={t('noProject')}>
-                                                —
-                                            </span>
-                                        )}
+                            <Fragment key={item.id}>
+                                <tr>
+                                    <td data-label={t('columns.time')} className="text-ink-soft">
+                                        <time dateTime={item.at} title={timeText(item.at)}>
+                                            {dayText(item.at)}
+                                        </time>
                                     </td>
+                                    <th scope="row" id={sentenceId(item.id)}>
+                                        <AuditSentence item={item} />
+                                    </th>
+                                    {!projectSlug && (
+                                        <td data-label={t('columns.project')}>
+                                            {item.project ? (
+                                                <Link
+                                                    to="/projects/$project"
+                                                    params={{ project: item.project.slug }}
+                                                    className="underline"
+                                                >
+                                                    {item.project.name}
+                                                </Link>
+                                            ) : (
+                                                <span className="text-ink-soft" title={t('noProject')}>
+                                                    —
+                                                </span>
+                                            )}
+                                        </td>
+                                    )}
+                                    <td className="ledger__end">
+                                        <Button
+                                            size="s"
+                                            aria-expanded={open.has(item.id)}
+                                            aria-controls={detailsId(item.id)}
+                                            aria-describedby={sentenceId(item.id)}
+                                            onClick={() => toggle(item.id)}
+                                        >
+                                            {t('details.button')}
+                                        </Button>
+                                    </td>
+                                </tr>
+                                {open.has(item.id) && (
+                                    <tr className="audit__details">
+                                        <td id={detailsId(item.id)} colSpan={projectSlug ? 3 : 4}>
+                                            <AuditDetails item={item} />
+                                        </td>
+                                    </tr>
                                 )}
-                            </tr>
+                            </Fragment>
                         ))}
                     </tbody>
                 </table>

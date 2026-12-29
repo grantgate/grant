@@ -102,6 +102,11 @@
         text-align: end;
     }
 
+    /* The details of an audit row open right under it, without a second rule between them. */
+    .audit__details > td {
+        padding-top: 0;
+    }
+
     /* The filters of a list: a field to search in, then what narrows it. */
     .bar {
         display: flex;

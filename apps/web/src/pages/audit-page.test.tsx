@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The Audit page: its rows, sentences, links, states, paging and who sees it in the menu.
+import { onlineManager } from '@tanstack/react-query'
 import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AuditItem } from '../api.ts'
@@ -14,6 +15,7 @@ import {
     server,
     settle
 } from './project-pages.fixtures.tsx'
+import { timeText } from './shown.ts'
 
 scriptedPages()
 
@@ -34,6 +36,7 @@ const text = () => container.textContent ?? ''
 const rows = () => [...container.querySelectorAll('tbody tr')]
 
 afterEach(async () => {
+    onlineManager.setOnline(true)
     await settle()
 })
 
@@ -97,7 +100,167 @@ describe('the Audit page', () => {
             'project=web'
         )
         expect(text()).toContain('Alex created the project Web')
-        expect(container.querySelectorAll('thead th').length).toBe(2)
+        expect(container.querySelectorAll('thead th').length).toBe(3)
+    })
+
+    it('opens the details below a row and closes them again', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'config.revision.changes_requested',
+                subject: { type: 'config_revision', id: 'rev-1', name: '#4' },
+                ip: '203.0.113.4',
+                userAgent: 'Mozilla/5.0 (X11)',
+                payload: {
+                    reason: 'Please fix the release type',
+                    summary: { added: 1, removed: 2, changed: 3, touchesProtected: true }
+                }
+            }),
+            item({ id: 'a-2', action: 'run.started', subject: { type: 'run', id: 'run-1', name: '#12' } })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        // Each Details button says which of the rows it opens, not merely "Details".
+        expect(
+            [...container.querySelectorAll('tbody button')].map((each) =>
+                each.getAttribute('aria-describedby')
+            )
+        ).toEqual(['audit-sentence-a-1', 'audit-sentence-a-2'])
+
+        const details = button('Details') as HTMLButtonElement
+        expect(details.getAttribute('aria-expanded')).toBe('false')
+        await press('Details')
+
+        expect(details.getAttribute('aria-expanded')).toBe('true')
+        expect(document.getElementById(details.getAttribute('aria-controls') ?? '')).not.toBeNull()
+        expect(
+            document.getElementById(details.getAttribute('aria-describedby') ?? '')?.textContent
+        ).toContain('Alex asked for changes to revision #4')
+        expect(text()).toContain('203.0.113.4')
+        expect(text()).toContain('Mozilla/5.0 (X11)')
+        expect(text()).toContain(timeText('2026-12-20T09:00:00.000Z'))
+        expect(text()).toContain('Please fix the release type')
+        expect(text()).toContain('Change summary')
+        expect(text()).toContain('1 added · 2 removed · 3 changed · touches a protected environment')
+        expect(text()).toContain('user:u-alex')
+        expect(text()).toContain('config_revision:rev-1')
+
+        await press('Details')
+
+        expect(details.getAttribute('aria-expanded')).toBe('false')
+        expect(document.getElementById(details.getAttribute('aria-controls') ?? '')).toBeNull()
+    })
+
+    it('says nothing of a reason that was left empty', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item({ payload: { reason: '', kind: 'github' } })]
+
+        await render('/audit')
+        await settle()
+        await press('Details')
+
+        const labels = [...container.querySelectorAll('dt')].map((each) => each.textContent)
+        expect(labels).toContain('Kind')
+        expect(labels.filter((each) => /reason/i.test(each ?? ''))).toEqual([])
+    })
+
+    it('leaves the two caller fields out for a project reader', async () => {
+        server.permissions = []
+        server.projectPermissions = ['audit.read']
+        server.audit = [item()]
+
+        await render('/projects/web/audit')
+        await settle()
+        await press('Details')
+
+        expect(text()).toContain('user:u-alex')
+        expect(text()).not.toContain('Address')
+        expect(text()).not.toContain('Browser')
+    })
+
+    it('says a gone name in the details, with its id beside it', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'connection.deleted',
+                actor: { type: 'user', id: 'u-gone', name: null },
+                subject: { type: 'connection', id: 'c-1' },
+                project: null,
+                payload: { name: 'Old GitHub' }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+        await press('Details')
+
+        expect(text()).toContain('a deleted connection “Old GitHub”')
+        expect(text()).toContain('connection:c-1')
+        expect(text()).toContain('someone who is no longer here')
+        expect(text()).toContain('user:u-gone')
+    })
+
+    it('shows roles, scopes and the names of secrets as labelled values', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'project.role.changed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                payload: {
+                    before: ['viewer'],
+                    after: ['builder', 'approver'],
+                    expiresAt: '2027-01-01T00:00:00Z'
+                }
+            }),
+            item({
+                id: 'a-2',
+                action: 'connection.updated',
+                subject: { type: 'connection', id: 'c-1', name: 'GitHub' },
+                project: null,
+                payload: {
+                    kind: 'github',
+                    secretsWritten: ['PRIVATE_KEY'],
+                    secretsRemoved: ['OLD_KEY']
+                }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        const buttons = [...container.querySelectorAll('button')].filter(
+            (each) => each.textContent === 'Details'
+        )
+        await act(async () => (buttons[0] as HTMLButtonElement).click())
+        await settle()
+
+        expect(text()).toContain('Roles before')
+        expect(text()).toContain('Viewer')
+        expect(text()).toContain('Roles after')
+        expect(text()).toContain('Builder and Approver')
+        expect(text()).toContain('Expires at')
+
+        await act(async () => (buttons[1] as HTMLButtonElement).click())
+        await settle()
+
+        expect(text()).toContain('Secrets written')
+        expect(text()).toContain('PRIVATE_KEY')
+        expect(text()).toContain('Secrets removed')
+        expect(text()).toContain('OLD_KEY')
+    })
+
+    it('shows what it does not know of a payload as JSON', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item({ action: 'run.exploded', payload: { unknownField: { a: 1 } } })]
+
+        await render('/audit')
+        await settle()
+        await press('Details')
+
+        expect(text()).toContain('unknownField')
+        expect(text()).toContain('{"a":1}')
     })
 
     it('refuses the organization list to a project reader in the server’s words', async () => {
@@ -262,6 +425,117 @@ describe('the Audit page', () => {
         expect(rows()).toHaveLength(1)
     })
 
+    it('shows each organization role of a member action', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'org.member.role_changed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                project: null,
+                payload: { before: 'admin,owner', after: 'member' }
+            }),
+            item({
+                id: 'a-2',
+                action: 'org.member.removed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                project: null,
+                payload: { role: 'admin,owner' }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        const buttons = [...container.querySelectorAll('button')].filter(
+            (each) => each.textContent === 'Details'
+        )
+        await act(async () => (buttons[0] as HTMLButtonElement).click())
+        await settle()
+
+        expect(text()).toContain('Roles before')
+        expect(text()).toContain('Admin and Owner')
+        expect(text()).toContain('Roles after')
+        expect(text()).toContain('Member')
+
+        await act(async () => (buttons[1] as HTMLButtonElement).click())
+        await settle()
+
+        expect(text()).toContain('Role')
+        expect(text()).toContain('Admin and Owner')
+    })
+
+    it('says when the network is gone, and reads once it is back', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item({ action: 'run.started' }), item({ action: 'run.approved' })]
+
+        const router = await render('/audit')
+        await settle()
+
+        onlineManager.setOnline(false)
+        await act(async () => router.navigate({ to: '/audit', search: { action: 'run.approved' } }))
+        await settle()
+
+        expect(text()).toContain('This browser is offline. The list is read once it is back online.')
+        expect(container.querySelector('.waits')).toBeNull()
+
+        onlineManager.setOnline(true)
+        await settle()
+
+        expect(rows()).toHaveLength(1)
+    })
+
+    it('says a failed next page kept the first rows and retries from its cursor', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item({ id: 'a-1' }), item({ id: 'a-2' })]
+        server.auditPageSize = 1
+        await render('/audit')
+        await settle()
+
+        server.auditProblem = {
+            status: 503,
+            body: { code: 'unavailable', detail: 'The audit log cannot be read just now.' },
+            times: 5
+        }
+        await press('Show older')
+
+        expect(rows()).toHaveLength(1)
+        expect(text()).toContain('Older entries were not shown')
+        expect(server.requests.at(-1)?.url).toContain('cursor=1')
+        server.auditProblem = null
+        await press('Try again')
+
+        expect(rows()).toHaveLength(2)
+        expect(server.requests.at(-1)?.url).toContain('cursor=1')
+    })
+
+    it('says a failed refetch may be out of date, and keeps its rows', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+        await render('/audit')
+        await settle()
+
+        server.auditFailures = 10
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['audit'] })
+        })
+        await settle()
+
+        expect(rows()).toHaveLength(1)
+        expect(text()).toContain('So this list may be out of date')
+    })
+
+    it('does not count a project in the address on a project’s own page', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+        await render('/projects/web/audit?project=api')
+        await settle()
+
+        expect(text()).not.toContain('Clear filters')
+        expect(server.requests.find((request) => request.url.includes('/api/v1/audit?'))?.url).toContain(
+            'project=web'
+        )
+    })
+
     it('says when the organization switched and when the session ended', async () => {
         server.permissions = ['audit.read']
         server.audit = [item()]
@@ -305,7 +579,7 @@ describe('the Audit page', () => {
         expect(container.querySelector('nav[aria-label="Main"] a[href="/audit"]')).toBeNull()
     })
 
-    it('offers Audit in a project menu to its organization reader or its project reader', async () => {
+    it('offers Audit in a project menu to its project reader', async () => {
         server.permissions = []
         server.projectPermissions = ['audit.read']
         await render('/projects/web/releases', true)
@@ -314,7 +588,21 @@ describe('the Audit page', () => {
         expect(
             container.querySelector('nav[aria-label="Project"] a[href="/projects/web/audit"]')?.textContent
         ).toBe('Audit')
+    })
 
+    it('offers Audit in a project menu to its organization reader', async () => {
+        server.permissions = ['audit.read']
+        server.projectPermissions = []
+        await render('/projects/web/releases', true)
+        await settle()
+
+        expect(
+            container.querySelector('nav[aria-label="Project"] a[href="/projects/web/audit"]')?.textContent
+        ).toBe('Audit')
+    })
+
+    it('leaves Audit out of a project menu for someone with neither', async () => {
+        server.permissions = []
         server.projectPermissions = []
         await render('/projects/web/releases', true)
         await settle()
