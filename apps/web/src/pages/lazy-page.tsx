@@ -104,6 +104,10 @@ export const releaseTypeChunk = chunkOf(() =>
 
 export const ReleaseTypePage = () => <Chunk of={releaseTypeChunk} />
 
+export const cardsChunk = chunkOf(() => import('./cards.tsx').then((module) => module.ProjectCards))
+
+export const CardsPage = () => <Chunk of={cardsChunk} />
+
 export const rulesChunk = chunkOf(() => import('./rules.tsx').then((module) => module.ProjectRules))
 
 export const RulesPage = () => <Chunk of={rulesChunk} />

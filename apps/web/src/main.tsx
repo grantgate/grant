@@ -12,13 +12,14 @@ import { readAuditSearch, readProjectAuditSearch } from './pages/audit-search.ts
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
-import { readAt } from './pages/follow.ts'
+import { readAt, readCardsAt } from './pages/follow.ts'
 import { ImportProject, readImportSearch } from './pages/import.tsx'
 import { AcceptInvitation } from './pages/invitation.tsx'
 import {
     AccessPage,
     AuditOrganizationPage,
     AuditProjectPage,
+    CardsPage,
     EnvironmentsPage,
     ReleaseTypePage,
     ReleaseTypesPage,
@@ -163,6 +164,12 @@ const ruleRoute = createRoute({
     validateSearch: readAt,
     component: RulePage
 })
+const cardsRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'cards',
+    validateSearch: readCardsAt,
+    component: CardsPage
+})
 const exportRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/export',
@@ -243,7 +250,8 @@ const router = createRouter({
             actionsRoute,
             actionRoute,
             rulesRoute,
-            ruleRoute
+            ruleRoute,
+            cardsRoute
         ]),
         releasesRoute,
         createReleaseRoute,

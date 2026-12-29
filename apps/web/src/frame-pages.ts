@@ -5,6 +5,7 @@
 import type { Permission } from '@grantgate/config-model'
 import {
     ActionsIcon,
+    ChatIcon,
     ConfigureIcon,
     ConnectionsIcon,
     ExportIcon,
@@ -39,6 +40,7 @@ export type FrameLabelKey =
     | 'nav.releaseTypes'
     | 'nav.actions'
     | 'nav.rules'
+    | 'nav.cards'
     | 'nav.access'
     | 'nav.export'
 
@@ -155,6 +157,13 @@ export const projectPages: FramePage[] = [
         to: '/projects/$project/configure/rules',
         Icon: RulesIcon,
         exact: false
+    },
+    {
+        id: 'cards',
+        labelKey: 'nav.cards',
+        to: '/projects/$project/configure/cards',
+        Icon: ChatIcon,
+        exact: true
     },
     {
         id: 'access',
