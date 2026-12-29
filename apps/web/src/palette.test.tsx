@@ -257,7 +257,10 @@ afterEach(async () => {
 describe('the command palette', () => {
     it('opens with Control K and the frame button, and asks for nothing before that', async () => {
         await render()
-        expect(requests.filter((url) => url.includes('/projects'))).toEqual([])
+        // The menu reads the project's roles for its Audit entry; nothing else of the project is read.
+        expect(
+            requests.filter((url) => url.includes('/projects') && !url.endsWith('/projects/web/me'))
+        ).toEqual([])
 
         await key({ key: 'k', ctrlKey: true })
         for (let round = 0; round < 100 && !palette(); round += 1) {

@@ -111,6 +111,7 @@ export function CommandPalette({
                 projects: stopped ? [] : (projects.data ?? []),
                 document: stopped ? undefined : document,
                 releases: latest,
+                projectPermissions: access.permissions ?? [],
                 passkey: meta.data?.auth?.passkey === true,
                 name: (key) => t(key),
                 words: {
@@ -120,7 +121,18 @@ export function CommandPalette({
                     status: releaseStatusWord
                 }
             }),
-        [me, project, org, stopped, projects.data, document, latest, meta.data?.auth?.passkey, t]
+        [
+            me,
+            project,
+            org,
+            stopped,
+            projects.data,
+            document,
+            latest,
+            access.permissions,
+            meta.data?.auth?.passkey,
+            t
+        ]
     )
     const drawn = useMemo(
         () =>

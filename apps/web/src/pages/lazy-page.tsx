@@ -4,6 +4,7 @@
 // not saved yet.
 
 import { Button, ErrorIcon } from '@grantgate/ui'
+import { useParams } from '@tanstack/react-router'
 import { type ComponentType, createElement, useEffect, useState } from 'react'
 import { i18n, useLocale } from '../i18n.ts'
 import type { SectionForm } from './action-basics.tsx'
@@ -101,3 +102,15 @@ export const actionRulesChunk = chunkOf<SectionForm>(() =>
 export const ActionRules = (props: SectionForm) => (
     <Chunk of={actionRulesChunk} props={props} what="section" />
 )
+
+export const auditChunk = chunkOf<{ project?: string }>(() =>
+    import('./audit.tsx').then((module) => module.AuditPage)
+)
+
+export const AuditOrganizationPage = () => <Chunk of={auditChunk} what="page" />
+
+export const AuditProjectPage = () => {
+    const { project } = useParams({ from: '/projects/$project/audit' })
+
+    return <Chunk of={auditChunk} props={{ project }} what="page" />
+}

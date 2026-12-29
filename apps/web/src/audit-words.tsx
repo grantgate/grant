@@ -186,7 +186,8 @@ export const sentenceKeyFor = (
 export const actionLabelKey = (action: AuditAction): AuditActionLabelKey => AUDIT_ACTION_LABELS[action]
 
 /** A project role's word, as the builder and this page say it. */
-export const roleWord = (role: string): string => (role in ROLES ? ROLES[role as keyof typeof ROLES] : role)
+export const roleWord = (role: string): string =>
+    Object.hasOwn(ROLES, role) ? ROLES[role as keyof typeof ROLES] : role
 
 const ORG_ROLE_KEYS = {
     owner: 'roles.owner',
@@ -195,7 +196,7 @@ const ORG_ROLE_KEYS = {
 } as const
 
 export const isOrgRole = (role: unknown): role is keyof typeof ORG_ROLE_KEYS =>
-    typeof role === 'string' && role in ORG_ROLE_KEYS
+    typeof role === 'string' && Object.hasOwn(ORG_ROLE_KEYS, role)
 
 const payloadText = (value: unknown): string | undefined =>
     typeof value === 'string' && value !== '' ? value : undefined

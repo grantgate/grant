@@ -8,13 +8,14 @@ import { Home, Organizations } from './home.tsx'
 import { startI18n } from './i18n.ts'
 import { ProjectAction } from './pages/action.tsx'
 import { ProjectActions } from './pages/actions.tsx'
+import { readAuditSearch, readProjectAuditSearch } from './pages/audit-search.ts'
 import { ConfigureIndex, ConfigureLayout } from './pages/configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { readAt } from './pages/follow.ts'
 import { ImportProject, readImportSearch } from './pages/import.tsx'
 import { AcceptInvitation } from './pages/invitation.tsx'
-import { RulePage, RulesPage } from './pages/lazy-page.tsx'
+import { AuditOrganizationPage, AuditProjectPage, RulePage, RulesPage } from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
 import { Members } from './pages/members.tsx'
@@ -63,6 +64,12 @@ const passkeysRoute = createRoute({
 })
 const membersRoute = createRoute({ getParentRoute: () => rootRoute, path: '/members', component: Members })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
+const auditRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/audit',
+    validateSearch: readAuditSearch,
+    component: AuditOrganizationPage
+})
 const connectionsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/connections',
@@ -168,6 +175,13 @@ const runRoute = createRoute({
     component: Run
 })
 
+const projectAuditRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/audit',
+    validateSearch: readProjectAuditSearch,
+    component: AuditProjectPage
+})
+
 const router = createRouter({
     parseSearch: parsePlainSearch,
     stringifySearch: stringifyPlainSearch,
@@ -181,6 +195,7 @@ const router = createRouter({
         passkeysRoute,
         membersRoute,
         tokensRoute,
+        auditRoute,
         connectionsRoute,
         newConnectionRoute,
         connectionRoute,
@@ -194,6 +209,7 @@ const router = createRouter({
         releaseRoute,
         runsRoute,
         runRoute,
+        projectAuditRoute,
         exportRoute
     ])
 })
