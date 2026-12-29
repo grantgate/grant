@@ -5,17 +5,20 @@
 import { LIMITS, NOTIFIER_KINDS } from '@grantgate/config-model'
 import { Button, ErrorIcon, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { joinNames } from '../builder-words.ts'
-import { changed, type Held, newChannel } from '../channel-edits.ts'
+import { changed, defaultWritten, type Held, newChannel } from '../channel-edits.ts'
 import { byWebhook, channelItems, connectionOf, hearsOf, type Reach, reachOf } from '../channel-facts.ts'
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
 import { ErrorNote } from '../ui.tsx'
 import { ChannelForm } from './channel-form.tsx'
+import { RemoveChannel } from './channel-remove.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
+import { Labelled } from './labelled.tsx'
+import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
 
 /** The organization's connections, and which kinds of them this server posts cards with. */
@@ -49,13 +52,17 @@ export function ProjectChannels() {
     const known = useSenders(builder)
     // The key of the one being changed, or `new`.
     const [open, setOpen] = useState<string | null>(null)
+    const [removing, setRemoving] = useState<string | null>(null)
+    const table = useRef<HTMLTableElement>(null)
+    const heading = useRef<HTMLHeadingElement>(null)
+    const focusNext = useFocusNext()
     const written = member(draft, 'channels')
     const unreadable = written !== undefined && !isItemList(written)
     const items = channelItems(draft)
-    const whole = [
-        ...issuesAt(issues, ['channels']).filter((issue) => issue.at.length === 1),
-        ...issuesAt(issues, ['project', 'defaultChannel'])
-    ]
+    const whole = issuesAt(issues, ['channels']).filter((issue) => issue.at.length === 1)
+    const fallback = member(member(draft, 'project'), 'defaultChannel')
+    const chooses = !unreadable && (items.length > 0 || (fallback !== undefined && fallback !== null))
+    const ofDefault = issuesAt(issues, ['project', 'defaultChannel'])
     const changing = items.find((each) => keyOf(each) === open)
     const called = (each: Item) => textOf(each.name) || textOf(each.id) || t('channels.unnamed')
     const save = (held: Held, opened: Held) => {
@@ -64,11 +71,23 @@ export function ProjectChannels() {
 
         return edit(['channels', { key: open as string }], changed(changing, opened, held, before), 'choice')
     }
+    const doomed = items.find((each) => keyOf(each) === removing)
+    const remove = (key: string) => {
+        const at = items.findIndex((each) => keyOf(each) === key)
+        // The remove button that is in its place then, or in the last one's; the heading where none is left.
+        focusNext(() => {
+            const left = [...(table.current?.querySelectorAll<HTMLElement>('[data-remove]') ?? [])]
+            return left[Math.min(at, left.length - 1)] ?? heading.current
+        })
+        edit(['channels', { key }], undefined, 'choice')
+    }
 
     return (
         <div className="space-y-4">
             <div className="toolbar">
-                <h1 className="title">{t('channels.title')}</h1>
+                <h1 className="title" ref={heading} tabIndex={-1}>
+                    {t('channels.title')}
+                </h1>
                 {canEdit && !unreadable && (
                     <Button
                         variant="main"
@@ -87,6 +106,7 @@ export function ProjectChannels() {
                 <p className="soft">{t('channels.full', { count: LIMITS.channels })}</p>
             )}
             {whole.length > 0 && <Problems found={whole} />}
+            {!chooses && ofDefault.length > 0 && <Problems found={ofDefault} />}
             {known.error && (
                 <ErrorNote error={known.error}>
                     <button type="button" className="underline" onClick={known.again}>
@@ -102,7 +122,7 @@ export function ProjectChannels() {
                     <p>{t('channels.noneBody')}</p>
                 </div>
             ) : (
-                <table className="ledger">
+                <table className="ledger" ref={table}>
                     <caption className="sr-only">{t('channels.title')}</caption>
                     <thead>
                         <tr>
@@ -132,6 +152,16 @@ export function ProjectChannels() {
                                         >
                                             {t('channels.change')}
                                         </Button>
+                                        <Button
+                                            variant="quiet"
+                                            size="s"
+                                            className="edits"
+                                            data-remove
+                                            aria-label={t('channels.removeNamed', { name: called(channel) })}
+                                            onClick={() => setRemoving(keyOf(channel) as string)}
+                                        >
+                                            {t('channels.removeButton')}
+                                        </Button>
                                     </td>
                                 )}
                             </Row>
@@ -139,6 +169,7 @@ export function ProjectChannels() {
                     </tbody>
                 </table>
             )}
+            {chooses && <Default builder={builder} channels={items} found={ofDefault} />}
             {(open === 'new' || changing) && known.connections && known.senders && (
                 <ChannelForm
                     channel={changing}
@@ -151,7 +182,84 @@ export function ProjectChannels() {
                     onClose={() => setOpen(null)}
                 />
             )}
+            {doomed && (
+                <RemoveChannel
+                    builder={builder}
+                    channel={doomed}
+                    name={called(doomed)}
+                    onClose={() => setRemoving(null)}
+                    onRemove={() => {
+                        setRemoving(null)
+                        remove(removing as string)
+                    }}
+                />
+            )}
         </div>
+    )
+}
+
+/** The channel that gets what no route takes (03 §11). */
+function Default({
+    builder,
+    channels,
+    found
+}: {
+    builder: Builder
+    channels: readonly Item[]
+    found: ReturnType<typeof issuesAt>
+}) {
+    const { t } = useTranslation('build')
+    const { document: draft, published, canEdit, edit } = builder
+    const written = member(member(draft, 'project'), 'defaultChannel')
+    const chosen = written === null ? '' : asWritten(written)
+    // Two of one id, as a merge may leave, are one choice.
+    const ids = new Map(channels.flatMap((each) => (textOf(each.id) ? [[textOf(each.id), each]] : [])))
+
+    const options = [
+        { id: '', name: t('channels.default.none') },
+        ...[...ids].map(([id, channel]) => ({ id, name: textOf(channel.name) || id })),
+        ...(chosen && !ids.has(chosen)
+            ? [{ id: chosen, name: t('channels.default.missing', { id: chosen }) }]
+            : [])
+    ]
+
+    return (
+        <>
+            <div className="edits channels__default">
+                <Labelled label={t('channels.default.label')} help={t('channels.default.help')} found={found}>
+                    {(tied) => (
+                        <select
+                            {...tied}
+                            className="input"
+                            disabled={!canEdit}
+                            value={chosen}
+                            onChange={(event) =>
+                                edit(
+                                    ['project', 'defaultChannel'],
+                                    defaultWritten(event.target.value, published),
+                                    'choice'
+                                )
+                            }
+                        >
+                            {options.map((each) => (
+                                <option key={each.id} value={each.id}>
+                                    {each.name}
+                                </option>
+                            ))}
+                        </select>
+                    )}
+                </Labelled>
+            </div>
+            {/* On a phone nothing is changed: what is chosen is said. */}
+            <div className="phone-only">
+                <p>
+                    {t('channels.default.said', {
+                        name: options.find((each) => each.id === chosen)?.name ?? chosen
+                    })}
+                </p>
+                {found.length > 0 && <Problems found={found} />}
+            </div>
+        </>
     )
 }
 

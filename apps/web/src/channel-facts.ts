@@ -66,3 +66,44 @@ export const connectionOf = <Row extends { id: string }>(channel: Item, connecti
 
     return connections.find((each) => each.id.toLowerCase() === id)
 }
+
+export type ChannelUse =
+    | { kind: 'default' }
+    | { kind: 'route' | 'action'; item: Item }
+    | { kind: 'card'; event: string }
+
+/** Everything that names it, which keeps it from being removed. */
+export function channelUses(document: unknown, id: unknown): ChannelUse[] {
+    const { isDefault, routes, actions } = hearsOf(document, id)
+    const cards = listOf(document, 'cards').filter((card) => typeof id === 'string' && card.channel === id)
+
+    return [
+        ...(isDefault ? [{ kind: 'default' as const }] : []),
+        ...routes.map((item) => ({ kind: 'route' as const, item })),
+        ...actions.map((item) => ({ kind: 'action' as const, item })),
+        ...cards.map((card) => ({ kind: 'card' as const, event: textOf(card.event) }))
+    ]
+}
+
+export type UnreadKind = 'routes' | 'actions' | 'cards'
+
+const readableList = (document: unknown, name: string, readable: (item: Item) => boolean) => {
+    const list = member(document, name)
+
+    return list === undefined || (isItemList(list) && list.every(readable))
+}
+
+/** The parts written so that a channel they name may be missed. */
+export function channelsUnread(document: unknown): UnreadKind[] {
+    const entries = ({ notify }: Item) =>
+        notify === undefined ||
+        (Array.isArray(notify) && notify.every((entry) => Array.isArray(member(entry, 'channels'))))
+
+    return [
+        ...(readableList(document, 'routing', (route) => Array.isArray(route.channels))
+            ? []
+            : ['routes' as const]),
+        ...(readableList(document, 'actions', entries) ? [] : ['actions' as const]),
+        ...(readableList(document, 'cards', () => true) ? [] : ['cards' as const])
+    ]
+}

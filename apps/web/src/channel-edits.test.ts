@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: a placeholder of an imported configuration
 import { describe, expect, it } from 'vitest'
-import { changed, heldOf, newChannel, targetProblem } from './channel-edits.ts'
+import { changed, defaultWritten, heldOf, newChannel, targetProblem } from './channel-edits.ts'
 
 const channel = {
     id: 'releases',
@@ -77,5 +77,11 @@ describe('what is written of a channel', () => {
             locale: 'th',
             timezone: 'UTC'
         })
+    })
+
+    it('writes a default of none as published writes it', () => {
+        expect(defaultWritten('releases', {})).toBe('releases')
+        expect(defaultWritten('', { project: {} })).toBeUndefined()
+        expect(defaultWritten('', { project: { defaultChannel: null } })).toBeNull()
     })
 })

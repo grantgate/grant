@@ -1737,6 +1737,13 @@
         "full": "โปรเจกต์หนึ่งมี Channel ได้ไม่เกิน {count, plural, other {# รายการ}}",
         "change": "แก้ไข",
         "changeNamed": "แก้ไข {name}",
+        "default": {
+            "label": "อย่างอื่นส่งไปที่",
+            "help": "ข่าวจะถูกส่งมาที่นี่เมื่อไม่มี Route ใดรับ ส่วน Run จะถูกส่งไปที่ Channel ที่ Action ของมันระบุด้วย",
+            "none": "ไม่มี",
+            "missing": "{id} ซึ่งไม่ใช่ Channel",
+            "said": "อย่างอื่นส่งไปที่: {name}"
+        },
         "form": {
             "titleAdd": "เพิ่ม Channel",
             "titleChange": "แก้ไข {name}",
@@ -1770,6 +1777,27 @@
             "add": "เพิ่ม Channel",
             "save": "บันทึก",
             "cancel": "ยกเลิก"
+        },
+        "removeNamed": "ลบ {name}",
+        "removeButton": "ลบ",
+        "remove": {
+            "question": "ลบ {name} หรือไม่?",
+            "body": "การ์ดที่โพสต์ไว้แล้วยังอยู่ในแชต และจะไม่ถูกอัปเดตอีก",
+            "confirm": "ลบ",
+            "used": "{name} ยังถูกใช้อยู่",
+            "mayBeUsed": "{name} อาจยังถูกใช้อยู่",
+            "first": "เปลี่ยนสิ่งเหล่านั้นก่อนแล้วจึงลบ",
+            "firstUnread": "แก้สิ่งเหล่านั้นในแบบ JSON ที่หน้าการตั้งค่าก่อน",
+            "close": "ปิด",
+            "default": "เป็น Channel เริ่มต้นอยู่ เลือก Channel อื่นก่อน",
+            "route": "Route {name} ส่งมาที่นี่",
+            "action": "Action {name} ส่งมาที่นี่ด้วย",
+            "card": "มีเทมเพลตการ์ดของ {event} สำหรับ Channel นี้",
+            "anyEvent": "เหตุการณ์หนึ่ง",
+            "unread": "{names} บางรายการเขียนในแบบที่หน้านี้อ่านไม่ได้ และอาจใช้ Channel นี้อยู่",
+            "routes": "Route",
+            "actions": "Action",
+            "cards": "เทมเพลตการ์ด"
         },
         "phoneOnly": "หากต้องการแก้ Channel ให้เปิดหน้านี้บนจอที่กว้างกว่า"
     }

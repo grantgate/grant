@@ -1300,6 +1300,14 @@
         flex-wrap: wrap;
         gap: var(--s-2);
     }
+
+    /* As wide as the names it offers. */
+    .channels__default select {
+        width: auto;
+        max-width: 100%;
+        /* The control is a grid, which would stretch it. */
+        justify-self: start;
+    }
 }
 
 @layer components {
