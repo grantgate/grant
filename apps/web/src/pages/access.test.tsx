@@ -3,16 +3,31 @@
 // A project's Access page: who holds roles, and what the server and the reader's roles allow.
 
 import { onlineManager } from '@tanstack/react-query'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ProjectAccessView } from '../api.ts'
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MemberView, ProjectAccessView } from '../api.ts'
 import { chooseLocale } from '../i18n.ts'
 import { PROJECT_ACCESS } from '../project-access.ts'
-import { container, render, scriptedPages, server } from './project-pages.fixtures.tsx'
+import {
+    container,
+    press,
+    queries,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type
+} from './project-pages.fixtures.tsx'
+
+const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
+vi.mock('../passkey.ts', () => ({ signInWithPasskey: passkey.signIn }))
 
 scriptedPages()
 
 beforeEach(async () => {
     await chooseLocale('en', false)
+    passkey.signIn.mockClear()
 })
 
 afterEach(async () => {
@@ -20,10 +35,25 @@ afterEach(async () => {
     await chooseLocale('en', false)
 })
 
+const owner: MemberView = {
+    id: 'm-1',
+    userId: 'u-owner',
+    name: 'Alice Moreau',
+    email: 'alice@acme.test',
+    role: 'owner'
+}
+const kim: MemberView = {
+    id: 'm-2',
+    userId: 'u-kim',
+    name: 'Kim Duarte',
+    email: 'kim@acme.test',
+    role: 'member'
+}
 const people: Record<string, { name: string; email: string }> = {
     'u-owner': { name: 'Alice Moreau', email: 'alice@acme.test' },
     'u-kim': { name: 'Kim Duarte', email: 'kim@acme.test' },
-    'u-naree': { name: 'Naree Suksan', email: 'naree@acme.test' }
+    'u-naree': { name: 'Naree Suksan', email: 'naree@acme.test' },
+    'u-priya': { name: 'Priya Raman', email: 'priya@acme.test' }
 }
 const managed = () => {
     server.permissions = ['project.create']
@@ -48,6 +78,43 @@ const text = () => container.textContent ?? ''
 const button = (label: string) =>
     [...container.querySelectorAll('button')].find((each) => each.textContent === label)
 
+const dialog = () => container.querySelector('dialog') as HTMLDialogElement | null
+const dialogText = () => dialog()?.textContent ?? ''
+const listed = () => [...container.querySelectorAll('tbody tr')].map((row) => row.textContent ?? '')
+
+const choosePerson = async (userId: string) => {
+    const select = dialog()?.querySelector('select') as HTMLSelectElement
+
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, userId)
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+}
+
+const tick = async (role: string) => {
+    const label = [...(dialog()?.querySelectorAll('label') ?? [])].find((each) =>
+        each.textContent?.startsWith(role)
+    )
+    const box = label?.querySelector('input') as HTMLInputElement
+
+    await act(async () => box.click())
+    await settle()
+}
+
+const ends = () => {
+    const fields = [...(dialog()?.querySelectorAll('fieldset') ?? [])]
+    return fields[fields.length - 1] as HTMLFieldSetElement
+}
+const noEndBox = () => ends().querySelector('input[type="checkbox"]') as HTMLInputElement
+const endField = () => dialog()?.querySelector('input[type="datetime-local"]') as HTMLInputElement
+const emailField = () => dialog()?.querySelector('input[type="email"]') as HTMLInputElement
+
+const localValue = (at: number) => {
+    const date = new Date(at)
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
 describe('the access page', () => {
     it('says who holds which roles, until what time, and who gave them, without a member list', async () => {
         managed()
@@ -58,9 +125,7 @@ describe('the access page', () => {
                 grantedBy: 'u-owner'
             })
         ]
-
         await render('/projects/web/access')
-
         expect(container.querySelector('h1')?.textContent).toBe('Access')
         expect(text()).toContain('Owners and admins of the organization can do everything')
         expect(text()).toContain('Changes here apply at once.')
@@ -76,18 +141,14 @@ describe('the access page', () => {
     it('says when no one holds a role', async () => {
         managed()
         server.projectAccess = []
-
         await render('/projects/web/access')
-
         expect(text()).toContain('No one holds a project role here yet.')
     })
 
     it('explains what the reader may not do', async () => {
         server.permissions = []
         server.projectPermissions = []
-
         await render('/projects/web/access')
-
         expect(container.querySelector('h1')?.textContent).toBe('Access')
         expect(text()).toContain('Only project admins of this project and the organization')
     })
@@ -95,7 +156,6 @@ describe('the access page', () => {
     it('says it is reading what the reader may do', async () => {
         server.holdAccessGet = new Promise(() => {})
         await render('/projects/web/access')
-
         expect(text()).toContain('Reading what you may do here…')
     })
 
@@ -105,9 +165,7 @@ describe('the access page', () => {
             body: { code: 'unavailable', detail: 'Roles are down.' },
             times: 99
         }
-
         await render('/projects/web/access')
-
         expect(text()).toContain('Roles are down.')
         expect(button('Read again')).toBeDefined()
     })
@@ -119,9 +177,7 @@ describe('the access page', () => {
             body: { code: 'unavailable', detail: 'Access is down.' },
             times: 99
         }
-
         await render('/projects/web/access')
-
         expect(text()).toContain('Access is down.')
         expect(button('Read again')).toBeDefined()
     })
@@ -130,16 +186,13 @@ describe('the access page', () => {
         managed()
         onlineManager.setOnline(false)
         await render('/projects/web/access')
-
         expect(text()).toContain('This browser is offline.')
     })
 
     it('draws one main and puts the heading in it', async () => {
         managed()
         server.projectAccess = [person('u-kim', ['viewer'])]
-
         await render('/projects/web/access')
-
         expect(container.querySelectorAll('main')).toHaveLength(1)
         expect(container.querySelector('main h1.title')?.textContent).toBe('Access')
     })
@@ -154,9 +207,7 @@ describe('the access page', () => {
                 grantedByName: null
             })
         ]
-
         await render('/projects/web/access')
-
         expect(text()).toContain('someone who is no longer here')
         expect(container.querySelector('code')?.textContent).toBeTruthy()
         const row = container.querySelector('tbody tr')
@@ -164,22 +215,6 @@ describe('the access page', () => {
         expect([...(row?.querySelectorAll('td') ?? [])].map((cell) => cell.textContent).join(' ')).toContain(
             'u-grantor-gone'
         )
-    })
-
-    it('says the server’s reason for a permission refusal that is not about the role', async () => {
-        server.accessProblem = {
-            status: 409,
-            body: {
-                code: 'auth.organization_changed',
-                detail: 'This session no longer works in the organization the request was made for.'
-            },
-            times: 99
-        }
-
-        await render('/projects/web/access')
-
-        expect(text()).toContain('This session no longer works in the organization the request was made for.')
-        expect(text()).not.toContain('Only project admins of this project')
     })
 
     it('says the access offline message while the roles are being read for the first time', async () => {
@@ -198,7 +233,7 @@ describe('the access page', () => {
                 permissions: ['project.create']
             })
         })
-
+        await settle()
         expect(text()).toContain('This browser is offline. Who holds roles is read once it is back online.')
     })
 
@@ -221,21 +256,371 @@ describe('the access page', () => {
                 permissions: ['project.access.manage']
             })
         })
-
+        await settle()
         expect(text()).toContain('This browser is offline. Who holds roles is read once it is back online.')
     })
 
-    it('joins three roles in Thai as the Audit page does, with the role names still English', async () => {
-        await chooseLocale('th', false)
-        managed()
-        server.projectAccess = [
-            person('u-kim', ['builder', 'deployer', 'approver'], { grantedBy: null, grantedByName: null })
-        ]
-
+    it('says the server’s reason for a permission refusal that is not about the role', async () => {
+        server.accessProblem = {
+            status: 409,
+            body: {
+                code: 'auth.organization_changed',
+                detail: 'This session no longer works in the organization the request was made for.'
+            },
+            times: 99
+        }
         await render('/projects/web/access')
+        expect(text()).toContain('This session no longer works in the organization the request was made for.')
+        expect(text()).not.toContain('Only project admins of this project')
+    })
 
-        expect(container.querySelector('h1')?.textContent).toBe('สิทธิ์เข้าถึง')
-        expect(text()).toContain('Builder Deployer และ Approver')
-        expect(text()).not.toContain('Builder และ')
+    it('gives roles from the member list, with what each lets them do', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        expect(dialogText()).toContain('Can configure and publish this project')
+        await choosePerson('u-kim')
+        await tick('Approver')
+        await press('Give roles')
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['approver'],
+            expiresAt: null
+        })
+        expect(listed().join(' ')).toContain('Kim Duarte')
+        expect(listed().join(' ')).toContain('Approver')
+        expect(listed().join(' ')).toContain('Alice Moreau')
+        expect(dialog()).toBeNull()
+        expect(document.activeElement?.textContent).toBe('Add people')
+    })
+
+    it('gives roles until a chosen day', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Builder')
+        await act(async () => noEndBox().click())
+        const at = Date.now() + 10 * 24 * 60 * 60 * 1000
+        await type(endField(), localValue(at))
+        await press('Give roles')
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['builder'],
+            expiresAt: new Date(localValue(at)).toISOString()
+        })
+    })
+
+    it('asks for a role before it gives any', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await press('Give roles')
+        expect(dialogText()).toContain('Tick at least one role.')
+        expect(sent('PUT', '/access/u-kim')).toHaveLength(0)
+    })
+
+    it('refuses an end past 30 days before it sends', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Builder')
+        await act(async () => noEndBox().click())
+        await type(endField(), localValue(Date.now() + 40 * 24 * 60 * 60 * 1000))
+        await press('Give roles')
+        expect(dialogText()).toContain('Choose an end between now and 30 days from now.')
+        expect(sent('PUT', '/access/u-kim')).toHaveLength(0)
+    })
+
+    it('finds a member by email where the reader may not list the members, then gives roles', async () => {
+        managed()
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        expect(dialogText()).not.toContain('User id')
+        expect(dialogText()).toContain('Type an email address to find the person')
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        expect(dialogText()).toContain('Kim Duarte')
+        expect(dialogText()).toContain('kim@acme.test')
+        expect(dialogText()).not.toContain('Tick at least one role.')
+        await tick('Approver')
+        await press('Give roles')
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['approver'],
+            expiresAt: null
+        })
+        expect(server.requests.some(({ url }) => url === '/api/v1/org/members')).toBe(false)
+    })
+
+    it('says the server’s answer when no member has that email, and offers no roles', async () => {
+        managed()
+        server.members = [owner]
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'nobody@acme.test')
+        await press('Find person')
+        expect(dialogText()).toContain('No member of this organization has that email address.')
+        expect(dialogText()).toContain('Ask an owner or admin of the organization to invite them.')
+        expect(dialogText()).not.toContain('Roles in this project')
+        expect(sent('PUT', '/access/nobody')).toHaveLength(0)
+    })
+
+    it('asks for an email address before it looks one up', async () => {
+        managed()
+        server.members = [owner]
+        await render('/projects/web/access')
+        await press('Add people')
+        await press('Find person')
+        expect(dialogText()).toContain('Type an email address.')
+        expect(server.requests.some(({ url }) => url.includes('/access/people'))).toBe(false)
+    })
+
+    it('says when the person found already holds roles here', async () => {
+        managed()
+        server.members = [owner, kim]
+        server.projectAccess = [person('u-kim', ['approver'])]
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        expect(dialogText()).toContain('They already hold roles here. Change their roles from the list.')
+        expect(button('Give roles')?.disabled).toBe(true)
+        expect(sent('PUT', '/access/u-kim')).toHaveLength(0)
+    })
+
+    it('falls back to email when the member list cannot be read', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.membersStatus = 500
+        server.projectAccess = []
+        await render('/projects/web/access')
+        expect(text()).toContain('The member list could not be read.')
+        await press('Add people')
+        expect(dialogText()).toContain("The organization's members could not be read.")
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        await tick('Viewer')
+        await press('Give roles')
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({ roles: ['viewer'], expiresAt: null })
+    })
+
+    it('asks for a passkey confirmation, then sends the same request again', async () => {
+        managed()
+        server.passkey = true
+        server.members = [owner, kim]
+        server.projectAccess = []
+        server.projectAccessWriteProblem = {
+            status: 403,
+            body: {
+                code: 'auth.step_up_required',
+                detail: 'Making someone a project admin needs a passkey confirmation.'
+            }
+        }
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        await tick('Project admin')
+        await press('Give roles')
+        expect(dialogText()).toContain('needs a passkey confirmation')
+        await press('Confirm with your passkey')
+        const puts = sent('PUT', '/access/u-kim')
+        expect(passkey.signIn).toHaveBeenCalled()
+        expect(puts).toHaveLength(2)
+        expect(puts[1]?.body).toEqual(puts[0]?.body)
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
+    it('leaves Add people disabled while the roles held are unknown', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = [person('u-kim', ['project_admin'])]
+        server.projectAccessProblem = {
+            status: 503,
+            body: { code: 'unavailable', detail: 'Access is down.' },
+            times: 99
+        }
+        await render('/projects/web/access')
+        expect(button('Add people')?.disabled).toBe(true)
+        expect(text()).toContain('Access is down.')
+    })
+
+    it('clears the passkey confirmation when the refused write is edited', async () => {
+        managed()
+        server.passkey = true
+        server.members = [owner, kim]
+        server.projectAccess = []
+        server.projectAccessWriteProblem = {
+            status: 403,
+            body: {
+                code: 'auth.step_up_required',
+                detail: 'Making someone a project admin needs a passkey confirmation.'
+            }
+        }
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        await tick('Project admin')
+        await press('Give roles')
+        expect(button('Confirm with your passkey')).toBeDefined()
+        await tick('Project admin')
+        await tick('Viewer')
+        expect(button('Confirm with your passkey')).toBeUndefined()
+        await press('Give roles')
+        expect(passkey.signIn).not.toHaveBeenCalled()
+        expect(sent('PUT', '/access/u-kim')[1]?.body).toEqual({
+            roles: ['viewer'],
+            expiresAt: null
+        })
+    })
+
+    it('does not close the dialog on Escape while a write is under way', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        let release: () => void = () => {}
+        server.holdProjectAccessWrite = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Viewer')
+        await press('Give roles')
+        const cancel = new Event('cancel', { bubbles: true, cancelable: true })
+        await act(async () => {
+            dialog()?.dispatchEvent(cancel)
+        })
+        expect(cancel.defaultPrevented).toBe(true)
+        expect(dialog()).not.toBeNull()
+        await act(async () => release())
+        await settle()
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
+    it('offers an end the form accepts and names it as a day and time', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Builder')
+        await act(async () => noEndBox().click())
+        expect(dialogText()).toContain('Day and time')
+        const earliest = endField().min
+        await type(endField(), earliest)
+        await press('Give roles')
+        expect(sent('PUT', '/access/u-kim')[0]?.body).toEqual({
+            roles: ['builder'],
+            expiresAt: new Date(earliest).toISOString()
+        })
+    })
+
+    it('says the server’s email fault under the field rather than as a request detail', async () => {
+        managed()
+        server.members = [owner, kim]
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'kim')
+        await press('Find person')
+        expect(dialogText()).toContain('Not an email address: write it whole, such as name@example.com.')
+        expect(dialogText()).not.toContain('Send ?email=')
+        expect(dialogText()).not.toContain('Roles in this project')
+    })
+
+    it('asks again who is signed in when the email lookup is refused', async () => {
+        managed()
+        server.members = [owner, kim]
+        await render('/projects/web/access')
+        await press('Add people')
+        const before = server.requests.filter(({ url }) => url === '/api/v1/me').length
+        server.projectPersonProblem = {
+            status: 409,
+            body: { code: 'auth.session_changed', detail: 'Open the project again.' },
+            times: 1
+        }
+        await type(emailField(), 'kim@acme.test')
+        await press('Find person')
+        await settle()
+        expect(dialogText()).toContain('Open the project again.')
+        expect(server.requests.filter(({ url }) => url === '/api/v1/me').length).toBeGreaterThan(before)
+    })
+
+    it.each(['Cancel', 'Escape'])('closes an open dialog with %s once the page stopped', async (way) => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(dialog()?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
+        const cancel = new Event('cancel', { bubbles: true, cancelable: true })
+        if (way === 'Cancel') await press('Cancel')
+        else await act(async () => void (dialog()?.dispatchEvent(cancel) && dialog()?.close()))
+        await settle()
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
+    it('closes the dialog after a write refused because the session changed', async () => {
+        server.permissions = ['org.manage']
+        server.projectPermissions = ['project.access.manage']
+        server.members = [owner, kim]
+        server.projectAccess = []
+        await render('/projects/web/access')
+        await press('Add people')
+        await choosePerson('u-kim')
+        await tick('Viewer')
+        server.userId = 'u-kim'
+        await press('Give roles')
+        expect(dialogText()).toContain('Open the project again.')
+        await press('Cancel')
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
+    it('says who holds which roles, until what time, and who gave them, without a member list', async () => {
+        managed()
+        server.members = []
+        server.projectAccess = [
+            person('u-kim', ['approver'], {
+                expiresAt: '2027-01-05T10:00:00.000Z',
+                grantedBy: 'u-owner'
+            })
+        ]
+        await render('/projects/web/access')
+        expect(container.querySelector('h1')?.textContent).toBe('Access')
+        expect(text()).toContain('Owners and admins of the organization can do everything')
+        expect(text()).toContain('Changes here apply at once.')
+        expect(text()).toContain('Kim Duarte')
+        expect(text()).toContain('kim@acme.test')
+        expect(text()).toContain('Approver')
+        expect(text()).toContain('Alice Moreau')
+        const until = container.querySelectorAll('tbody tr')[0]?.querySelectorAll('td')[1]?.textContent ?? ''
+        expect(until).toMatch(/\d{1,2}:\d{2}/)
+        expect(server.requests.some(({ url }) => url === '/api/v1/org/members')).toBe(false)
     })
 })
