@@ -78,7 +78,7 @@ const ID_LENGTH = 40
 const LABEL_LENGTH = 60
 
 /** As much of `label` as fits in `length` UTF-16 units, which is what is counted, with no character split. */
-function cut(label: string, length: number) {
+export function cut(label: string, length: number) {
     let kept = ''
     for (const character of label) {
         if (kept.length + character.length > length) break
