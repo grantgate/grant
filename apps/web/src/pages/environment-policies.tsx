@@ -9,6 +9,7 @@ import { member } from '../draft-document.ts'
 import type { Item } from '../environment-facts.ts'
 import type { Builder } from './configure.tsx'
 import { EnvironmentApprovals, EnvironmentPasskey } from './environment-approvals.tsx'
+import { EnvironmentFreezes } from './environment-freezes.tsx'
 import { EnvironmentHours } from './environment-hours.tsx'
 import { policyIssues, readablePolicy } from './environment-policy.ts'
 import { Problems } from './problems.tsx'
@@ -45,6 +46,7 @@ export function EnvironmentPolicies({
                 <fieldset className="sheet__fields" disabled={!builder.canEdit}>
                     <EnvironmentApprovals builder={builder} environment={environment} rails={rails} />
                     <EnvironmentPasskey builder={builder} environment={environment} />
+                    <EnvironmentFreezes builder={builder} environment={environment} />
                     <EnvironmentHours builder={builder} environment={environment} />
                 </fieldset>
             ) : (

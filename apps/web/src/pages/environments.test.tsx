@@ -100,7 +100,7 @@ describe('the list of environments', () => {
             'Nobody has to approve a run. It is open at any time.'
         )
         expect(row('Production')?.textContent).toContain(
-            'A run waits for 2 approvals. Whoever runs it confirms with a passkey. As it is protected, a run is always confirmed and nobody approves their own. It has 1 recurring freeze. It is frozen for 2 ranges of dates. Outside office hours a run needs an approval.'
+            'A run waits for 2 approvals. Whoever runs it confirms with a passkey. As it is protected, a run is always confirmed and nobody approves their own. Frozen Friday 18:00 to Monday 08:00, every week. It is frozen for 2 ranges of dates. Outside office hours a run needs an approval.'
         )
     })
 

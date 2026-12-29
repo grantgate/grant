@@ -342,6 +342,69 @@
         width: 11rem;
     }
 
+    .freezes {
+        display: grid;
+        justify-items: start;
+        gap: var(--s-2);
+    }
+
+    .freezes__list {
+        justify-self: stretch;
+        border-top: 1px solid var(--ink);
+    }
+
+    .freezes__list > li {
+        display: grid;
+        gap: var(--s-2);
+        padding-block: var(--s-3);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .freezes__row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--s-2);
+        overflow-wrap: anywhere;
+    }
+
+    /* The words wrap before the buttons beside them do. */
+    .freezes__row > div {
+        flex: 1 1 16rem;
+        min-width: 0;
+    }
+
+    .freezes__name {
+        font-weight: var(--weight-name);
+    }
+
+    .freezes__do {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-1);
+    }
+
+    .freezes__fields {
+        display: grid;
+        gap: var(--s-3);
+        padding-inline-start: var(--s-4);
+        border-inline-start: 2px solid var(--line);
+    }
+
+    .freezes__fields > .btn {
+        justify-self: start;
+    }
+
+    .freezes__time {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+    }
+
+    .freezes__time .input {
+        width: auto;
+    }
+
     .dialog__head {
         padding: var(--s-5) var(--s-6) 0;
     }
