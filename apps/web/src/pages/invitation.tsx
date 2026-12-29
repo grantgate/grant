@@ -9,10 +9,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { ApiError, api, type InvitationOffer } from '../api.ts'
+import { ApiError, api, apiFor, type InvitationOffer } from '../api.ts'
 import { Door } from '../door.tsx'
 import { errorWord } from '../error-text.ts'
 import { i18n } from '../i18n.ts'
+import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useSignInError } from '../sign-in-errors.ts'
 import { forgetTabToken, useTabToken } from '../tab-token.ts'
 import { Button, ErrorNote, useShown } from '../ui.tsx'
@@ -48,6 +49,7 @@ export function AcceptInvitation() {
 function OneInvitation({ id }: { id: string }) {
     const { t } = useTranslation('operate')
     const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
     const navigate = useNavigate()
     const key = invitationTokenKey(id)
     const taken = useTabToken(key)
@@ -130,11 +132,12 @@ function OneInvitation({ id }: { id: string }) {
         setSignOutError(null)
 
         try {
-            await api.signOut()
+            await apiFor(undefined, forViewer ?? undefined).signOut()
             queryClient.removeQueries({ queryKey: ['invitation', id] })
             await queryClient.invalidateQueries({ queryKey: ['me'] })
             if (same()) setJoinError(null)
         } catch (caught) {
+            askAgain(caught)
             if (same()) setSignOutError(caught)
         } finally {
             if (same()) setSigningOut(false)

@@ -1843,6 +1843,102 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         })
     })
 
+    describe('a request a page sends for someone who is no longer the one signed in', () => {
+        const changed = { status: 409, code: 'auth.session_changed' }
+        /** As a page opened for `viewer` sends it, whoever the cookie is by now. */
+        const sentFor = (viewer: string, body: unknown): RequestInit => {
+            const init = json(body)
+
+            return { ...init, headers: { ...(init.headers as object), 'x-grant-viewer': viewer } }
+        }
+        const activeOf = async (b: Browser) => (await sessionOf(b))?.session.activeOrganizationId
+
+        /**
+         * A browser where a page was opened for one owner, and another owner signed in since. The
+         * organization has a third member, and the second owner has a second organization.
+         */
+        async function takenOver() {
+            const [first, second] = [person(), person()]
+            const shared = browser()
+            await signIn(shared, first)
+            const organizationId = await newOrganization(shared)
+            const theirs = browser()
+            await signIn(theirs, second)
+            const invited = to(shared, 'invite-member', {
+                organizationId,
+                email: second.email,
+                role: 'member'
+            })
+            const { id: invitationId } = await answer<{ id: string }>(invited)
+            const accepted = to(theirs, 'accept-invitation', { invitationId })
+            const secondMemberId = (await answer<{ member: { id: string } }>(accepted)).member.id
+            await store.authDatabase.memberWrites(store.authDatabase.db).setRole(secondMemberId, 'owner')
+            const third = await joined(shared, organizationId, 'member')
+            const otherId = await newOrganization(theirs)
+            const viewer = (await sessionOf(shared))?.user.id as string
+
+            await signIn(shared, second)
+            expect(await activeOf(shared)).not.toBe(otherId)
+            const now = (await sessionOf(shared))?.user.id as string
+            expect(now).not.toBe(viewer)
+
+            return { b: shared, organizationId, otherId, viewer, now, third }
+        }
+
+        it('is refused for every write of the organization and for signing out, with nothing done', async () => {
+            const { b, organizationId, otherId, viewer, third } = await takenOver()
+            const before = await rowsOf(organizationId)
+            const active = await activeOf(b)
+            removedMembers.length = 0
+            changedRoles.length = 0
+            const writes: Array<[string, unknown]> = [
+                ['organization/leave', { organizationId }],
+                ['organization/remove-member', { organizationId, memberIdOrEmail: third.memberId }],
+                [
+                    'organization/update-member-role',
+                    { organizationId, memberId: third.memberId, role: 'admin' }
+                ],
+                ['organization/set-active', { organizationId: otherId }],
+                ['organization/update', { organizationId, data: { name: 'Renamed' } }],
+                ['sign-out', {}]
+            ]
+
+            for (const [path, body] of writes) {
+                const response = await b.fetch(`${APP}/api/auth/${path}`, sentFor(viewer, body))
+                expect({ path, ...(await codeOf(response)) }).toEqual({ path, ...changed })
+            }
+
+            expect(await rowsOf(organizationId)).toEqual(before)
+            expect(removedMembers).toEqual([])
+            expect(changedRoles).toEqual([])
+            // Still signed in, and still working where they were.
+            expect(await activeOf(b)).toBe(active)
+        })
+
+        it('goes on as before when it names who is signed in, or nobody', async () => {
+            const { b, organizationId, otherId, now, third } = await takenOver()
+            const url = `${APP}/api/auth/organization`
+
+            const role = { organizationId, memberId: third.memberId, role: 'member' }
+            expect((await b.fetch(`${url}/update-member-role`, sentFor(now, role))).status).toBe(200)
+            expect((await b.fetch(`${url}/set-active`, json({ organizationId: otherId }))).status).toBe(200)
+            expect(await activeOf(b)).toBe(otherId)
+            expect((await b.fetch(`${url}/leave`, sentFor(now, { organizationId }))).status).toBe(200)
+            expect((await rowsOf(organizationId)).map((member) => member.userId)).not.toContain(now)
+            expect((await b.fetch(`${APP}/api/auth/sign-out`, sentFor(now, {}))).status).toBe(200)
+            expect(await sessionOf(b)).toBeNull()
+        })
+
+        it('leaves a request with no session to the route', async () => {
+            const b = browser()
+            const url = `${APP}/api/auth`
+            const sent = sentFor('someone', { organizationId: sequential.next() })
+
+            expect((await b.fetch(`${url}/organization/leave`, sent)).status).toBe(401)
+            expect((await b.fetch(`${url}/sign-out`, sentFor('someone', {}))).status).toBe(200)
+        })
+    })
+
     describe('an organization keeps an owner, and a member’s project roles go with them (12 §11.1)', () => {
         const postgresOnly = it.runIf(name === 'postgres')
         const pool = () => (store.authDatabase.db as { $client: Pool }).$client

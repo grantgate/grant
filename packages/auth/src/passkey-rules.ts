@@ -8,6 +8,7 @@ import type { Clock } from '@grantgate/core'
 import type { GenericEndpointContext } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { passkeyProofOf, SIGN_IN_PATH, signedIn, WITHDRAWN_PROOF } from './passkey-session.ts'
+import { refuseAnotherViewer } from './session-viewer.ts'
 
 const ADD = '/passkey/verify-registration'
 const REGISTER = ['/passkey/generate-register-options', ADD]
@@ -145,15 +146,7 @@ export function passkeyRules(options: {
             // With no session, the endpoint answers 401 itself.
             if (!current) return
 
-            // A page says whom it acts for: every tab shares the session, so another may have changed it.
-            const viewer = ctx.headers?.get('x-grant-viewer')
-            if (viewer && viewer !== current.user.id) {
-                throw new APIError('CONFLICT', {
-                    code: 'auth.session_changed',
-                    message:
-                        'Another account is signed in now, so nothing was changed. Reload the page to work with it.'
-                })
-            }
+            refuseAnotherViewer(ctx.headers, current.user.id)
 
             const proof = await passkeyProofOf(ctx.context, current.session.id)
             const userId = current.user.id

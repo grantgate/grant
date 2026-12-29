@@ -632,7 +632,8 @@ describe('the invitation page', () => {
         expect(button('Sign out and use another address')).toBeDefined()
         await press('Sign out and use another address')
 
-        expect(server.requests.some((request) => request.url === '/api/auth/sign-out')).toBe(true)
+        const signedOut = server.requests.find((request) => request.url === '/api/auth/sign-out')
+        expect(signedOut?.headers['x-grant-viewer']).toBe('u-1')
         expect(container.textContent).toContain('Sign in with a passkey')
         expect(container.textContent).toContain('Continue with Acme SSO')
         expect(window.sessionStorage.getItem(KEY)).toBe(TOKEN)

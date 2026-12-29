@@ -6,8 +6,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, type Me } from './api.ts'
+import { apiFor, type Me } from './api.ts'
 import { LocaleSwitch } from './locale-switch.tsx'
+import { useAskAgainWhenRefused } from './org-gate.tsx'
 import { chooseTheme, useTheme } from './theme.ts'
 import { ErrorNote } from './ui.tsx'
 
@@ -25,6 +26,7 @@ export function Person({ user }: { user: Me['user'] }) {
     const router = useRouter()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
     const [failed, setFailed] = useState<unknown>(null)
     const [busy, setBusy] = useState(false)
     const name = user.name || user.email
@@ -57,8 +59,9 @@ export function Person({ user }: { user: Me['user'] }) {
 
         setBusy(true)
         try {
-            await api.signOut()
+            await apiFor(undefined, user.id).signOut()
         } catch (caught) {
+            askAgain(caught)
             return setFailed(caught)
         } finally {
             setBusy(false)

@@ -2,7 +2,7 @@
 // The signed-in person (09 §13.1): who they are and which organizations they belong to.
 
 import type { Auth } from '@grantgate/auth'
-import { type Permission, permissionsOfOrgRole } from '@grantgate/auth'
+import { actsForAnother, type Permission, permissionsOfOrgRole } from '@grantgate/auth'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -10,7 +10,7 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { passHeaders } from './headers.ts'
 import * as api from './me.docs.ts'
-import { workingOrganization } from './org-access.ts'
+import { sessionChanged, workingOrganization } from './org-access.ts'
 import { problem } from './problem.ts'
 
 const activeBody = z.strictObject({ organizationId: z.string().max(100) })
@@ -46,6 +46,9 @@ export function meRoutes(
                     detail: 'Sign in to continue.'
                 })
             }
+
+            // Another tab may have signed someone else in: the choice is not theirs.
+            if (actsForAnother(c.req.raw.headers, session.user.id)) return sessionChanged(c)
 
             const body = await readBody(c, activeBody)
 

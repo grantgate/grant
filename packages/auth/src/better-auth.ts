@@ -26,6 +26,7 @@ import { passkeyRules } from './passkey-rules.ts'
 import { passkeyProofOf, passkeySessions, signedIn } from './passkey-session.ts'
 import { roleStepUp } from './role-step-up.ts'
 import { safeLogLine } from './safe-log.ts'
+import { refuseAnotherViewer, VIEWER_HEADER } from './session-viewer.ts'
 
 /** A project where a member held roles in force, and those roles. */
 export interface MemberProjectRoles {
@@ -217,6 +218,9 @@ const PASSKEY_SIGN_IN_LIMITS = {
 }
 
 const NO_PROVIDER_TOKENS = { accessToken: null, refreshToken: null, idToken: null }
+
+/** What changes something as whoever the cookie names: the organization routes and signing out. */
+const ACTS_AS_THE_SESSION = /^\/(organization\/|sign-out$)/
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -560,6 +564,18 @@ export function createAuth(config: AuthConfig): Auth {
             // Ids are UUIDs. Refuse anything else up front, so every dialect answers the same 400 instead of
             // Postgres failing on its uuid columns.
             before: createAuthMiddleware(async (ctx) => {
+                // First, so that nothing is done for a page opened for someone else. Only for what came
+                // over HTTP: Grant's own routes call these too, and judge the header themselves.
+                if (
+                    ctx.request?.method === 'POST' &&
+                    ctx.headers?.has(VIEWER_HEADER) &&
+                    ACTS_AS_THE_SESSION.test(ctx.path)
+                ) {
+                    const current = await signedIn(ctx, clock.now())
+                    // With no session, the route answers that itself.
+                    if (current) refuseAnotherViewer(ctx.headers, current.user.id)
+                }
+
                 if (/^\/(organization|passkey)\//.test(ctx.path)) {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)

@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Meta } from './api.ts'
 import { LeaveOrganizationDialog, useLeaveOrganization } from './leave-organization.tsx'
+import { useAskAgainWhenRefused } from './org-gate.tsx'
 import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
 import { Overview } from './pages/overview.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
@@ -109,6 +110,9 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
     const queryClient = useQueryClient()
     const [actionError, setActionError] = useState<unknown>(null)
     const { user, organizations, workingOrganizationId: working, permissions } = me
+    const askAgain = useAskAgainWhenRefused()
+    // What is pressed here is for the person shown here.
+    const client = apiFor(undefined, user.id)
 
     /** Forget every answer cached for the old user or organization, and ask again. */
     const act = async (step: () => Promise<unknown>) => {
@@ -118,6 +122,7 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             await step()
             await queryClient.resetQueries()
         } catch (caught) {
+            askAgain(caught)
             setActionError(caught)
         }
     }
@@ -144,7 +149,7 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
                                 organization={organization}
                                 working={organization.id === working}
                                 viewer={user.id}
-                                onWork={() => void act(() => api.setActiveOrganization(organization.id))}
+                                onWork={() => void act(() => client.setActiveOrganization(organization.id))}
                             />
                         ))}
                     </ul>
@@ -196,7 +201,7 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             <p className="text-sm">
                 {t('organizations.server', { version: meta.version, edition: meta.edition })}
             </p>
-            <Button onClick={() => act(() => api.signOut())}>{t('organizations.signOut')}</Button>
+            <Button onClick={() => act(() => client.signOut())}>{t('organizations.signOut')}</Button>
             <ErrorNote error={actionError} />
         </>
     )

@@ -51,6 +51,10 @@ const server = {
     leaveRefusal: null as { status: number; body: Record<string, unknown> } | null,
     leaveHeld: null as Promise<Response> | null,
     leaveRequests: [] as string[],
+    /** Who is signed in; a page opened for someone else is refused what it sends as theirs. */
+    userId: 'u-1',
+    /** What was sent with a viewer to the routes that act as whoever is signed in. */
+    viewers: [] as Array<[string, string | null]>,
     /** Holds the answer to a new token until released. */
     hold: null as Promise<void> | null
 }
@@ -58,7 +62,17 @@ const server = {
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+const ACTS = ['/api/auth/sign-out', '/api/auth/organization/leave', '/api/v1/me/active-org']
+
 function respond(url: string, init?: RequestInit): Response | Promise<Response> {
+    if (ACTS.includes(url)) {
+        const viewer = new Headers(init?.headers).get('x-grant-viewer')
+        server.viewers.push([url, viewer])
+        if (viewer !== null && viewer !== server.userId) {
+            return json(409, { code: 'auth.session_changed', message: 'Another account is signed in now.' })
+        }
+    }
+
     if (url === '/api/v1/meta') {
         return server.metaStatus === 200
             ? json(200, {
@@ -96,8 +110,8 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
         const answer = server.signedIn
             ? json(200, {
                   user: {
-                      id: 'u-1',
-                      email: 'owner@acme.test',
+                      id: server.userId,
+                      email: server.userId === 'u-1' ? 'owner@acme.test' : 'other@acme.test',
                       name: 'Owner',
                       isInstanceAdmin: false
                   },
@@ -297,6 +311,8 @@ beforeEach(() => {
         leaveRefusal: null,
         leaveHeld: null,
         leaveRequests: [],
+        userId: 'u-1',
+        viewers: [],
         hold: null
     })
     vi.stubGlobal(
@@ -1237,6 +1253,55 @@ describe('home', () => {
 
         expect(queries.getQueryData(['projects', 'o-1'])).toBeUndefined()
         expect(router.state.location.pathname).toBe('/login')
+    })
+})
+
+describe('the Organizations page once someone else is signed in', () => {
+    const open = async () => {
+        server.signedIn = true
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        server.active = 'o-1'
+        await render('/organizations')
+        await settle()
+        expect(container.textContent).toContain('Signed in as owner@acme.test')
+    }
+
+    it.each([
+        ['choosing an organization', 'Work in Beta', '/api/v1/me/active-org'],
+        ['signing out', 'Sign out', '/api/auth/sign-out']
+    ])('refuses %s, says why and shows who is signed in', async (_, label, url) => {
+        await open()
+        server.userId = 'u-2'
+
+        await act(async () => button(label).click())
+        await settle()
+
+        expect(server.viewers).toEqual([[url, 'u-1']])
+        expect(server.active).toBe('o-1')
+        expect(container.textContent).toContain('Another account is signed in now.')
+        expect(container.textContent).toContain('Signed in as other@acme.test')
+    })
+
+    it('leaves for the person who was asked, though the page shows another by then', async () => {
+        await open()
+        await act(async () => button('Leave organization').click())
+        await settle()
+
+        // Read again, as when the tab is returned to: the question stays, and is still the first person's.
+        server.userId = 'u-2'
+        await act(async () => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle()
+        expect(container.textContent).toContain('Signed in as other@acme.test')
+
+        await act(async () => button('Leave').click())
+        await settle()
+
+        expect(server.viewers).toEqual([['/api/auth/organization/leave', 'u-1']])
+        expect(server.leaveRequests).toEqual([])
+        expect(container.querySelector('dialog')?.textContent).toContain('Another account is signed in now.')
     })
 })
 

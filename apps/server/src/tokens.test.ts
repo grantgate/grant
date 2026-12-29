@@ -493,6 +493,29 @@ describe('API tokens over HTTP', () => {
         ).toBe(401)
     })
 
+    it('does not choose an organization for a page opened for someone else', async () => {
+        const headers = person({ [org]: 'member', [otherOrg]: 'owner' }, null)
+        const choose = (viewer: string) =>
+            app.request(`${BASE}/api/v1/me/active-org`, {
+                method: 'POST',
+                headers: { ...headers, 'content-type': 'application/json', 'x-grant-viewer': viewer },
+                body: JSON.stringify({ organizationId: otherOrg })
+            })
+
+        const refused = await choose(ids.next())
+
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toMatchObject({
+            code: 'auth.session_changed',
+            detail: 'Another account is signed in now, so nothing was changed. Reload the page to work with it.'
+        })
+        expect(refused.headers.get('x-active-set')).toBeNull()
+
+        const me = await app.request(`${BASE}/api/v1/me`, { headers })
+        const { user } = (await me.json()) as { user: { id: string } }
+        expect((await choose(user.id)).status).toBe(200)
+    })
+
     it('pages projects by slug, and refuses a cursor it did not make', async () => {
         const headers = person({ [org]: 'member' })
 

@@ -913,9 +913,10 @@ describe('confirming a chat link', () => {
         await render()
         await press('Switch to Acme')
 
-        expect(server.requests.find((request) => request.url === '/api/v1/me/active-org')?.body).toEqual({
-            organizationId: 'o-1'
-        })
+        const switched = server.requests.find((request) => request.url === '/api/v1/me/active-org')
+        expect(switched?.body).toEqual({ organizationId: 'o-1' })
+        // For the person the page was read for, so that it is refused once someone else is signed in.
+        expect(switched?.headers['x-grant-viewer']).toBe('u-1')
         expect(button('Run Ship')).toBeDefined()
     })
 
