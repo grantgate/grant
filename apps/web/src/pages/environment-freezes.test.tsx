@@ -24,6 +24,12 @@ movedClock()
 
 const starter = starterDocument(1, { slug: 'web', name: 'Web' })
 const weekend = { id: 'weekend', cron: '0 18 * * 5', duration: '62h', reason: 'Weekend freeze' }
+const holidays = {
+    id: 'holidays',
+    start: '2026-12-24T00:00:00+07:00',
+    end: '2027-01-04T08:00:00+07:00',
+    reason: 'Holidays'
+}
 const zoned = { ...(starter.project as object), timezone: 'Asia/Bangkok' }
 const staging = (policies?: unknown) => ({
     id: 'staging',
@@ -68,7 +74,7 @@ const saved = async () => {
     await waitInAct(() => vi.advanceTimersByTimeAsync(TYPING_MS + 100))
     await settle()
 }
-type Policies = { freeze?: Record<string, unknown>[] }
+type Policies = { freeze?: Record<string, unknown>[]; freezeDates?: Record<string, unknown>[] }
 const policies = () =>
     (sent('PUT', '/draft').at(-1)?.body as { document: { environments: { policies?: Policies }[] } })
         ?.document.environments[0]?.policies
@@ -278,10 +284,11 @@ describe('weekly freezes', () => {
     })
 
     it('does not break on lists of the wrong shape, or items with nothing in them', async () => {
-        await open({ freeze: 'weekends' })
+        await open({ freeze: 'weekends', freezeDates: [{}] })
 
         expect(text()).toContain('Written in a way this page cannot show')
         expect(button('Add a weekly window')).toBeUndefined()
+        expect(text()).toContain('— to —')
     })
 
     it('can be read and not changed while the draft waits for approval', async () => {
@@ -303,6 +310,81 @@ describe('weekly freezes', () => {
         await open({ freeze: Array.from({ length: 20 }, (_, at) => ({ ...weekend, id: `w${at}` })) })
 
         expect(button('Add a weekly window')?.disabled).toBe(true)
+    })
+})
+
+describe('freezes on dates', () => {
+    it('adds dates after today by UTC where the project’s zone cannot be read', async () => {
+        vi.setSystemTime(new Date('2027-06-15T12:00:00Z'))
+        server.draft = draftAt(1, {
+            ...starter,
+            project: { ...zoned, timezone: 'Mars/Olympus' },
+            environments: [staging()]
+        })
+        await render('/projects/web/configure/environments')
+        await click(window.document.querySelector<HTMLElement>('button[aria-label^="When and how"]'))
+        await click(button('Add dates'))
+        await saved()
+
+        expect((policies() as { freezeDates?: unknown[] }).freezeDates?.[0]).toMatchObject({
+            start: '2027-06-16T00:00:00+00:00',
+            end: '2027-06-17T00:00:00+00:00'
+        })
+    })
+
+    it('shows a time without its offset as it is written, and does not rewrite it', async () => {
+        const range = { id: 'd', start: '2026-12-30T00:00:00', end: { toString: 1 }, reason: 'Year end' }
+        await open({ freezeDates: [range] })
+        expect(text()).toContain('2026-12-30T00:00:00 to {"toString":1}')
+
+        await click(button('Edit Year end'))
+        expect(labelled('Starts').value).toBe('2026-12-30T00:00:00')
+        expect(labelled('Starts').readOnly).toBe(true)
+        expect(labelled('Ends').readOnly).toBe(true)
+    })
+
+    it('adds tomorrow by the project’s clock', async () => {
+        vi.setSystemTime(new Date('2026-12-29T20:00:00Z'))
+        await open()
+        await click(button('Add dates'))
+
+        // Bangkok is on 30 December already.
+        expect(policies()?.freezeDates).toEqual([
+            {
+                id: 'dates',
+                start: '2026-12-31T00:00:00+07:00',
+                end: '2027-01-01T00:00:00+07:00',
+                reason: 'Holiday freeze'
+            }
+        ])
+    })
+
+    it('says them by the project’s clock and writes what is chosen with its offset', async () => {
+        await open({ freezeDates: [holidays] })
+        expect(text()).toContain('Thu, 24 Dec 2026, 00:00 to Mon, 4 Jan 2027, 08:00')
+        await click(button('Edit Holidays'))
+        expect(labelled<HTMLInputElement>('Starts').value).toBe('2026-12-24T00:00')
+
+        await type(labelled('Ends'), '2027-01-02T18:30')
+        await saved()
+        expect(policies()?.freezeDates?.[0]).toEqual({ ...holidays, end: '2027-01-02T18:30:00+07:00' })
+    })
+
+    it('keeps a year half typed out of the draft', async () => {
+        await open({ freezeDates: [holidays] })
+        await click(button('Edit Holidays'))
+        await type(labelled('Ends'), '0002-01-02T18:30')
+        await saved()
+
+        expect(sent('PUT', '/draft')).toHaveLength(0)
+    })
+
+    it('says a range longer than 30 days at its end', async () => {
+        await open({ freezeDates: [{ ...holidays, end: '2027-03-01T00:00:00+07:00' }] })
+        await click(button('Edit Holidays'))
+
+        expect(labelled('Ends').getAttribute('aria-invalid')).toBe('true')
+        expect(text()).toContain('at most 30 days')
     })
 })
 
