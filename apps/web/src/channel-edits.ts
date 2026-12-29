@@ -88,3 +88,10 @@ export function newChannel(held: Held, list: readonly Item[]) {
         ...(held.timezone && { timezone: held.timezone })
     }
 }
+
+/** The default channel as it is written: `null` where none is, if what is published writes that. */
+export const defaultWritten = (id: string, published: unknown) => {
+    if (id) return id
+
+    return member(member(published, 'project'), 'defaultChannel') === undefined ? undefined : null
+}

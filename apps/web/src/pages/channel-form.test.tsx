@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
-// Adding and changing a channel, against a scripted server.
+// Adding and changing a channel, and choosing the default one, against a scripted server.
 import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ConnectorKindView } from '../api.ts'
@@ -315,8 +315,31 @@ describe('what was written, chosen again', () => {
     })
 })
 
-describe('the channels of someone who may only look', () => {
-    it('can be read and not changed', async () => {
+describe('the default channel', () => {
+    it('is chosen, and unchosen as published writes it', async () => {
+        const document = asPublished(withChannels([releases]))
+        server.published = { revisionId: 'r-0', number: 1, publishedAt: '2026-12-01T10:00:00.000Z', document }
+        await open(document)
+        await choose('Anything else goes to', 'releases')
+        await settle()
+        expect(written()?.project).toMatchObject({ defaultChannel: 'releases' })
+
+        await choose('Anything else goes to', '')
+        await settle()
+        expect(written()?.project).toMatchObject({ defaultChannel: null })
+    })
+
+    it('shows a default that is no channel', async () => {
+        await open(
+            withChannels([releases], { project: { ...(starter.project as object), defaultChannel: 'gone' } })
+        )
+
+        const select = control<HTMLSelectElement>('Anything else goes to')
+        expect(select.value).toBe('gone')
+        expect(select.selectedOptions[0]?.textContent).toBe('gone, which is not a channel')
+    })
+
+    it('can be read and not changed by someone who may only look', async () => {
         server.permissions = []
         server.published = {
             revisionId: 'r-0',
@@ -328,6 +351,7 @@ describe('the channels of someone who may only look', () => {
         server.connections = [chat]
         await render('/projects/web/configure/channels')
 
+        expect(control<HTMLSelectElement>('Anything else goes to').disabled).toBe(true)
         expect(button('Add a channel')).toBeUndefined()
         expect(button('Change Releases')).toBeUndefined()
     })

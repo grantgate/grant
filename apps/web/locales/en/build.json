@@ -1737,6 +1737,13 @@
         "full": "A project has at most {count, plural, one {# channel} other {# channels}}.",
         "change": "Change",
         "changeNamed": "Change {name}",
+        "default": {
+            "label": "Anything else goes to",
+            "help": "News goes here when no route takes it. A run also goes to the channels its action names.",
+            "none": "None",
+            "missing": "{id}, which is not a channel",
+            "said": "Anything else goes to: {name}"
+        },
         "form": {
             "titleAdd": "Add a channel",
             "titleChange": "Change {name}",
@@ -1770,6 +1777,27 @@
             "add": "Add the channel",
             "save": "Save",
             "cancel": "Cancel"
+        },
+        "removeNamed": "Remove {name}",
+        "removeButton": "Remove",
+        "remove": {
+            "question": "Remove {name}?",
+            "body": "Cards already posted there stay in the chat and are not updated any more.",
+            "confirm": "Remove",
+            "used": "{name} is still used",
+            "mayBeUsed": "{name} may still be used",
+            "first": "Change those first, then remove it.",
+            "firstUnread": "Correct those in the JSON on the Configuration page first.",
+            "close": "Close",
+            "default": "It is the default channel. Choose another one first.",
+            "route": "The route {name} sends to it.",
+            "action": "The action {name} also sends to it.",
+            "card": "A card template for {event} is for it.",
+            "anyEvent": "an event",
+            "unread": "Some of the {names} are written so that this page cannot read them, and may use it.",
+            "routes": "routes",
+            "actions": "actions",
+            "cards": "card templates"
         },
         "phoneOnly": "To change the channels, open this on a wider screen."
     }

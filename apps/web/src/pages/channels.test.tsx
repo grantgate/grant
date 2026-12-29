@@ -259,6 +259,23 @@ describe('the channels of a project', () => {
         expect(cell('Releases', 'Connection')).toBe('Acme Chat')
     })
 
+    it('says the default where a phone shows nothing to choose it with', async () => {
+        await open(
+            withChannels([releases], {
+                project: { ...(starter.project as object), defaultChannel: releases.id }
+            })
+        )
+        const phone = () =>
+            [...window.document.querySelectorAll('main .phone-only')].map((each) => each.textContent)
+
+        expect(phone()).toEqual([
+            'To change the channels, open this on a wider screen.',
+            `Anything else goes to: ${releases.name}`
+        ])
+        // The box is among what a phone does not show.
+        expect(window.document.querySelector('main select')?.closest('.edits')).not.toBeNull()
+    })
+
     it('is in Thai', async () => {
         await chooseLocale('th', false)
         await open(withChannels([releases]))
