@@ -259,6 +259,8 @@ describe('which tags', () => {
         const theirs = { ...base, matching: { tagPattern: { value: 'theirs-v*' } } }
         server.draft = draftAt(2, { ...starter, releaseTypes: [theirs] })
         await refetchDraft()
+        // Another held on top of theirs: what was there first is still not theirs to lose.
+        await type(input, '**')
         await click(button('Keep the earlier pattern'))
 
         expect(input.value).toBe('theirs-v*')
@@ -267,13 +269,23 @@ describe('which tags', () => {
 
     it('says that no branch matches one with a space around it, until it is written without', async () => {
         await open({ ...base, matching: { ...base.matching, branches: ['main '] } })
-        expect(page()).toContain('“main ” has a space around it, so no branch matches it.')
+        expect(page()).toContain('“main ” has a space, which no branch name has, so it matches none.')
 
         await fill('Branches', 'main')
 
         expect(saved().matching.branches).toEqual(['main'])
-        expect(page()).not.toContain('has a space around it')
+        expect(page()).not.toContain('has a space,')
     })
+
+    it.each(['refs/heads/main', 'main, develop'])(
+        'says of %j that no build comes from a branch of that name',
+        async (branch) => {
+            await open({ ...base, matching: { ...base.matching, branches: [branch] } })
+
+            expect(page()).toContain(`“${branch}” `)
+            expect(page()).toContain(branch.startsWith('refs/') ? 'is a ref and not a branch' : 'has a space')
+        }
+    )
 
     it('says in the draft bar that one is held, and asks before the page is left', async () => {
         const router = await open()
