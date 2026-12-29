@@ -346,10 +346,12 @@
             "passkey": "Whoever runs it confirms with a passkey.",
             "protected": "As it is protected, a run is always confirmed and nobody approves their own.",
             "weekly": "{count, plural, one {It has # recurring freeze.} other {It has # recurring freezes.}}",
+            "weeklyMore": "{count, plural, one {It has # more recurring freeze.} other {It has # more recurring freezes.}}",
             "dates": "{count, plural, one {It is frozen for # range of dates.} other {It is frozen for # ranges of dates.}}",
             "hoursClosed": "A run starts only in office hours.",
             "hoursApproval": "Outside office hours a run needs an approval.",
-            "anyTime": "It is open at any time."
+            "anyTime": "It is open at any time.",
+            "frozen": "Frozen {when}."
         },
         "rails": {
             "approvals": "{count, plural, one {Your organization asks at least # approval of a protected environment.} other {Your organization asks at least # approvals of a protected environment.}}",
@@ -441,6 +443,34 @@
             "ask": "Ask for an approval",
             "askWhat": "A run waits for at least one approval. One that already needs approvals needs no more.",
             "breakGlass": "Written as break_glass. Grant cannot override office hours yet, so no run starts."
+        },
+        "freezes": {
+            "title": "Freezes",
+            "blocks": "While a freeze is in force no run starts, and nobody can give the approval that would send one. Grant cannot override one yet.",
+            "behavior": "freezeBehavior is written as {value}. Grant cannot override a freeze yet, so it blocks.",
+            "freezeTitle": "Every week",
+            "freezeAdd": "Add a weekly window",
+            "freezeReason": "Weekend freeze",
+            "edit": "Edit",
+            "editNamed": "Edit {name}",
+            "reason": "Reason",
+            "weekly": "{fromDay} {from} to {toDay} {to}, every week",
+            "sameDay": "{fromDay} {from} to {to}, every week",
+            "cron": "Cron {cron}, lasting {duration}",
+            "from": "From",
+            "to": "Until",
+            "dayOf": "{end}: day",
+            "timeOf": "{end}: time",
+            "same": "A window cannot end at the time it starts. It was not changed.",
+            "lasts": "It lasts {span}. In a week the clocks change it ends an hour earlier or later.",
+            "zone": "Time zone",
+            "zoneHelp": "Such as Asia/Bangkok. Empty: the project's.",
+            "asCron": "This schedule cannot be said as one day and time to another, so it is shown as cron.",
+            "cronLabel": "Cron, when it starts",
+            "durationLabel": "How long it lasts",
+            "inZone": "{when}, by the clock of {zone}",
+            "byCron": "Write it as cron",
+            "byDays": "Set it by day and time"
         }
     },
     "newAction": {

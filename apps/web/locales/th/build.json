@@ -346,10 +346,12 @@
             "passkey": "คนที่ Run ต้องยืนยันด้วย Passkey",
             "protected": "เพราะเป็น Protected จึงต้องยืนยันก่อน Run เสมอ และอนุมัติของตัวเองไม่ได้",
             "weekly": "{count, plural, other {มีช่วง Freeze ที่เกิดซ้ำ # ช่วง}}",
+            "weeklyMore": "{count, plural, other {มีช่วง Freeze ที่เกิดซ้ำอีก # ช่วง}}",
             "dates": "{count, plural, other {มีช่วง Freeze ตามวันที่ # ช่วง}}",
             "hoursClosed": "เริ่ม Run ได้เฉพาะในเวลาทำการ",
             "hoursApproval": "นอกเวลาทำการ Run ต้องมีคนอนุมัติ",
-            "anyTime": "เปิดให้ Run ได้ตลอดเวลา"
+            "anyTime": "เปิดให้ Run ได้ตลอดเวลา",
+            "frozen": "Freeze {when}"
         },
         "rails": {
             "approvals": "{count, plural, other {องค์กรกำหนดว่า Environment แบบ Protected ต้องได้รับอนุมัติอย่างน้อย # ครั้ง}}",
@@ -441,6 +443,34 @@
             "ask": "ต้องมีคนอนุมัติ",
             "askWhat": "Run ต้องรออนุมัติอย่างน้อย 1 ครั้ง Run ที่ต้องอนุมัติอยู่แล้วไม่ต้องเพิ่ม",
             "breakGlass": "เขียนไว้เป็น break_glass แต่ Grant ยังข้ามเวลาทำการไม่ได้ จึงเริ่ม Run ไม่ได้"
+        },
+        "freezes": {
+            "title": "ช่วง Freeze",
+            "blocks": "ระหว่าง Freeze เริ่ม Run ไม่ได้ และให้การอนุมัติครั้งที่จะส่ง Run ไม่ได้ Grant ยังข้าม Freeze ไม่ได้",
+            "behavior": "freezeBehavior เขียนไว้เป็น {value} แต่ Grant ยังข้าม Freeze ไม่ได้ จึงบล็อก",
+            "freezeTitle": "ทุกสัปดาห์",
+            "freezeAdd": "เพิ่มช่วงรายสัปดาห์",
+            "freezeReason": "Freeze ช่วงสุดสัปดาห์",
+            "edit": "แก้ไข",
+            "editNamed": "แก้ไข {name}",
+            "reason": "เหตุผล",
+            "weekly": "ทุกสัปดาห์ {fromDay} {from} ถึง {toDay} {to}",
+            "sameDay": "ทุก{fromDay} {from} ถึง {to}",
+            "cron": "Cron {cron} นาน {duration}",
+            "from": "ตั้งแต่",
+            "to": "จนถึง",
+            "dayOf": "{end}: วัน",
+            "timeOf": "{end}: เวลา",
+            "same": "เวลาจบต้องไม่ตรงกับเวลาเริ่ม จึงไม่ได้เปลี่ยน",
+            "lasts": "นาน {span} สัปดาห์ที่มีการปรับนาฬิกาจะจบเร็วหรือช้าไปหนึ่งชั่วโมง",
+            "zone": "Time zone",
+            "zoneHelp": "เช่น Asia/Bangkok ถ้าเว้นว่างใช้ของโปรเจกต์",
+            "asCron": "ตารางนี้เขียนเป็นวันและเวลาเริ่มถึงจบแบบเดียวไม่ได้ จึงแสดงเป็น cron",
+            "cronLabel": "Cron ของเวลาเริ่ม",
+            "durationLabel": "ระยะเวลา",
+            "inZone": "{when} ตามเวลา {zone}",
+            "byCron": "เขียนเป็น cron",
+            "byDays": "กำหนดด้วยวันและเวลา"
         }
     },
     "newAction": {

@@ -26,6 +26,8 @@ import {
     textOf,
     withProtection
 } from '../environment-facts.ts'
+import { inZone, weeklyWords } from '../freeze-words.ts'
+import { useLocale } from '../i18n.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { EnvironmentName, type Named } from './environment-name.tsx'
 import { EnvironmentPolicies } from './environment-policies.tsx'
@@ -336,7 +338,10 @@ function Row({
                 )}
             </div>
             <div className="envbig__says">
-                <Opens environment={environment} />
+                <Opens
+                    environment={environment}
+                    zone={textOf(member(member(draft, 'project'), 'timezone')) || 'UTC'}
+                />
                 <p>
                     <Button
                         size="s"
@@ -393,9 +398,14 @@ function Row({
 }
 
 /** How it opens, in words, by the rules the server judges a run by. */
-function Opens({ environment }: { environment: Item }) {
+function Opens({ environment, zone }: { environment: Item; zone: string }) {
     const { t } = useTranslation('build')
+    const locale = useLocale()
     const { approvals, passkey, weekly, dates, hours } = opensWith(environment)
+    // Three in words are read; more than that are counted.
+    const said = weekly.flatMap(({ words, zone }) => (words ? [{ words, zone }] : [])).slice(0, 3)
+    const unsaid = weekly.length - said.length
+    const counted = said.length ? 'environments.opens.weeklyMore' : 'environments.opens.weekly'
 
     return (
         <p className="envbig__sentence">
@@ -404,11 +414,17 @@ function Opens({ environment }: { environment: Item }) {
                 : t('environments.opens.nobody')}{' '}
             {passkey && `${t('environments.opens.passkey')} `}
             {environment.protected === true && `${t('environments.opens.protected')} `}
-            {weekly > 0 && `${t('environments.opens.weekly', { count: weekly })} `}
+            {said.map(
+                (window) =>
+                    `${t('environments.opens.frozen', {
+                        when: inZone(weeklyWords(window.words, t, locale), window.zone, zone, t)
+                    })} `
+            )}
+            {unsaid > 0 && `${t(counted, { count: unsaid })} `}
             {dates > 0 && `${t('environments.opens.dates', { count: dates })} `}
             {hours === 'closed' && t('environments.opens.hoursClosed')}
             {hours === 'approval' && t('environments.opens.hoursApproval')}
-            {!hours && !weekly && !dates && t('environments.opens.anyTime')}
+            {!hours && !weekly.length && !dates && t('environments.opens.anyTime')}
         </p>
     )
 }

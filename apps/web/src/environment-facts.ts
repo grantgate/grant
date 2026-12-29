@@ -12,6 +12,7 @@ import {
 import { comparesWith, hasButton, inShownOrder, moved, strings } from './action-facts.ts'
 import { idFor } from './action-new.ts'
 import { isItemList, isObject, keyOf, member } from './draft-document.ts'
+import { weeklyOf } from './freeze-facts.ts'
 import { environmentOf, GUARD_DEFAULTS } from './guard-facts.ts'
 
 export type Item = Record<string, unknown>
@@ -86,7 +87,14 @@ export const PRESET_ENVIRONMENTS = [
     { id: 'production', name: 'Production', color: 'orange', protected: true }
 ] as const
 
-const count = (value: unknown) => (Array.isArray(value) ? value.length : 0)
+/** Each weekly window as words can say it, where more than its cron does, and the zone written for it. */
+const weekliesOf = (value: unknown) =>
+    Array.isArray(value)
+        ? value.map((each) => ({
+              words: weeklyOf(member(each, 'cron'), member(each, 'duration')),
+              zone: textOf(member(each, 'timezone'))
+          }))
+        : []
 
 /** The ranges of dates that are not over at `now`; one that does not say when it ends counts as set. */
 const ahead = (value: unknown, now: number) =>
@@ -192,7 +200,7 @@ export function opensWith(environment: Item, now = Date.now()) {
     return {
         approvals: runApprovalRequirement(action, place, false).required,
         passkey: needsStepUp(action, place),
-        weekly: count(member(environment.policies, 'freeze')),
+        weekly: weekliesOf(member(environment.policies, 'freeze')),
         dates: ahead(member(environment.policies, 'freezeDates'), now),
         hours: !isObject(hours)
             ? null

@@ -8,6 +8,7 @@ import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isObject, member } from '../draft-document.ts'
 import { type Item, textOf } from '../environment-facts.ts'
+import { weekdayName } from '../freeze-words.ts'
 import { useLocale } from '../i18n.ts'
 import type { Builder } from './configure.tsx'
 import { policyAt, policyIssues, policyWriter, publishedEnvironment, unset } from './environment-policy.ts'
@@ -22,15 +23,6 @@ type Range = [string, string]
 const OFFICE: Range = ['09:00', '18:00']
 const MAX_RANGES = 10
 const MAX_HOLIDAYS = 100
-
-/** The name of a weekday in the language shown. */
-function weekdayName(day: number, locale: string) {
-    // 1 January 2024 was a Monday.
-    return new Intl.DateTimeFormat(locale === 'th' ? 'th-TH' : 'en-GB', {
-        weekday: 'long',
-        timeZone: 'UTC'
-    }).format(Date.UTC(2024, 0, 1 + day))
-}
 
 const isRange = (value: unknown): value is Range =>
     Array.isArray(value) && value.length === 2 && value.every((each) => typeof each === 'string')
