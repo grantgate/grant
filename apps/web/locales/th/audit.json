@@ -159,7 +159,7 @@
     },
     "list": {
         "separator": " ",
-        "and": " และ"
+        "and": " และ "
     },
     "source": {
         "api": "API",

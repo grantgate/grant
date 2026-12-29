@@ -22,6 +22,7 @@ import type {
     CreatedRelease,
     ExecutorKindView,
     ListedRelease,
+    MemberView,
     NewRelease,
     ReleaseChangeView,
     ReleaseEventView,
@@ -138,6 +139,10 @@ export const server = {
     signOut: 200,
     permissions: [] as string[],
     projectPermissions: [] as string[],
+    /** The organization's members, for the filter that names an actor. */
+    members: [] as MemberView[],
+    /** What reading the members answers: 200, or a problem's status while it stays. */
+    membersStatus: 200,
     projects: [{ id: 'p-1', slug: 'web', name: 'Web' }] as Array<{
         id: string
         slug: string
@@ -630,6 +635,19 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             workingOrganizationId: server.inOrganization ? server.working : null,
             permissions: server.permissions
         })
+    }
+
+    if (url === '/api/v1/org/members' && method === 'GET') {
+        if (!server.permissions.includes('org.manage')) {
+            return json(403, { code: 'auth.forbidden', detail: 'Owners and admins read the members.' })
+        }
+
+        return server.membersStatus === 200
+            ? json(200, { items: server.members })
+            : json(server.membersStatus, {
+                  code: 'internal',
+                  detail: 'The member list could not be read.'
+              })
     }
 
     if (url.startsWith('/api/v1/audit') && method === 'GET') {
@@ -1432,6 +1450,8 @@ export function scriptedPages() {
             userId: 'u-owner',
             signOut: 200,
             projectPermissions: [],
+            members: [],
+            membersStatus: 200,
             permissions: ['project.create', 'project.configure', 'project.publish'],
             projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
             overviewNeeds: { status: 200, body: { items: [], more: false } },

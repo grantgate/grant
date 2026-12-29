@@ -3,8 +3,10 @@
 // The Audit page: its rows, sentences, links, states, paging and who sees it in the menu.
 import { onlineManager } from '@tanstack/react-query'
 import { act } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AuditItem } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
+import { dayInstant } from './audit-search.ts'
 import {
     button,
     container,
@@ -34,6 +36,10 @@ const item = (over: Partial<AuditItem> = {}): AuditItem => ({
 
 const text = () => container.textContent ?? ''
 const rows = () => [...container.querySelectorAll('tbody tr')]
+
+beforeEach(async () => {
+    await chooseLocale('en', false)
+})
 
 afterEach(async () => {
     onlineManager.setOnline(true)
@@ -124,9 +130,9 @@ describe('the Audit page', () => {
 
         // Each Details button says which of the rows it opens, not merely "Details".
         expect(
-            [...container.querySelectorAll('tbody button')].map((each) =>
-                each.getAttribute('aria-describedby')
-            )
+            [...container.querySelectorAll('tbody button')]
+                .filter((each) => each.textContent === 'Details')
+                .map((each) => each.getAttribute('aria-describedby'))
         ).toEqual(['audit-sentence-a-1', 'audit-sentence-a-2'])
 
         const details = button('Details') as HTMLButtonElement
@@ -249,6 +255,57 @@ describe('the Audit page', () => {
         expect(text()).toContain('PRIVATE_KEY')
         expect(text()).toContain('Secrets removed')
         expect(text()).toContain('OLD_KEY')
+    })
+
+    it('says when a role change left no roles, in a sentence of its own', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'project.role.changed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                payload: { before: ['builder'], after: [] }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        expect(text()).toContain('Alex took every role from Sam')
+        expect(text()).not.toContain('Alex changed the roles of Sam to')
+    })
+
+    it('says a member leaving by themselves, a member removed, and a role changed', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'org.member.removed',
+                actor: { type: 'user', id: 'u-sam', name: 'Sam' },
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                project: null,
+                payload: { role: 'member' }
+            }),
+            item({
+                id: 'a-2',
+                action: 'org.member.removed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                project: null,
+                payload: { role: 'member' }
+            }),
+            item({
+                id: 'a-3',
+                action: 'org.member.role_changed',
+                subject: { type: 'user', id: 'u-sam', name: 'Sam' },
+                project: null,
+                payload: { before: 'admin,owner', after: 'member' }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        expect(text()).toContain('Sam left the organization')
+        expect(text()).toContain('Alex removed Sam from the organization')
+        expect(text()).toContain('Alex changed the organization role of Sam from Admin and Owner to Member')
     })
 
     it('shows what it does not know of a payload as JSON', async () => {
@@ -393,6 +450,7 @@ describe('the Audit page', () => {
         await settle()
 
         expect(container.querySelector('.waits')).not.toBeNull()
+        expect(text()).toContain('Loading the audit log…')
         await act(async () => release())
         await settle()
 
@@ -534,6 +592,237 @@ describe('the Audit page', () => {
         expect(server.requests.find((request) => request.url.includes('/api/v1/audit?'))?.url).toContain(
             'project=web'
         )
+    })
+
+    it('says when the project list behind its filter could not be read, and reads it again', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+        server.projectsStatus = 503
+
+        await render('/audit')
+        await settle()
+
+        expect(text()).toContain('The project list could not be read.')
+        const project = container.querySelectorAll('select')[0] as HTMLSelectElement
+        expect([...project.options].some((option) => option.value === 'web')).toBe(false)
+        server.projectsStatus = 200
+        await press('Try again')
+
+        expect([...project.options].some((option) => option.value === 'web')).toBe(true)
+    })
+
+    it('says when the member list behind its filter could not be read, and reads it again', async () => {
+        server.permissions = ['audit.read', 'org.manage']
+        server.audit = [item()]
+        server.membersStatus = 503
+
+        await render('/audit')
+        await settle()
+
+        expect(text()).toContain('The member list could not be read.')
+        const who = container.querySelectorAll('select')[2] as HTMLSelectElement
+        expect([...who.options].some((option) => option.value === 'user:u-alex')).toBe(false)
+        server.membersStatus = 200
+        server.members = [
+            { id: 'm-1', userId: 'u-alex', name: 'Alex', email: 'alex@acme.test', role: 'member' }
+        ]
+        await press('Try again')
+
+        expect([...who.options].some((option) => option.value === 'user:u-alex')).toBe(true)
+    })
+
+    it('narrows by action and by a person of the organization, starting at the first page', async () => {
+        server.permissions = ['audit.read', 'org.manage']
+        server.members = [
+            { id: 'm-1', userId: 'u-alex', name: 'Alex', email: 'alex@acme.test', role: 'member' }
+        ]
+        server.audit = [
+            item({ id: 'a-1' }),
+            item({
+                id: 'a-2',
+                action: 'run.started',
+                actor: { type: 'user', id: 'u-alex', name: 'Alex' },
+                subject: { type: 'run', id: 'run-1', name: '#12' },
+                payload: { number: 12 }
+            })
+        ]
+
+        const router = await render('/audit')
+        await settle()
+
+        const selects = container.querySelectorAll('select')
+        const action = selects[1] as HTMLSelectElement
+        await act(async () => {
+            action.value = 'run.started'
+            action.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+
+        expect(router.state.location.search).toMatchObject({ action: 'run.started' })
+        expect(rows()).toHaveLength(1)
+        expect(text()).toContain('Alex started Run #12')
+        expect(text()).toContain('1 filter')
+        expect(text()).not.toContain('1 filters')
+        expect(
+            server.requests.filter((request) => request.url.includes('/api/v1/audit?')).at(-1)?.url
+        ).toContain('action=run.started')
+
+        const who = container.querySelectorAll('select')[2] as HTMLSelectElement
+        await act(async () => {
+            who.value = 'user:u-alex'
+            who.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+
+        expect(router.state.location.search).toMatchObject({ action: 'run.started', who: 'user:u-alex' })
+        expect(rows()).toHaveLength(1)
+        expect(text()).toContain('2 filters')
+        expect(server.requests.at(-1)?.url).toContain('actor=user%3Au-alex')
+    })
+
+    it('narrows by a name clicked in a row where people cannot be listed', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({ id: 'a-1', actor: { type: 'user', id: 'u-alex', name: 'Alex' } }),
+            item({ id: 'a-2', actor: { type: 'user', id: 'u-bob', name: 'Bob' } })
+        ]
+
+        const router = await render('/audit')
+        await settle()
+        await press('Alex')
+
+        expect(router.state.location.search).toMatchObject({ who: 'user:u-alex' })
+        expect(rows()).toHaveLength(1)
+        expect(server.requests.at(-1)?.url).toContain('actor=user%3Au-alex')
+    })
+
+    it('takes days in the reader’s zone and sends them as times with a zone', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({ id: 'a-1', at: '2026-12-19T09:00:00.000Z' }),
+            item({ id: 'a-2', at: '2026-12-20T09:00:00.000Z' })
+        ]
+
+        const router = await render('/audit')
+        await settle()
+
+        const dates = container.querySelectorAll('input[type="date"]')
+        const from = dates[0] as HTMLInputElement
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+                from,
+                '2026-12-20'
+            )
+            from.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await settle()
+
+        expect(router.state.location.search).toMatchObject({ from: '2026-12-20' })
+        expect(rows()).toHaveLength(1)
+        expect(server.requests.at(-1)?.url).toContain(
+            `from=${encodeURIComponent(dayInstant('2026-12-20', false))}`
+        )
+    })
+
+    it('says when no entry matches and clears the filters', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+
+        const router = await render('/audit')
+        await settle()
+
+        const action = container.querySelectorAll('select')[1] as HTMLSelectElement
+        await act(async () => {
+            action.value = 'run.started'
+            action.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+
+        expect(text()).toContain('No entries match these filters')
+        await press('Clear filters')
+
+        expect(router.state.location.search).toEqual({})
+        expect(rows()).toHaveLength(1)
+    })
+
+    it('shows the server’s refusal of a filter it does not know, and clears it', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+
+        const router = await render('/audit?action=run.exploded')
+        await settle()
+
+        expect(text()).toContain('Change Action')
+        await press('Clear filters')
+
+        expect(router.state.location.search).toEqual({})
+        expect(rows()).toHaveLength(1)
+    })
+
+    it('narrows by a project on the organization’s list', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+
+        const router = await render('/audit')
+        await settle()
+
+        expect(container.querySelectorAll('select')).toHaveLength(3)
+        const project = container.querySelectorAll('select')[0] as HTMLSelectElement
+        await act(async () => {
+            project.value = 'web'
+            project.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+
+        expect(router.state.location.search).toMatchObject({ project: 'web' })
+        expect(server.requests.at(-1)?.url).toContain('project=web')
+    })
+
+    it('starts a new filter at the first page', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                id: 'a-1',
+                action: 'run.started',
+                subject: { type: 'run', id: 'run-1', name: '#1' },
+                payload: { number: 1 }
+            }),
+            item({ id: 'a-2' }),
+            item({
+                id: 'a-3',
+                action: 'run.started',
+                subject: { type: 'run', id: 'run-2', name: '#2' },
+                payload: { number: 2 }
+            })
+        ]
+        server.auditPageSize = 2
+
+        const router = await render('/audit')
+        await settle()
+        await press('Show older')
+        expect(rows()).toHaveLength(3)
+
+        const action = container.querySelectorAll('select')[1] as HTMLSelectElement
+        await act(async () => {
+            action.value = 'run.started'
+            action.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await settle()
+
+        expect(router.state.location.search).toMatchObject({ action: 'run.started' })
+        expect(rows()).toHaveLength(2)
+        expect(
+            server.requests.filter((request) => request.url.includes('/api/v1/audit?')).at(-1)?.url
+        ).not.toContain('cursor=')
+    })
+
+    it('leaves the project filter out of a project’s list', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [item()]
+        await render('/projects/web/audit')
+        await settle()
+
+        expect(container.querySelectorAll('select')).toHaveLength(2)
     })
 
     it('says when the organization switched and when the session ended', async () => {
