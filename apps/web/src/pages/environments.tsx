@@ -27,6 +27,7 @@ import {
     withProtection
 } from '../environment-facts.ts'
 import { inZone, weeklyWords } from '../freeze-words.ts'
+import { HelpButton } from '../help-button.tsx'
 import { useLocale } from '../i18n.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { EnvironmentName, type Named } from './environment-name.tsx'
@@ -138,11 +139,14 @@ export function ProjectEnvironments() {
     const rails = guardrails.data
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="environments">
             <div className="toolbar">
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('environments.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('environments.title')}
+                    </h1>
+                    <HelpButton topic="environments" name={t('environments.title')} />
+                </div>
                 {add}
             </div>
             <p className="lede">{t('environments.lede')}</p>

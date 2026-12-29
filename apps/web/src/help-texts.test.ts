@@ -7,6 +7,12 @@ import { describe, expect, it } from 'vitest'
 import type { Block, HelpText, HelpTexts, Inline } from './help-markdown.ts'
 import { HELP_TOPICS } from './help-topics.ts'
 
+const pages = import.meta.glob<string>(['./**/*.tsx', '!./**/*.test.tsx', '!./**/*.fixtures.tsx'], {
+    query: '?raw',
+    import: 'default',
+    eager: true
+})
+
 const inlines = (block: Block): Inline[] =>
     'p' in block ? block.p : 'list' in block ? block.list.flat() : []
 const linked = (parts: Inline[]): string[] =>
@@ -45,6 +51,12 @@ describe('the help texts', () => {
         for (const key of reached) for (const next of leadsTo(en[key] as HelpText)) reached.add(next)
 
         expect([...reached].sort()).toEqual(Object.keys(en).sort())
+    })
+
+    it('has no `?` named that no page draws', () => {
+        const source = Object.values(pages).join('\n')
+
+        for (const topic of HELP_TOPICS) expect(source, topic).toContain(`<HelpButton topic="${topic}"`)
     })
 
     it.each([

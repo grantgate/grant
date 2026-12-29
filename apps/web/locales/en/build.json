@@ -1892,5 +1892,18 @@
             "route": "Route {name}",
             "channel": "Channel {name}"
         }
+    },
+    "help": {
+        "about": "Help: {name}",
+        "title": "Help",
+        "close": "Close help",
+        "back": "Back to the text before",
+        "related": "See also",
+        "follow": "Follow the box I am in",
+        "keys": "{keys} opens and closes help. Esc closes it.",
+        "loading": "Loading the text…",
+        "missing": "This version of Grant has no text about this.",
+        "failed": "The text could not be loaded. Check your connection, then try again.",
+        "tryAgain": "Try again"
     }
 }

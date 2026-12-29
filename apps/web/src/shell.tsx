@@ -10,6 +10,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Project } from './api.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
+import { HelpPanel } from './help-panel.tsx'
 import { organizationStopped } from './org-gate.tsx'
 import { PaletteLauncher } from './palette-launcher.tsx'
 import { Person } from './person.tsx'
@@ -81,6 +82,7 @@ export function Frame() {
                     )}
                     <Outlet />
                 </div>
+                {framed && <HelpPanel />}
             </div>
         </TellFrame>
     )
