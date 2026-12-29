@@ -431,6 +431,8 @@ describe('the sign-in page', () => {
         expect([...container.querySelectorAll('button')].map((each) => each.textContent)).toEqual(buttons)
         expect(container.querySelector('.or') !== null).toBe(passkeys && providers)
         expect(container.querySelector('.door .locale')).not.toBeNull()
+        // It can be given the focus on arrival, as after signing out.
+        expect(container.querySelector('main')?.getAttribute('tabindex')).toBe('-1')
         expect(container.textContent?.includes('No sign-in method is set up')).toBe(buttons.length === 0)
     })
 })
@@ -1071,9 +1073,9 @@ describe('home', () => {
             )
         ).toBe(true)
         expect(leaveIn('Acme')).toBeDefined()
-        expect(leaveIn('Acme')?.getAttribute('aria-label')).toBe('Leave Acme')
+        expect(leaveIn('Acme')?.getAttribute('aria-label')).toBe('Leave organization Acme')
         expect(leaveIn('Beta')).toBeDefined()
-        expect(leaveIn('Beta')?.getAttribute('aria-label')).toBe('Leave Beta')
+        expect(leaveIn('Beta')?.getAttribute('aria-label')).toBe('Leave organization Beta')
         queries.setQueryData(['other'], 'kept')
         server.meDelay = 15
 
@@ -1128,7 +1130,7 @@ describe('home', () => {
 
         server.meDelay = 15
         const leaveAcme = [...container.querySelectorAll<HTMLButtonElement>('li button')].find(
-            (each) => each.getAttribute('aria-label') === 'Leave Acme'
+            (each) => each.getAttribute('aria-label') === 'Leave organization Acme'
         )
         expect(leaveAcme).toBeDefined()
         await act(async () => leaveAcme?.click())
@@ -1202,7 +1204,7 @@ describe('home', () => {
         await settle()
 
         const leaveBeta = [...container.querySelectorAll<HTMLButtonElement>('li button')].find(
-            (each) => each.getAttribute('aria-label') === 'Leave Beta'
+            (each) => each.getAttribute('aria-label') === 'Leave organization Beta'
         )
         expect(leaveBeta).toBeDefined()
         await act(async () => leaveBeta?.click())
@@ -1405,7 +1407,7 @@ describe('home in Thai', () => {
         expect(container.querySelector('a[href="/projects"]')?.textContent).toBe('โปรเจกต์')
         expect(container.querySelector('a[href="/members"]')?.textContent).toBe('สมาชิก')
         expect(button('ออกจากองค์กร')).toBeDefined()
-        expect(button('ออกจากองค์กร')?.getAttribute('aria-label')).toBe('ออกจาก Acme')
+        expect(button('ออกจากองค์กร')?.getAttribute('aria-label')).toBe('ออกจากองค์กร Acme')
         expect(button('ออกจากระบบ')).toBeDefined()
 
         await chooseLocale('en', false)

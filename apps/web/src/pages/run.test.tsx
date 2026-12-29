@@ -147,7 +147,7 @@ describe('the page of a run', () => {
             }
         })
 
-        expect(text('h1')).toBe('Deploy')
+        expect(text('h1')).toBe('Deploy · Run #7')
         expect(text('.runhead__state')).toBe('SucceededRun #7')
         expect(text('.runhead__to')).toBe('v1.2.0to Production, protected')
         expect(container.querySelector('.runhead__to a')?.getAttribute('href')).toBe(
@@ -531,7 +531,7 @@ describe('the page of a run', () => {
         api.refusal = null
         await press('Read again')
 
-        expect(text('h1')).toBe('Deploy')
+        expect(text('h1')).toBe('Deploy · Run #7')
     })
 
     it('offers no second read of a run that is not there', async () => {
@@ -594,6 +594,41 @@ describe('the page of a run', () => {
             expect(text('.runhead__clock')).toMatch(/finished yesterday, \d\d:02:58$/)
         })
 
+        it('says a status that changes while it is open, once, and none on arrival', async () => {
+            const said = () => container.querySelector('p.sr[role="status"]')?.textContent
+            await open({ status: 'running', finishedAt: null })
+            await pass(6)
+            expect(said()).toBe('')
+
+            api.run = run({ status: 'succeeded' })
+            await pass(6)
+
+            expect(said()).toBe('Run #7: Succeeded')
+        })
+
+        it('says nothing of a status on the way from one run back to another', async () => {
+            const rest = globalThis.fetch
+            vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+                if (url !== '/api/v1/projects/web/runs/8') return rest(url, init)
+                const other = run({ id: 'run-8', number: 8 })
+
+                return Promise.resolve(Response.json({ run: other, events: [], olderEvents: false }))
+            })
+            const router = await open({ status: 'running', finishedAt: null })
+            const go = async (to: string) => {
+                await waitInAct(() => router.navigate({ to }))
+                await settle()
+            }
+
+            await go('/projects/web/runs/8')
+            expect(text('h1')).toBe('Deploy · Run #8')
+            // Read before, so it is shown at once, where the other run just was.
+            await go('/projects/web/runs/7')
+
+            expect(text('h1')).toBe('Deploy · Run #7')
+            expect(text('p.sr[role="status"]')).toBe('')
+        })
+
         it.each([
             ['running', 5],
             ['awaiting_approval', 15]
@@ -642,5 +677,15 @@ describe('the page of a run in Thai', () => {
         await open({ status: 'cancelled', unstarted: 'not_known', startedAt: null, finishedAt: null })
 
         expect(container.textContent).toContain('ไม่ทราบ')
+    })
+
+    it('tells a screen reader where each step stands in Thai', async () => {
+        await chooseLocale('th')
+        await open({ status: 'running', startedAt: at('09:00:10') })
+
+        const said = [...container.querySelectorAll('.trail .name .sr')].map((each) => each.textContent)
+        expect(said).toContain(', ขั้นปัจจุบัน')
+        expect(said).toContain(', เสร็จแล้ว')
+        expect(said.join()).not.toMatch(/[a-z]/i)
     })
 })

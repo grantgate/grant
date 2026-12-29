@@ -388,10 +388,13 @@ describe('the shared secret of the older release route', () => {
             (each) => each.textContent === 'Confirm with your passkey'
         )
 
+        confirm?.focus()
         await act(async () => confirm?.click())
         await settle()
 
         expect(passkey.signIn).toHaveBeenCalledOnce()
+        // The button that confirmed is gone with the refusal it stood under.
+        expect(document.activeElement).toBe(saveButton())
         expect(puts().map((put) => put.body)).toEqual([{ value: SECRET }, { value: SECRET }])
         expect(text()).toContain('Saved.')
         expect(secretField().value).toBe('')

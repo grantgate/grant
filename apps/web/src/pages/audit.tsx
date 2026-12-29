@@ -5,7 +5,7 @@
 import { Button, GateIcon, SearchIcon } from '@grantgate/ui'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, isRefused, type Me } from '../api.ts'
 import { AUDIT_GROUPS, AuditSentence, actionLabelKey, actorText } from '../audit-words.tsx'
@@ -180,7 +180,14 @@ function AuditList({ title, me, organization, search, onSearch, projectSlug, onN
         })
     const badFilter = audit.error instanceof ApiError && audit.error.status === 422
     const refused = isRefused(audit.error)
-    const reset = () => onSearch({})
+    // Both of these take what was pressed off the page while the list is read again: the keyboard goes to
+    // the filter that shows what was done (WCAG 2.4.3).
+    const filters = useRef<HTMLElement>(null)
+    const who = useRef<HTMLSelectElement>(null)
+    const reset = () => {
+        onSearch({})
+        filters.current?.querySelector('select')?.focus()
+    }
 
     return (
         <>
@@ -193,7 +200,7 @@ function AuditList({ title, me, organization, search, onSearch, projectSlug, onN
                     </button>
                 </p>
             )}
-            <search className="bar bar--scroll" aria-label={t('filters.label')}>
+            <search ref={filters} className="bar bar--scroll" aria-label={t('filters.label')}>
                 {!projectSlug && (
                     <label className="pick">
                         <span className="text-ink-soft">{t('filters.project')}</span>
@@ -238,7 +245,11 @@ function AuditList({ title, me, organization, search, onSearch, projectSlug, onN
                 </label>
                 <label className="pick">
                     <span className="text-ink-soft">{t('filters.who')}</span>
-                    <select value={search.who ?? ''} onChange={(event) => set('who', event.target.value)}>
+                    <select
+                        ref={who}
+                        value={search.who ?? ''}
+                        onChange={(event) => set('who', event.target.value)}
+                    >
                         <option value="">{t('filters.anyone')}</option>
                         {people.map(([value, label]) => (
                             <option key={value} value={value}>
@@ -353,7 +364,10 @@ function AuditList({ title, me, organization, search, onSearch, projectSlug, onN
                                     <th scope="row" id={sentenceId(item.id)}>
                                         <AuditSentence
                                             item={item}
-                                            onActor={(actor) => set('who', `${actor.type}:${actor.id}`)}
+                                            onActor={(actor) => {
+                                                set('who', `${actor.type}:${actor.id}`)
+                                                who.current?.focus()
+                                            }}
                                         />
                                     </th>
                                     {!projectSlug && (

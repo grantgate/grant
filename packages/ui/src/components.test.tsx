@@ -86,6 +86,56 @@ describe('Button', () => {
     })
 })
 
+describe('a Button that turns off under the keyboard', () => {
+    const press = vi.fn()
+    const form = (disabled: boolean) => (
+        <form onSubmit={(event) => event.preventDefault()}>
+            <Button type="submit" disabled={disabled} onClick={press} />
+        </form>
+    )
+    const button = () => container.querySelector('button') as HTMLButtonElement
+
+    it('keeps the focus, says that it is off and does nothing, until the focus leaves', async () => {
+        press.mockClear()
+        await render(form(false))
+        act(() => button().focus())
+        await render(form(true))
+
+        expect(button().disabled).toBe(false)
+        expect(button().getAttribute('aria-disabled')).toBe('true')
+        expect(document.activeElement).toBe(button())
+
+        const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+        act(() => void button().dispatchEvent(click))
+
+        expect(press).not.toHaveBeenCalled()
+        expect(click.defaultPrevented).toBe(true)
+
+        act(() => button().blur())
+
+        expect(button().disabled).toBe(true)
+    })
+
+    it('keeps the focus when it is the window that loses it', async () => {
+        await render(form(false))
+        act(() => button().focus())
+        await render(form(true))
+
+        // As on a switch to another tab: the event, and the page's focus where it was.
+        act(() => void button().dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
+
+        expect(button().disabled).toBe(false)
+        expect(document.activeElement).toBe(button())
+    })
+
+    it('is turned off as any other where the keyboard is elsewhere', async () => {
+        await render(form(true))
+
+        expect(button().disabled).toBe(true)
+        expect(button().hasAttribute('aria-disabled')).toBe(false)
+    })
+})
+
 describe('Button', () => {
     it('keeps what it is told about being inactive or at work, when it is not busy itself', async () => {
         await render(<Button aria-disabled aria-busy />)

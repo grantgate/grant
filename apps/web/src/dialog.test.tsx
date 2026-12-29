@@ -140,3 +140,17 @@ describe('a dialog that has to stay', () => {
         expect(document.activeElement).toBe(opener)
     })
 })
+
+describe('the actions of a dialog', () => {
+    // A `footer` in a dialog that the top bar holds is read as the page's own information.
+    it('stand in a foot that is no landmark', async () => {
+        await render(
+            <Dialog title="Question" actions={<button type="button">Yes</button>} onClose={() => {}}>
+                <input name="first" />
+            </Dialog>
+        )
+
+        expect(dialog().querySelector('footer')).toBeNull()
+        expect(dialog().querySelector('.dialog__foot button')?.textContent).toBe('Yes')
+    })
+})

@@ -134,6 +134,7 @@
     },
     "palette": {
         "searchOrGo": "Search or go to…",
+        "searchOrGoKeys": "Search or go to… {keys}",
         "find": "Find a page, project, action, rule or release",
         "keys": "<up>↑</up> <down>↓</down> move <enter>↵</enter> open <esc>esc</esc> close",
         "loadingProjects": "Loading projects…",
@@ -160,6 +161,13 @@
         "elsewhere": "Elsewhere",
         "loadingSearch": "Loading search…",
         "loadFailed": "Search could not be loaded. Reload the page once your work is saved."
+    },
+    "trail": {
+        "done": "done",
+        "now": "now",
+        "next": "not reached",
+        "hold": "waiting",
+        "bad": "stopped here"
     },
     "place": {
         "protected": "protected",

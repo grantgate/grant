@@ -2,6 +2,12 @@
 /* The pages outside the frame: signing in and setup (the door), and the page a chat button opens. */
 
 @layer components {
+    /* Given the focus on arrival, which a ring around the whole page would not help. */
+    .door:focus,
+    .single:focus {
+        outline: none;
+    }
+
     .door {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);

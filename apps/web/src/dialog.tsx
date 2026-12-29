@@ -106,10 +106,11 @@ export function Dialog({
                 </header>
             )}
             <div className={bodyClassName ? `dialog__body ${bodyClassName}` : 'dialog__body'}>{children}</div>
+            {/* Not a `footer`: in a dialog that the top bar holds, one is read as the page's information. */}
             {actions && (
-                <footer className={footerClassName ? `dialog__foot ${footerClassName}` : 'dialog__foot'}>
+                <div className={footerClassName ? `dialog__foot ${footerClassName}` : 'dialog__foot'}>
                     {actions}
-                </footer>
+                </div>
             )}
         </dialog>
     )

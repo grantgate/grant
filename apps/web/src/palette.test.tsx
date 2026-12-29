@@ -219,7 +219,7 @@ const typeQuery = async (text: string) => {
     await settle()
 }
 const openByButton = async () => {
-    const button = document.querySelector('button[aria-label="Search or go to…"]') as HTMLElement
+    const button = document.querySelector('button[aria-label^="Search or go to…"]') as HTMLElement
     await act(async () => button.click())
     await settle()
 }
@@ -283,7 +283,7 @@ describe('the command palette', () => {
 
     it('is a native modal dialog, and returns the focus to its opener', async () => {
         await render()
-        const open = document.querySelector('button[aria-label="Search or go to…"]') as HTMLElement
+        const open = document.querySelector('button[aria-label^="Search or go to…"]') as HTMLElement
         await act(async () => open.focus())
         await openByButton()
 
@@ -300,7 +300,7 @@ describe('the command palette', () => {
 
     it('names the button and the field as going somewhere, with the right key hint', async () => {
         await render()
-        const button = document.querySelector('button[aria-label="Search or go to…"]') as HTMLElement
+        const button = document.querySelector('button[aria-label^="Search or go to…"]') as HTMLElement
         expect(button.textContent).toContain('Search or go to…')
         expect(button.textContent).toContain('Ctrl K')
         expect(button.textContent).not.toContain('⌘')
@@ -858,7 +858,7 @@ describe('the command palette in Thai', () => {
         await chooseLocale('th')
         await render('/projects/web')
 
-        const open = document.querySelector('button[aria-label="ค้นหาหรือไปที่…"]') as HTMLElement
+        const open = document.querySelector('button[aria-label^="ค้นหาหรือไปที่…"]') as HTMLElement
         expect(open.textContent).toContain('ค้นหาหรือไปที่…')
         await act(async () => open.click())
         await settle()

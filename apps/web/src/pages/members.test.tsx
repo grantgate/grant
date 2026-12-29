@@ -1907,7 +1907,7 @@ describe('the members page in Thai', () => {
         await render()
         const openRole = async (email: string, name: string) => {
             const found = [...(memberRow(email)?.querySelectorAll('button') ?? [])].find(
-                (each) => each.getAttribute('aria-label') === `เปลี่ยนบทบาทของ ${name}`
+                (each) => each.getAttribute('aria-label') === `เปลี่ยนบทบาท ของ ${name}`
             )
             expect(found).toBeDefined()
             await act(async () => found?.click())
@@ -1921,13 +1921,13 @@ describe('the members page in Thai', () => {
         await inDialog('ยกเลิก')
 
         const change = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
-            (each) => each.getAttribute('aria-label') === 'เปลี่ยนบทบาทของ Carol'
+            (each) => each.getAttribute('aria-label') === 'เปลี่ยนบทบาท ของ Carol'
         )
         expect(change).toBeDefined()
         await act(async () => change?.click())
         await settle()
 
-        expect(dialog()?.textContent).toContain('เปลี่ยนบทบาทของ Carol')
+        expect(dialog()?.textContent).toContain('เปลี่ยนบทบาท ของ Carol')
         expect(dialog()?.textContent).toContain('ตอนนี้ Carol เป็นสมาชิก')
         expect(dialog()?.textContent).toContain('บทบาทใหม่')
         await choose('บทบาทใหม่', 'owner')
@@ -1941,7 +1941,7 @@ describe('the members page in Thai', () => {
         await inDialog('ยกเลิก')
 
         const remove = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
-            (each) => each.getAttribute('aria-label') === 'นำ Carol ออกจากองค์กร'
+            (each) => each.getAttribute('aria-label') === 'นำออก Carol จากองค์กร'
         )
         expect(remove).toBeDefined()
         await act(async () => remove?.click())

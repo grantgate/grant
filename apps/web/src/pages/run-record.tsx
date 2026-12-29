@@ -2,7 +2,7 @@
 // What has happened to a run, oldest first (05 §7). The page's answer holds the latest events; older ones
 // are read from the start of the record when asked for.
 
-import { Stamp, type Step, Trail } from '@grantgate/ui'
+import { Stamp, type Step } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -10,6 +10,7 @@ import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
 import { i18n, useLocale } from '../i18n.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { StatusStamp } from '../status.tsx'
+import { Trail } from '../trail.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { isWaiting, tryAgain } from './release-runs.tsx'
 import { isOver } from './run-outcome.ts'

@@ -113,6 +113,8 @@ describe('an environment of the action panel', () => {
 
         await show(production(offer('a', { approvalsRequired: 2 })))
         expect(gate()).toBe('ต้องได้รับอนุมัติ 2 ครั้ง')
+        // The shield, for a screen reader.
+        expect(container.querySelector('h3')?.textContent).toBe('Production (ได้รับการป้องกัน)')
 
         await show(production(blocked('run.freeze_active')))
         expect(gate()).toBe('อยู่ระหว่าง Freeze')

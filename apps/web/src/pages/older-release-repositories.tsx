@@ -10,6 +10,7 @@ import { useBlocker } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { type Api, ApiError, type LegacyReleaseSettings, type Project, type PublishedConfig } from '../api.ts'
+import { useFocusBack } from '../focus-back.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { legacyReleaseKey, Refused, Saved, useSave } from './older-release-save.tsx'
@@ -95,6 +96,7 @@ export function Repositories({
     const queryClient = useQueryClient()
     const [written, setWritten] = useState(() => copied(settings))
     const { busy, saved, error, save, fail, edited } = useSave(organization)
+    const form = useFocusBack(busy || organization.stopped)
     const added = useRef(0)
     /** The control to move to once it is on the page. */
     const focus = useRef<string | null>(null)
@@ -190,7 +192,7 @@ export function Repositories({
     }
 
     return (
-        <form onSubmit={submit} className="sections later narrow">
+        <form ref={form} onSubmit={submit} className="sections later narrow">
             <h2 className="h">{t('repositories.heading')}</h2>
             <p>
                 <Trans i18nKey="repositories.intro" ns="settings" components={{ code: <code /> }} />

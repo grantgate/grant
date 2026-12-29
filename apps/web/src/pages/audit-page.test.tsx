@@ -694,6 +694,8 @@ describe('the Audit page', () => {
         expect(router.state.location.search).toMatchObject({ who: 'user:u-alex' })
         expect(rows()).toHaveLength(1)
         expect(server.requests.at(-1)?.url).toContain('actor=user%3Au-alex')
+        // The row that was pressed went while the list was read: the keyboard is on what shows the choice.
+        expect(document.activeElement).toBe(container.querySelectorAll('select')[2])
     })
 
     it('takes days in the reader’s zone and sends them as times with a zone', async () => {
@@ -743,6 +745,7 @@ describe('the Audit page', () => {
 
         expect(router.state.location.search).toEqual({})
         expect(rows()).toHaveLength(1)
+        expect(document.activeElement).toBe(container.querySelector('select'))
     })
 
     it('shows the server’s refusal of a filter it does not know, and clears it', async () => {

@@ -104,7 +104,7 @@ function tooFaint(css: string): string[] {
         for (const ground of GROUNDS) {
             need(7, '--ink', ground)
             need(4.5, '--ink-soft', ground)
-            // Large muted lines, placeholders, and the edges of controls and of the focus ring.
+            // Large muted lines, and the edges of controls and of the focus ring.
             need(3, '--ink-faint', ground)
             need(3, '--line-control', ground)
             need(3, '--focus', ground)
@@ -137,6 +137,19 @@ function tooFaint(css: string): string[] {
 }
 
 const components = readFileSync(new URL('./components.css', import.meta.url), 'utf8').replace(/^[ \t]+/gm, '')
+
+/** Where the colour of a placeholder is too faint for text on the ground of its box. */
+function faintPlaceholder(css: string): string[] {
+    const token = /\.input::placeholder \{\s*color: var\((--[\w-]+)\)/.exec(css)?.[1]
+    if (!token) return ['the placeholder has no colour of its own']
+
+    return (['day', 'night'] as const).flatMap((theme) => {
+        const read = reader(source, theme)
+        const found = ratio(read(token), read('--ground'))
+
+        return found < 4.5 ? [`${theme}: ${token} is ${found.toFixed(2)}`] : []
+    })
+}
 
 /** The states of the stamp whose colours are too faint on the field of the open station. */
 function lostOnStation(css: string): string[] {
@@ -198,6 +211,12 @@ describe('tokens.css', () => {
 
     it('keeps every state of the open station readable on every field, by day and by night', () => {
         expect(lostOnStation(components)).toEqual([])
+    })
+
+    it('shows a placeholder with the contrast of text, by day and by night', () => {
+        expect(faintPlaceholder(components)).toEqual([])
+        const faint = '.input::placeholder {\ncolor: var(--ink-faint);\n}'
+        expect(faintPlaceholder(faint)).toEqual([expect.stringMatching(/^day: --ink-faint is 4\.1/)])
     })
 
     it('reports a token that was made too faint', () => {

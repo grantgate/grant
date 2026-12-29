@@ -3,7 +3,7 @@
 // runs. It is read again while the run is under way, and left alone once it is over.
 
 import type { ExecutorKind } from '@grantgate/config-model'
-import { ArrowIcon, Note, OutIcon, ShieldIcon, Trail } from '@grantgate/ui'
+import { ArrowIcon, Note, OutIcon, ShieldIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState } from 'react'
@@ -11,7 +11,8 @@ import { Trans, useTranslation } from 'react-i18next'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
 import { i18n } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
-import { StatusStamp } from '../status.tsx'
+import { runStatusWord, StatusStamp } from '../status.tsx'
+import { Trail } from '../trail.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
@@ -158,9 +159,20 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
         cancelButton.current?.focus()
     }
     const sent = unanswered(events, readAt)
+    // The page is read again while the run is under way: a new status is said once, and none on arrival
+    // (WCAG 4.1.3).
+    const [seen, setSeen] = useState(run.status)
+    const [said, setSaid] = useState('')
+    if (seen !== run.status) {
+        setSeen(run.status)
+        setSaid(t('runs.statusNow', { number: run.number, status: runStatusWord(run.status) }))
+    }
 
     return (
         <>
+            <p className="sr" role="status">
+                {said}
+            </p>
             <section className="runhead field" data-place={color}>
                 <div className="runhead__in">
                     <div className="runhead__what">
@@ -170,7 +182,11 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                             </span>
                             <span>{t('runs.runNumber', { number: run.number })}</span>
                         </p>
-                        <h1 className="title">{run.action.label}</h1>
+                        <h1 className="title">
+                            {run.action.label}
+                            {/* The tab's title is this: runs of one action and its own page differ by it. */}
+                            <span className="sr"> · {t('runs.runNumber', { number: run.number })}</span>
+                        </h1>
                         <p className="runhead__to">
                             {run.release.tag === null ? (
                                 <span>{t('runs.releaseNotKept')}</span>

@@ -83,6 +83,7 @@ export function PlaceBox({
     color,
     protected: guarded,
     shut,
+    words,
     row,
     beside,
     forked,
@@ -94,7 +95,7 @@ export function PlaceBox({
     style,
     ...rest
 }: Omit<ComponentProps<'section'>, 'color'> &
-    Pick<PlaceFieldProps, 'name' | 'color' | 'protected' | 'shut'> & {
+    Pick<PlaceFieldProps, 'name' | 'color' | 'protected' | 'shut' | 'words'> & {
         /** Lies down: the field at the side, what can be pressed beside it. */
         row?: boolean
         /** Stands open beside the upright line. */
@@ -133,7 +134,7 @@ export function PlaceBox({
                     : style
             }
         >
-            <PlaceField name={name} color={color} protected={guarded} shut={shut}>
+            <PlaceField name={name} color={color} protected={guarded} shut={shut} words={words}>
                 {here}
             </PlaceField>
             <div className="place__body">{children}</div>

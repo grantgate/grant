@@ -123,7 +123,8 @@ export function PaletteLauncher({
                 <button
                     type="button"
                     className="palette__open"
-                    aria-label={t('palette.searchOrGo')}
+                    // The keys are words on the button too, so its name holds them (WCAG 2.5.3).
+                    aria-label={t('palette.searchOrGoKeys', { keys: hint })}
                     aria-haspopup="dialog"
                     aria-busy={loading || undefined}
                     onClick={begin}

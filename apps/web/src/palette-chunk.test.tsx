@@ -56,7 +56,7 @@ it('keeps the page and what was typed, and tries a fresh chunk on the next openi
     root.render(<PaletteLauncher me={me} project={undefined} organization={undefined} load={load} />)
     await settle()
 
-    const open = document.querySelector('button[aria-label="Search or go to…"]') as HTMLButtonElement
+    const open = document.querySelector('button[aria-label^="Search or go to…"]') as HTMLButtonElement
     await act(async () => open.click())
     await settle()
 
@@ -87,7 +87,7 @@ it('tries again on Ctrl+K after a failed load, not only from the note', async ()
     root.render(<PaletteLauncher me={me} project={undefined} organization={undefined} load={load} />)
     await settle()
     await act(async () =>
-        (document.querySelector('button[aria-label="Search or go to…"]') as HTMLButtonElement).click()
+        (document.querySelector('button[aria-label^="Search or go to…"]') as HTMLButtonElement).click()
     )
     await settle()
     expect(container.textContent).toContain('Search could not be loaded')
@@ -110,7 +110,7 @@ it('says a slow load is loading, and opens when the chunk arrives', async () => 
     root.render(<PaletteLauncher me={me} project={undefined} organization={undefined} load={load} />)
     await settle()
 
-    const open = document.querySelector('button[aria-label="Search or go to…"]') as HTMLButtonElement
+    const open = document.querySelector('button[aria-label^="Search or go to…"]') as HTMLButtonElement
     await act(async () => open.click())
     await act(() => new Promise((resolve) => setTimeout(resolve, 260)))
 

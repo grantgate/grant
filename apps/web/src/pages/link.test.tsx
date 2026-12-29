@@ -268,6 +268,8 @@ describe('confirming a chat link', () => {
         await render()
 
         expect(container.querySelectorAll('main')).toHaveLength(1)
+        // It can be given the focus on arrival.
+        expect(container.querySelector('main')?.getAttribute('tabindex')).toBe('-1')
         expect(container.querySelector('h1')?.textContent).toBe('Ship v1.2.0')
         const head = container.querySelector('header')
         expect(head?.dataset.place).toBe('orange')
