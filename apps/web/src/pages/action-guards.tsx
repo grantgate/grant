@@ -38,6 +38,7 @@ import {
     type Principals,
     principalsOf
 } from '../guard-facts.ts'
+import { HelpBox } from '../help-button.tsx'
 import type { SectionForm } from './action-basics.tsx'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
@@ -653,58 +654,66 @@ function Approvals(part: Part & { document: unknown }) {
 
     return (
         <>
-            <Held
-                label={t('guards.required.label')}
-                help={t('guards.required.help', { max: MAX_RUN_APPROVALS })}
-                found={found(['guards', 'approvals']).filter((issue) => !apart.includes(String(issue.at[4])))}
-                lines={numbers}
-            >
-                {(tied) => (
-                    <Chosen
-                        tied={tied}
-                        value={own}
-                        options={[
-                            [undefined, unset],
-                            ...Array.from(
-                                { length: MAX_RUN_APPROVALS + 1 },
-                                (_, count) => [count, String(count)] as const
-                            )
-                        ]}
-                        onChoose={(value) => set('required', value)}
-                    />
-                )}
-            </Held>
-            <Held label={t('guards.self.label')} found={under('preventSelfApproval')} lines={selves}>
-                {(tied) => (
-                    <Chosen
-                        tied={tied}
-                        value={self}
-                        options={[
-                            [undefined, unset],
-                            [true, t('guards.self.yes')],
-                            [false, t('guards.self.no')]
-                        ]}
-                        onChoose={(value) => set('preventSelfApproval', value)}
-                    />
-                )}
-            </Held>
-            <Held
-                label={t('guards.counts.label')}
-                help={t('guards.counts.help')}
-                found={under('expiresAfter')}
-                lines={lasting}
-            >
-                {(tied) => (
-                    <input
-                        {...tied}
-                        className="input"
-                        spellCheck={false}
-                        // What is no text is shown as it is written; typing over it writes a text.
-                        value={inBox(counts)}
-                        onChange={(event) => set('expiresAfter', event.target.value || undefined, 'typing')}
-                    />
-                )}
-            </Held>
+            <HelpBox topic="action.guards.approvals" name={t('guards.required.label')}>
+                <Held
+                    label={t('guards.required.label')}
+                    help={t('guards.required.help', { max: MAX_RUN_APPROVALS })}
+                    found={found(['guards', 'approvals']).filter(
+                        (issue) => !apart.includes(String(issue.at[4]))
+                    )}
+                    lines={numbers}
+                >
+                    {(tied) => (
+                        <Chosen
+                            tied={tied}
+                            value={own}
+                            options={[
+                                [undefined, unset],
+                                ...Array.from(
+                                    { length: MAX_RUN_APPROVALS + 1 },
+                                    (_, count) => [count, String(count)] as const
+                                )
+                            ]}
+                            onChoose={(value) => set('required', value)}
+                        />
+                    )}
+                </Held>
+            </HelpBox>
+            <div className="helppart" data-help="action.guards.approvals">
+                <Held label={t('guards.self.label')} found={under('preventSelfApproval')} lines={selves}>
+                    {(tied) => (
+                        <Chosen
+                            tied={tied}
+                            value={self}
+                            options={[
+                                [undefined, unset],
+                                [true, t('guards.self.yes')],
+                                [false, t('guards.self.no')]
+                            ]}
+                            onChoose={(value) => set('preventSelfApproval', value)}
+                        />
+                    )}
+                </Held>
+                <Held
+                    label={t('guards.counts.label')}
+                    help={t('guards.counts.help')}
+                    found={under('expiresAfter')}
+                    lines={lasting}
+                >
+                    {(tied) => (
+                        <input
+                            {...tied}
+                            className="input"
+                            spellCheck={false}
+                            // What is no text is shown as it is written; typing over it writes a text.
+                            value={inBox(counts)}
+                            onChange={(event) =>
+                                set('expiresAfter', event.target.value || undefined, 'typing')
+                            }
+                        />
+                    )}
+                </Held>
+            </div>
         </>
     )
 }
@@ -776,26 +785,28 @@ function Confirming(part: Part & { document: unknown }) {
 
     return (
         <>
-            <Held label={t('guards.confirm.label')} found={at('confirm')} lines={confirms}>
-                {(tied) => (
-                    <Chosen
-                        tied={tied}
-                        value={written.confirm}
-                        options={[
-                            [undefined, unset],
-                            ...CONFIRM_LEVELS.map((level) => {
-                                const words =
-                                    level === 'typed' && nowhere
-                                        ? t('guards.confirm.typedNowhere')
-                                        : t(`guards.confirm.${level}`)
+            <HelpBox topic="action.guards.confirm" name={t('guards.confirm.label')}>
+                <Held label={t('guards.confirm.label')} found={at('confirm')} lines={confirms}>
+                    {(tied) => (
+                        <Chosen
+                            tied={tied}
+                            value={written.confirm}
+                            options={[
+                                [undefined, unset],
+                                ...CONFIRM_LEVELS.map((level) => {
+                                    const words =
+                                        level === 'typed' && nowhere
+                                            ? t('guards.confirm.typedNowhere')
+                                            : t(`guards.confirm.${level}`)
 
-                                return [level, words] as const
-                            })
-                        ]}
-                        onChoose={(value) => write('confirm', value)}
-                    />
-                )}
-            </Held>
+                                    return [level, words] as const
+                                })
+                            ]}
+                            onChoose={(value) => write('confirm', value)}
+                        />
+                    )}
+                </Held>
+            </HelpBox>
             <Held label={t('guards.passkey.label')} found={at('stepUp')} lines={passkeys}>
                 {(tied) => (
                     <Chosen

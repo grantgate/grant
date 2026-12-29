@@ -12,12 +12,34 @@
         gap: var(--s-2);
     }
 
-    /* A box with its ? beside its label. */
+    /* A box with its ? after its words, where they are drawn, and beside the box where they are not. */
     .helpbox {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: start;
         gap: var(--s-2);
+    }
+
+    .helpbox--after {
+        position: relative;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* After the last line of the words, on its middle, and never out of the box. */
+    .helpbox--after > .helpbtn {
+        position: absolute;
+        top: calc(var(--help-y) - 0.75rem);
+        left: min(calc(var(--help-x) + var(--s-1)), calc(100% - 1.5rem));
+        width: 1.5rem;
+        height: 1.5rem;
+        min-height: 0;
+    }
+
+    /* A part of a form that has a text of its own, spaced as its form's parts are. */
+    .helppart {
+        display: grid;
+        gap: var(--s-4);
+        min-width: 0;
     }
 
     .fold__help {

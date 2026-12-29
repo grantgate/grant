@@ -21,7 +21,7 @@ import {
     sameName
 } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
-import { HelpButton } from '../help-button.tsx'
+import { HelpBox } from '../help-button.tsx'
 import type { HelpTopic } from '../help-topics.ts'
 import { type Ask, askOf, useSuggestions } from './executor-lookup.ts'
 import { MapSetting } from './executor-map.tsx'
@@ -187,10 +187,9 @@ export function ExecutorSettings({
                 )
 
                 return help ? (
-                    <div key={setting.key} className="helpbox" data-help={help}>
-                        <div>{one}</div>
-                        <HelpButton topic={help} name={setting.label} />
-                    </div>
+                    <HelpBox key={setting.key} topic={help} name={setting.label}>
+                        {one}
+                    </HelpBox>
                 ) : (
                     one
                 )

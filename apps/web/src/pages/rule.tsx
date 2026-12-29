@@ -11,6 +11,7 @@ import type { TriedTag } from '../api.ts'
 import { isItemList, isObject, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpBox, HelpButton } from '../help-button.tsx'
 import {
     failingNote,
     isTextsOrAbsent,
@@ -200,9 +201,12 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
     const stays = !twin && rulesOf(published).some((each) => each.id === rule.id)
 
     return (
-        <div className="space-y-4 rulepage">
+        <div className="space-y-4 rulepage" data-help="rules">
             <div className="toolbar">
-                <h1 className="title">{ruleName(rule, t)}</h1>
+                <div className="helphead">
+                    <h1 className="title">{ruleName(rule, t)}</h1>
+                    <HelpButton topic="rules" name={t('rules.title')} />
+                </div>
             </div>
             {refused && (
                 <p role="alert" className="fault">
@@ -275,6 +279,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     <When
                         key={drops}
                         project={project}
+                        help="rule.when"
                         when={when}
                         document={draft}
                         problems={conditionFound}
@@ -291,7 +296,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                     {isObject(rule.appliesTo ?? {}) &&
                     isTextsOrAbsent(member(rule.appliesTo, 'releaseTypes')) &&
                     isTextsOrAbsent(member(rule.appliesTo, 'environments')) ? (
-                        <>
+                        <HelpBox topic="rule.appliesTo" name={t('rules.what.scope')}>
                             <Choices
                                 legend={t('rules.chooseKinds')}
                                 options={releaseTypesOf(draft)}
@@ -308,98 +313,105 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                             >
                                 <p className="help">{t('rules.noneEverywhere')}</p>
                             </Choices>
-                        </>
+                        </HelpBox>
                     ) : (
                         <Unwritable what={t('rules.what.scope')} />
                     )}
                     <Problems found={found('appliesTo')} />
 
-                    <h2 className="h">{t('rules.then')}</h2>
-                    {!isObject(then) ? (
-                        <Unwritable what={t('rules.what.then')} />
-                    ) : !writable(then.recommend) ? (
-                        <Unwritable what={t('rules.whatRecommends')} />
-                    ) : (
-                        <Labelled label={t('rules.recommend')}>
-                            {(tied) => (
-                                <select
-                                    {...tied}
-                                    className="input"
-                                    value={recommended}
-                                    onChange={(event) => recommend(event.target.value)}
-                                >
-                                    <option value="">{t('rules.nothingOption')}</option>
-                                    {actions.map((action) => (
-                                        <option key={action.id} value={action.id}>
-                                            {action.name}
-                                        </option>
-                                    ))}
-                                    {lost && (
-                                        <option value={recommended}>
-                                            {t('rules.missingSaid', { value: recommended })}
-                                        </option>
-                                    )}
-                                </select>
-                            )}
-                        </Labelled>
-                    )}
-                    {actions.length === 0 && (
-                        <p className="soft">
-                            <Trans
-                                ns="build"
-                                i18nKey="rules.noActions"
-                                values={{
-                                    link: (
-                                        <Link
-                                            to="/projects/$project/configure/actions"
-                                            params={{ project }}
-                                            className="underline"
-                                        >
-                                            {t('rules.actionsPage')}
-                                        </Link>
-                                    )
-                                }}
-                            />
-                        </p>
-                    )}
-                    {isObject(then) &&
-                        // With no action to offer, only a list that names something is left to untick.
-                        HOLDING.filter(
-                            ([outcome]) => actions.length || [then[outcome] ?? []].flat().length
-                        ).map(([outcome]) =>
-                            isTextsOrAbsent(then[outcome]) ? (
-                                <Choices
-                                    key={outcome}
-                                    legend={
-                                        outcomeWord(outcome, t).charAt(0).toUpperCase() +
-                                        outcomeWord(outcome, t).slice(1)
-                                    }
-                                    options={actions}
-                                    chosen={[then[outcome] ?? []].flat().map(String)}
-                                    onChoose={(ids) => holds(outcome, ids)}
-                                >
-                                    {NOTES[outcome as keyof typeof NOTES] && (
-                                        <p className="help">{t(NOTES[outcome as keyof typeof NOTES])}</p>
-                                    )}
-                                </Choices>
-                            ) : (
-                                <Unwritable
-                                    key={outcome}
-                                    what={t('rules.whatSaysTo', { words: outcomeWord(outcome, t) })}
-                                />
-                            )
+                    <div className="helppart" data-help="rule.then">
+                        <div className="helphead">
+                            <h2 className="h">{t('rules.then')}</h2>
+                            <HelpButton topic="rule.then" name={t('rules.then')} />
+                        </div>
+                        {!isObject(then) ? (
+                            <Unwritable what={t('rules.what.then')} />
+                        ) : !writable(then.recommend) ? (
+                            <Unwritable what={t('rules.whatRecommends')} />
+                        ) : (
+                            <Labelled label={t('rules.recommend')}>
+                                {(tied) => (
+                                    <select
+                                        {...tied}
+                                        className="input"
+                                        value={recommended}
+                                        onChange={(event) => recommend(event.target.value)}
+                                    >
+                                        <option value="">{t('rules.nothingOption')}</option>
+                                        {actions.map((action) => (
+                                            <option key={action.id} value={action.id}>
+                                                {action.name}
+                                            </option>
+                                        ))}
+                                        {lost && (
+                                            <option value={recommended}>
+                                                {t('rules.missingSaid', { value: recommended })}
+                                            </option>
+                                        )}
+                                    </select>
+                                )}
+                            </Labelled>
                         )}
-                    <Problems found={found('then')} />
+                        {actions.length === 0 && (
+                            <p className="soft">
+                                <Trans
+                                    ns="build"
+                                    i18nKey="rules.noActions"
+                                    values={{
+                                        link: (
+                                            <Link
+                                                to="/projects/$project/configure/actions"
+                                                params={{ project }}
+                                                className="underline"
+                                            >
+                                                {t('rules.actionsPage')}
+                                            </Link>
+                                        )
+                                    }}
+                                />
+                            </p>
+                        )}
+                        {isObject(then) &&
+                            // With no action to offer, only a list that names something is left to untick.
+                            HOLDING.filter(
+                                ([outcome]) => actions.length || [then[outcome] ?? []].flat().length
+                            ).map(([outcome]) =>
+                                isTextsOrAbsent(then[outcome]) ? (
+                                    <Choices
+                                        key={outcome}
+                                        legend={
+                                            outcomeWord(outcome, t).charAt(0).toUpperCase() +
+                                            outcomeWord(outcome, t).slice(1)
+                                        }
+                                        options={actions}
+                                        chosen={[then[outcome] ?? []].flat().map(String)}
+                                        onChoose={(ids) => holds(outcome, ids)}
+                                    >
+                                        {NOTES[outcome as keyof typeof NOTES] && (
+                                            <p className="help">{t(NOTES[outcome as keyof typeof NOTES])}</p>
+                                        )}
+                                    </Choices>
+                                ) : (
+                                    <Unwritable
+                                        key={outcome}
+                                        what={t('rules.whatSaysTo', { words: outcomeWord(outcome, t) })}
+                                    />
+                                )
+                            )}
+                        <Problems found={found('then')} />
+                    </div>
 
                     {writable(rule.reason) ? (
-                        <TemplateField
-                            label={t('rules.reasonLabel')}
-                            context="rule.reason"
-                            value={reason}
-                            problems={reasonFound}
-                            help={t('rules.reasonHelp')}
-                            onChange={(value) => put(['reason'], value)}
-                        />
+                        <HelpBox topic="rule.reason" name={t('rules.reasonLabel')}>
+                            <TemplateField
+                                label={t('rules.reasonLabel')}
+                                context="rule.reason"
+                                value={reason}
+                                problems={reasonFound}
+                                help={t('rules.reasonHelp')}
+                                onChange={(value) => put(['reason'], value)}
+                            />
+                        </HelpBox>
                     ) : (
                         <Unwritable what={t('rules.whatReason')} />
                     )}

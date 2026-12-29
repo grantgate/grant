@@ -7,7 +7,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { environmentsOf, releaseTypesOf, strings, summaryOf } from '../action-facts.ts'
 import { askText, joinAnd } from '../builder-words.ts'
 import { member, type Step } from '../draft-document.ts'
-import { HelpButton } from '../help-button.tsx'
+import { HelpBox } from '../help-button.tsx'
 import { PlaceFlag } from '../place-flag.tsx'
 import { emptied, type SectionForm } from './action-basics.tsx'
 import { Choices } from './choices.tsx'
@@ -124,24 +124,21 @@ export function Availability({ action, document, published, canEdit, found, put 
                 onChoose={(chosen) => put(['availability', 'releaseStatuses'], chosen, 'choice')}
                 error={statuses.length ? undefined : t('action.availability.chooseStatus')}
             />
-            <div className="helpbox" data-help="action.availability.visibleWhen">
-                <div>
-                    <ExpressionField
-                        label={t('action.availability.when')}
-                        context="action.visibleWhen"
-                        value={typeof when === 'string' ? when : ''}
-                        problems={found(['availability', 'visibleWhen'])}
-                        help={t('action.availability.whenHelp')}
-                        onChange={(value) =>
-                            put(
-                                ['availability', 'visibleWhen'],
-                                value || emptied(action, published, ['availability', 'visibleWhen'])
-                            )
-                        }
-                    />
-                </div>
-                <HelpButton topic="action.availability.visibleWhen" name={t('action.availability.when')} />
-            </div>
+            <HelpBox topic="action.availability.visibleWhen" name={t('action.availability.when')}>
+                <ExpressionField
+                    label={t('action.availability.when')}
+                    context="action.visibleWhen"
+                    value={typeof when === 'string' ? when : ''}
+                    problems={found(['availability', 'visibleWhen'])}
+                    help={t('action.availability.whenHelp')}
+                    onChange={(value) =>
+                        put(
+                            ['availability', 'visibleWhen'],
+                            value || emptied(action, published, ['availability', 'visibleWhen'])
+                        )
+                    }
+                />
+            </HelpBox>
         </fieldset>
     )
 }

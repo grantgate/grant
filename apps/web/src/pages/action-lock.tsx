@@ -10,6 +10,7 @@ import { inBox } from '../action-sections.ts'
 import { joinAnd } from '../builder-words.ts'
 import { isObject, keyOf, member, type Step } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { HelpBox } from '../help-button.tsx'
 import type { SectionForm } from './action-basics.tsx'
 import { Unreadable } from './action-guards.tsx'
 import { Labelled } from './labelled.tsx'
@@ -88,17 +89,23 @@ export function LockSection({ action, document, published, canEdit, found, put }
             ) : (
                 <Unreadable what={t('lock.unreadable')} found={found(['lock'])} />
             )}
-            <Ways
-                legend={t('lock.again')}
-                name="rerun"
-                help={t('lock.againHelp')}
-                options={RERUN_POLICIES.map((policy) => [policy, t(AGAIN[policy][0]), t(AGAIN[policy][1])])}
-                chosen={holding(action.rerun, 'after_failure')}
-                onChoose={(value) =>
-                    put(['rerun'], kept(value, 'after_failure', member(live, 'rerun')), 'choice')
-                }
-                found={found(['rerun'])}
-            />
+            <HelpBox topic="action.rerun" name={t('lock.again')}>
+                <Ways
+                    legend={t('lock.again')}
+                    name="rerun"
+                    help={t('lock.againHelp')}
+                    options={RERUN_POLICIES.map((policy) => [
+                        policy,
+                        t(AGAIN[policy][0]),
+                        t(AGAIN[policy][1])
+                    ])}
+                    chosen={holding(action.rerun, 'after_failure')}
+                    onChoose={(value) =>
+                        put(['rerun'], kept(value, 'after_failure', member(live, 'rerun')), 'choice')
+                    }
+                    found={found(['rerun'])}
+                />
+            </HelpBox>
         </fieldset>
     )
 }

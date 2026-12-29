@@ -120,37 +120,40 @@ export function NotifySection({ action, document, published, canEdit, found, put
                     <p className="help">{t('notify.helpAdd')}</p>
                     <p className="help">{t('notify.helpStarts')}</p>
                     <p className="help">{t('notify.helpEnds')}</p>
-                    <table className="ledger">
-                        <thead>
-                            <tr>
-                                <th scope="col">{t('notify.channel')}</th>
-                                {RUN_EVENTS.map((event) => (
-                                    <th key={event} scope="col">
-                                        {t(WHEN[event])}
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {[...rows].map(([id, name]) => (
-                                <tr key={id}>
-                                    <th scope="row">
-                                        <span className="ledger__free">{name}</span>
-                                    </th>
+                    {/* It scrolls where the drawer leaves too little room, rather than run under it. */}
+                    <div className="relative -mx-1 overflow-x-auto px-1">
+                        <table className="ledger">
+                            <thead>
+                                <tr>
+                                    <th scope="col">{t('notify.channel')}</th>
                                     {RUN_EVENTS.map((event) => (
-                                        <td key={event}>
-                                            <input
-                                                type="checkbox"
-                                                aria-label={`${name}: ${t(WHEN[event])}`}
-                                                checked={told.has(`${event} ${id}`)}
-                                                onChange={({ target }) => tick(event, id, target.checked)}
-                                            />
-                                        </td>
+                                        <th key={event} scope="col">
+                                            {t(WHEN[event])}
+                                        </th>
                                     ))}
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody>
+                                {[...rows].map(([id, name]) => (
+                                    <tr key={id}>
+                                        <th scope="row">
+                                            <span className="ledger__free">{name}</span>
+                                        </th>
+                                        {RUN_EVENTS.map((event) => (
+                                            <td key={event}>
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={`${name}: ${t(WHEN[event])}`}
+                                                    checked={told.has(`${event} ${id}`)}
+                                                    onChange={({ target }) => tick(event, id, target.checked)}
+                                                />
+                                            </td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                 </>
             )}
             {notify.some((each) => !isEntry(each)) && <Unreadable what={t('notify.unreadablePart')} />}

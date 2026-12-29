@@ -823,6 +823,13 @@
         }
     }
 
+    /* With the drawer open there is room for the two columns only in that much wider a window. */
+    @media (min-width: 90rem) and (max-width: 111.99rem) {
+        .rulepage:is(body:has(> .helppanel) *) {
+            display: block;
+        }
+    }
+
     /* The two ways to write a condition, and its rows: a word that joins, three choices and a way out. */
     .ruleform__head .h {
         border: 0;
@@ -835,6 +842,12 @@
         align-items: center;
         justify-content: space-between;
         gap: var(--s-2) var(--s-4);
+    }
+
+    /* The condition's head has the line over it already. */
+    .ruleform__head .helphead {
+        border: 0;
+        padding: 0;
     }
 
     .ruleform .seg label:has(input:disabled) {

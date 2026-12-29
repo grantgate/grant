@@ -27,7 +27,19 @@ export const HELP_TOPICS = [
     'action.executor',
     'action.executor.config.ref',
     'action.executor.config.includeGrantContext',
-    'action.mapping'
+    'action.mapping',
+    'action.guards',
+    'action.guards.approvals',
+    'action.guards.confirm',
+    'action.lock',
+    'action.rerun',
+    'action.result',
+    'action.notify',
+    'rules',
+    'rule.appliesTo',
+    'rule.when',
+    'rule.then',
+    'rule.reason'
 ] as const
 
 export type HelpTopic = (typeof HELP_TOPICS)[number]
