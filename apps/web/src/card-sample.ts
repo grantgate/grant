@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// What a card is drawn from on the Cards page (.plan/08 §6): a made-up release that fits the project's release
-// type, fields, environments and actions. The server builds a card's input in `core` from rows the browser does
-// not have; `card-sample.test.ts` holds what is made here to what `core` makes of the same release.
+// What a card is drawn from on the Cards page (.plan/08 §6): a made-up release, and for a run's events a
+// made-up run of it, that fit the project's release type, fields, environments and actions. The server builds
+// a card's input in `core` from rows the browser does not have; `card-sample.test.ts` holds what is made here
+// to what `core` makes of the same release and run.
 
 import {
     type BlockTemplate,
@@ -9,12 +10,18 @@ import {
     type CardInput,
     type CardTemplate,
     defaultCards,
+    defaultRunTitle,
+    howToApprove,
     type Locale,
     type RenderedButton,
     renderCard,
+    strings,
     validateCardTemplate
 } from '@grantgate/card-model'
-import { isDrawn, itemsAt, type ReleaseEvent } from './card-facts.ts'
+import { LIMITS, RELEASE_STATUSES } from '@grantgate/config-model'
+import { render, stringify } from '@grantgate/expression'
+import { alsoKeys, environmentsOf, guardsAt, type Place } from './action-facts.ts'
+import { isPosted, itemsAt, type PostedEvent } from './card-facts.ts'
 import { isObject, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
 
@@ -25,7 +32,7 @@ export interface Sampled {
     /** The draft, of any shape. */
     document: unknown
     project: string
-    event: ReleaseEvent
+    event: PostedEvent
     /** The project's card in force; Grant's own where there is none. */
     card: Item | undefined
     channel: Item | undefined
@@ -36,6 +43,9 @@ export interface Sampled {
 }
 
 const MINUTE = 60_000
+/** How long the sample run took: 3 minutes 12 seconds, as `core` words it. */
+const DURATION = { seconds: 192n, en: '3m 12s', th: '3นาที 12วิ' }
+
 export const sampleLocale = (channel: Item | undefined): Locale => (channel?.locale === 'th' ? 'th' : 'en')
 
 /** By `order`, and as the document has them where it says none. */
@@ -88,6 +98,10 @@ function sampleValue(field: Item, now: Date) {
     }
 }
 
+const PEOPLE = {
+    requester: { id: 'sample-alex', name: 'Alex Kim', email: 'alex@example.com' }
+}
+
 const CHANGES = [
     { message: 'Fix sign-in on small screens', author: 'Alex Kim', pr: 128 },
     { message: 'Show the total before payment', author: 'Sam Lee', pr: 127 },
@@ -96,7 +110,7 @@ const CHANGES = [
 ]
 
 /** The release that is made up: what a release row holds. */
-export function sampleRelease(type: Item | undefined, event: ReleaseEvent, now: Date) {
+export function sampleRelease(type: Item | undefined, event: PostedEvent, now: Date) {
     const tag = sampleTag(type)
     const fields = Object.fromEntries(
         itemsAt(type, 'fields')
@@ -145,14 +159,23 @@ const availability = (action: Item, name: string) => {
     return Array.isArray(list) ? list : undefined
 }
 
-/** The actions that can run a ready release of the type, in the order they are shown. */
-const actionsFor = (document: unknown, type: Item | undefined) =>
+/** The actions that can run a release of the type, in whatever status, in the order they are shown. */
+const runnable = (document: unknown, type: Item | undefined) =>
     inOrder(itemsAt(document, 'actions')).filter(
         (action) =>
-            textOf(action.id) !== '' &&
-            availability(action, 'releaseTypes')?.includes(type?.id) === true &&
-            (availability(action, 'releaseStatuses')?.includes('ready') ?? true)
+            textOf(action.id) !== '' && availability(action, 'releaseTypes')?.includes(type?.id) === true
     )
+
+/** The status a release is in as the action runs it: ready, where it runs one that is. */
+function statusFor(action: Item) {
+    const statuses = availability(action, 'releaseStatuses') ?? ['ready']
+
+    return statuses.includes('ready') ? 'ready' : RELEASE_STATUSES.find((status) => statuses.includes(status))
+}
+
+/** The actions that can run a ready release of the type, which a release's card has buttons for. */
+const actionsFor = (document: unknown, type: Item | undefined) =>
+    runnable(document, type).filter((action) => statusFor(action) === 'ready')
 
 /**
  * A button for each action in each environment it runs in, as a ready release's card offers them. Which of
@@ -217,11 +240,79 @@ export function sampleButtons(document: unknown, type: Item | undefined): NonNul
     }
 }
 
+/** A run in no environment asks nothing of one. */
+const NOWHERE: Place = { id: '', name: '', color: 'gray', protected: false }
+
+/**
+ * The action and environment the made-up run is of, the status of its release and the approvals it waits for.
+ * One of a ready release where there is one, and of those one that asks for an approval; for the card that
+ * asks, one that asks comes first, then one that office hours make ask. No action: no such run can happen.
+ */
+export function sampleRunPlace(document: unknown, type: Item | undefined, asking = false) {
+    const environments = inOrder(itemsAt(document, 'environments'))
+    const places = environmentsOf(document)
+    const can = runnable(document, type).flatMap((action) => {
+        const status = statusFor(action)
+        const runs = availability(action, 'environments') ?? []
+        const at = runs.length ? environments.filter((each) => runs.includes(each.id)) : [undefined]
+
+        return (status ? at : []).map((environment) => {
+            const place = places.find((each) => each.id === environment?.id) ?? NOWHERE
+            const asks = guardsAt(action, place).approvals
+
+            return {
+                action,
+                environment,
+                status: status as string,
+                approvals: Number.isSafeInteger(asks) && asks > 0 ? asks : 0,
+                /** Whether office hours ask for an approval outside them, where nothing else does. */
+                hours: alsoKeys(action, document, [place]).includes('hours')
+            }
+        })
+    })
+    const worth = ({ status, approvals, hours }: (typeof can)[number]) => {
+        const ready = status === 'ready' ? 1 : 0
+        const asks = approvals > 0 ? 2 : hours ? 1 : 0
+
+        return asking ? asks * 2 + ready : ready * 4 + asks
+    }
+    // The first of those worth the most, in the order of the actions and their environments.
+    const [best] = can.toSorted((a, b) => worth(b) - worth(a))
+    const none = { action: undefined, environment: environments[0], status: 'ready', approvals: 0 }
+
+    return { ...(best ?? none), hours: can.some((each) => each.hours) }
+}
+
+/** Who has approved the made-up run, as many as it takes. */
+export const APPROVERS = ['Sam Lee', 'Kim Park', 'Jo Chan', 'Noor Ali', 'Ana Cruz']
+
+/** As `core` cuts a text of a result before a card's template reads it. */
+const cut = (text: string, limit: number) => Array.from(text).slice(0, limit).join('')
+
+/** A text of an action's result, as a finished run's card renders it; empty where it cannot be. */
+function resultText(source: unknown, activation: Record<string, unknown>, timezone: string | undefined) {
+    if (typeof source !== 'string' || source === '') return ''
+
+    const { value, error } = render(source, activation, {
+        context: 'result',
+        target: 'text',
+        ...(timezone && { timezone }),
+        strict: false
+    })
+
+    return error || value === null || value === undefined ? '' : stringify(value as never).trim()
+}
+
 /** What the card of an event is rendered with, made up to fit the project. */
 export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
     const { document, event, channel, type, now } = sampled
     const locale = sampleLocale(channel)
-    const release = sampleRelease(type, event, now)
+    // A run's card is of a release in the status the run's action takes.
+    const place = event.startsWith('run.')
+        ? sampleRunPlace(document, type, event === 'run.awaiting_approval')
+        : undefined
+    const made = sampleRelease(type, event, now)
+    const release = { ...made, ...(place && { status: place.status as typeof made.status }) }
     const projectWritten = member(document, 'project')
     const timezone = textOf(channel?.timezone) || textOf(member(projectWritten, 'timezone'))
     const projectValue = {
@@ -253,19 +344,27 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
             }
         })
     const openInGrant = `${sampled.baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(sampled.project)}/releases/${release.id}`
-    // A webhook cannot take a press back, so its card has no buttons (08 §10.1).
-    const offered = channel?.mode === 'webhook' ? { auto: [] } : sampleButtons(document, type)
-
-    return {
+    const shared = {
         cardKey: `release:${release.id}`,
         rev: 1,
         locale,
         ...(timezone && { timezone }),
-        context: {
+        lists: { changes, authors: releaseValue.authors },
+        totals: { changes: release.changesCount },
+        releaseFields
+    }
+    const urls = { openInGrant, releaseNotes: release.url, buildLog: release.buildUrl }
+    const inEvent = { ...releaseValue, changes: [], changesTruncated: false }
+    const none = { approval: null, result: null, freeze: null }
+    // A webhook cannot take a press back, so its card has no buttons (08 §10.1).
+    const offered = channel?.mode === 'webhook' ? { auto: [] } : sampleButtons(document, type)
+
+    if (event === 'release.ready' || event === 'release.failed') {
+        const context = {
             event: {
                 type: event,
                 status: release.status,
-                release: { ...releaseValue, changes: [], changesTruncated: false },
+                release: inEvent,
                 environment: null,
                 action: null,
                 run: null,
@@ -279,16 +378,154 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
             run: null,
             actor: null,
             recommendations: [],
-            approval: null,
-            result: null,
+            ...none
+        }
+
+        return {
+            ...shared,
+            context,
+            status: event === 'release.failed' ? 'failed' : null,
+            buttons: event === 'release.ready' ? offered : { auto: [] },
+            urls
+        }
+    }
+
+    const finished = event === 'run.finished'
+    const status =
+        event === 'run.awaiting_approval' ? 'awaiting_approval' : finished ? 'succeeded' : 'running'
+    const { action, environment, approvals } = place as NonNullable<typeof place>
+    const environments = itemsAt(document, 'environments')
+    const waiting = status === 'awaiting_approval'
+    const startedAt = waiting ? null : new Date(now.getTime() - 4 * MINUTE)
+    const finishedAt =
+        finished && startedAt ? new Date(startedAt.getTime() + Number(DURATION.seconds) * 1000) : null
+    const requestedBy = { name: PEOPLE.requester.name, email: PEOPLE.requester.email }
+    // The card that asks is drawn even where nothing asks yet, as one approval would have it.
+    const required = waiting ? Math.max(approvals, 1) : approvals
+    // All but the last where it still waits.
+    const approved = APPROVERS.slice(0, Math.max(waiting ? required - 1 : required, 0)).map((name, at) => ({
+        name,
+        email: `${name.split(' ')[0]?.toLowerCase()}@example.com`,
+        at: new Date(now.getTime() - (5 + at) * MINUTE)
+    }))
+    const approvedBy = approved.map(({ name, email }) => ({ name, email }))
+    const externalUrl = waiting ? null : 'https://example.com/runs/7'
+    const environmentValue = environment
+        ? {
+              id: textOf(environment.id),
+              name: textOf(environment.name) || textOf(environment.id),
+              order: BigInt(
+                  typeof environment.order === 'number' && Number.isInteger(environment.order)
+                      ? environment.order
+                      : environments.indexOf(environment)
+              ),
+              protected: environment.protected === true,
+              frozen: false,
+              freezeReason: null,
+              locked: false,
+              lockReason: null,
+              withinBusinessHours: true
+          }
+        : null
+    const actionValue = {
+        id: textOf(action?.id) || 'deploy',
+        label: textOf(action?.label) || textOf(action?.id) || 'Deploy',
+        style: textOf(action?.style) || 'default',
+        executorKind: textOf(member(member(action, 'executor'), 'kind')) || null
+    }
+    const run = {
+        id: 'sample-run',
+        number: 7n,
+        url: openInGrant,
+        status,
+        attempt: null,
+        reason: 'Hotfix for sign-in',
+        requestedBy,
+        approvedBy,
+        startedAt,
+        finishedAt,
+        durationSeconds: finishedAt ? DURATION.seconds : null,
+        externalUrl
+    }
+    const actor = {
+        id: PEOPLE.requester.id,
+        ...requestedBy,
+        orgRole: null,
+        roles: [],
+        groups: [],
+        source: 'web'
+    }
+    const decisions = approved.map(({ name, at }) => ({ name, decision: 'approved' as const, at }))
+    const scope = {
+        release: releaseValue,
+        environment: environmentValue,
+        action: actionValue,
+        run,
+        actor
+    }
+    const texts = member(action, 'result')
+    const activation = { ...scope, project: projectValue, inputs: {}, now }
+    const result = finished
+        ? {
+              status,
+              title:
+                  cut(
+                      resultText(member(member(texts, 'titles'), 'succeeded'), activation, timezone).replace(
+                          /\s+/g,
+                          ' '
+                      ),
+                      LIMITS.resultTitle
+                  ) || defaultRunTitle(actionValue.label, 'succeeded', locale),
+              note: cut(resultText(member(texts, 'note'), activation, timezone), LIMITS.resultNote) || null,
+              duration: DURATION[locale],
+              error: null
+          }
+        : null
+    return {
+        ...shared,
+        // A run that waits has a card of its own.
+        ...(waiting && { cardKey: `run:${run.id}` }),
+        context: {
+            event: {
+                type: event,
+                status,
+                release: inEvent,
+                environment: environmentValue,
+                action: actionValue,
+                run,
+                actor
+            },
+            project: projectValue,
+            ...scope,
+            now,
+            recommendations: [],
+            approval:
+                required > 0
+                    ? {
+                          required: BigInt(required),
+                          received: BigInt(waiting ? required - 1 : required),
+                          remaining: waiting ? 1n : 0n,
+                          approvers: approvedBy,
+                          decisions,
+                          expiresAt: waiting ? new Date(now.getTime() + 24 * 60 * MINUTE) : null
+                      }
+                    : null,
+            result,
             freeze: null
         },
-        lists: { changes, authors: releaseValue.authors },
-        totals: { changes: release.changesCount },
-        releaseFields,
-        status: event === 'release.failed' ? 'failed' : null,
-        buttons: event === 'release.ready' ? offered : { auto: [] },
-        urls: { openInGrant, releaseNotes: release.url, buildLog: release.buildUrl }
+        lists: {
+            ...shared.lists,
+            approvals: decisions.map(({ name, decision, at }, i) => ({
+                name,
+                email: approved[i]?.email as string,
+                decision: strings(locale).decisions[decision],
+                at: at.toISOString()
+            }))
+        },
+        status,
+        // The next steps, on the card of a run that ended while the release is ready.
+        buttons: finished && release.status === 'ready' ? offered : { auto: [] },
+        urls: { ...urls, ...(externalUrl && { runLog: externalUrl }) }
     }
 }
 
@@ -362,12 +599,21 @@ export function sampleTemplate({
         { actions: [], environments: [] }
     ).some((issue) => ['CARD-100', 'CARD-101', 'CARD-103'].includes(issue.code))
 
-    return unshaped || !template.blocks.every(isObject) ? undefined : template
+    if (unshaped || !template.blocks.every(isObject)) return undefined
+    // A release's card keeps every block; a run's says how to approve only while the run can be.
+    if (!event.startsWith('run.') || event === 'run.awaiting_approval') return template
+
+    const how = howToApprove(locale)
+
+    return {
+        ...template,
+        blocks: template.blocks.filter((block) => block.type !== 'context' || block.text !== how)
+    }
 }
 
 /** The card as the server would make it of the sample, before a platform draws it. */
 export function sampleCard(sampled: Sampled) {
-    const template = isDrawn(sampled.event) ? sampleTemplate(sampled) : undefined
+    const template = isPosted(sampled.event) ? sampleTemplate(sampled) : undefined
 
     if (!template) return undefined
 

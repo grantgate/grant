@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment node
-// The made-up release of the Cards page, held against what the server makes of the same one.
-import { type CardTemplate, defaultCards, type Locale, renderCard } from '@grantgate/card-model'
-import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
-import { releaseButtons, releaseCardInput, selectCardTemplate } from '@grantgate/core'
+// The made-up release and run of the Cards page, held against what the server makes of the same ones.
+import { type CardTemplate, defaultCards, howToApprove, type Locale, renderCard } from '@grantgate/card-model'
+import { type ProjectConfig, parseConfig, runApprovalRequirement } from '@grantgate/config-model'
+import { releaseButtons, releaseCardInput, runCardInput, selectCardTemplate } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
-import type { ReleaseEvent } from './card-facts.ts'
-import { sampleButtons, sampleCard, sampleInput, sampleRelease, sampleTemplate } from './card-sample.ts'
+import { POSTED_EVENTS, type PostedEvent } from './card-facts.ts'
+import {
+    APPROVERS,
+    sampleButtons,
+    sampleCard,
+    sampleInput,
+    sampleRelease,
+    sampleRunPlace,
+    sampleTemplate
+} from './card-sample.ts'
 import { starterDocument } from './draft-data.ts'
 
 const NOW = new Date('2026-12-29T03:00:00.000Z')
@@ -54,8 +62,7 @@ const document_ = {
 }
 const config = parseConfig(document_).config as ProjectConfig
 const project = { id: 'sample-project', slug: 'web', name: 'Web shop' }
-const DRAWN = ['release.ready', 'release.failed'] as const
-const sampled = (event: ReleaseEvent, locale: Locale = 'en') => ({
+const sampled = (event: PostedEvent, locale: Locale = 'en') => ({
     document: document_,
     project: 'web',
     event,
@@ -66,26 +73,86 @@ const sampled = (event: ReleaseEvent, locale: Locale = 'en') => ({
     now: NOW
 })
 
-/** What `core` makes of the same release. */
-function served(event: ReleaseEvent, locale: Locale) {
+/** What `core` makes of the same release, and for a run's event of the same run. */
+function served(event: PostedEvent, locale: Locale, document: object = document_) {
+    const config = parseConfig(document).config as ProjectConfig
+    const place = event.startsWith('run.')
+        ? sampleRunPlace(document, type, event === 'run.awaiting_approval')
+        : undefined
     // The columns a card does not read are left out.
-    const release = sampleRelease(type, event, NOW) as unknown as Parameters<
-        typeof releaseCardInput
-    >[0]['release']
-    const channel = { id: 'team', locale } as ProjectConfig['channels'][number]
-    const buttons = sampleButtons(document_, type)
+    const release = {
+        ...sampleRelease(type, event, NOW),
+        ...(place && { status: place.status })
+    } as unknown as Parameters<typeof releaseCardInput>[0]['release']
+    const channel = config.channels[0] ?? ({ id: 'team', locale } as ProjectConfig['channels'][number])
+    const buttons = sampleButtons(document, type)
+    const options = { release, config, project, channel, baseUrl: BASE, now: NOW, revision: 1 }
 
-    return releaseCardInput({
-        release,
-        config,
-        project,
-        channel,
-        baseUrl: BASE,
-        now: NOW,
-        revision: 1,
-        event,
-        ...(event === 'release.ready' && { buttons })
+    if (event === 'release.ready' || event === 'release.failed') {
+        return releaseCardInput({
+            ...options,
+            event,
+            ...(event === 'release.ready' && { buttons })
+        })
+    }
+
+    const status = {
+        'run.awaiting_approval': 'awaiting_approval',
+        'run.started': 'running',
+        'run.finished': 'succeeded'
+    } as const
+    const waiting = event === 'run.awaiting_approval'
+    const { action: ran, environment } = place as NonNullable<typeof place>
+    // What the server's own measure asks of that run: its card that asks is never of none.
+    const asked = runApprovalRequirement(
+        config.actions.find(({ id }) => id === ran?.id) as ProjectConfig['actions'][number],
+        config.environments.find(({ id }) => id === environment?.id) ?? null,
+        false
+    ).required
+    const required = waiting ? Math.max(asked, 1) : asked
+    const approvals = APPROVERS.slice(0, waiting ? required - 1 : required)
+    const startedAt = waiting ? null : new Date(NOW.getTime() - 240_000)
+    const person = (id: string, name: string) => ({
+        id,
+        name,
+        email: `${name.split(' ')[0]?.toLowerCase()}@example.com`
     })
+
+    return runCardInput({
+        ...options,
+        admitted: config,
+        // As the server gives them: on the card of an ended run whose release is still ready.
+        ...(event === 'run.finished' && place?.status === 'ready' && { buttons }),
+        placement: { card: waiting ? 'approval' : 'release', event, status: status[event], posts: true },
+        people: {
+            requester: person('sample-alex', 'Alex Kim'),
+            decisions: approvals.map((name, at) => ({
+                ...person(`sample-${at}`, name),
+                decision: 'approved' as const,
+                at: new Date(NOW.getTime() - (5 + at) * 60_000),
+                counts: true
+            })),
+            endedBy: null
+        },
+        run: {
+            id: 'sample-run',
+            number: 7,
+            status: status[event],
+            source: 'web',
+            actionId: ran?.id as string,
+            environmentId: environment?.id as string,
+            releaseRevision: 1,
+            reason: 'Hotfix for sign-in',
+            approvalsRequired: required,
+            queued: !waiting,
+            expiresAt: waiting ? new Date(NOW.getTime() + 86_400_000) : null,
+            sent: !waiting,
+            externalUrl: waiting ? null : 'https://example.com/runs/7',
+            result: null,
+            startedAt,
+            finishedAt: event === 'run.finished' && startedAt ? new Date(startedAt.getTime() + 192_000) : null
+        }
+    }).input
 }
 
 /** A card of every path a template reads that the sample fills. */
@@ -117,7 +184,34 @@ const PATHS = [
     'release.deployments.staging.status',
     'event.type',
     'event.status',
-    'event.release.tag'
+    'event.release.tag',
+    'environment.name',
+    'environment.order',
+    'environment.protected',
+    'environment.frozen',
+    'environment.withinBusinessHours',
+    'action.label',
+    'action.executorKind',
+    'run.number',
+    'run.url',
+    'run.status',
+    'run.reason',
+    'run.requestedBy.name',
+    'run.requestedBy.email',
+    'run.startedAt',
+    'run.durationSeconds',
+    'run.externalUrl',
+    'actor.name',
+    'actor.source',
+    'approval.required',
+    'approval.received',
+    'approval.remaining',
+    'approval.expiresAt',
+    'result.status',
+    'result.title',
+    'result.note',
+    'result.duration',
+    'result.error'
 ]
 const everything: CardTemplate = {
     event: 'release.ready',
@@ -139,8 +233,9 @@ const everything: CardTemplate = {
             item: '{{ item.shortSha }} {{ item.author }} {{ item.pr }}'
         },
         { type: 'list', source: 'authors' },
+        { type: 'list', source: 'approvals' },
         { type: 'actions', items: 'auto' },
-        { type: 'links', items: ['release_notes', 'build_log', 'open_in_grant'] }
+        { type: 'links', items: ['release_notes', 'build_log', 'run_log', 'open_in_grant'] }
     ]
 }
 /** The card above, and the rest of the paths, five facts to a card. */
@@ -161,10 +256,10 @@ const cards: CardTemplate[] = [
 ]
 
 describe('the sample a card is drawn from', () => {
-    it('is what the server would make of that release', () => {
+    it('is what the server would make of that release and run', () => {
         expect(config).toBeDefined()
 
-        for (const event of DRAWN) {
+        for (const event of POSTED_EVENTS) {
             for (const locale of ['en', 'th'] as const) {
                 const here = sampleInput(sampled(event, locale))
                 const there = served(event, locale)
@@ -175,6 +270,122 @@ describe('the sample a card is drawn from', () => {
                 }
             }
         }
+    })
+
+    it('asks as many approvals of a run as the server would, and none of one that waits for none', () => {
+        const [deploy, notify] = document_.actions
+        const long = 'Check {{ environment.name }}. '.repeat(40)
+        const asking = (approvals: number) => ({
+            ...document_,
+            actions: [
+                { ...notify, guards: { approvals: { required: 0 } } },
+                {
+                    ...deploy,
+                    guards: { approvals: { required: approvals } },
+                    result: { titles: { succeeded: long }, note: long }
+                }
+            ]
+        })
+        const open = {
+            ...document_,
+            environments: document_.environments.map(({ protected: _, ...each }) => each)
+        }
+
+        for (const [document, asks] of [
+            [asking(3), 3],
+            [open, 0]
+        ] as const) {
+            expect(sampleRunPlace(document, type).approvals).toBe(asks)
+            for (const event of POSTED_EVENTS.filter((each) => each.startsWith('run.'))) {
+                const here = sampleInput({ ...sampled(event), document })
+                const there = served(event, 'en', document)
+
+                for (const template of [defaultCards('en')[event], ...cards]) {
+                    const card = { ...template, event }
+                    expect(renderCard(card, here)).toEqual(renderCard(card, there))
+                }
+            }
+        }
+    })
+
+    it('takes a run’s action from one that asks for approval, and says where no action can run', () => {
+        expect(sampleRunPlace(document_, type).environment?.id).toBe('production')
+        expect(sampleRunPlace({ ...document_, actions: [] }, type).action).toBeUndefined()
+        expect(sampleRunPlace({ ...document_, actions: 'none' }, type).action).toBeUndefined()
+        expect(sampleRunPlace(document_, { id: 'nothing' }).action).toBeUndefined()
+    })
+
+    it('takes a run of a release in another status where no action runs a ready one', () => {
+        const [deploy] = document_.actions
+        const rollback = {
+            ...document_,
+            actions: [
+                { ...deploy, availability: { ...deploy?.availability, releaseStatuses: ['superseded'] } }
+            ]
+        }
+
+        expect(sampleRunPlace(rollback, type)).toMatchObject({
+            status: 'superseded',
+            action: { id: 'deploy' }
+        })
+        expect(sampleButtons(rollback, type).auto).toEqual([])
+        for (const event of POSTED_EVENTS.filter((each) => each.startsWith('run.'))) {
+            const here = sampleInput({ ...sampled(event), document: rollback })
+            const there = served(event, 'en', rollback)
+
+            for (const template of [defaultCards('en')[event], ...cards]) {
+                const card = { ...template, event }
+                expect(renderCard(card, here)).toEqual(renderCard(card, there))
+            }
+        }
+    })
+
+    it('takes one of a ready release first, but for the card that asks one that asks', () => {
+        const [deploy, notify] = document_.actions
+        const both = {
+            ...document_,
+            actions: [
+                { ...notify, id: 'plain' },
+                {
+                    ...deploy,
+                    availability: { ...deploy?.availability, releaseStatuses: ['failed', 'superseded'] }
+                }
+            ]
+        }
+
+        expect(sampleRunPlace(both, type)).toMatchObject({ status: 'ready', approvals: 0 })
+        expect(sampleRunPlace(both, type, true)).toMatchObject({
+            status: 'failed',
+            approvals: 1,
+            environment: { id: 'production' }
+        })
+    })
+
+    it('says where office hours make a run ask, and takes such a place for the card that asks', () => {
+        const hours = {
+            ...document_,
+            environments: [
+                { id: 'staging', name: 'Staging' },
+                {
+                    id: 'production',
+                    name: 'Production',
+                    policies: {
+                        businessHours: {
+                            days: { mon: [['09:00', '18:00']] },
+                            outside: 'require_approval'
+                        }
+                    }
+                }
+            ]
+        }
+
+        expect(parseConfig(hours).config).toBeDefined()
+        expect(sampleRunPlace(hours, type, true)).toMatchObject({
+            hours: true,
+            approvals: 0,
+            environment: { id: 'production' }
+        })
+        expect(sampleRunPlace(document_, type, true).hours).toBe(false)
     })
 
     it('takes the project’s card in the place of Grant’s own, as the server does', () => {
@@ -264,6 +475,17 @@ describe('the sample a card is drawn from', () => {
         expect(tag({ toString: 1 })).toBe('v1.4.2')
     })
 
+    it('says how to approve only while the run can be, and leaves a release’s card as it is', () => {
+        const card = { blocks: [{ type: 'context', text: howToApprove('en') }, { type: 'divider' }] }
+        const kept = (event: PostedEvent) =>
+            sampleTemplate({ event, card, channel: undefined })?.blocks.length
+
+        expect(kept('release.ready')).toBe(2)
+        expect(kept('run.awaiting_approval')).toBe(2)
+        expect(kept('run.started')).toBe(1)
+        expect(kept('run.finished')).toBe(1)
+    })
+
     it('draws nothing of a card written as no card is', () => {
         const event = 'release.ready'
         const odd = [
@@ -300,7 +522,7 @@ describe('the sample a card is drawn from', () => {
             variables: [{ key: odd, value: odd }]
         }
 
-        for (const event of DRAWN) {
+        for (const event of POSTED_EVENTS) {
             const card = sampleCard({
                 ...sampled(event),
                 document,

@@ -301,7 +301,7 @@ function telling(config: unknown, settings: Executor['settings'] = []) {
 export type AlsoKey = 'rule' | 'hours'
 
 /** What may ask for more than the configuration alone says: a rule, and business hours (06, 12 §14). */
-function alsoKeys(action: Item, document: unknown, places: readonly Place[]): AlsoKey[] {
+export function alsoKeys(action: Item, document: unknown, places: readonly Place[]): AlsoKey[] {
     const id = text(action.id)
     const rule = itemsAt(document, 'rules').some((each) =>
         ['warn', 'requireApproval'].some((list) => strings(member(each.then, list)).includes(id ?? ''))

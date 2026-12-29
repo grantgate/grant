@@ -312,17 +312,13 @@ describe('the card shown', () => {
     })
 
     it('opens at the message of its address', async () => {
-        await open(project, '?event=release.failed')
+        const environments = [{ id: 'production', name: 'Production', protected: true }]
+        const actions = [manual('deploy', 'Deploy')]
+        await open({ ...project, environments, actions }, '?event=run.awaiting_approval')
 
-        expect(shown().querySelector('h2')?.textContent).toBe('The card: A build fails')
-        expect(drawn().textContent).toContain('Failed')
-    })
-
-    it('draws none for a run yet, whose rows are not pressed', async () => {
-        await open(starter, '?event=run.started')
-
-        expect(shown().querySelector('h2')?.textContent).toBe('The card: A release is ready')
-        expect(event('run.started').querySelector('button')).toBeNull()
+        expect(shown().querySelector('h2')?.textContent).toBe('The card: A run waits for approval')
+        expect(drawn().textContent).toContain('0 of 1')
+        expect(shown().textContent).toContain('The release and the run on it are made up')
     })
 
     /** Presses a message of the list on a page with the card below it, or beside it. */
@@ -390,6 +386,45 @@ describe('the card shown', () => {
 
         expect(shown().textContent).toContain('What the rules recommend is not shown here.')
         expect(shown().textContent).toContain('no buttons that run anything')
+    })
+
+    it('says where no action can run that no card of a run is posted', async () => {
+        await open(starter, '?event=run.started')
+
+        expect(shown().textContent).toContain('No action can run for this release type')
+        expect(shown().textContent).not.toContain('made up to fit')
+    })
+
+    it('says where nothing asks for an approval that no card asking is posted', async () => {
+        const actions = [manual('deploy', 'Deploy')]
+        const open_ = { ...starter, environments: [{ id: 'production', name: 'Production' }], actions }
+        await open(open_, '?event=run.awaiting_approval')
+
+        expect(shown().textContent).toContain('asks for an approval yet')
+        expect(shown().textContent).toContain('0 of 1')
+    })
+
+    it('names office hours where they alone make a run ask', async () => {
+        const businessHours = { days: { mon: [['09:00', '18:00']] }, outside: 'require_approval' }
+        const environments = [{ id: 'production', name: 'Production', policies: { businessHours } }]
+        const actions = [manual('deploy', 'Deploy')]
+        await open({ ...starter, environments, actions }, '?event=run.awaiting_approval')
+
+        expect(shown().textContent).toContain('outside its office hours')
+        expect(shown().textContent).not.toContain('asks for an approval yet')
+    })
+
+    it('says neither where an action runs and waits for an approval', async () => {
+        const actions = [manual('deploy', 'Deploy')]
+        const guarded = {
+            ...starter,
+            environments: [{ id: 'production', name: 'Production', protected: true }],
+            actions
+        }
+        await open(guarded, '?event=run.awaiting_approval')
+
+        expect(shown().textContent).not.toContain('asks for an approval yet')
+        expect(shown().textContent).not.toContain('No action can run')
     })
 
     it('is the project’s own where that is in force, with what it was cut by said', async () => {

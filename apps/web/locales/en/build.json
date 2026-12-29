@@ -717,6 +717,7 @@
         "inEnglish": "In English.",
         "inThai": "In Thai.",
         "madeUp": "The release on it is made up to fit this project.",
+        "madeUpRun": "The release and the run on it are made up to fit this project.",
         "undrawable": "This card cannot be drawn: it is written in a way no card can be. Publishing says what is wrong with it.",
         "buttonsVary": "The buttons are an example: which ones a card has is decided by the rules, guards and freezes at the time.",
         "webhook": "A webhook channel cannot take a press back, so its card has no buttons that run anything.",
@@ -724,7 +725,10 @@
         "buttons": "Buttons",
         "image": "Image: {alt}",
         "showMore": "Show more",
-        "showLess": "Show less"
+        "showLess": "Show less",
+        "noRun": "No action can run for this release type, so Grant posts no card of a run for it. The card here is only an example.",
+        "noApprovalAsked": "No action of this release type asks for an approval yet, so Grant posts no card that asks for one, unless a rule does. Here it is as it would look with one approval.",
+        "noApprovalButHours": "No action of this release type asks for an approval by itself, but outside its office hours an environment asks for one, so Grant posts the card that asks then, or where a rule does. Here it is as it would look with one approval."
     },
     "list": {
         "comma": ", ",

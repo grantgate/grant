@@ -10,12 +10,11 @@ import {
     canPost,
     cardInForce,
     channelName,
-    isDrawn,
+    isPosted,
     itemsAt,
     notPosted,
     POSTED_EVENTS,
     type PostedEvent,
-    type ReleaseEvent,
     scopeOf,
     unreadableList
 } from '../card-facts.ts'
@@ -50,14 +49,14 @@ export function ProjectCards() {
     const type = picked(types, search.type)
     const choose = (chosen: { event?: string; channel?: string; type?: string }) =>
         void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
-    const shown: ReleaseEvent = isDrawn(search.event) ? search.event : 'release.ready'
+    const shown: PostedEvent = isPosted(search.event) ? search.event : 'release.ready'
     const inForce = (event: PostedEvent) =>
         cardInForce(cards, event, textOf(channel?.id) || null, textOf(type?.id) || null)
     const section = useRef<HTMLElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
     // A new one for each press, so that a press of the card already shown is answered too.
-    const [pressed, setPressed] = useState<{ event: ReleaseEvent; below: boolean }>()
-    const show = (event: ReleaseEvent) => {
+    const [pressed, setPressed] = useState<{ event: PostedEvent; below: boolean }>()
+    const show = (event: PostedEvent) => {
         choose({ event })
         setPressed({ event, below: !window.matchMedia('(min-width: 72rem)').matches })
     }
@@ -128,18 +127,14 @@ export function ProjectCards() {
                                 <li key={event} data-event={event} className="actrow">
                                     <div className="actrow__what">
                                         <h2 className="h">
-                                            {isDrawn(event) ? (
-                                                <button
-                                                    type="button"
-                                                    className="cardevent"
-                                                    aria-pressed={event === shown}
-                                                    onClick={() => show(event)}
-                                                >
-                                                    {t(EVENT_WORDS[event])}
-                                                </button>
-                                            ) : (
-                                                t(EVENT_WORDS[event])
-                                            )}
+                                            <button
+                                                type="button"
+                                                className="cardevent"
+                                                aria-pressed={event === shown}
+                                                onClick={() => show(event)}
+                                            >
+                                                {t(EVENT_WORDS[event])}
+                                            </button>
                                         </h2>
                                         <p className="actrow__says">
                                             {used ? t('cards.usesYours') : t('cards.usesGrants')}
