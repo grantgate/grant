@@ -20,6 +20,8 @@ import {
     AuditOrganizationPage,
     AuditProjectPage,
     EnvironmentsPage,
+    ReleaseTypePage,
+    ReleaseTypesPage,
     RulePage,
     RulesPage
 } from './pages/lazy-page.tsx'
@@ -126,6 +128,18 @@ const environmentsRoute = createRoute({
     path: 'environments',
     component: EnvironmentsPage
 })
+// Loaded by themselves, as only who sets a project up opens them.
+const releaseTypesRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'release-types',
+    component: ReleaseTypesPage
+})
+const releaseTypeRoute = createRoute({
+    getParentRoute: () => configureRoute,
+    path: 'release-types/$type',
+    validateSearch: readAt,
+    component: ReleaseTypePage
+})
 const actionsRoute = createRoute({
     getParentRoute: () => configureRoute,
     path: 'actions',
@@ -224,6 +238,8 @@ const router = createRouter({
         configureRoute.addChildren([
             configureIndexRoute,
             environmentsRoute,
+            releaseTypesRoute,
+            releaseTypeRoute,
             actionsRoute,
             actionRoute,
             rulesRoute,

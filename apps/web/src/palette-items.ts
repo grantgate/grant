@@ -113,6 +113,17 @@ export function itemsOf({
             params: { project }
         })
     }
+    for (const type of releaseTypesOf(document)) {
+        if (!type.id) continue
+        add({
+            id: `release-type-${type.id}`,
+            group: group.project,
+            label: type.name,
+            hint: 'Release type',
+            to: '/projects/$project/configure/release-types/$type',
+            params: { project, type: type.id }
+        })
+    }
     for (const action of actionsOf(document)) {
         if (typeof action.id !== 'string' || !action.id) continue
         add({

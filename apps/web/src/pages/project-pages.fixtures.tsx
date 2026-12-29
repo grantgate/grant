@@ -2,7 +2,7 @@
 // Test support for the project pages: the real router and queries against a scripted server that keeps
 // the API's ETag and approval rules (09 D-09.26, 12 §17). Imported by tests only.
 
-import { AUDIT_ACTIONS } from '@grantgate/config-model'
+import { AUDIT_ACTIONS, parseConfig } from '@grantgate/config-model'
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
     createMemoryHistory,
@@ -53,6 +53,8 @@ import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
 import { CreateRelease } from './release-create.tsx'
+import { ProjectReleaseType } from './release-type.tsx'
+import { ProjectReleaseTypes } from './release-types.tsx'
 import { Release, Releases, readReleaseSearch } from './releases.tsx'
 import { ProjectRule } from './rule.tsx'
 import { ProjectRules } from './rules.tsx'
@@ -1467,6 +1469,17 @@ export async function render(path: string, framed = false, prime?: (client: Quer
                     validateSearch: readActionSearch,
                     component: ProjectAction
                 }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'release-types',
+                    component: ProjectReleaseTypes
+                }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'release-types/$type',
+                    validateSearch: readAt,
+                    component: ProjectReleaseType
+                }),
                 createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules }),
                 createRoute({
                     getParentRoute: () => configure,
@@ -1585,6 +1598,17 @@ export const refetchRevisions = async () => {
         void queries.refetchQueries({ queryKey: ['revision-history'] })
     })
     await settle(page)
+}
+
+/**
+ * A document as publishing stores it: parsed, so that every default is written out, which is what the next
+ * draft starts from.
+ */
+export function asStored(document: unknown) {
+    const { config, issues } = parseConfig(document)
+    if (!config) throw new Error(`Not a configuration: ${issues.map((issue) => issue.message).join('; ')}`)
+
+    return config
 }
 
 /** Gives each test of the calling file a fresh scripted server and page. */

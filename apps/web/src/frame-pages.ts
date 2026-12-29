@@ -13,6 +13,7 @@ import {
     PasskeyIcon,
     ProjectsIcon,
     ReleasesIcon,
+    ReleaseTypesIcon,
     RulesIcon,
     RunsIcon,
     ShieldIcon,
@@ -35,6 +36,7 @@ export type FrameLabelKey =
     | 'nav.runs'
     | 'nav.configuration'
     | 'nav.environments'
+    | 'nav.releaseTypes'
     | 'nav.actions'
     | 'nav.rules'
     | 'nav.access'
@@ -131,6 +133,13 @@ export const projectPages: FramePage[] = [
         labelKey: 'nav.environments',
         to: '/projects/$project/configure/environments',
         Icon: GlobeIcon,
+        exact: false
+    },
+    {
+        id: 'release-types',
+        labelKey: 'nav.releaseTypes',
+        to: '/projects/$project/configure/release-types',
+        Icon: ReleaseTypesIcon,
         exact: false
     },
     {

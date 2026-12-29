@@ -93,6 +93,17 @@ export const environmentsChunk = chunkOf(() =>
 
 export const EnvironmentsPage = () => <Chunk of={environmentsChunk} />
 
+export const releaseTypesChunk = chunkOf(() =>
+    import('./release-types.tsx').then((module) => module.ProjectReleaseTypes)
+)
+
+export const ReleaseTypesPage = () => <Chunk of={releaseTypesChunk} />
+export const releaseTypeChunk = chunkOf(() =>
+    import('./release-type.tsx').then((module) => module.ProjectReleaseType)
+)
+
+export const ReleaseTypePage = () => <Chunk of={releaseTypeChunk} />
+
 export const rulesChunk = chunkOf(() => import('./rules.tsx').then((module) => module.ProjectRules))
 
 export const RulesPage = () => <Chunk of={rulesChunk} />

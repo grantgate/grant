@@ -235,6 +235,15 @@ const TRAILS = {
         ['nav.configuration', '/projects/$project'],
         ['nav.environments']
     ],
+    '/projects/$project/configure/release-types': [
+        ['nav.configuration', '/projects/$project'],
+        ['nav.releaseTypes']
+    ],
+    '/projects/$project/configure/release-types/$type': [
+        ['nav.configuration', '/projects/$project'],
+        ['nav.releaseTypes', '/projects/$project/configure/release-types'],
+        ['crumbs.releaseType']
+    ],
     '/projects/$project/configure/actions': [['nav.configuration', '/projects/$project'], ['nav.actions']],
     '/projects/$project/configure/actions/$action': [
         ['nav.configuration', '/projects/$project'],
