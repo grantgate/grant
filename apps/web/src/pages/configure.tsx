@@ -44,6 +44,8 @@ export interface Builder {
     /** What is published, to mark what differs; undefined before the first publish. */
     published: unknown
     canEdit: boolean
+    /** Has the permission, whether or not the draft can be changed now. */
+    canConfigure: boolean
     /** What the server holds, once it holds all of this: what a tool of the server can be asked about. */
     saved?: { draft: boolean; version: string } | undefined
     /** Of the server's last check while nothing changed since it, else of the browser's. */
@@ -320,6 +322,7 @@ function Live({
         document: state.document,
         published: published.data?.document,
         canEdit,
+        canConfigure,
         saved: state.unsaved
             ? undefined
             : { draft: stored.draft !== null, version: String(versionOf(stored)) },

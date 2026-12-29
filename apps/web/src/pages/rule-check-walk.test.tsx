@@ -137,6 +137,7 @@ const builder = (): Builder =>
         },
         published: undefined,
         canEdit: current.canEdit,
+        canConfigure: true,
         issues: [],
         edit: () => undefined,
         setUnfinished: () => {},

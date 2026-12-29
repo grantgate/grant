@@ -1852,5 +1852,45 @@
             "done": "Done",
             "unfinished": "Finish the conditions first, or remove the row that is not finished."
         }
+    },
+    "trial": {
+        "title": "Try it",
+        "lede": "Pick an event to see where the draft as it is now would send it, if it happened now. A channel that already has the card of a run also sees it updated, whatever the routes say by then. Nothing is posted.",
+        "needsType": "Add a release type first: every event is of a release.",
+        "event": "Event",
+        "status": "How it ended",
+        "releaseType": "Release type",
+        "environment": "Environment",
+        "noEnvironment": "No environment",
+        "action": "Action",
+        "anyAction": "Not said",
+        "go": "See where it goes",
+        "going": "Looking…",
+        "stale": "Something changed since. Try again.",
+        "nobody": "No channel gets it.",
+        "gets": "{count, plural, one {# channel gets it} other {# channels get it}}",
+        "may": "{count, plural, one {# channel may get it} other {# channels may get it}}",
+        "maybe": "May get it",
+        "byRoutes": "{count, plural, one {by the route {names}} other {by the routes {names}}}",
+        "byDefault": "as the default channel",
+        "byAction": "{count, plural, one {because the action {names} sends to it} other {because the actions {names} send to it}}",
+        "unreached": "No card reaches it: see the channel above.",
+        "routes": "What each route says",
+        "result": {
+            "matched": "takes it",
+            "notMatched": "does not take it",
+            "depends": "depends on what is not picked",
+            "failed": "cannot be judged, so it sends nothing",
+            "notReached": "is not read, as a route before it ends the reading",
+            "notTried": "was not tried: the trial ran out of work"
+        },
+        "dependsHelp": "What is not picked here is such as which action runs, who runs it, or the version and fields of the release. The real event has them.",
+        "ifAction": "{count, plural, one {if the action that runs is {names}} other {if the action that runs is one of {names}}}",
+        "ranOut": "The conditions take more work than one trial has, so which channels get it is not fully known. Shorten the conditions. For a run, picking the action can also help.",
+        "invalid": "The draft has errors, so nothing was tried. Fix these first.",
+        "at": {
+            "route": "Route {name}",
+            "channel": "Channel {name}"
+        }
     }
 }
