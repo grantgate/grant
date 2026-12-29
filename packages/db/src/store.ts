@@ -206,7 +206,7 @@ export interface JobFailure {
     retryable: boolean
 }
 
-export type CreateRunResult =
+export type CreateRunResult = (
     | { created: true; run: RunRow }
     /** Someone holds the lock or the environment: the caller answers "Started by <holder.actorId>". */
     | { created: false; reason: 'locked'; holder: RunRow }
@@ -229,6 +229,10 @@ export type CreateRunResult =
               | 'access_busy'
               | 'session_changed'
       }
+) & {
+    /** Overdue approvals in the way that the write expired, though it may have refused the run. */
+    expired?: string[]
+}
 
 /**
  * A conditional status change, optionally bounded by the database's clock and by what the run was judged from.
@@ -446,8 +450,11 @@ export interface RunStore extends RunRepository {
      * inserted by this call (lock held, duplicate id or idempotency key), no job is written.
      */
     createRun(run: NewRun, jobs?: readonly NewJob[]): Promise<CreateRunResult>
-    /** Expires up to `limit` overdue requests and records their events atomically. Null uses the database clock. */
-    expireDueApprovals(now: Date | null, limit: number): Promise<number>
+    /**
+     * Expires up to `limit` overdue requests and records their events atomically, and answers which. Null
+     * uses the database clock.
+     */
+    expireDueApprovals(now: Date | null, limit: number): Promise<string[]>
     /** Expire one overdue approval only while its project belongs to this organization.
      * This is not a replay authorization check. Null uses the database clock.
      */

@@ -283,7 +283,9 @@ export async function expireApprovals(
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
     limit?: number,
-    guardedRun?: { id: string; version: number }
+    guardedRun?: { id: string; version: number },
+    /** Told the runs this expired. */
+    expiredIds?: (ids: string[]) => void
 ): Promise<number> {
     const pick = limit === undefined ? sql`FOR UPDATE` : sql`LIMIT ${limit} FOR UPDATE SKIP LOCKED`
     // Read a single wall-clock sample during execution, not before waiting for a table lock.
@@ -295,7 +297,12 @@ export async function expireApprovals(
     // Never move the run back in time, across clock skew or a wait behind an approval.
     const finished = expiryTime(at)
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
-    const result = await tx.execute<{ expired: number; recorded: number; event_id: string | null }>(sql`
+    const result = await tx.execute<{
+        expired: number
+        recorded: number
+        event_id: string | null
+        ids: string[]
+    }>(sql`
         WITH ${sampled} due AS (
             SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                 AND (${selection}) ORDER BY expires_at, id ${pick}
@@ -311,8 +318,10 @@ export async function expireApprovals(
         RETURNING id)
         SELECT (SELECT count(*)::integer FROM expired) AS expired,
                (SELECT count(*)::integer FROM events) AS recorded,
-               (SELECT min(id)::text FROM events) AS event_id`)
+               (SELECT min(id)::text FROM events) AS event_id,
+               ARRAY(SELECT id::text FROM expired) AS ids`)
     const { expired, recorded, event_id } = result.rows[0] ?? { expired: 0, recorded: 0, event_id: null }
+    expiredIds?.(result.rows[0]?.ids ?? [])
     if (guardedRun && (expired !== recorded || expired > 1))
         throw new Error('Approval expiry event was not recorded')
     if (guardedRun && expired === 1) {
@@ -576,12 +585,18 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         appendCallbackEvent: (input) => appendPgCallbackEvent(db, input, insertJob),
         recordCallbackMismatch: (input) => recordPgCallbackMismatch(db, input),
         async expireDueApprovals(now, limit) {
-            if (!Number.isSafeInteger(limit) || limit < 1) return 0
+            if (!Number.isSafeInteger(limit) || limit < 1) return []
+            let expired: string[] = []
             // A concurrent sweep can commit after this statement takes its snapshot but before it
             // locks a candidate. Read committed skips the now-expired row instead of aborting the batch.
-            return db.transaction((tx) => expireApprovals(tx, now, sql`true`, 'approval_expired', limit), {
-                isolationLevel: 'read committed'
-            })
+            await db.transaction(
+                (tx) =>
+                    expireApprovals(tx, now, sql`true`, 'approval_expired', limit, undefined, (ids) => {
+                        expired = ids
+                    }),
+                { isolationLevel: 'read committed' }
+            )
+            return expired
         },
         async expireRunApproval({ orgId }, id, now) {
             if (!isUuid(orgId) || !isUuid(id)) return false
@@ -858,7 +873,12 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 if (!reading) throw new Error('Could not sample the run admission clock')
                 return reading
             }
+            const expired: string[] = []
+            const answer = (result: CreateRunResult) => (expired.length > 0 ? { ...result, expired } : result)
+
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
+                // Counted only once the transaction that expired them has committed.
+                let expiring: string[] = []
                 const created = await db
                     .transaction(
                         async (tx) => {
@@ -962,7 +982,13 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                     a.timeWindow ? null : (checkedAt ?? null),
                                     sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
                                 AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
-                                AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}`
+                                AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}`,
+                                    'approval_expired',
+                                    undefined,
+                                    undefined,
+                                    (ids) => {
+                                        expiring = ids
+                                    }
                                 )
                             }
 
@@ -1030,6 +1056,10 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                         },
                         { isolationLevel: 'read committed' }
                     )
+                    .then((result) => {
+                        expired.push(...expiring)
+                        return result
+                    })
                     .catch((error: unknown) => {
                         if (error === accessChanged) return 'access_changed' as const
                         if (error === windowClosed) return 'outside_window' as const
@@ -1041,12 +1071,12 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                         throw error
                     })
 
-                if (typeof created === 'object') return created
+                if (typeof created === 'object') return answer(created)
                 if (session && created === false) continue
                 const conflict = await explain(input, created)
 
                 if (conflict) {
-                    return conflict
+                    return answer(conflict)
                 }
                 // The lock holder finished between the insert and the lookup: try again.
             }

@@ -626,6 +626,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             })
                             .where(eq(project.id, projectId))
 
+                        let expired: string[] = []
                         if (current.published_revision_id) {
                             const [previous] = await tx
                                 .select({ document: configRevision.document })
@@ -640,7 +641,12 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                                 AND project_id = ${projectId}::uuid
                                 AND (${changed.all} OR (config_revision_id IS NOT NULL AND (action_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(changed.actions)}::jsonb))
                                   OR environment_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(changed.environments)}::jsonb)))))`,
-                                    'config_changed'
+                                    'config_changed',
+                                    undefined,
+                                    undefined,
+                                    (ids) => {
+                                        expired = ids
+                                    }
                                 )
                             }
                         }
@@ -664,7 +670,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             }
                         }
 
-                        return { published: true, number } as const
+                        return { published: true, number, ...(expired.length > 0 && { expired }) } as const
                     },
                     { isolationLevel: 'read committed' }
                 )

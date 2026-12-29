@@ -346,12 +346,12 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
         const first = await waiting()
         exec('UPDATE run SET expires_at = ? WHERE id = ?', past, first)
         expect(await cancel(requester, first)).toMatchObject({ http: 200, run: { status: 'cancelled' } })
-        expect(await store.expireDueApprovals(new Date(), 100)).toBe(0)
+        expect(await store.expireDueApprovals(new Date(), 100)).toHaveLength(0)
         const second = await waiting()
         app = build({
             commitRunCancellation: async (org, evidence) => {
                 exec('UPDATE run SET expires_at = ? WHERE id = ?', past, second)
-                expect(await store.expireDueApprovals(new Date(), 100)).toBe(1)
+                expect(await store.expireDueApprovals(new Date(), 100)).toHaveLength(1)
                 return store.commitRunCancellation(org, evidence)
             }
         })

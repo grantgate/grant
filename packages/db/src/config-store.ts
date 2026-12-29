@@ -341,7 +341,8 @@ export interface PublishRevision {
 }
 
 export type PublishResult =
-    | { published: true; number: number }
+    /** `expired`: the waiting approvals the change ended. */
+    | { published: true; number: number; expired?: string[] }
     | {
           published: false
           /** `stale`: the draft changed or left draft; `rebase`: another revision was published since it began. */

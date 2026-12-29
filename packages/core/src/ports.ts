@@ -36,6 +36,31 @@ export interface IdGenerator {
     next(): string
 }
 
+// ── What changed ──────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Something that was committed, named by ids alone: a hint for a page to read again (09 §10). It never holds
+ * what changed, which is read through the API with its own permission checks.
+ */
+export type Change =
+    | { kind: 'run'; runId: string }
+    | { kind: 'release'; orgId: string; releaseId: string }
+    /** A revision was published. */
+    | { kind: 'config'; revisionId: string }
+    /** A draft, or a revision waiting for approval, was opened, saved, sent, sent back or discarded. */
+    | { kind: 'draft'; revisionId: string }
+    /** What a person may see may have changed: their streams are judged again. Never sent to a browser. */
+    | { kind: 'access'; orgId: string; userId: string }
+    /** Changes may have gone untold: whoever listens reads again what it shows. */
+    | { kind: 'reset' }
+
+export interface ChangeFeed {
+    /** Says that a change is committed. Never throws, and is not waited for. */
+    tell(change: Change): void
+    /** Hears every change told to this feed. Answers how to stop hearing. */
+    listen(heard: (change: Change) => void): () => void
+}
+
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Where a run lives at its provider (run.external_ref). */
@@ -405,12 +430,15 @@ export interface ReleaseRepository {
     ): Promise<ReleaseRecord | undefined>
     /** In the release's own organization. */
     createRelease(release: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult>
-    /** The updated release, or undefined when it changed since it was read (or is not in the scope). */
+    /**
+     * The updated release, or undefined when it changed since it was read (or is not in the scope). `expired`:
+     * the runs not yet started that the write ended.
+     */
     updateRelease(
         scope: OrgScope,
         update: ReleaseUpdate,
         write: ReleaseWrite
-    ): Promise<ReleaseRecord | undefined>
+    ): Promise<(ReleaseRecord & { expired?: string[] }) | undefined>
 }
 
 // ── Setup ─────────────────────────────────────────────────────────────────────────────────────────────

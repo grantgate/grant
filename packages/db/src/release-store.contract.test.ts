@@ -821,7 +821,7 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         await create(input)
         const waiting = await runOf(input.id, 'awaiting_approval')
 
-        await store.updateRelease(
+        const failed = await store.updateRelease(
             scope,
             {
                 id: input.id,
@@ -832,6 +832,7 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
             },
             { events: [], jobs: [] }
         )
+        expect(failed?.expired).toEqual([waiting])
         expect(await store.listRunEvents(waiting)).toContainEqual(
             expect.objectContaining({
                 toStatus: 'expired',
@@ -922,12 +923,13 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         )
         expect((await store.getRun(created))?.status).toBe('created')
 
-        await store.updateRelease(
+        const updated = await store.updateRelease(
             scope,
             { ...update, expected: await readNow(input.id) },
             { events: [], jobs: [] }
         )
 
+        expect(updated?.expired?.toSorted()).toEqual([created, waiting].toSorted())
         expect((await store.getRun(created))?.status).toBe('expired')
         expect((await store.getRun(waiting))?.status).toBe('expired')
         expect((await store.getRun(queued))?.status).toBe('queued')

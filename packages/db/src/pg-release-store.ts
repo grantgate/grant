@@ -220,7 +220,7 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
 }
 
 /** Runs of the release that had not started become expired, each with a status_changed event (10 §14). */
-const expireRuns = (
+const expireRuns = async (
     tx: Tx,
     releaseId: string,
     reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
@@ -228,7 +228,7 @@ const expireRuns = (
 ) => {
     const finished = expiryTime(sql`${now}::timestamptz`)
 
-    return tx.execute(sql`
+    const written = await tx.execute<{ run_id: string }>(sql`
         WITH before AS (
             SELECT id, status FROM run
             WHERE release_id = ${releaseId}::uuid AND status IN (${unstartedRunList})
@@ -246,7 +246,10 @@ const expireRuns = (
                                   'releaseRevision', (SELECT revision FROM release WHERE id = ${releaseId}::uuid)),
                'system',
                finished_at
-        FROM expired`)
+        FROM expired
+        RETURNING run_id`)
+
+    return written.rows.map((row) => row.run_id)
 }
 
 export function createPgReleaseStore(db: PgDb): ReleaseStore {
@@ -359,6 +362,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 return undefined
             }
 
+            let expired: string[] = []
             const updated = await db.transaction(async (tx) => {
                 const [current] = await tx
                     .select({ projectId: release.projectId })
@@ -402,14 +406,16 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 }
 
                 if (expireOpenRuns) {
-                    await expireRuns(tx, id, expireOpenRuns, now)
+                    expired = await expireRuns(tx, id, expireOpenRuns, now)
                 }
 
                 await sideEffects(tx, id, write, now)
                 return true
             }, readCommitted)
 
-            return updated ? getRelease(scope, id) : undefined
+            const record = updated ? await getRelease(scope, id) : undefined
+
+            return record && expired.length > 0 ? { ...record, expired } : record
         },
 
         async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]> {
