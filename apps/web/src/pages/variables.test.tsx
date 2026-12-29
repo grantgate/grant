@@ -104,13 +104,13 @@ describe('the variables of a project', () => {
         expect(places.map((each) => each.textContent)).toEqual([
             'Action Deploy: the settings of where it runs',
             'Action Deploy: what is said of its result',
-            'Card for run.started'
+            'Card: A run starts'
         ])
-        // The pages that exist are a press away; there is none for a card here.
+        // Each place is a press away: a card at its message, for a release type that is sent it.
         expect(places.map((each) => each.querySelector('a')?.getAttribute('href') ?? null)).toEqual([
             '/projects/web/configure/actions/deploy',
             '/projects/web/configure/actions/deploy',
-            null
+            '/projects/web/configure/cards?event=run.started&type=release'
         ])
         await press(reads)
         expect(row('STORE_URL')?.querySelectorAll('li')).toHaveLength(0)
@@ -163,7 +163,7 @@ describe('the variables of a project', () => {
         expect(said).toContain('Publishing stops until these are changed:')
         expect(said.indexOf('settings of where it runs')).toBeGreaterThan(said.indexOf('Publishing stops'))
         expect(said.indexOf('said of its result')).toBeGreaterThan(said.indexOf('only warns'))
-        expect(said.indexOf('Card for run.started')).toBeGreaterThan(said.indexOf('says nothing about'))
+        expect(said.indexOf('Card: A run starts')).toBeGreaterThan(said.indexOf('says nothing about'))
 
         await inDialog('Cancel')
         expect(names()).toHaveLength(3)
@@ -221,7 +221,7 @@ describe('the variables of a project', () => {
 
         await press(labelled('Rename STORE_URL'))
         expect(dialog()?.textContent).toContain('so these, which read STORE_URL, are left as they are:')
-        expect(dialog()?.textContent).toContain('Card for run.started')
+        expect(dialog()?.textContent).toContain('Card: A run starts')
         expect(dialog()?.textContent).not.toContain('The new name is written here too:')
         await type(field('New name'), 'SECOND')
         await inDialog('Rename')
@@ -296,7 +296,7 @@ describe('the variables of a project', () => {
         await press(labelled('Remove STORE_URL'))
 
         expect(dialog()?.textContent).toContain(`Another variable is called STORE_URL too, ${words}`)
-        expect(dialog()?.textContent).toContain('Card for run.started')
+        expect(dialog()?.textContent).toContain('Card: A run starts')
         expect(dialog()?.textContent).not.toContain('Nothing')
         expect(dialog()?.textContent).not.toContain('Publishing')
     })

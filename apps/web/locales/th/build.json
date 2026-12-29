@@ -1648,7 +1648,7 @@
         "placeWhen": "Rule {name}: เงื่อนไข",
         "placeReason": "Rule {name}: เหตุผล",
         "placeRoute": "Route {name}: เงื่อนไข",
-        "placeCard": "การ์ดของ {name}",
+        "placeCard": "การ์ด: {name}",
         "placeIssueUrl": "Release type {name}: ลิงก์ของ issue",
         "listActions": "รายการ Action",
         "listRules": "รายการ Rule",

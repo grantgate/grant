@@ -7,9 +7,11 @@ import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import {
+    addressOf,
     canPost,
     cardInForce,
     channelName,
+    EVENT_WORDS,
     isPosted,
     itemsAt,
     notPosted,
@@ -36,14 +38,6 @@ import { useFocusNext } from './order-buttons.tsx'
 type Item = Record<string, unknown>
 
 const ROUTE = '/projects/$project/configure/cards'
-
-export const EVENT_WORDS = {
-    'release.ready': 'cards.releaseReady',
-    'release.failed': 'cards.releaseFailed',
-    'run.awaiting_approval': 'cards.runAwaiting',
-    'run.started': 'cards.runStarted',
-    'run.finished': 'cards.runFinished'
-} as const satisfies Record<PostedEvent, string>
 
 export function ProjectCards() {
     const { t } = useTranslation('build')
@@ -387,12 +381,6 @@ function Posting({
 /** The item the address names, by its id, or by its key where no id tells it from another. */
 const picked = (items: Item[], at: string | undefined) =>
     items.find((each) => keyOf(each) === at) ?? items.find((each) => each.id === at) ?? items[0]
-
-const addressOf = (items: Item[], item: Item) => {
-    const id = textOf(item.id)
-
-    return id && items.filter((each) => each.id === id).length === 1 ? id : (keyOf(item) as string)
-}
 
 /** How anything comes to the chosen channel, where Grant can post to it at all. */
 function Reach({

@@ -5,7 +5,7 @@
 
 import { defaultCards, type Locale } from '@grantgate/card-model'
 import type { CardEvent } from '@grantgate/config-model'
-import { isItemList, member } from './draft-document.ts'
+import { isItemList, keyOf, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
 
 type Item = Record<string, unknown>
@@ -22,6 +22,15 @@ export type PostedEvent = (typeof POSTED_EVENTS)[number]
 
 /** The messages Grant puts buttons on: a ready release's, and that of a run that ended. */
 export const hasButtons = (event: string) => event === 'release.ready' || event === 'run.finished'
+
+/** What each message is called, in the words of the builder. */
+export const EVENT_WORDS = {
+    'release.ready': 'cards.releaseReady',
+    'release.failed': 'cards.releaseFailed',
+    'run.awaiting_approval': 'cards.runAwaiting',
+    'run.started': 'cards.runStarted',
+    'run.finished': 'cards.runFinished'
+} as const satisfies Record<PostedEvent, string>
 
 export const isPosted = (event: unknown): event is PostedEvent =>
     (POSTED_EVENTS as readonly unknown[]).includes(event)
@@ -180,4 +189,40 @@ export function reachOf(
     if (unreadableList(document, 'routing') || unreadableList(document, 'actions')) return undefined
 
     return notify.some(names) ? 'other' : 'nothing'
+}
+
+/** How an item is named in the address of the Cards page: by its id, where no other has it. */
+export const addressOf = (items: readonly Item[], item: Item) => {
+    const id = textOf(item.id)
+
+    return id && items.filter((each) => each.id === id).length === 1 ? id : (keyOf(item) as string)
+}
+
+/**
+ * Where on the Cards page the card with `key` is the one shown: its message, in a channel and for a release
+ * type where it is the one used, a channel that Grant can post to before one it cannot. Undefined where the
+ * page shows it nowhere.
+ */
+export function cardAt(document: unknown, key: string) {
+    const cards = itemsAt(document, 'cards')
+    const card = cards.find((each) => keyOf(each) === key)
+    if (!card || !isPosted(card.event)) return undefined
+
+    const channels = itemsAt(document, 'channels')
+    const types = itemsAt(document, 'releaseTypes').filter((each) => textOf(each.id) !== '')
+    const posting = [...channels.filter(canPost), ...channels.filter((each) => !canPost(each))]
+    for (const channel of posting.length > 0 ? posting : [undefined]) {
+        for (const type of types.length > 0 ? types : [undefined]) {
+            const used = cardInForce(cards, card.event, textOf(channel?.id) || null, textOf(type?.id) || null)
+            if (used !== card) continue
+
+            return {
+                event: card.event,
+                ...(channel && { channel: addressOf(channels, channel) }),
+                ...(type && { type: addressOf(types, type) })
+            }
+        }
+    }
+
+    return undefined
 }
