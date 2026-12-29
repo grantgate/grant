@@ -8,7 +8,15 @@ import { WarnIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
 import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { releaseFromApi, type Sampled, sampleCard, sampleLocale, sampleRunPlace } from '../card-sample.ts'
+import { hasButtons } from '../card-facts.ts'
+import {
+    leftOff,
+    releaseFromApi,
+    type Sampled,
+    sampleCard,
+    sampleLocale,
+    sampleRunPlace
+} from '../card-sample.ts'
 import { textOf } from '../environment-facts.ts'
 import { ChatCard } from './card-chat.tsx'
 import { SlackCard } from './card-slack.tsx'
@@ -151,19 +159,21 @@ export function CardPreview(props: Props) {
                         <SlackCard message={preview.message} />
                     )}
                     <Cut warnings={preview.warnings} />
+                    {leftOff(document, card, event) && (
+                        <p className="fault fault--care">
+                            <WarnIcon />
+                            <span>{t('cards.buttonLeftOff')}</span>
+                        </p>
+                    )}
                 </>
             )}
             {channel?.mode === 'webhook' ? (
                 <p className="soft small">{t('cards.webhook')}</p>
             ) : (
-                (event === 'release.ready' || event === 'run.finished') && (
-                    <p className="soft small">{t('cards.buttonsVary')}</p>
-                )
+                hasButtons(event) && <p className="soft small">{t('cards.buttonsVary')}</p>
             )}
             {/* A webhook's card says what the rules recommend like any other. */}
-            {(event === 'release.ready' || event === 'run.finished') && (
-                <p className="soft small">{t('cards.noRecommendations')}</p>
-            )}
+            {hasButtons(event) && <p className="soft small">{t('cards.noRecommendations')}</p>}
         </div>
     )
 }

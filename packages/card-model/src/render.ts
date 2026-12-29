@@ -51,6 +51,8 @@ export const CARD_LIMITS = {
     blocks: 30,
     facts: 10,
     interactiveButtons: 5,
+    /** Buttons a block can name by hand. */
+    chosenButtons: 10,
     links: 5,
     listItemsDefault: 10,
     listItemsMax: 50,

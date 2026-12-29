@@ -417,6 +417,34 @@ describe('a run that was sent', () => {
         expect(at('spaces/AAA').at(-1)).toBe('Ship succeeded: v1.2.0')
     })
 
+    // What the Cards page says of which channel hears of the end goes by this.
+    it.each([
+        ['run.started', 'new'],
+        ['run.finished', 'thread']
+    ] as const)(
+        'says nothing of the end where the card of %s is posted anew: %s',
+        async (event, updateMode) => {
+            await publish({
+                action: { notify: [{ events: ['run.started'], channels: ['oncall'] }] },
+                project: { defaultChannel: 'releases' },
+                channels: [
+                    { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' },
+                    { id: 'oncall', kind: 'google_chat', connection, target: 'spaces/BBB' }
+                ],
+                cards: [{ event, updateMode, blocks: [{ type: 'header', title: 'Ours: {{ run.status }}' }] }]
+            })
+            const runId = await approved()
+            started(runId)
+            await show(runId)
+            const told = at('spaces/BBB')
+            succeeded(runId)
+            await show(runId)
+
+            expect(told).toHaveLength(1)
+            expect(at('spaces/BBB')).toEqual(told)
+        }
+    )
+
     it('keeps the newest news where a run that ended later is told of after one that started', async () => {
         await startsToOncall()
         const second = await waiting()

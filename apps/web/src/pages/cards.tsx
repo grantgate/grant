@@ -15,15 +15,18 @@ import {
     notPosted,
     POSTED_EVENTS,
     type PostedEvent,
+    reachOf,
     scopeOf,
     scopesToWrite,
     unreadableList
 } from '../card-facts.ts'
+import { leftOff } from '../card-sample.ts'
 import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
 import { CardBlocks, jumpTo } from './card-blocks.tsx'
+import { CardMode } from './card-mode.tsx'
 import { RemoveCard, WriteCard } from './card-own.tsx'
 import { CardPreview, type Platform } from './card-preview.tsx'
 import { useScopeWords } from './card-scope.tsx'
@@ -122,6 +125,7 @@ export function ProjectCards() {
             <p className="lede">{t('cards.lede')}</p>
             <Problems issues={issuesAt(issues, ['cards']).filter((issue) => issue.at.length === 1)} />
             <Posting draft={draft} channels={channels} channel={channel} />
+            <Reach draft={draft} channel={channel} event={shown} type={typeId} />
             {(channels.length > 1 || types.length > 1) && (
                 <div className="bar">
                     {channels.length > 1 && (
@@ -179,6 +183,7 @@ export function ProjectCards() {
                                                         key={keyOf(card)}
                                                         card={card}
                                                         used={card === used}
+                                                        unplaced={leftOff(draft, card, event)}
                                                         issues={issuesAt(issues, [
                                                             'cards',
                                                             { key: keyOf(card) as string }
@@ -240,6 +245,12 @@ export function ProjectCards() {
                                         <span>{t(refused)}</span>
                                     </p>
                                 )}
+                                <CardMode
+                                    key={`mode ${keyOf(used) ?? shown}`}
+                                    card={used}
+                                    event={shown}
+                                    channel={channel}
+                                />
                                 {used && (
                                     <CardBlocks
                                         key={keyOf(used)}
@@ -383,6 +394,38 @@ const addressOf = (items: Item[], item: Item) => {
     return id && items.filter((each) => each.id === id).length === 1 ? id : (keyOf(item) as string)
 }
 
+/** How anything comes to the chosen channel, where Grant can post to it at all. */
+function Reach({
+    draft,
+    channel,
+    event,
+    type
+}: {
+    draft: unknown
+    channel: Item | undefined
+    event: PostedEvent
+    type: string | null
+}) {
+    const { t } = useTranslation('build')
+    const reach = channel && canPost(channel) ? reachOf(draft, textOf(channel.id), event, type) : undefined
+
+    if (reach === 'default') return <p className="soft small">{t('cards.isDefault')}</p>
+    if (reach !== 'nothing' && reach !== 'other') return null
+
+    return (
+        <p className="fault fault--care">
+            <WarnIcon />
+            <span>
+                <Trans
+                    i18nKey={reach === 'other' ? 'cards.reachesOtherOnly' : 'cards.reachesNothing'}
+                    ns="build"
+                    values={{ channel: <bdi key="channel">{channelName(channel as Item)}</bdi> }}
+                />
+            </span>
+        </p>
+    )
+}
+
 function Pick({
     label,
     items,
@@ -424,11 +467,14 @@ function Pick({
 function Entry({
     card,
     used,
+    unplaced,
     issues,
     onRemove
 }: {
     card: Item
     used: boolean
+    /** A button chosen on it is left off for want of an environment. */
+    unplaced: boolean
     issues: Located[]
     /** Undefined for who may not change it. */
     onRemove: (() => void) | undefined
@@ -452,6 +498,13 @@ function Entry({
                 >
                     {t('cards.remove')}
                 </Button>
+            )}
+            {/* Said under its message, so that it is seen without opening it; the check says it itself. */}
+            {unplaced && !issues.some(({ code }) => code === 'CARD-110') && (
+                <p className="fault fault--care">
+                    <WarnIcon />
+                    <span>{t('cards.buttonLeftOff')}</span>
+                </p>
             )}
             <Problems issues={issues} />
         </li>
