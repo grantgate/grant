@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { rfc3339 } from '@grantgate/config-model'
+import { rfc3339 } from './primitives.ts'
 
 const MAX_SPAN_MS = 30 * 86_400_000
 

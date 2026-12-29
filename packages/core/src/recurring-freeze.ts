@@ -5,10 +5,10 @@ import {
     compileCron,
     type Environment,
     LIMITS,
-    parseDuration
+    localCalendar,
+    parseDuration,
+    wallTimesIn
 } from '@grantgate/config-model'
-import { localCalendar } from './local-calendar.ts'
-import { wallTimesIn } from './local-wall-time.ts'
 
 type CronDay = Pick<CronMinute, 'month' | 'day' | 'weekday'>
 type Window = Pick<Environment['policies']['freeze'][number], 'cron' | 'duration' | 'timezone'>
