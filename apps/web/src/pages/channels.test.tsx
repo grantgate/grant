@@ -199,11 +199,10 @@ describe('the channels of a project', () => {
         expect(main()).not.toContain('SECRETKEY')
     })
 
-    it('says there is none, and where one is added', async () => {
+    it('says there is none', async () => {
         await open(asPublished(starter))
 
         expect(main()).toContain('No channel yet')
-        expect(main()).toContain('Channels are added as JSON on the Configuration page.')
         expect(window.document.querySelector('table')).toBeNull()
     })
 

@@ -1681,7 +1681,7 @@
         "lede": "แชตที่การ์ดของโปรเจกต์นี้ถูกส่งไป และสิ่งที่ส่งไปที่นั่น",
         "unreadable": "Channel ถูกเขียนเป็นอย่างอื่นที่ไม่ใช่รายการ Channel แก้ได้ในแบบ JSON ที่หน้าการตั้งค่า",
         "none": "ยังไม่มี Channel",
-        "noneBody": "จะไม่มีอะไรถูกโพสต์ในแชตจนกว่าจะมี Channel และมีสิ่งที่ส่งไป เพิ่ม Channel ได้ในแบบ JSON ที่หน้าการตั้งค่า",
+        "noneBody": "จะไม่มีอะไรถูกโพสต์ในแชตจนกว่าจะมี Channel และมีสิ่งที่ส่งไป",
         "unnamed": "ไม่มีชื่อ",
         "loading": "กำลังโหลด…",
         "unchecked": "ยังไม่ได้ตรวจ",
@@ -1693,7 +1693,8 @@
             "channel": "Channel",
             "target": "โพสต์ที่",
             "connection": "Connection",
-            "hears": "สิ่งที่ส่งมาที่นี่"
+            "hears": "สิ่งที่ส่งมาที่นี่",
+            "do": "แก้ไข"
         },
         "kind": {
             "google_chat": "Google Chat",
@@ -1731,6 +1732,45 @@
             "cards": "{count, plural, other {มีเทมเพลตการ์ดของตัวเอง # แบบ}}",
             "nothing": "ไม่มีอะไรส่งมาที่นี่",
             "unnamedRoute": "ไม่มีชื่อ"
-        }
+        },
+        "add": "เพิ่ม Channel",
+        "full": "โปรเจกต์หนึ่งมี Channel ได้ไม่เกิน {count, plural, other {# รายการ}}",
+        "change": "แก้ไข",
+        "changeNamed": "แก้ไข {name}",
+        "form": {
+            "titleAdd": "เพิ่ม Channel",
+            "titleChange": "แก้ไข {name}",
+            "name": "ชื่อ",
+            "giveName": "ใส่ชื่อ",
+            "nameTaken": "มี Channel อื่นใช้ชื่อนี้แล้ว",
+            "connection": "Connection",
+            "chooseConnection": "เลือก Connection",
+            "giveConnection": "เลือก Connection ที่ใช้โพสต์",
+            "noSender": "องค์กรนี้ยังไม่มี Connection ที่โพสต์การ์ดได้",
+            "addConnection": "เพิ่ม Connection",
+            "opensTab": "(เปิดในแท็บใหม่)",
+            "mode": "วิธีโพสต์",
+            "app": "ในนามของ Chat app",
+            "appWhat": "ต้องมี app อยู่ใน space แล้ว กดปุ่มในแชตได้",
+            "webhook": "ผ่าน incoming webhook",
+            "webhookWhat": "ใช้แค่ URL ของ webhook การ์ดไม่มีปุ่มที่สั่งงาน ผู้ใช้ต้องเปิด Grant",
+            "space": "Space",
+            "spaceHelp": "ชื่อของ space เช่น spaces/AAAA ดูได้จากที่อยู่ของ space ใน Google Chat การทดสอบ Connection จะแสดง space ที่ app อยู่",
+            "secret": "secret ที่เก็บ URL ของ webhook",
+            "secretHelp": "เพิ่ม URL ไว้ใน secret ของ Connection ด้วยชื่อเช่น RELEASE_HOOK_URL แล้วเขียนชื่อนั้นที่นี่ ห้ามเขียนตัว URL ที่นี่",
+            "address": "ปลายทาง",
+            "target": {
+                "give": "ระบุปลายทางที่จะโพสต์",
+                "secret": "ชื่อ secret เป็นตัวพิมพ์ใหญ่ ตัวเลข และ _ เช่น RELEASE_HOOK_URL",
+                "space": "ชื่อ space ขึ้นต้นด้วย spaces/ เช่น spaces/AAAA"
+            },
+            "language": "ภาษาของการ์ด",
+            "zone": "เขตเวลาของการ์ด",
+            "zoneHelp": "เช่น Asia/Bangkok ถ้าเว้นว่างจะใช้ {zone}",
+            "add": "เพิ่ม Channel",
+            "save": "บันทึก",
+            "cancel": "ยกเลิก"
+        },
+        "phoneOnly": "หากต้องการแก้ Channel ให้เปิดหน้านี้บนจอที่กว้างกว่า"
     }
 }

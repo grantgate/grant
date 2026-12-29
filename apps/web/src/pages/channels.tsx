@@ -2,16 +2,19 @@
 // The chats a project's cards go to (04 §13.1): where each one posts, through which connection, whether
 // anything can reach it, and what sends there.
 
-import { NOTIFIER_KINDS } from '@grantgate/config-model'
-import { ErrorIcon, WarnIcon } from '@grantgate/ui'
+import { LIMITS, NOTIFIER_KINDS } from '@grantgate/config-model'
+import { Button, ErrorIcon, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { joinNames } from '../builder-words.ts'
+import { changed, type Held, newChannel } from '../channel-edits.ts'
 import { byWebhook, channelItems, connectionOf, hearsOf, type Reach, reachOf } from '../channel-facts.ts'
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
 import { ErrorNote } from '../ui.tsx'
+import { ChannelForm } from './channel-form.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
 import { Problems } from './problems.tsx'
 
@@ -42,21 +45,47 @@ function useSenders({ client, organization }: Builder) {
 export function ProjectChannels() {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { document: draft, issues } = builder
+    const { document: draft, published, canEdit, edit, issues } = builder
     const known = useSenders(builder)
+    // The key of the one being changed, or `new`.
+    const [open, setOpen] = useState<string | null>(null)
     const written = member(draft, 'channels')
     const unreadable = written !== undefined && !isItemList(written)
     const items = channelItems(draft)
-    // Of the list as a whole, and of the default: said where no channel's row says it.
     const whole = [
         ...issuesAt(issues, ['channels']).filter((issue) => issue.at.length === 1),
         ...issuesAt(issues, ['project', 'defaultChannel'])
     ]
+    const changing = items.find((each) => keyOf(each) === open)
+    const called = (each: Item) => textOf(each.name) || textOf(each.id) || t('channels.unnamed')
+    const save = (held: Held, opened: Held) => {
+        if (!changing) return edit(['channels'], [...items, newChannel(held, items)], 'choice')
+        const before = channelItems(published).find((each) => each.id === changing.id)
+
+        return edit(['channels', { key: open as string }], changed(changing, opened, held, before), 'choice')
+    }
 
     return (
         <div className="space-y-4">
-            <h1 className="title">{t('channels.title')}</h1>
+            <div className="toolbar">
+                <h1 className="title">{t('channels.title')}</h1>
+                {canEdit && !unreadable && (
+                    <Button
+                        variant="main"
+                        className="edits"
+                        disabled={!known.connections || !known.senders || items.length >= LIMITS.channels}
+                        onClick={() => setOpen('new')}
+                    >
+                        <PlusIcon />
+                        {t('channels.add')}
+                    </Button>
+                )}
+            </div>
             <p className="lede">{t('channels.lede')}</p>
+            {canEdit && <p className="soft phone-only">{t('channels.phoneOnly')}</p>}
+            {canEdit && items.length >= LIMITS.channels && (
+                <p className="soft">{t('channels.full', { count: LIMITS.channels })}</p>
+            )}
             {whole.length > 0 && <Problems found={whole} />}
             {known.error && (
                 <ErrorNote error={known.error}>
@@ -81,14 +110,46 @@ export function ProjectChannels() {
                             <th scope="col">{t('channels.column.target')}</th>
                             <th scope="col">{t('channels.column.connection')}</th>
                             <th scope="col">{t('channels.column.hears')}</th>
+                            {canEdit && (
+                                <th scope="col">
+                                    <span className="sr-only">{t('channels.column.do')}</span>
+                                </th>
+                            )}
                         </tr>
                     </thead>
                     <tbody>
                         {items.map((channel) => (
-                            <Row key={keyOf(channel)} builder={builder} channel={channel} known={known} />
+                            <Row key={keyOf(channel)} builder={builder} channel={channel} known={known}>
+                                {canEdit && (
+                                    <td className="ledger__end">
+                                        <Button
+                                            variant="quiet"
+                                            size="s"
+                                            className="edits"
+                                            disabled={!known.connections || !known.senders}
+                                            aria-label={t('channels.changeNamed', { name: called(channel) })}
+                                            onClick={() => setOpen(keyOf(channel) as string)}
+                                        >
+                                            {t('channels.change')}
+                                        </Button>
+                                    </td>
+                                )}
+                            </Row>
                         ))}
                     </tbody>
                 </table>
+            )}
+            {(open === 'new' || changing) && known.connections && known.senders && (
+                <ChannelForm
+                    channel={changing}
+                    others={items.filter((each) => each !== changing).map((each) => textOf(each.name))}
+                    connections={known.connections}
+                    senders={known.senders}
+                    zone={textOf(member(member(draft, 'project'), 'timezone')) || 'UTC'}
+                    found={changing && issuesAt(issues, ['channels', { key: open as string }])}
+                    onSave={save}
+                    onClose={() => setOpen(null)}
+                />
             )}
         </div>
     )
@@ -108,11 +169,14 @@ function useKindName() {
 function Row({
     builder,
     channel,
-    known
+    known,
+    children
 }: {
     builder: Builder
     channel: Item
     known: ReturnType<typeof useSenders>
+    /** What can be done with it, in a cell of its own. */
+    children?: ReactNode
 }) {
     const { t } = useTranslation('build')
     const kindName = useKindName()
@@ -163,6 +227,7 @@ function Row({
             <td data-label={t('channels.column.hears')}>
                 <Hears document={draft} id={channel.id} />
             </td>
+            {children}
         </tr>
     )
 }
