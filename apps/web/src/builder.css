@@ -902,7 +902,7 @@
 
     .envbig {
         display: grid;
-        grid-template-columns: 16rem minmax(0, 1fr);
+        grid-template-columns: 16rem minmax(0, 1fr) auto;
     }
 
     .envbig + .envbig {
@@ -932,6 +932,11 @@
         font-size: var(--text-s);
     }
 
+    .envbig__rename {
+        font-size: var(--text-s);
+        text-decoration: underline;
+    }
+
     .envbig__says {
         display: grid;
         align-content: space-between;
@@ -949,12 +954,64 @@
         padding: var(--s-2) 0 0 var(--s-4);
     }
 
+    .envbig__do {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-1);
+        padding: var(--s-3);
+    }
+
     .facts-line {
         display: flex;
         flex-wrap: wrap;
         align-items: flex-start;
         gap: var(--s-2) var(--s-4);
         color: var(--ink-soft);
+    }
+
+    .switch {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-2);
+        color: var(--ink);
+        cursor: pointer;
+    }
+
+    .switch > input {
+        appearance: none;
+        position: relative;
+        flex: none;
+        width: 2.125rem;
+        height: 1.25rem;
+        margin: 0;
+        border: 1px solid var(--line-control);
+        border-radius: var(--r-control);
+        background: var(--ground);
+        cursor: inherit;
+    }
+
+    .switch > input::after {
+        content: "";
+        position: absolute;
+        inset: 2px auto 2px 2px;
+        width: 0.875rem;
+        border-radius: 1px;
+        background: var(--line-control);
+    }
+
+    .switch > input:checked {
+        border-color: var(--ink);
+        background: var(--ink);
+    }
+
+    .switch > input:checked::after {
+        translate: 0.875rem 0;
+        background: var(--ground);
+    }
+
+    .switch > input:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
     }
 
     .held {
@@ -965,6 +1022,48 @@
         font-size: var(--text-s);
     }
 
+    .envname {
+        display: grid;
+        gap: var(--s-4);
+    }
+
+    .swatches {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1px;
+        border: 1px solid var(--ink);
+    }
+
+    .swatches > label {
+        position: relative;
+        display: grid;
+        place-items: center;
+        min-height: 3rem;
+        padding: var(--s-1);
+        background: var(--place);
+        color: var(--place-on);
+        font-size: var(--text-s);
+        text-align: center;
+        cursor: pointer;
+    }
+
+    .swatches input[type="radio"] {
+        position: absolute;
+        opacity: 0;
+    }
+
+    .swatches input:checked + span {
+        padding: 0 var(--s-2);
+        border: 2px solid currentColor;
+        font-weight: var(--weight-strong);
+    }
+
+    .swatches label:has(input:focus-visible) {
+        z-index: 1;
+        outline: var(--rail) solid var(--focus);
+        outline-offset: 2px;
+    }
+
     @media (max-width: 47.99rem) {
         .envbig {
             grid-template-columns: minmax(0, 1fr);
@@ -972,6 +1071,11 @@
 
         .envbig__name {
             min-height: 0;
+        }
+
+        /* A class of the band that sets `display` would win over `.edits` alone, being later in this layer. */
+        .envbig .edits {
+            display: none;
         }
     }
 }
