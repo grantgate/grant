@@ -19,6 +19,10 @@ export type Item = Record<string, unknown>
 /** What is written where a text belongs. The JSON page can save anything there, which no page may trip on. */
 export const textOf = (value: unknown) => (typeof value === 'string' ? value : '')
 
+/** A value as it is written, to be shown where it is not what the model takes. */
+export const asWritten = (value: unknown) =>
+    typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value)
+
 export const environmentItems = (document: unknown): Item[] => {
     const list = member(document, 'environments')
 

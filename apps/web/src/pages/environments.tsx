@@ -28,6 +28,7 @@ import {
 } from '../environment-facts.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { EnvironmentName, type Named } from './environment-name.tsx'
+import { EnvironmentPolicies } from './environment-policies.tsx'
 import { RemoveEnvironment } from './environment-remove.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -51,6 +52,7 @@ export function ProjectEnvironments() {
     const unreadable = written !== undefined && !isItemList(written)
     const [naming, setNaming] = useState<string | 'new' | null>(null)
     const [removing, setRemoving] = useState<string | null>(null)
+    const [opened, setOpened] = useState<string | null>(null)
     const [refused, setRefused] = useState<DraftWord | undefined>()
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
@@ -121,6 +123,7 @@ export function ProjectEnvironments() {
         change(['environments', { key }], undefined)
     }
     const doomed = items.find((each) => keyOf(each) === removing)
+    const policied = items.find((each) => keyOf(each) === opened)
     const doomedName = naming && naming !== 'new' ? items.find((each) => keyOf(each) === naming) : undefined
     const full = items.length >= LIMITS.environments
     const add = canEdit && !unreadable && (
@@ -181,6 +184,7 @@ export function ProjectEnvironments() {
                             environment={environment}
                             list={items}
                             onName={() => setNaming(keyOf(environment) as string)}
+                            onOpen={() => setOpened(keyOf(environment) as string)}
                             onProtect={(on) => protect(environment, on)}
                             buttons={
                                 <>
@@ -248,6 +252,15 @@ export function ProjectEnvironments() {
                     onClose={() => setNaming(null)}
                 />
             )}
+            {policied && (
+                <EnvironmentPolicies
+                    builder={builder}
+                    environment={policied}
+                    name={called(policied)}
+                    rails={rails}
+                    onClose={() => setOpened(null)}
+                />
+            )}
             {doomed && (
                 <RemoveEnvironment
                     builder={builder}
@@ -277,6 +290,7 @@ function Row({
     list,
     buttons,
     onName,
+    onOpen,
     onProtect
 }: {
     builder: Builder
@@ -284,6 +298,7 @@ function Row({
     list: readonly Item[]
     buttons: ReactNode
     onName: () => void
+    onOpen: () => void
     onProtect: (protect: boolean) => void
 }) {
     const { t } = useTranslation('build')
@@ -322,6 +337,16 @@ function Row({
             </div>
             <div className="envbig__says">
                 <Opens environment={environment} />
+                <p>
+                    <Button
+                        size="s"
+                        className="edits"
+                        aria-label={t('environments.openNamed', { name })}
+                        onClick={onOpen}
+                    >
+                        {t('environments.open')}
+                    </Button>
+                </p>
                 <div className="facts-line">
                     <label className="switch edits">
                         <input

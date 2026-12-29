@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// When and how one environment opens (04 §7.2), in a sheet beside the list. Every change goes into the draft.
+
+import { Button } from '@grantgate/ui'
+import { useTranslation } from 'react-i18next'
+import type { Guardrails } from '../api.ts'
+import { Dialog } from '../dialog.tsx'
+import { keyOf, member } from '../draft-document.ts'
+import { issuesAt } from '../draft-issues.ts'
+import type { Item } from '../environment-facts.ts'
+import type { Builder } from './configure.tsx'
+import { EnvironmentApprovals, EnvironmentPasskey } from './environment-approvals.tsx'
+import { readablePolicy } from './environment-policy.ts'
+import { Problems } from './problems.tsx'
+
+export function EnvironmentPolicies({
+    builder,
+    environment,
+    name,
+    rails,
+    onClose
+}: {
+    builder: Builder
+    environment: Item
+    name: string
+    rails: Guardrails | undefined
+    onClose: () => void
+}) {
+    const { t } = useTranslation('build')
+    const readable = readablePolicy(member(environment, 'policies'))
+    const found = issuesAt(builder.issues, [
+        'environments',
+        { key: keyOf(environment) as string },
+        'policies'
+    ])
+
+    return (
+        <Dialog
+            className="sheet"
+            title={t('environments.policies.title', { name })}
+            onClose={onClose}
+            actions={
+                <Button variant="main" onClick={onClose}>
+                    {t('environments.policies.done')}
+                </Button>
+            }
+        >
+            {readable ? (
+                <fieldset className="sheet__fields" disabled={!builder.canEdit}>
+                    <EnvironmentApprovals builder={builder} environment={environment} rails={rails} />
+                    <EnvironmentPasskey builder={builder} environment={environment} />
+                </fieldset>
+            ) : (
+                <>
+                    <p className="soft">{t('environments.policies.unreadable')}</p>
+                    <Problems found={found} />
+                </>
+            )}
+        </Dialog>
+    )
+}
