@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // axe on every page of the built dashboard, in a real browser: colour, size and layout are not there to be
-// measured without one. The server is not run: the browser's requests are answered here, from the build and
-// from the areas. `pnpm a11y` builds and runs it; `pnpm a11y -- --only=text` runs the scenes whose name has
-// that text.
+// measured without one. Each phone view is also measured at 320 px, for sideways scrolling. The server is not
+// run: the browser's requests are answered here, from the build and from the areas. `pnpm a11y` builds and
+// runs it; `pnpm a11y -- --only=text` runs the scenes whose name has that text.
 
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -32,6 +32,7 @@ const ORIGIN = 'https://dashboard.test'
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js')
 const WIDTHS = { wide: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
+const NARROWEST = { width: 320, height: 640 }
 const LOCALES = ['en', 'th']
 /** The rules whose answer depends on the colours: all that the dark theme can change. */
 const COLOUR_RULES = ['color-contrast', 'link-in-text-block']
@@ -155,6 +156,21 @@ function stillWaiting(lines: string[]): string | null {
 }
 
 /**
+ * In the page: what reaches past its right edge and so makes it scroll sideways, or nothing. What scrolls
+ * inside a box of its own, as a wide table may, does not.
+ */
+function tooWide(): { target: string; width: number } | null {
+    const root = document.documentElement
+    if (root.scrollWidth <= root.clientWidth) return null
+    const past = [...document.body.querySelectorAll('*')].find(
+        (each) => each.getBoundingClientRect().right > root.clientWidth + 1
+    )
+    const name = past && [past.tagName.toLowerCase(), ...past.classList].join('.')
+
+    return { target: name ?? 'html', width: root.scrollWidth }
+}
+
+/**
  * The page shows what `ready` names, nothing on it says that it is loading, and no request of it is open.
  * Waited for and not timed: a view that does not get there fails.
  */
@@ -240,8 +256,28 @@ async function look(
         const light = await violations(page)
         await page.emulateMedia({ colorScheme: 'dark' })
         const dark = await violations(page, COLOUR_RULES)
+        const all = [...found(light, variant), ...found(dark, `${variant} dark`)]
+        if (width === 'wide') return all
 
-        return [...found(light, variant), ...found(dark, `${variant} dark`)]
+        // The narrowest screen a page has to fit (WCAG 1.4.10), which is also 400 % zoom of 1280 px.
+        await page.setViewportSize(NARROWEST)
+        await page.evaluate(
+            () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+        )
+        const wide = await page.evaluate(tooWide)
+        if (wide) {
+            all.push({
+                scene: scene.name,
+                locale,
+                variant: `${locale} 320`,
+                rule: 'reflow',
+                help: 'The page scrolls sideways on a screen of 320 px (WCAG 1.4.10)',
+                target: wide.target,
+                summary: `It is ${wide.width} px wide.`
+            })
+        }
+
+        return all
     } catch (error) {
         // What the page said or asked for says more than what was waited for in vain.
         sound()

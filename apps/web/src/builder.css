@@ -30,6 +30,14 @@
         }
     }
 
+    /* What the keyboard or a link brings into view stops under the header and this bar, not behind them
+       (WCAG 2.4.11). Over the shell's padding, which is for the header alone. */
+    @media (min-width: 64rem) {
+        :root:has(.draftbar) {
+            scroll-padding-top: calc(var(--top) + 3.25rem + var(--s-4));
+        }
+    }
+
     /* A bar of several rows would take too much of a small screen with it down the page. */
     @media (max-width: 63.99rem) {
         .draftbar {
@@ -943,8 +951,6 @@
 
     .fold {
         border-bottom: 1px solid var(--line);
-        /* Over the page's own scroll padding, which is for the header alone. */
-        scroll-margin-top: var(--draftbar, 3.25rem);
     }
 
     .fold:first-child {
@@ -1004,11 +1010,6 @@
     @media (max-width: 63.99rem) {
         .builder {
             grid-template-columns: minmax(0, 1fr);
-        }
-
-        /* The bar goes up with the page here. */
-        .fold {
-            scroll-margin-top: 0;
         }
 
         /* A row of them, to slide along. */
@@ -1378,11 +1379,6 @@
 
 @layer components {
     /* On the Cards page: the events, and beside them the card of the one chosen. */
-    .cardshown {
-        /* Over the page's own scroll padding, which is for the header alone. */
-        scroll-margin-top: var(--draftbar, 3.25rem);
-    }
-
     .cardstudio {
         display: grid;
         align-items: start;

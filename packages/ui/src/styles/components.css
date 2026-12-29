@@ -298,8 +298,9 @@
         color: var(--ink);
     }
 
+    /* A placeholder is read, so it has the contrast of text (WCAG 1.4.3): `--ink-faint` has not. */
     .input::placeholder {
-        color: var(--ink-faint);
+        color: var(--ink-soft);
     }
 
     .input:hover,

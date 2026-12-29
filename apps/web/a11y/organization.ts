@@ -253,6 +253,13 @@ export const organizationArea: Area = {
         },
         { name: 'passkeys', path: '/account/passkeys', ready: has('Alice laptop') },
         { name: 'members', path: '/members', ready: has('kim@acme.test') },
+        {
+            name: 'member removal',
+            path: '/members',
+            ready: has('kim@acme.test'),
+            act: opens('main [data-member-action]:not([data-member-role])'),
+            after: 'dialog[open] .dialog__foot button'
+        },
         { name: 'tokens', path: '/tokens', ready: has('Release pipeline') },
         { name: 'audit', path: '/audit', ready: has('Alice Moreau') },
         { name: 'connections', path: '/connections', ready: has('Deploy API') },

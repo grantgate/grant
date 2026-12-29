@@ -132,6 +132,14 @@ export const operateArea: Area = {
     scenes: [
         { name: 'confirm a link', path: '/l/token', ready: has('Production') },
         { name: 'release', path: '/projects/shop/releases/rel-1', ready: has('Make the cart faster') },
+        {
+            name: 'release pressed',
+            path: '/projects/shop/releases/rel-1',
+            ready: has('Make the cart faster'),
+            // The last place is the guarded one, whose form asks for the most.
+            act: (page) => page.locator('main .offer button').last().click(),
+            after: 'main .place--open form input'
+        },
         { name: 'runs', path: '/projects/shop/runs', ready: has('#7') },
         { name: 'runs empty', path: '/projects/shop/runs', state: { empty: true }, ready: 'main .empty' },
         { name: 'run', path: '/projects/shop/runs/7', ready: has('The fix for the cart.') }

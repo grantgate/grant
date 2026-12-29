@@ -29,7 +29,7 @@ function Single({ head, color, children }: { head?: ReactNode; color?: string; c
     const title = t('press.confirmTitle')
 
     return (
-        <main id="main" className="single">
+        <main id="main" tabIndex={-1} className="single">
             <header className={color ? 'request' : 'request request--plain'} data-place={color}>
                 <p className="request__top">
                     <span className="request__brand">

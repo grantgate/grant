@@ -39,3 +39,16 @@ describe('the stylesheet of the builder', () => {
         expect([...new Set(own.filter((name) => taken.has(name)))]).toEqual([])
     })
 })
+
+describe('a page with the draft bar', () => {
+    // A DOM has no layout: `pnpm a11y` cannot see what a bar covers either, so the rule itself is held.
+    it('keeps what is brought into view below the bar, where the bar stays on the screen', () => {
+        const css = readFileSync(new URL('./builder.css', import.meta.url), 'utf8')
+
+        expect(css).toMatch(
+            /@media \(min-width: 64rem\) \{\s*:root:has\(\.draftbar\) \{\s*scroll-padding-top: calc\(var\(--top\) \+ 3\.25rem/
+        )
+        // A second offset on one element would add to the page's.
+        expect(css).not.toMatch(/scroll-margin-top/)
+    })
+})

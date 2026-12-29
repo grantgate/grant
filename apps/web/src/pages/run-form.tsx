@@ -10,6 +10,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
 import { errorWord } from '../error-text.ts'
+import { useFocusBack } from '../focus-back.ts'
 import { i18n } from '../i18n.ts'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
@@ -459,6 +460,7 @@ export function RunForm({
     }, [busy])
     // Held still while a passkey is asked for, and until what it confirmed has been answered.
     const held = confirming || (run.isPending && run.variables.confirmed === true)
+    const form = useFocusBack(held || lost !== null)
     const refused = run.error instanceof ApiError ? run.error : null
     const shows = Boolean(unavailable || blockedWhy)
     const readSince = refused !== null && readAt !== refusedAt
@@ -525,6 +527,13 @@ export function RunForm({
     const confirmable = stepUp && Boolean(meta.data?.auth?.passkey)
     const gone = Boolean(unavailable) && !lost
     const made = run.data?.run
+    // The form and the button that was pressed are gone: the keyboard goes to what came of it (WCAG 2.4.3).
+    const outcome = useRef<HTMLParagraphElement>(null)
+    const started = made !== undefined
+    useEffect(() => {
+        if (started && document.activeElement === document.body)
+            outcome.current?.focus({ preventScroll: true })
+    }, [started])
     const listed = made && statusOf?.(made.id)
     // Kept should the run drop out of what the page lists: the answer is older than that.
     const [lastListed, setLastListed] = useState<RunStatus>()
@@ -542,7 +551,7 @@ export function RunForm({
                         {(RUN_STATUSES as readonly string[]).includes(status ?? '') && (
                             <StatusStamp run={status as RunStatus} />
                         )}
-                        <p role="status">
+                        <p ref={outcome} tabIndex={-1} role="status">
                             {run.variables.check
                                 ? t('press.pressStarted', { number: run.data.run.number })
                                 : t('press.runCreated', { number: run.data.run.number })}
@@ -560,7 +569,7 @@ export function RunForm({
                         <span>{unavailable}</span>
                     </p>
                 ) : (
-                    <form id={formId} onSubmit={submit}>
+                    <form ref={form} id={formId} onSubmit={submit}>
                         <fieldset disabled={held || lost !== null} className="space-y-4">
                             {warnings.map(([key, warning]) => (
                                 <p key={key} className="note note--care">

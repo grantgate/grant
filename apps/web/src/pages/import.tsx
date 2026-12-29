@@ -471,9 +471,11 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                                 onChange={(event) => setText(event.target.value)}
                             />
                         </label>
-                        <label>
+                        <label className="max-w-full">
                             {t('import.orFilePick')}{' '}
+                            {/* A browser draws it wider than a phone of 320 px (WCAG 1.4.10). */}
                             <input
+                                className="max-w-full"
                                 type="file"
                                 accept=".json,application/json"
                                 onChange={(event) => {

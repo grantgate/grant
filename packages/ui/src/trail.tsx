@@ -13,13 +13,28 @@ export interface Step {
 }
 
 /** What a station's mark says, for who does not see it. */
-const SAID = { done: 'done', now: 'now', next: 'not reached', hold: 'waiting', bad: 'stopped here' }
+export type TrailWords = Record<NonNullable<Step['state']>, string>
+
+const SAID: TrailWords = {
+    done: 'done',
+    now: 'now',
+    next: 'not reached',
+    hold: 'waiting',
+    bad: 'stopped here'
+}
 
 /** What is to come, how far a run has come (`across`), or with `timed` what has happened. */
-type TrailProps = { label: string; steps: Step[]; across?: boolean; timed?: boolean }
+type TrailProps = {
+    label: string
+    steps: Step[]
+    across?: boolean
+    timed?: boolean
+    /** What a screen reader says for the marks, in the language of the page. */
+    said?: TrailWords
+}
 
 /** A line with a station for each step. */
-export function Trail({ label, steps, across, timed }: TrailProps) {
+export function Trail({ label, steps, across, timed, said = SAID }: TrailProps) {
     const form = (across && ' trail--across') || (timed && ' trail--timed') || ''
 
     return (
@@ -35,7 +50,7 @@ export function Trail({ label, steps, across, timed }: TrailProps) {
                     <span className="trail__what">
                         <span className="name">
                             {name}
-                            {state && <span className="sr">, {SAID[state]}</span>}
+                            {state && <span className="sr">, {said[state]}</span>}
                         </span>
                         {detail && <span className="trail__detail">{detail}</span>}
                     </span>

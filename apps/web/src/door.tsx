@@ -23,7 +23,7 @@ export function Door({
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
 
     return (
-        <main id="main" className="door">
+        <main id="main" tabIndex={-1} className="door">
             <div className="door__form">
                 <p className="door__brand">
                     <MarkIcon />

@@ -8,6 +8,7 @@ import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-ro
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Project } from './api.ts'
+import { useFocusOnArrival, usePageTitle } from './arrival.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
 import { HelpPanel } from './help-panel.tsx'
@@ -47,6 +48,8 @@ export function Frame() {
     // The palette follows the page only while that page is not stopped; otherwise it follows the menu.
     const stopped = page !== undefined && organizationStopped(shown, page)
     const paletteOrganization = stopped ? frameOrganization(shown) : organization
+    usePageTitle(useProjectName(organization?.id, project))
+    useFocusOnArrival(useRouterState({ select: (state) => state.resolvedLocation?.pathname }))
 
     // The same elements around the page whether it is framed or not, so that it is never mounted anew.
     return (

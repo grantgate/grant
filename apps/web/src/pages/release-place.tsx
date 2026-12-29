@@ -75,6 +75,7 @@ export function Place({
     }
 }) {
     const { t } = useTranslation('operate')
+    const { t: common } = useTranslation()
     const { environment, blocked } = pressing.place
     const { leading, ...box } = layout ?? {}
     // The upright line carries the gates of its places, so the one open beside it has none.
@@ -127,6 +128,7 @@ export function Place({
             name={environment.name}
             color={environment.color}
             protected={environment.protected}
+            words={{ protected: common('place.protected') }}
             shut={gateOf(pressing.place, t)?.state === 'frozen'}
             gate={gate}
             here={here}

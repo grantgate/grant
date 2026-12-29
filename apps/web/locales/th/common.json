@@ -134,6 +134,7 @@
     },
     "palette": {
         "searchOrGo": "ค้นหาหรือไปที่…",
+        "searchOrGoKeys": "ค้นหาหรือไปที่… {keys}",
         "find": "ค้นหาหน้า โปรเจกต์ Action Rule หรือ Release",
         "keys": "<up>↑</up> <down>↓</down> เลื่อน <enter>↵</enter> เปิด <esc>esc</esc> ปิด",
         "loadingProjects": "กำลังโหลดโปรเจกต์…",
@@ -160,6 +161,13 @@
         "elsewhere": "ที่อื่น",
         "loadingSearch": "กำลังโหลดการค้นหา…",
         "loadFailed": "โหลดการค้นหาไม่ได้ โหลดหน้าใหม่เมื่อบันทึกงานไว้แล้ว"
+    },
+    "trail": {
+        "done": "เสร็จแล้ว",
+        "now": "ขั้นปัจจุบัน",
+        "next": "ยังไม่ถึง",
+        "hold": "กำลังรอ",
+        "bad": "หยุดที่ขั้นนี้"
     },
     "place": {
         "protected": "ได้รับการป้องกัน",

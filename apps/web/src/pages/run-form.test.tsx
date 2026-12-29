@@ -215,6 +215,9 @@ describe('the run form, told before a press', () => {
 
         expect(busy()).toBe(false)
         expect(container.textContent).toContain('Run #7 was created.')
+        // What was pressed is gone: the keyboard is on what came of it.
+        expect(document.activeElement?.getAttribute('role')).toBe('status')
+        expect(document.activeElement?.textContent).toContain('Run #7 was created.')
     })
 
     it('keeps Run the button to press where no passkey can confirm it', async () => {

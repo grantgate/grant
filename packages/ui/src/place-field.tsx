@@ -36,12 +36,21 @@ export interface PlaceFieldProps {
     protected?: boolean
     /** Frozen: hatched over. The words for it stand with what can be pressed. */
     shut?: boolean
+    /** What a screen reader says for the shield, in the language of the page. */
+    words?: { protected: string }
     /** What stands there. */
     children?: ReactNode
 }
 
 /** The head of a place: the field of its colour, with its name. */
-export function PlaceField({ name, color, protected: guarded, shut, children }: PlaceFieldProps) {
+export function PlaceField({
+    name,
+    color,
+    protected: guarded,
+    shut,
+    words = { protected: 'protected' },
+    children
+}: PlaceFieldProps) {
     return (
         <header
             className={shut ? 'place__head field field--shut' : 'place__head field'}
@@ -51,7 +60,7 @@ export function PlaceField({ name, color, protected: guarded, shut, children }: 
             <h3 className="place__name" title={name} tabIndex={-1}>
                 <PlaceName name={name} />
                 {guarded && <ShieldIcon />}
-                {guarded && <span className="sr"> (protected)</span>}
+                {guarded && <span className="sr"> ({words.protected})</span>}
             </h3>
             {children && <div className="place__here">{children}</div>}
         </header>

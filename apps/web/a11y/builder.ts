@@ -361,6 +361,14 @@ export const builderArea: Area = {
             after: 'dialog[open] .helppanel .lede',
             only: 'wide'
         },
+        {
+            name: 'environment opened',
+            path: '/projects/shop/configure/environments',
+            ready: has('Staging'),
+            act: press('main .envbig__says .btn.edits'),
+            after: '[data-help="environment.policies.stepUp"]',
+            only: 'wide'
+        },
         { name: 'release types', path: '/projects/shop/configure/release-types', ready: has('Web app') },
         {
             name: 'release type',

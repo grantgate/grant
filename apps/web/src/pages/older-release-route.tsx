@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { type Api, apiFor, type LegacyReleaseSettings } from '../api.ts'
+import { useFocusBack } from '../focus-back.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Repositories } from './older-release-repositories.tsx'
@@ -85,6 +86,7 @@ function SecretForm({
     const [value, setValue] = useState('')
     const { busy, saved, error, save, begin, confirming, edited } = useSave(organization)
     const { someoneElse, stopped } = organization
+    const form = useFocusBack(busy || confirming || stopped)
 
     // What one person typed is not left for the next to send.
     useEffect(() => {
@@ -100,7 +102,7 @@ function SecretForm({
     }
 
     return (
-        <form onSubmit={submit} className="sections later narrow">
+        <form ref={form} onSubmit={submit} className="sections later narrow">
             {/* Nothing is typed while it saves: it would be lost, or be called saved. */}
             <fieldset disabled={busy || confirming || stopped} className="sections">
                 <legend className="h">{t('olderRelease.sharedSecret')}</legend>
