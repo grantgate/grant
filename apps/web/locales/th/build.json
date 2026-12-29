@@ -356,6 +356,31 @@
             "self": "องค์กรไม่ให้คนที่ขอ Run ใน Environment แบบ Protected อนุมัติของตัวเอง",
             "changes": "การแก้ที่กระทบ Environment แบบ Protected จะ Publish ได้เมื่อมีอีกคนอนุมัติ",
             "unread": "อ่านข้อกำหนดขององค์กรไม่สำเร็จ โหลดหน้านี้ใหม่เพื่อลองอีกครั้ง"
+        },
+        "removeButton": "ลบ",
+        "removeNamed": "ลบ {name}",
+        "remove": {
+            "question": "ลบ {name} หรือไม่?",
+            "body": "Run และ Release ที่เคยไปที่นี่ยังอยู่ในประวัติ",
+            "last": "โปรเจกต์ต้องมี Environment อย่างน้อยหนึ่งรายการจึงจะ Publish ได้",
+            "confirm": "ลบ",
+            "used": "{name} ยังถูกใช้อยู่",
+            "mayBeUsed": "{name} อาจยังถูกใช้อยู่",
+            "first": "เอาออกจากที่เหล่านั้นก่อน แล้วจึงลบ",
+            "firstUnread": "แก้ส่วนเหล่านั้นใน JSON ที่หน้า Configuration ก่อน",
+            "close": "ปิด",
+            "action": "Action {name} Run ที่นี่",
+            "input": "Input ของ Action {name} กรองด้วย Environment นี้",
+            "condition": "เงื่อนไขของ Action {name} อ้างถึง Environment นี้",
+            "rule": "Rule {name} ใช้กับหรืออ้างถึง Environment นี้",
+            "route": "Route {name} อ้างถึง Environment นี้ในเงื่อนไข",
+            "card": "Card ของ {event} มีปุ่มของ Environment นี้",
+            "anyEvent": "Event หนึ่ง",
+            "unread": "{names} บางรายการเขียนในรูปแบบที่หน้านี้อ่านไม่ได้ และอาจใช้ Environment นี้อยู่",
+            "actions": "Action",
+            "rules": "Rule",
+            "cards": "Card",
+            "routes": "Route"
         }
     },
     "newAction": {

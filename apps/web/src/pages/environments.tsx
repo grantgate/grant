@@ -28,6 +28,7 @@ import {
 } from '../environment-facts.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { EnvironmentName, type Named } from './environment-name.tsx'
+import { RemoveEnvironment } from './environment-remove.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
 
@@ -49,6 +50,7 @@ export function ProjectEnvironments() {
     const written = member(draft, 'environments')
     const unreadable = written !== undefined && !isItemList(written)
     const [naming, setNaming] = useState<string | 'new' | null>(null)
+    const [removing, setRemoving] = useState<string | null>(null)
     const [refused, setRefused] = useState<DraftWord | undefined>()
     const list = useRef<HTMLOListElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
@@ -109,6 +111,16 @@ export function ProjectEnvironments() {
             PRESET_ENVIRONMENTS.map((each) => ({ ...each }))
         )
     }
+    const remove = (key: string) => {
+        const at = shown.findIndex((each) => keyOf(each) === key)
+        // The remove button that is in its place then, or in the last one's; the heading where none is left.
+        order.focusNext(() => {
+            const left = [...(list.current?.querySelectorAll<HTMLElement>('[data-remove]') ?? [])]
+            return left[Math.min(at, left.length - 1)] ?? heading.current
+        })
+        change(['environments', { key }], undefined)
+    }
+    const doomed = items.find((each) => keyOf(each) === removing)
     const doomedName = naming && naming !== 'new' ? items.find((each) => keyOf(each) === naming) : undefined
     const full = items.length >= LIMITS.environments
     const add = canEdit && !unreadable && (
@@ -171,12 +183,25 @@ export function ProjectEnvironments() {
                             onName={() => setNaming(keyOf(environment) as string)}
                             onProtect={(on) => protect(environment, on)}
                             buttons={
-                                <OrderButtons
-                                    name={called(environment)}
-                                    first={at === 0}
-                                    last={at === shown.length - 1}
-                                    onMove={(way) => move(keyOf(environment) as string, way)}
-                                />
+                                <>
+                                    <OrderButtons
+                                        name={called(environment)}
+                                        first={at === 0}
+                                        last={at === shown.length - 1}
+                                        onMove={(way) => move(keyOf(environment) as string, way)}
+                                    />
+                                    <Button
+                                        variant="quiet"
+                                        size="s"
+                                        data-remove
+                                        aria-label={t('environments.removeNamed', {
+                                            name: called(environment)
+                                        })}
+                                        onClick={() => setRemoving(keyOf(environment) as string)}
+                                    >
+                                        {t('environments.removeButton')}
+                                    </Button>
+                                </>
                             }
                         />
                     ))}
@@ -221,6 +246,18 @@ export function ProjectEnvironments() {
                     found={issuesAt(issues, ['environments', { key: naming as string }, 'name'])}
                     onSave={(named) => rename(naming as string, named)}
                     onClose={() => setNaming(null)}
+                />
+            )}
+            {doomed && (
+                <RemoveEnvironment
+                    builder={builder}
+                    environment={doomed}
+                    name={called(doomed)}
+                    onClose={() => setRemoving(null)}
+                    onRemove={() => {
+                        setRemoving(null)
+                        remove(removing as string)
+                    }}
                 />
             )}
         </div>

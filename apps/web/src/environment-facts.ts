@@ -9,7 +9,7 @@ import {
     needsStepUp,
     runApprovalRequirement
 } from '@grantgate/config-model'
-import { inShownOrder, moved } from './action-facts.ts'
+import { comparesWith, hasButton, inShownOrder, moved, strings } from './action-facts.ts'
 import { idFor } from './action-new.ts'
 import { isItemList, isObject, keyOf, member } from './draft-document.ts'
 import { environmentOf, GUARD_DEFAULTS } from './guard-facts.ts'
@@ -196,4 +196,97 @@ export function opensWith(environment: Item, now = Date.now()) {
               ? 'approval'
               : 'closed'
     } as const
+}
+
+/** What names an environment, and so keeps it from being removed. */
+export type EnvironmentUse =
+    | { kind: 'action' | 'input' | 'condition'; action: Item }
+    | { kind: 'rule'; item: Item }
+    | { kind: 'route'; item: Item }
+    | { kind: 'card'; event: string | undefined }
+
+const itemsAt = (value: unknown, name: string): Item[] => {
+    const list = member(value, name)
+
+    return isItemList(list) ? list : []
+}
+/** Whether a condition reads what a release has deployed there: publishing knows no such name once it goes. */
+const deployed = (condition: unknown, id: string) => {
+    const at = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const map = '(?<![\\w.])(?:event\\.)?release\\.deployments'
+
+    return (
+        typeof condition === 'string' &&
+        [`${map}\\.${at}(?![\\w-])`, `${map}\\s*\\[\\s*["']${at}["']`, `["']${at}["']\\s+in\\s+${map}`].some(
+            (pattern) => new RegExp(pattern).test(condition)
+        )
+    )
+}
+/** A condition that compares a run's or an event's environment with this id, or reads its deployments. */
+const names = (condition: unknown, id: string) =>
+    comparesWith(condition, `(?<![\\w.])(?:event\\.)?environment(?:\\.id|\\[\\s*["']id["']\\s*\\])`, id) ||
+    deployed(condition, id)
+
+/**
+ * What names the environment: the references `config-model` checks, the buttons of cards, and the conditions
+ * that compare a run's environment with its id.
+ */
+export function environmentUses(document: unknown, id: string): EnvironmentUse[] {
+    const lists = (value: unknown) => strings(value).includes(id)
+    const actions = itemsAt(document, 'actions').flatMap((action): EnvironmentUse[] => {
+        const availability = action.availability
+        const inputs = itemsAt(action, 'inputs')
+        const found: EnvironmentUse[] = []
+        if (lists(member(availability, 'environments'))) found.push({ kind: 'action', action })
+        const filtered = inputs.some((input) =>
+            ['environments', 'deployedTo'].some((each) => lists(member(input.filter, each)))
+        )
+        if (filtered) found.push({ kind: 'input', action })
+        if (
+            names(member(availability, 'visibleWhen'), id) ||
+            inputs.some((input) => names(input.visibleWhen, id))
+        )
+            found.push({ kind: 'condition', action })
+
+        return found
+    })
+    const rules = itemsAt(document, 'rules').filter(
+        (rule) => lists(member(rule.appliesTo, 'environments')) || names(rule.when, id)
+    )
+    const cards = itemsAt(document, 'cards').filter((card) => hasButton(card.blocks, id, 'environmentId'))
+    const routes = itemsAt(document, 'routing').filter((route) => names(route.when, id))
+
+    return [
+        ...actions,
+        ...rules.map((item) => ({ kind: 'rule' as const, item })),
+        ...cards.map((card) => ({
+            kind: 'card' as const,
+            event: typeof card.event === 'string' ? card.event : undefined
+        })),
+        ...routes.map((item) => ({ kind: 'route' as const, item }))
+    ]
+}
+
+export type UnreadKind = 'actions' | 'rules' | 'cards' | 'routes'
+
+const readAsList = (value: unknown) => value === undefined || Array.isArray(value)
+
+/** What may name an environment and is written so that it cannot be read for whether it does. */
+export function environmentsUnread(document: unknown): UnreadKind[] {
+    const unread = (name: string, read: (item: Item) => boolean = () => true) => {
+        const list = member(document, name)
+
+        return list !== undefined && !(isItemList(list) && list.every(read))
+    }
+
+    return [
+        ...(unread('actions', (action) => readAsList(member(action.availability, 'environments')))
+            ? (['actions'] as const)
+            : []),
+        ...(unread('rules', (rule) => readAsList(member(rule.appliesTo, 'environments')))
+            ? (['rules'] as const)
+            : []),
+        ...(unread('cards') ? (['cards'] as const) : []),
+        ...(unread('routing') ? (['routes'] as const) : [])
+    ]
 }
