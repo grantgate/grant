@@ -269,7 +269,8 @@ describe('the command palette', () => {
         await settle()
 
         expect(palette()).not.toBeNull()
-        expect([...requests].some((url) => url.includes('/api/v1/projects'))).toBe(true)
+        expect([...requests].some((url) => url.startsWith('/api/v1/projects?'))).toBe(true)
+        expect(option('Web')).not.toBeUndefined()
         expect(palette()?.textContent).toContain('Projects')
         expect(option('Deploy')).not.toBeUndefined()
         expect(option('Patches')).not.toBeUndefined()

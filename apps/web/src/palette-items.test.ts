@@ -53,6 +53,15 @@ describe('what the palette offers', () => {
         expect(found.some((each) => each.id === 'connections')).toBe(true)
     })
 
+    it('offers the organization and the project Audit pages apart', () => {
+        const found = items({ me: me(['audit.read']) })
+
+        expect(found.some((each) => each.id === 'audit' && each.to === '/audit')).toBe(true)
+        expect(
+            found.some((each) => each.id === 'project-audit' && each.to === '/projects/$project/audit')
+        ).toBe(true)
+    })
+
     it('offers pages the person may open, and Passkeys without an organization', () => {
         const withTokens = items({ me: me(['token.manage']), passkey: true })
         expect(withTokens.some((each) => each.id === 'tokens')).toBe(true)
