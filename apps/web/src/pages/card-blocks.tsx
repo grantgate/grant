@@ -3,27 +3,22 @@
 // What a block may hold and what is wrong with it is `card-model`'s to say. A block this page cannot show is
 // kept and can be moved or removed.
 
-import {
-    type BlockKind,
-    CARD_LIMITS,
-    type CardIssue,
-    isHowToApprove,
-    validateCardTemplate
-} from '@grantgate/card-model'
+import { type BlockKind, CARD_LIMITS, type CardIssue, validateCardTemplate } from '@grantgate/card-model'
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { itemsAt, type PostedEvent } from '../card-facts.ts'
-import { cardNames } from '../card-names.ts'
+import { cardNames, entryNames } from '../card-names.ts'
 import { type Sampled, sampleInput } from '../card-sample.ts'
-import { isItemList, isObject, keyOf, type Path, type Step } from '../draft-document.ts'
+import { isItemList, isObject, keyOf, member, type Path, type Step } from '../draft-document.ts'
+import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
-import { asWritten, textOf } from '../environment-facts.ts'
+import { textOf } from '../environment-facts.ts'
 import { i18n } from '../i18n.ts'
+import { BlockForm, found } from './card-form.tsx'
 import { useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
-import { type Names, TemplateField } from './template-field.tsx'
 
 type Item = Record<string, unknown>
 
@@ -33,6 +28,9 @@ const NEW_BLOCKS = {
     status: { type: 'status' },
     text: { type: 'text', text: '' },
     context: { type: 'context', text: '' },
+    facts: { type: 'facts', items: [{ label: '', value: '' }] },
+    list: { type: 'list', source: 'changes' },
+    image: { type: 'image', url: '', alt: '' },
     divider: { type: 'divider' }
 } as const
 
@@ -49,17 +47,6 @@ export const BLOCK_WORDS = {
     actions: 'cards.blockActions',
     links: 'cards.blockLinks'
 } as const satisfies Record<BlockKind, string>
-
-/** The text boxes of a kind: the field, its label, and whether a block of the kind can be without it. */
-const TEXTS = {
-    header: [
-        { field: 'title', label: 'cards.title_', oneLine: true },
-        { field: 'subtitle', label: 'cards.subtitle', oneLine: true, optional: true }
-    ],
-    status: [{ field: 'text', label: 'cards.besideStatus', oneLine: true, optional: true }],
-    text: [{ field: 'text', label: 'cards.blockText' }],
-    context: [{ field: 'text', label: 'cards.blockContext' }]
-} as const
 
 const kindOf = (block: unknown): BlockKind | undefined => {
     const type = isObject(block) ? block.type : undefined
@@ -86,6 +73,41 @@ function worstOf(issues: CardIssue[], at: string) {
     return under.length > 0 ? 'warning' : undefined
 }
 
+/**
+ * What the draft's check says of the card's blocks and the page's own does not, by the places the blocks have
+ * now. The server's check knows more than the page: a variable the project has none of, say.
+ */
+function checked(issues: readonly Located[], card: Item, own: readonly CardIssue[]): CardIssue[] {
+    const path: Path = ['cards', { key: keyOf(card) as string }, 'blocks']
+
+    return issuesAt(issues, path).flatMap(({ at, code, message, severity }) => {
+        let here: unknown = card
+        let where = ''
+
+        for (const step of at.slice(2)) {
+            const index = !Array.isArray(here)
+                ? undefined
+                : typeof step === 'string'
+                  ? Number(step)
+                  : here.findIndex((each) => keyOf(each) === step.key)
+
+            if (index === undefined) {
+                here = member(here, step as string)
+                where += where ? `.${step}` : step
+            } else {
+                here = (here as unknown[])[index]
+                where += `[${index}]`
+            }
+        }
+
+        const said = own.some((issue) => issue.code === code && issue.path === where)
+
+        const care = severity === 'warning' ? { severity } : {}
+
+        return said ? [] : [{ code, message, path: where, ...care }]
+    })
+}
+
 /** Between the blocks and the card, one of which is under the other on a small screen. */
 export function jumpTo(id: 'card-seen' | 'card-blocks') {
     const part = window.document.getElementById(id)
@@ -108,7 +130,7 @@ export function CardBlocks({
     sampled: Omit<Sampled, 'card' | 'baseUrl' | 'now' | 'release'>
 }) {
     const { t } = useTranslation('build')
-    const { document: draft, edit, canEdit } = useBuilder()
+    const { document: draft, issues: told, edit, canEdit } = useBuilder()
     const [refused, setRefused] = useState<DraftWord>()
     const [now] = useState(() => new Date())
     const list = useRef<HTMLOListElement>(null)
@@ -140,16 +162,18 @@ export function CardBlocks({
     }
 
     const actions = itemsAt(draft, 'actions')
-    const issues = validateCardTemplate(
+    const own = validateCardTemplate(
         { event, blocks },
         {
             actions: actions.map((action) => textOf(action.id)),
             environments: itemsAt(draft, 'environments').map((each) => textOf(each.id))
         }
     )
+    const issues = [...own, ...checked(told, card, own)]
     // What a card of this message is drawn from, by which the names on offer are told.
     const sample = sampleInput({ ...sampled, baseUrl: window.location.origin, now })
     const names = canEdit ? cardNames(sample.context) : []
+    const entries = entryNames(sample.lists)
     const move = (at: number, way: -1 | 1) => {
         const next = [...blocks]
         const [block, other] = [next[at] as Item, next[at + way] as Item]
@@ -215,6 +239,7 @@ export function CardBlocks({
                     const key = keyOf(block) as string
                     const kind = kindOf(block)
                     const name = kind ? t(BLOCK_WORDS[kind]) : t('cards.blockOther')
+                    const twin = blocks.filter((each) => kindOf(each) === kind).length > 1
                     const worst = worstOf(issues, `blocks[${at}]`)
                     const Mark = worst === 'warning' ? WarnIcon : ErrorIcon
                     // A divider has nothing to open, unless something is wrong with it.
@@ -242,7 +267,7 @@ export function CardBlocks({
                         <li key={key} data-key={key} className="cardblock">
                             {canEdit && (
                                 <OrderButtons
-                                    name={name}
+                                    name={twin ? t('cards.blockAt', { name, position: at + 1 }) : name}
                                     first={at === 0}
                                     last={at === blocks.length - 1}
                                     onMove={(way) => move(at, way)}
@@ -274,13 +299,15 @@ export function CardBlocks({
                                     <legend className="sr-only">
                                         {t('cards.blockAt', { name, position: at + 1 })}
                                     </legend>
-                                    <Block
+                                    <BlockForm
                                         block={block}
                                         kind={kind}
                                         at={`blocks[${at}]`}
                                         path={[...path, { key }]}
                                         issues={issues}
                                         names={names}
+                                        itemNames={entries}
+                                        ofRun={event.startsWith('run.')}
                                         status={sample.status}
                                         asking={event === 'run.awaiting_approval'}
                                         change={change}
@@ -320,84 +347,5 @@ export function CardBlocks({
                 </details>
             )}
         </section>
-    )
-}
-
-/** What is wrong exactly at a path, as a box takes it. */
-const found = (issues: CardIssue[], at: string) =>
-    issues
-        .filter((issue) => issue.path === at)
-        .map(({ code, message, severity }) => ({ code, message, severity: severity ?? ('error' as const) }))
-
-/** The boxes of one block, and what is wrong with it that no box of it shows. */
-function Block({
-    block,
-    kind,
-    at,
-    path,
-    issues,
-    names,
-    status,
-    asking,
-    change
-}: {
-    block: Item
-    kind: BlockKind | undefined
-    at: string
-    path: Path
-    issues: CardIssue[]
-    names: Names
-    /** Of the sample's card: null where the message has none. */
-    status: unknown
-    /** Whether the message is the one that asks for an approval. */
-    asking: boolean
-    change: (path: Path, value: unknown, how?: 'typing' | 'choice') => void
-}) {
-    const { t } = useTranslation('build')
-    const { canEdit } = useBuilder()
-    const texts = kind && Object.hasOwn(TEXTS, kind) ? TEXTS[kind as keyof typeof TEXTS] : []
-    const boxed = texts.map(({ field }) => `${at}.${field}`)
-    const elsewhere = issues.filter(
-        ({ path: where }) => (where === at || where?.startsWith(`${at}.`)) && !boxed.includes(where as string)
-    )
-
-    return (
-        <>
-            {!kind && <code className="cardblock__code">{JSON.stringify(block)}</code>}
-            {kind === 'status' && !status && <p className="help">{t('cards.noStatus')}</p>}
-            {texts.map((text) => {
-                const written = block[text.field]
-
-                return (
-                    <TemplateField
-                        key={text.field}
-                        label={t(text.label)}
-                        into={t(text.label)}
-                        oneLine={'oneLine' in text}
-                        context="card"
-                        names={names}
-                        disabled={!canEdit}
-                        value={asWritten(written)}
-                        problems={found(issues, `${at}.${text.field}`)}
-                        // Emptied, what a block can be without is taken out of it.
-                        onChange={(typed) =>
-                            change(
-                                [...path, text.field],
-                                typed === '' && 'optional' in text ? undefined : typed,
-                                'typing'
-                            )
-                        }
-                    />
-                )
-            })}
-            {asking && isHowToApprove(block) && <p className="help">{t('cards.approveLineGoes')}</p>}
-            <Problems
-                found={elsewhere.map(({ code, message, severity }) => ({
-                    code,
-                    message,
-                    severity: severity ?? ('error' as const)
-                }))}
-            />
-        </>
     )
 }
