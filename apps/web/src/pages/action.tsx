@@ -265,7 +265,12 @@ const HELP: Partial<Record<SectionName, HelpTopic>> = {
     availability: 'action.availability',
     inputs: 'action.inputs',
     executor: 'action.executor',
-    mapping: 'action.mapping'
+    mapping: 'action.mapping',
+    rules: 'rules',
+    guards: 'action.guards',
+    lock: 'action.lock',
+    result: 'action.result',
+    notify: 'action.notify'
 }
 
 /** Scrolls a section to the top and takes the keyboard to its head, where it is in the page. */

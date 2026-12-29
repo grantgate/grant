@@ -12,6 +12,7 @@ import { Dialog } from '../dialog.tsx'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
 
 import { failingNote, ruleName, ruleSentence, rulesOf, unsaidWords } from '../rule-words.ts'
 import { countsOf, type RuleHits } from '../tried.ts'
@@ -78,11 +79,14 @@ export function ProjectRules() {
     )
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="rules">
             <div className="toolbar">
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('rules.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('rules.title')}
+                    </h1>
+                    <HelpButton topic="rules" name={t('rules.title')} />
+                </div>
                 {add}
             </div>
             <p className="lede">{t('rules.lede')}</p>

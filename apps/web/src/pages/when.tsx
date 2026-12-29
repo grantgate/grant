@@ -6,6 +6,8 @@ import type { RowScope } from '@grantgate/expression/rows'
 import { Button, ErrorIcon, Note } from '@grantgate/ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
+import { HelpButton } from '../help-button.tsx'
+import type { HelpTopic } from '../help-topics.ts'
 import { declaredFieldsOf } from '../release-fields.ts'
 import { eventFields } from '../route-words.ts'
 import { type Form, shownAsRows, textOfForm } from '../rows-form.ts'
@@ -56,6 +58,7 @@ export function When({
     problems,
     disabled,
     scope = 'release',
+    help,
     onWrite,
     onUnfinished
 }: {
@@ -68,6 +71,8 @@ export function When({
     disabled: boolean
     /** A route's condition reads its event. */
     scope?: RowScope
+    /** The text its `?` opens, where there is one. */
+    help?: HelpTopic
     onWrite: (when: string, made: Made) => void
     /** Told whether rows are held that what is written does not say. */
     onUnfinished?: (unfinished: boolean) => void
@@ -127,9 +132,12 @@ export function When({
     const ofRows = moved || (blank && unsaved) ? [] : found.map(({ range, ...problem }) => problem)
 
     return (
-        <>
+        <div className="helppart" data-help={help}>
             <div className="ruleform__head">
-                <Title className="h">{t('conditions.when')}</Title>
+                <div className="helphead">
+                    <Title className="h">{t('conditions.when')}</Title>
+                    {help && <HelpButton topic={help} name={t('conditions.when')} />}
+                </div>
                 <fieldset>
                     <legend className="sr-only">{t('conditions.howWrite')}</legend>
                     <div className="seg">
@@ -241,6 +249,6 @@ export function When({
                     </p>
                 )}
             </fieldset>
-        </>
+        </div>
     )
 }

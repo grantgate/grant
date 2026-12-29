@@ -529,13 +529,74 @@ describe('the help drawer', () => {
             'Shown only when',
             'What the button asks',
             'What it runs',
-            'What is sent'
+            'What is sent',
+            'Who may run and approve',
+            'Approvals of an action',
+            'Confirmation',
+            'Lock',
+            'Running it again',
+            'Rules',
+            'Result',
+            'Notify'
         ]
         expect(marks()).toHaveLength(headings.length)
         for (const [at, heading] of headings.entries()) {
             await click(marks()[at])
             expect(title()).toBe(heading)
         }
+    })
+
+    it('says what each part of a rule is', async () => {
+        server.draft = draftAt(1, {
+            ...starterDocument(1, { slug: 'web', name: 'Web' }),
+            actions: [{ id: 'ship', label: 'Ship', executor: { kind: 'manual.checklist' } }],
+            // biome-ignore lint/suspicious/noThenProperty: a rule says what it does under `then`
+            rules: [{ id: 'patch', name: 'Patch', when: 'true', then: { recommend: 'ship' }, reason: 'Go.' }]
+        })
+        const router = await render('/projects/web/configure/rules', true)
+        await click(mark())
+        expect(title()).toBe('Rules')
+
+        await act(async () => {
+            router.history.push('/projects/web/configure/rules/patch')
+        })
+        await settle()
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const headings = ['Rules', 'When', 'Where it applies', 'Then', 'Reason']
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+    })
+
+    it('stands the ? of a box after the last line of its words, where they are drawn', async () => {
+        server.draft = draftAt(1, {
+            ...starterDocument(1, { slug: 'web', name: 'Web' }),
+            actions: [{ id: 'ship', label: 'Ship', executor: { kind: 'manual.checklist' } }]
+        })
+        const box = () =>
+            window.document.querySelector<HTMLElement>('main .helpbox[data-help="action.guards.approvals"]')
+        await render('/projects/web/configure/actions/ship', true)
+        // Nothing is laid out here: the ? keeps its column.
+        expect(box()?.classList.contains('helpbox--after')).toBe(false)
+
+        const line = (right: number, top: number) => ({ width: 80, height: 20, right, top }) as DOMRect
+        const lines = vi
+            .spyOn(window.Range.prototype, 'getClientRects')
+            .mockReturnValue([line(300, 0), line(90, 20)] as unknown as DOMRectList)
+        // Drawn again, as its words change.
+        await act(async () => chooseLocale('th', false))
+        await settle()
+        expect(box()?.classList.contains('helpbox--after')).toBe(true)
+        expect(box()?.style.getPropertyValue('--help-x')).toBe('90px')
+        expect(box()?.style.getPropertyValue('--help-y')).toBe('30px')
+
+        // Words that are not drawn any more, as in a fold that was closed: the ? takes its column again.
+        lines.mockReturnValue([] as unknown as DOMRectList)
+        await act(async () => chooseLocale('en', false))
+        await settle()
+        expect(box()?.classList.contains('helpbox--after')).toBe(false)
     })
 
     it('is in Thai where the page is', async () => {
