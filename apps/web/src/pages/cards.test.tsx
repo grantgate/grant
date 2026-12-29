@@ -8,7 +8,15 @@ import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
 import { STATUS_EMOJI } from './card-slack.tsx'
 import { movedClock } from './conditions.fixtures.tsx'
-import { asStored, draftAt, render, scriptedPages, server, settle } from './project-pages.fixtures.tsx'
+import {
+    asStored,
+    draftAt,
+    releaseAt,
+    render,
+    scriptedPages,
+    server,
+    settle
+} from './project-pages.fixtures.tsx'
 
 scriptedPages()
 movedClock()
@@ -545,5 +553,96 @@ describe('the card as Slack draws it', () => {
         expect(texts('code')).toEqual([])
         expect(texts('.chat__link')).toEqual(['notes'])
         expect(drawn().textContent).toContain(raw)
+    })
+})
+
+describe('a release of the project on the card', () => {
+    const released = () => {
+        server.releases = [
+            releaseAt('v2.0.0', {
+                type: 'release',
+                commitSha: 'abcdef0123456789',
+                ref: 'refs/heads/main',
+                authors: [{ name: 'Priya', login: null, commits: 1 }],
+                changesCount: 1
+            }),
+            releaseAt('v1.9.0', { type: 'release', status: 'failed' }),
+            releaseAt('v1.8.0', { type: 'release', status: 'superseded' }),
+            releaseAt('mobile-v3', { type: 'mobile' })
+        ]
+        server.releaseChanges['rel-v2.0.0'] = [
+            {
+                sha: 'abcdef0123456789',
+                message: 'Real change',
+                author: { name: 'Priya', login: null },
+                pr: 9,
+                prUrl: null,
+                issues: [],
+                committedAt: null
+            }
+        ]
+    }
+    const offered = () => [...(picker('Release on the card')?.options ?? [])].map((each) => each.textContent)
+
+    it('is drawn from what the server holds of it, when it is chosen', async () => {
+        released()
+        await open()
+
+        expect(offered()).toEqual(['A made-up one', 'v2.0.0'])
+        expect(drawn().textContent).toContain('v1.4.2')
+
+        await choose('Release on the card', 'v2.0.0')
+
+        expect(drawn().textContent).toContain('Web · v2.0.0')
+        expect(drawn().textContent).toContain('abcdef012')
+        expect(drawn().textContent).toContain('Priya · 1 commit')
+        await press('Show more', drawn())
+        expect(drawn().textContent).toContain('abcdef012 Real change')
+        expect(shown().textContent).toContain('This is one of the project’s releases.')
+
+        await choose('Release on the card', 'A made-up one')
+
+        expect(drawn().textContent).toContain('v1.4.2')
+    })
+
+    it('offers those that would have such a card, of the type chosen', async () => {
+        released()
+        await open(project, '?release=rel-v2.0.0')
+        expect(drawn().textContent).toContain('v2.0.0')
+
+        await press('A build fails')
+
+        expect(offered()).toEqual(['A made-up one', 'v1.9.0'])
+        // The one chosen has no such card, so the made-up one is drawn.
+        expect(drawn().textContent).toContain('v1.4.2')
+
+        await choose('Release type', 'Mobile')
+
+        expect(picker('Release on the card')).toBeUndefined()
+        await press('A release is ready')
+        expect(offered()).toEqual(['A made-up one', 'mobile-v3'])
+        expect(picker('Release on the card').value).toBe('')
+    })
+
+    it('offers for a run those in the status its action takes', async () => {
+        released()
+        const availability = { releaseTypes: ['release'], releaseStatuses: ['superseded'] }
+        const actions = [{ ...manual('rollback', 'Roll back'), availability }]
+        await open({ ...starter, actions }, '?event=run.started')
+
+        expect(offered()).toEqual(['A made-up one', 'v1.8.0'])
+        await choose('Release on the card', 'v1.8.0')
+        expect(drawn().textContent).toContain('v1.8.0')
+    })
+
+    it('says so where it cannot be read, and draws the made-up one', async () => {
+        released()
+        await open()
+        server.releases = []
+
+        await choose('Release on the card', 'v2.0.0')
+
+        expect(shown().textContent).toContain('The project’s releases cannot be read')
+        expect(drawn().textContent).toContain('v1.4.2')
     })
 })

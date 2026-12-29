@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { POSTED_EVENTS, type PostedEvent } from './card-facts.ts'
 import {
     APPROVERS,
+    releaseFromApi,
     sampleButtons,
     sampleCard,
     sampleInput,
@@ -308,6 +309,104 @@ describe('the sample a card is drawn from', () => {
         }
     })
 
+    it('makes of a release of the project what the server makes of its row', () => {
+        const unread = { ...type, version: { scheme: 'none' as const } }
+        const settings = parseConfig({ ...document_, releaseTypes: [unread] }).config as ProjectConfig
+        const changes = [
+            { message: 'Fix it\n\nAt length', name: 'Ann', pr: 4, issues: ['WEB-1'] },
+            { message: 'By nobody', name: null, pr: null, issues: [] }
+        ]
+        const rows = [
+            {
+                releaseTypeId: 'release',
+                ref: 'refs/heads/release/2.0',
+                commitSha: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+                url: 'https://example.com/notes',
+                buildUrl: null as string | null
+            },
+            { releaseTypeId: 'release', ref: 'refs/tags/web-v9', commitSha: null, url: null, buildUrl: null }
+        ]
+
+        for (const row of rows) {
+            const shared = {
+                id: 'r-9',
+                tag: 'web-v9',
+                status: 'ready' as const,
+                revision: 3,
+                source: 'manual' as const,
+                fields: { image: 'app:9', meta: { a: [1] }, quiet: 'hush' },
+                authors: [{ name: 'Ann', login: 'ann', commits: 2 }],
+                changesCount: 300,
+                ...row
+            }
+            const record = {
+                ...shared,
+                createdAt: NOW,
+                buildPending: false,
+                version: { scheme: 'none' as const, raw: 'web-v9', prerelease: [], build: [] },
+                changes: changes.map((change) => ({
+                    sha: 'ffffffffffffffff',
+                    message: change.message,
+                    authorName: change.name,
+                    authorLogin: null,
+                    prNumber: change.pr,
+                    prUrl: null,
+                    issueKeys: change.issues,
+                    committedAt: null
+                }))
+            }
+            const shown = releaseFromApi(
+                {
+                    ...shared,
+                    type: shared.releaseTypeId,
+                    projectId: 'p',
+                    version: 'web-v9',
+                    createdAt: NOW.toISOString(),
+                    updatedAt: NOW.toISOString(),
+                    readyAt: null,
+                    announcedBy: 'token:t',
+                    supersededBy: null
+                },
+                changes.map((change) => ({
+                    sha: 'ffffffffffffffff',
+                    message: change.message,
+                    author: change.name === null ? null : { name: change.name, login: null },
+                    pr: change.pr,
+                    prUrl: null,
+                    issues: change.issues,
+                    committedAt: null
+                })),
+                unread
+            )
+            const here = sampleInput({
+                ...sampled('release.ready'),
+                document: { ...document_, releaseTypes: [unread] },
+                type: unread,
+                release: shown
+            })
+            const there = releaseCardInput({
+                release: record as unknown as Parameters<typeof releaseCardInput>[0]['release'],
+                config: settings,
+                project,
+                channel: { id: 'team', locale: 'en' } as ProjectConfig['channels'][number],
+                baseUrl: BASE,
+                now: NOW,
+                revision: 1,
+                event: 'release.ready',
+                buttons: sampleButtons(document_, unread)
+            })
+
+            for (const template of [defaultCards('en')['release.ready'], ...cards]) {
+                const card = { ...template, event: 'release.ready' as const }
+                // The card's key and its buttons' numbers are its own; what is drawn is not.
+                expect({ ...renderCard(card, here), cardKey: '' }).toEqual({
+                    ...renderCard(card, there),
+                    cardKey: ''
+                })
+            }
+        }
+    })
+
     it('takes a run’s action from one that asks for approval, and says where no action can run', () => {
         expect(sampleRunPlace(document_, type).environment?.id).toBe('production')
         expect(sampleRunPlace({ ...document_, actions: [] }, type).action).toBeUndefined()
@@ -386,6 +485,16 @@ describe('the sample a card is drawn from', () => {
             environment: { id: 'production' }
         })
         expect(sampleRunPlace(document_, type, true).hours).toBe(false)
+    })
+
+    it('leaves the parts of a real release’s version empty, as the API does not hold them', () => {
+        const release = releaseFromApi(
+            { type: 'release', tag: 'web-v9', version: '9.0.0', createdAt: NOW.toISOString() } as never,
+            [],
+            type
+        )
+
+        expect(release.version).toEqual({ scheme: 'semver', raw: '9.0.0', prerelease: [], build: [] })
     })
 
     it('takes the project’s card in the place of Grant’s own, as the server does', () => {
