@@ -2,7 +2,7 @@
 // What Grant posts in chat (.plan/08, 04 §12): the events it posts a card for, which card it uses for each in
 // a channel for a release type, its own or one of the project's, and how the card of the one chosen looks.
 
-import { ErrorIcon, WarnIcon } from '@grantgate/ui'
+import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -16,13 +16,18 @@ import {
     POSTED_EVENTS,
     type PostedEvent,
     scopeOf,
+    scopesToWrite,
     unreadableList
 } from '../card-facts.ts'
 import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
+import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { RemoveCard, WriteCard } from './card-own.tsx'
 import { CardPreview, type Platform } from './card-preview.tsx'
+import { useScopeWords } from './card-scope.tsx'
 import { useBuilder } from './configure.tsx'
+import { useFocusNext } from './order-buttons.tsx'
 
 type Item = Record<string, unknown>
 
@@ -38,7 +43,7 @@ export const EVENT_WORDS = {
 
 export function ProjectCards() {
     const { t } = useTranslation('build')
-    const { project, document: draft, issues } = useBuilder()
+    const { project, document: draft, issues, canEdit, edit } = useBuilder()
     const search = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
     const cards = itemsAt(draft, 'cards')
@@ -55,10 +60,12 @@ export function ProjectCards() {
         release?: string | undefined
     }) => void navigate({ search: { ...search, ...chosen }, replace: true, resetScroll: false })
     const shown: PostedEvent = isPosted(search.event) ? search.event : 'release.ready'
-    const inForce = (event: PostedEvent) =>
-        cardInForce(cards, event, textOf(channel?.id) || null, textOf(type?.id) || null)
+    const channelId = textOf(channel?.id) || null
+    const typeId = textOf(type?.id) || null
+    const inForce = (event: PostedEvent) => cardInForce(cards, event, channelId, typeId)
     const section = useRef<HTMLElement>(null)
     const heading = useRef<HTMLHeadingElement>(null)
+    const focusNext = useFocusNext()
     // A new one for each press, so that a press of the card already shown is answered too.
     const [pressed, setPressed] = useState<{ event: PostedEvent; below: boolean }>()
     const show = (event: PostedEvent) => {
@@ -83,6 +90,24 @@ export function ProjectCards() {
             heading.current?.focus()
         }
     }, [pressed, shown])
+    const [writing, setWriting] = useState(false)
+    const [removing, setRemoving] = useState<string>()
+    const [refused, setRefused] = useState<DraftWord>()
+    const used = inForce(shown)
+    const scopes = canEdit ? scopesToWrite(cards, shown, channelId, typeId) : []
+    const doomed = cards.find((card) => keyOf(card) === removing)
+    const write = (card: Item) => {
+        setWriting(false)
+        // What opened the dialog is not offered for every card written.
+        focusNext(() => heading.current)
+        setRefused(edit(['cards'], [...cards, card], 'choice'))
+    }
+    const remove = () => {
+        setRemoving(undefined)
+        // What opened the question goes with the card.
+        focusNext(() => heading.current)
+        setRefused(edit(['cards', { key: removing as string }], undefined, 'choice'))
+    }
     const unreadable = unreadableList(draft, 'cards')
     const kept = notPosted(cards)
 
@@ -149,13 +174,17 @@ export function ProjectCards() {
                                                 {own.map((card) => (
                                                     <Entry
                                                         key={keyOf(card)}
-                                                        draft={draft}
                                                         card={card}
                                                         used={card === used}
                                                         issues={issuesAt(issues, [
                                                             'cards',
                                                             { key: keyOf(card) as string }
                                                         ])}
+                                                        onRemove={
+                                                            canEdit
+                                                                ? () => setRemoving(keyOf(card))
+                                                                : undefined
+                                                        }
                                                     />
                                                 ))}
                                             </ul>
@@ -175,11 +204,36 @@ export function ProjectCards() {
                         <h2 className="h" id="card-shown" tabIndex={-1} ref={heading}>
                             {t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
                         </h2>
+                        {canEdit && (
+                            <div className="toolbar edits">
+                                {/* Over a card of the project it is for a narrower one: a quiet offer. */}
+                                {scopes.length > 0 && (
+                                    <Button
+                                        size="s"
+                                        variant={used ? 'quiet' : 'default'}
+                                        onClick={() => setWriting(true)}
+                                    >
+                                        {t('cards.writeOwn')}
+                                    </Button>
+                                )}
+                                {used && (
+                                    <Button size="s" variant="quiet" onClick={() => setRemoving(keyOf(used))}>
+                                        {t('cards.back')}
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+                        {refused && (
+                            <p role="alert" className="fault">
+                                <ErrorIcon />
+                                <span>{t(refused)}</span>
+                            </p>
+                        )}
                         <CardPreview
                             document={draft}
                             project={project}
                             event={shown}
-                            card={inForce(shown)}
+                            card={used}
                             channel={channel}
                             type={type}
                             platform={
@@ -217,6 +271,29 @@ export function ProjectCards() {
                         ))}
                     </ul>
                 </section>
+            )}
+            {/* Last on the page: what spaces it sets the margin of all but the last, and a dialog needs its own. */}
+            {writing && scopes.length > 0 && (
+                <WriteCard
+                    event={shown}
+                    scopes={scopes}
+                    channel={channel}
+                    cards={cards}
+                    channels={channels}
+                    types={types.map((each) => textOf(each.id))}
+                    onWrite={write}
+                    onClose={() => setWriting(false)}
+                />
+            )}
+            {doomed && canEdit && (
+                <RemoveCard
+                    cards={cards}
+                    card={doomed}
+                    channel={channelId}
+                    type={typeId}
+                    onRemove={remove}
+                    onClose={() => setRemoving(undefined)}
+                />
             )}
         </div>
     )
@@ -308,54 +385,37 @@ function Pick({
 
 /** One card of the project: what it is written for, whether it is the one used here, and what is wrong. */
 function Entry({
-    draft,
     card,
     used,
-    issues
+    issues,
+    onRemove
 }: {
-    draft: unknown
     card: Item
     used: boolean
     issues: Located[]
+    /** Undefined for who may not change it. */
+    onRemove: (() => void) | undefined
 }) {
-    const { t, i18n } = useTranslation('build')
+    const { t } = useTranslation('build')
+    const words = useScopeWords()
     const scope = scopeOf(card)
-    const named = (list: string, id: string) => {
-        const item = itemsAt(draft, list).find((each) => each.id === id)
-
-        return textOf(item?.name) || id
-    }
-    const values = scope && {
-        channel: <bdi key="channel">{named('channels', scope.channel ?? '')}</bdi>,
-        types: (
-            <bdi key="types">
-                {new Intl.ListFormat(i18n.language).format(
-                    scope.types.map((id) => named('releaseTypes', id))
-                )}
-            </bdi>
-        )
-    }
+    const said = scope ? words(scope) : t('cards.forUnread')
 
     return (
         <li>
-            {scope ? (
-                <Trans
-                    i18nKey={
-                        scope.channel === null
-                            ? scope.types.length
-                                ? 'cards.forTypes'
-                                : 'cards.forAll'
-                            : scope.types.length
-                              ? 'cards.forBoth'
-                              : 'cards.forChannel'
-                    }
-                    ns="build"
-                    values={values}
-                />
-            ) : (
-                t('cards.forUnread')
-            )}
+            <bdi>{said}</bdi>
             {used && <span className="chip chip--off">{t('cards.used')}</span>}
+            {onRemove && (
+                <Button
+                    size="s"
+                    variant="quiet"
+                    className="edits"
+                    aria-label={t('cards.removeLabel', { scope: said })}
+                    onClick={onRemove}
+                >
+                    {t('cards.remove')}
+                </Button>
+            )}
             <Problems issues={issues} />
         </li>
     )

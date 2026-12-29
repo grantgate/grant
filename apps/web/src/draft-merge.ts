@@ -58,17 +58,21 @@ interface At {
     name: string
     /** For an item: those that stand before it in theirs. */
     after?: string[]
+    /** In an item that neither had before: both added it, under one name. */
+    born?: boolean
 }
 
 const items = (value: unknown) => (isItemList(value) ? value : [])
 const keys = (list: readonly unknown[]) => list.map((item) => keyOf(item) as string)
 const below = (at: At, name: string): At => ({
     path: [...at.path, name],
-    name: at.name ? `${at.name}.${name}` : name
+    name: at.name ? `${at.name}.${name}` : name,
+    ...(at.born && { born: true })
 })
 const within = (at: At, item: unknown, index: number): At => ({
     path: [...at.path, { key: keyOf(item) as string }],
-    name: `${at.name}[${identityOf(item) ?? index}]`
+    name: `${at.name}[${identityOf(item) ?? index}]`,
+    ...(at.born && { born: true })
 })
 
 /** Where it is only a guess whether a save of ours arrived: what it was made over, and what it held. */
@@ -136,12 +140,20 @@ function rekey(
     })
 }
 
+/** A list with something in it, none of which has a name to tell it by. */
+const unnamedList = (value: unknown) =>
+    isItemList(value) && value.length > 0 && value.every((item) => identityOf(item) === undefined)
+
 /**
- * A list whose two changes cannot be put together item by item: an action's `notify`. Its entries have no
- * name, and each tells its events by its channels, so that two changes of one would tell what neither made, or
- * bring back what one took out. It is taken whole, and said where both changed it.
+ * What two changes cannot be put together item by item, so that it is taken whole, and said where both changed
+ * it. An action's `notify`: its entries have no name, and each tells its events by its channels, so that two
+ * changes of one would tell what neither made, or bring back what one took out. And what both added: two
+ * writings of one card would give every block of both, so a card is taken whole, as is a list with no names in
+ * anything else both added.
  */
-const whole = ({ path }: At) => path.length === 3 && path[0] === 'actions' && path[2] === 'notify'
+const whole = ({ path, born }: At, m: unknown, l: unknown) =>
+    (path.length === 3 && path[0] === 'actions' && path[2] === 'notify') ||
+    (born === true && ((path.length === 2 && path[0] === 'cards') || (unnamedList(m) && unnamedList(l))))
 
 function merge(
     b: unknown,
@@ -153,21 +165,29 @@ function merge(
 ): unknown {
     if (same(m, l)) return m
 
-    // In doubt each place is judged by itself, so an object or a list of items is never taken whole.
-    const lists = !whole(at) && isItemList(m) && isItemList(l)
-    if (!doubt || !((isObject(m) && isObject(l)) || lists)) {
+    // In doubt each place is judged by itself, so an object or a list of items is never taken whole but for
+    // those that cannot be put together at all.
+    const taken = whole(at, m, l)
+    const objects = !taken && isObject(m) && isObject(l)
+    const lists = !taken && isItemList(m) && isItemList(l)
+    if (!doubt || !(objects || lists)) {
         // Theirs holding just what we sent is ours there, whatever was judged of the save as a whole.
         const base = doubt && same(l, doubt.sent) ? doubt.sent : b
         // Theirs holding what our save changed: they put it back, or it never arrived. Not without a word.
         const undone = doubt !== undefined && same(l, doubt.was) && !same(doubt.sent, doubt.was)
         // A whole list is compared by what it holds: a tick and its untick may key it anew.
-        const unchanged = whole(at) ? same(m, base) : identical(m, base)
+        const unchanged = taken ? same(m, base) : identical(m, base)
         if (!undone && unchanged) return l
         if (!undone && same(l, base)) return m
     }
 
-    if (isObject(m) && isObject(l)) {
-        const names = new Set([...Object.keys(isObject(b) ? b : {}), ...Object.keys(m), ...Object.keys(l)])
+    if (objects) {
+        const [ours, theirs] = [m as Record<string, unknown>, l as Record<string, unknown>]
+        const names = new Set([
+            ...Object.keys(isObject(b) ? b : {}),
+            ...Object.keys(ours),
+            ...Object.keys(theirs)
+        ])
         const entries = [...names].flatMap((name) => {
             const [was, we, they] = [b, m, l].map((side) => member(side, name))
             const sides = doubt && { was: member(doubt.was, name), sent: member(doubt.sent, name) }
@@ -198,6 +218,7 @@ function mergeList(b: unknown, m: object[], l: object[], doubt: Doubt | undefine
         const here = within(at, item, place)
 
         if (lk.includes(key)) here.after = lk.slice(0, lk.indexOf(key))
+        if (!bk.includes(key) && mk.includes(key) && lk.includes(key)) here.born = true
 
         const sides = doubt && { was: W?.get(key), sent: S?.get(key) }
         const value = merge(B?.get(key), M?.get(key), L?.get(key), sides, here, told)
