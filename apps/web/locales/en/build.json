@@ -1419,6 +1419,26 @@
         "readBy": "Read by: {names}.",
         "readOnly": "{count, plural, one {{names} reads it. Take it out there first.} other {{names} read it. Take it out there first.}}",
         "readElsewhere": "{count, plural, one {{names} reads it. Another release type has this key, but releases of this type will have no value there.} other {{names} read it. Another release type has this key, but releases of this type will have no value there.}}",
-        "removeAnyway": "Remove {name} anyway"
+        "removeAnyway": "Remove {name} anyway",
+        "life": "From arrival to retirement",
+        "readyWhen": "When a release is ready",
+        "readyAnnounce": "As soon as it is announced",
+        "readyAnnounceWhat": "An announcement without a required field is refused, unless it says the release is still building or has failed.",
+        "readyFields": "Once every required field is there",
+        "readyFieldsWhat": "Until then it stays building, and a later announcement can send what is missing.",
+        "supersede": "A newer release retires the older ones",
+        "supersedeHelp": "When a newer release of this type is ready, older ones that were not deployed are marked superseded.",
+        "again": "When CI announces the same tag again",
+        "againUpdate": "Update the release",
+        "againUpdateWhat": "Another commit, or other fields once it is no longer building, make a new revision of it, and runs that had not started expire.",
+        "againReject": "Refuse a different build",
+        "againRejectWhat": "Another commit, or other fields once it is no longer building, are refused: a new build needs a new tag.",
+        "enrich": "Commits, pull requests and issue links are set in the JSON. Grant does not fetch them yet.",
+        "saysReadyAnnounce": "A release is ready as soon as it is announced.",
+        "saysReadyFields": "A release is ready once every required field is there.",
+        "saysSupersedes": "A newer one retires the older ones.",
+        "saysKeeps": "Older ones stay as they are.",
+        "saysUpdates": "The same tag announced again updates it.",
+        "saysRejects": "A different build of the same tag is refused."
     }
 }
