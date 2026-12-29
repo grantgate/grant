@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto'
 import {
     type CardDocument,
     type CardTemplate,
-    howToApprove,
+    isHowToApprove,
     renderCard,
     strings
 } from '@grantgate/card-model'
@@ -232,13 +232,12 @@ export function drawRunCard(
     const mode = (channel.mode ?? 'app') as ChannelMode
     const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
     // How to approve the run is said only while it can be: an archived project takes no approval.
-    const how = howToApprove(channel.locale)
     const asked =
         placement.status === 'awaiting_approval' && !archived
             ? chosen
             : {
                   ...chosen,
-                  blocks: chosen.blocks.filter((block) => block.type !== 'context' || block.text !== how)
+                  blocks: chosen.blocks.filter((block) => !isHowToApprove(block))
               }
     const replaced = placement.card === 'release' && builtAgain(release, run.releaseRevision)
     const build = facts.snapshot?.commitSha?.slice(0, 9) ?? `#${run.releaseRevision}`

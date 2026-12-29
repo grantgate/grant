@@ -207,6 +207,9 @@ const CATALOGS: Record<Locale, Catalog> = {
     }
 }
 
+/** Every language a card can be written in. */
+export const locales = () => Object.keys(CATALOGS) as Locale[]
+
 export const strings = (locale: Locale): Catalog => CATALOGS[locale]
 
 /** 03 §8.8: a run's title where no other is given, in the channel's language: "Deploy succeeded". */

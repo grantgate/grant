@@ -3,7 +3,7 @@
 // starting point in the Card Designer. Their words come from the locale's catalog (08 §15), so a Thai
 // channel gets a Thai card; once a builder edits a copy, it is their text and is never translated.
 
-import { strings } from './i18n.ts'
+import { locales, strings } from './i18n.ts'
 import type { CardEvent, CardTemplate, Locale } from './types.ts'
 
 const card = (
@@ -21,6 +21,13 @@ const card = (
 /** The approval card's line on how to answer it: a run card job leaves it out once the run no longer waits. */
 export const howToApprove = (locale: Locale) =>
     `${strings(locale).defaults.howToApprove}: POST /api/v1/runs/{{ run.id }}/approve · …/reject`
+
+/**
+ * Whether a block is that line, in either language: a card written in one is also posted to channels of the
+ * other, and stays written once a channel's language is changed.
+ */
+export const isHowToApprove = (block: { type?: unknown; text?: unknown }) =>
+    block.type === 'context' && locales().some((locale) => block.text === howToApprove(locale))
 
 export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
     const { events, defaults: t } = strings(locale)

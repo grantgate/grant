@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { howToApprove } from '@grantgate/card-model'
 import { ConnectorError, type Notifier, type NotifierManifest } from '@grantgate/connector-sdk'
 import {
     channelCardJobKey,
@@ -269,6 +270,29 @@ describe('a run that waits for approval', () => {
         expect(sent.map(({ op }) => op)).toEqual(['post', 'update'])
         expect(sent[1]?.card).toContain('Queued')
         // How to approve it is no longer said.
+        expect(sent[1]?.card).not.toContain('/approve')
+    })
+
+    it('takes the line on how to approve off a card written in the other language than the channel’s', async () => {
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [
+                { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA', locale: 'th' }
+            ],
+            cards: [
+                {
+                    event: 'run.awaiting_approval',
+                    blocks: [
+                        { type: 'header', title: 'Approve' },
+                        { type: 'context', text: howToApprove('en') }
+                    ]
+                }
+            ]
+        })
+
+        const runId = await approved()
+
+        expect(sent[0]?.card).toContain(`/api/v1/runs/${runId}/approve`)
         expect(sent[1]?.card).not.toContain('/approve')
     })
 
