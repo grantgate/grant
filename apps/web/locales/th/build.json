@@ -1419,6 +1419,26 @@
         "readBy": "ที่อ่านค่านี้: {names}",
         "readOnly": "{count, plural, other {{names} อ่านค่านี้อยู่ ให้เอาออกจากที่นั่นก่อน}}",
         "readElsewhere": "{count, plural, other {{names} อ่านค่านี้อยู่ Release type อื่นมี Key นี้ด้วย แต่ Release ของชนิดนี้จะไม่มีค่าที่นั่น}}",
-        "removeAnyway": "ลบ {name} อยู่ดี"
+        "removeAnyway": "ลบ {name} อยู่ดี",
+        "life": "ตั้งแต่เข้ามาจนเลิกใช้",
+        "readyWhen": "Release พร้อมเมื่อใด",
+        "readyAnnounce": "ทันทีที่ได้รับแจ้ง",
+        "readyAnnounceWhat": "การแจ้งที่ขาด field ที่ต้องมีจะถูกปฏิเสธ เว้นแต่จะบอกว่า Release อยู่ในสถานะ building หรือ failed",
+        "readyFields": "เมื่อ field ที่ต้องมีครบแล้ว",
+        "readyFieldsWhat": "ระหว่างนั้นสถานะยังเป็น building และการแจ้งครั้งต่อไปส่งค่าที่ขาดได้",
+        "supersede": "Release ใหม่แทนที่รายการเก่า",
+        "supersedeHelp": "เมื่อ Release ใหม่ของชนิดนี้พร้อม รายการเก่าที่ยังไม่ได้ deploy จะถูกทำเครื่องหมายว่า superseded",
+        "again": "เมื่อ CI แจ้ง Tag เดิมอีกครั้ง",
+        "againUpdate": "อัปเดต Release",
+        "againUpdateWhat": "commit อื่น หรือ field ที่ต่างออกไปหลังพ้นสถานะ building จะเป็น revision ใหม่ และ Run ที่ยังไม่เริ่มจะหมดอายุ",
+        "againReject": "ปฏิเสธ build ที่ต่างออกไป",
+        "againRejectWhat": "commit อื่น หรือ field ที่ต่างออกไปหลังพ้นสถานะ building จะถูกปฏิเสธ build ใหม่ต้องใช้ Tag ใหม่",
+        "enrich": "ตั้ง commit pull request และลิงก์ issue ไว้ใน JSON แต่ Grant ยังไม่ได้ดึงข้อมูลเหล่านี้",
+        "saysReadyAnnounce": "Release พร้อมทันทีที่ได้รับแจ้ง",
+        "saysReadyFields": "Release พร้อมเมื่อ field ที่ต้องมีครบแล้ว",
+        "saysSupersedes": "รายการใหม่แทนที่รายการเก่า",
+        "saysKeeps": "รายการเก่าคงอยู่เหมือนเดิม",
+        "saysUpdates": "แจ้ง Tag เดิมอีกครั้งจะเป็นการอัปเดต",
+        "saysRejects": "build ที่ต่างออกไปของ Tag เดิมจะถูกปฏิเสธ"
     }
 }

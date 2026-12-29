@@ -17,6 +17,7 @@ import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 import { Fields } from './release-type-fields.tsx'
+import { Lifecycle, LifeSentence } from './release-type-life.tsx'
 import { Arrival, Tags, Version } from './release-type-tags.tsx'
 import { TagTester } from './release-type-tester.tsx'
 import { TypeSentence, UnreadableTypes } from './release-types.tsx'
@@ -25,7 +26,17 @@ const ROUTE = '/projects/$project/configure/release-types/$type'
 type Item = Record<string, unknown>
 
 /** The members of a type that have a field here, which says what is wrong with it. */
-const FIELDS = ['id', 'name', 'description', 'detection', 'matching', 'version', 'fields']
+const FIELDS = [
+    'id',
+    'name',
+    'description',
+    'detection',
+    'matching',
+    'version',
+    'fields',
+    'lifecycle',
+    'enrich'
+]
 
 export function ProjectReleaseType() {
     const { t } = useTranslation('build')
@@ -135,6 +146,9 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
             <p className="sentence">
                 <TypeSentence type={type} />
             </p>
+            <p className="soft">
+                <LifeSentence type={type} />
+            </p>
             {listed.length > 0 && <Problems found={listed} />}
             {/* The form is left out on a narrow screen, and what its fields say is wrong with it. */}
             <div className="phone-only">
@@ -212,6 +226,10 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
                     <h2 className="h">{t('releaseTypes.fields')}</h2>
                     <Fields {...form} />
                 </div>
+                <fieldset key={`life-${drops}`} className="ruleform__part" disabled={!canEdit}>
+                    <h2 className="h">{t('releaseTypes.life')}</h2>
+                    <Lifecycle {...form} />
+                </fieldset>
             </div>
             {/* Asked of the server, which answers only who may configure the project. */}
             {canEdit && <TagTester type={type} />}
