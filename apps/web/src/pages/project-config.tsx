@@ -711,6 +711,7 @@ function ConfigEditor({
                     published={published.data?.document}
                     controls={CHECKLIST_CONTROLS}
                     version={`${open.data?.etag ?? ''}|${published.data?.revisionId ?? ''}`}
+                    canManageAccess={access.permissions?.includes('project.access.manage') === true}
                     hasProblems={
                         !(
                             base?.draft.status === 'pending_approval' &&

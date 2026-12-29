@@ -25,7 +25,8 @@
         "chooseOrganization": "เลือกองค์กร",
         "home": "หน้าแรก",
         "organizationSuffix": ", องค์กร",
-        "allProjects": ", Project ทั้งหมด"
+        "allProjects": ", Project ทั้งหมด",
+        "access": "สิทธิ์เข้าถึง"
     },
     "menu": {
         "open": "เปิดเมนู",
@@ -102,7 +103,8 @@
         "skip": "ข้ามไปยังเนื้อหา"
     },
     "loading": {
-        "generic": "กำลังโหลด…"
+        "generic": "กำลังโหลด…",
+        "offline": "เบราว์เซอร์นี้ออฟไลน์อยู่ จะอ่านหน้านี้เมื่อกลับมาออนไลน์"
     },
     "gate": {
         "noOrganization": "คุณยังไม่ได้อยู่ในองค์กร ขอให้ผู้ดูแลองค์กรเชิญคุณ",

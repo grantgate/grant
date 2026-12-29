@@ -14,6 +14,7 @@ import {
     ReleasesIcon,
     RulesIcon,
     RunsIcon,
+    ShieldIcon,
     TokensIcon
 } from '@grantgate/ui'
 import type { LinkProps } from '@tanstack/react-router'
@@ -34,6 +35,7 @@ export type FrameLabelKey =
     | 'nav.configuration'
     | 'nav.actions'
     | 'nav.rules'
+    | 'nav.access'
     | 'nav.export'
 
 export interface FramePage {
@@ -135,6 +137,14 @@ export const projectPages: FramePage[] = [
         to: '/projects/$project/configure/rules',
         Icon: RulesIcon,
         exact: false
+    },
+    {
+        id: 'access',
+        labelKey: 'nav.access',
+        to: '/projects/$project/access',
+        Icon: ShieldIcon,
+        exact: true,
+        projectPermission: 'project.access.manage'
     },
     { id: 'export', labelKey: 'nav.export', to: '/projects/$project/export', Icon: ExportIcon, exact: true }
 ]

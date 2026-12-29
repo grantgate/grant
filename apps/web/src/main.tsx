@@ -15,7 +15,13 @@ import { ExportProject } from './pages/export.tsx'
 import { readAt } from './pages/follow.ts'
 import { ImportProject, readImportSearch } from './pages/import.tsx'
 import { AcceptInvitation } from './pages/invitation.tsx'
-import { AuditOrganizationPage, AuditProjectPage, RulePage, RulesPage } from './pages/lazy-page.tsx'
+import {
+    AccessPage,
+    AuditOrganizationPage,
+    AuditProjectPage,
+    RulePage,
+    RulesPage
+} from './pages/lazy-page.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
 import { Members } from './pages/members.tsx'
@@ -181,6 +187,11 @@ const projectAuditRoute = createRoute({
     validateSearch: readProjectAuditSearch,
     component: AuditProjectPage
 })
+const accessRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/access',
+    component: AccessPage
+})
 
 const router = createRouter({
     parseSearch: parsePlainSearch,
@@ -210,6 +221,7 @@ const router = createRouter({
         runsRoute,
         runRoute,
         projectAuditRoute,
+        accessRoute,
         exportRoute
     ])
 })

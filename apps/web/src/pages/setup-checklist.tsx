@@ -127,6 +127,7 @@ export function SetupChecklist({
     published,
     controls,
     version,
+    canManageAccess = false,
     hasProblems = true
 }: {
     project: string
@@ -140,6 +141,8 @@ export function SetupChecklist({
     controls: SetupControls
     /** Which draft and published revision there are: a workflow answer is of one configuration. */
     version: string
+    /** Whether the reader may see and change who holds roles here. */
+    canManageAccess?: boolean
     /** Whether this page renders `controls.problems` for the checklist to point at. */
     hasProblems?: boolean
 }) {
@@ -330,6 +333,15 @@ export function SetupChecklist({
                                         {line}
                                     </span>
                                 ))}
+                                {item.key === 'access' && canManageAccess && (
+                                    <Link
+                                        to="/projects/$project/access"
+                                        params={{ project }}
+                                        className="rows__under underline"
+                                    >
+                                        {t('checklist.accessPage')}
+                                    </Link>
+                                )}
                                 {refused > 0 && hasProblems && (
                                     <button type="button" className="underline" onClick={showProblems}>
                                         {t('checklist.showProblems')}

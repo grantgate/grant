@@ -373,7 +373,8 @@
         "whatDraft": "draft",
         "whatPublished": "published",
         "joinAnd": " and ",
-        "connections": "Connections"
+        "connections": "Connections",
+        "accessPage": "Who holds roles"
     },
     "history": {
         "aria": "Revision history",

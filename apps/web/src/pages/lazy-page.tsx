@@ -103,6 +103,10 @@ export const ActionRules = (props: SectionForm) => (
     <Chunk of={actionRulesChunk} props={props} what="section" />
 )
 
+export const accessChunk = chunkOf(() => import('./access.tsx').then((module) => module.ProjectAccess))
+
+export const AccessPage = () => <Chunk of={accessChunk} what="page" />
+
 export const auditChunk = chunkOf<{ project?: string }>(() =>
     import('./audit.tsx').then((module) => module.AuditPage)
 )

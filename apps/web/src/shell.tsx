@@ -124,8 +124,15 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
     const working = workingIn(me)
     const name = useProjectName(working?.id, project)
     const home = working?.name ?? (me ? t('nav.chooseOrganization') : t('nav.home'))
-    // The project's Audit page is offered where the organization's role or the project's role has audit.read.
-    const needsProjectAccess = Boolean(me && project && working && !me.permissions.includes('audit.read'))
+    // Asked only of someone whose role in the organization does not offer them every page of the project.
+    const needsProjectAccess = Boolean(
+        me &&
+            project &&
+            working &&
+            projectPages.some(
+                ({ projectPermission }) => projectPermission && !me.permissions.includes(projectPermission)
+            )
+    )
     const viewer = me?.user.id ?? ''
     const client = useMemo(() => apiFor(working?.id ?? '', viewer), [working?.id, viewer])
     const pinned = useMemo(
@@ -231,6 +238,7 @@ const TRAILS = {
         ['crumbs.action']
     ],
     '/projects/$project/configure/rules': [['nav.configuration', '/projects/$project'], ['nav.rules']],
+    '/projects/$project/access': [['nav.access']],
     '/projects/$project/configure/rules/$rule': [
         ['nav.configuration', '/projects/$project'],
         ['nav.rules', '/projects/$project/configure/rules'],

@@ -62,6 +62,13 @@ describe('what the palette offers', () => {
         ).toBe(true)
     })
 
+    it('offers project Access only where the project role may manage it', () => {
+        expect(items().some((each) => each.id === 'access')).toBe(false)
+        expect(
+            items({ projectPermissions: ['project.access.manage'] }).some((each) => each.id === 'access')
+        ).toBe(true)
+    })
+
     it('offers pages the person may open, and Passkeys without an organization', () => {
         const withTokens = items({ me: me(['token.manage']), passkey: true })
         expect(withTokens.some((each) => each.id === 'tokens')).toBe(true)

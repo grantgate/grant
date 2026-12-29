@@ -24,6 +24,7 @@ const server = {
     organizations: ['Acme'],
     working: 'Acme' as string | null,
     permissions: ['token.manage'],
+    projectPermissions: [] as string[],
     passkey: true,
     name: 'Alice Moreau',
     signOut: 200,
@@ -45,6 +46,10 @@ function respond(url: string): Response {
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
+    }
+
+    if (url === '/api/v1/projects/web/me') {
+        return json(200, { permissions: server.projectPermissions })
     }
 
     if (url === '/api/auth/sign-out') {
@@ -84,7 +89,8 @@ const PATHS = [
     '/projects/$project/export',
     '/projects/$project/releases',
     '/projects/$project/releases/$releaseId',
-    '/projects/$project/runs'
+    '/projects/$project/runs',
+    '/projects/$project/access'
 ]
 
 let container: HTMLDivElement
@@ -146,7 +152,7 @@ beforeEach(() => {
     vi.stubGlobal('fetch', async (url: string) => respond(url))
     Object.assign(server, { signedIn: true, signOut: 200, signedOut: 0, passkey: true, working: 'Acme' })
     server.name = 'Alice Moreau'
-    Object.assign(server, { organizations: ['Acme'], permissions: ['token.manage'] })
+    Object.assign(server, { organizations: ['Acme'], permissions: ['token.manage'], projectPermissions: [] })
     mounted = 0
     queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     container = document.body.appendChild(document.createElement('div'))
@@ -229,6 +235,19 @@ describe('the frame', () => {
         expect(texts('.side [aria-current="page"]')).toEqual(['Releases'])
         expect(crumbs()).toEqual(['Acme', 'Projects', 'Web shop', 'Releases', 'Release'])
         expect(texts('.crumbs [aria-current="page"]')).toEqual(['Release'])
+    })
+
+    it('offers Access where the project role may manage it, and names it in the trail', async () => {
+        server.permissions = ['project.create']
+        server.projectPermissions = ['project.access.manage']
+        await render('/projects/web/access')
+
+        const links = [...container.querySelectorAll('.side nav[aria-label="Project"] a')]
+        expect(links.map((each) => [each.textContent, each.getAttribute('href')])).toContainEqual([
+            'Access',
+            '/projects/web/access'
+        ])
+        expect(crumbs()).toEqual(['Acme', 'Projects', 'web', 'Access'])
     })
 
     it('calls one crumb the current page', async () => {
