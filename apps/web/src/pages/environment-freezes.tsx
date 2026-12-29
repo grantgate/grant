@@ -23,6 +23,7 @@ import { dateWords, inZone, weekdayName, weeklyWords } from '../freeze-words.ts'
 import { useLocale } from '../i18n.ts'
 import { span } from './action-guards.tsx'
 import type { Builder } from './configure.tsx'
+import { EnvironmentCalendar } from './environment-calendar.tsx'
 import { policyAt, policyIssues, policyWriter, publishedEnvironment } from './environment-policy.ts'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -48,6 +49,7 @@ export function EnvironmentFreezes({ builder, environment }: { builder: Builder;
             )}
             <Windows builder={builder} environment={environment} kind="freeze" />
             <Windows builder={builder} environment={environment} kind="freezeDates" />
+            <EnvironmentCalendar builder={builder} environment={environment} />
         </section>
     )
 }

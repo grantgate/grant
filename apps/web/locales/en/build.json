@@ -478,6 +478,17 @@
             "start": "Starts",
             "end": "Ends",
             "datesIn": "Times are by the clock of {zone}. A range is 30 days at most."
+        },
+        "calendar": {
+            "title": "The next four weeks",
+            "note": "Times are by the clock of {zone}. Hatched is frozen. Office hours are not drawn.",
+            "none": "No freeze in these four weeks.",
+            "frozen": "Frozen {when}: {reason}",
+            "more": "{count, plural, one {And # more time.} other {And # more times.}}",
+            "unreadable": "Not drawn, as they cannot be read: {names}. The draft cannot be published until they are corrected.",
+            "noZone": "The calendar cannot read the time zone {zone}.",
+            "whole": "Frozen the whole four weeks: {reason}",
+            "goesOn": "Frozen from {from}, and on past these four weeks: {reason}"
         }
     },
     "newAction": {

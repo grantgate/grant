@@ -478,6 +478,17 @@
             "start": "เริ่ม",
             "end": "จบ",
             "datesIn": "เวลาตามนาฬิกาของ {zone} แต่ละช่วงยาวได้ไม่เกิน 30 วัน"
+        },
+        "calendar": {
+            "title": "สี่สัปดาห์ข้างหน้า",
+            "note": "เวลาตามนาฬิกาของ {zone} ส่วนที่แรเงาคือช่วง Freeze ไม่ได้วาดเวลาทำการ",
+            "none": "ไม่มีช่วง Freeze ในสี่สัปดาห์นี้",
+            "frozen": "Freeze {when}: {reason}",
+            "more": "{count, plural, other {และอีก # ช่วง}}",
+            "unreadable": "ไม่ได้วาด {names} เพราะอ่านไม่ได้ ต้องแก้ก่อนจึงจะ Publish ได้",
+            "noZone": "ปฏิทินอ่าน Time zone {zone} ไม่ได้",
+            "whole": "Freeze ตลอดทั้งสี่สัปดาห์: {reason}",
+            "goesOn": "Freeze ตั้งแต่ {from} และต่อเนื่องเลยสี่สัปดาห์นี้: {reason}"
         }
     },
     "newAction": {
