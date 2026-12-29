@@ -2,7 +2,7 @@
 // What the command palette offers, and how its matches are searched and ordered. Pure: the page, not the
 // component, so the list and the order can be tested without React.
 
-import type { ReleaseStatus } from '@grantgate/config-model'
+import type { Permission, ReleaseStatus } from '@grantgate/config-model'
 import type { LinkProps } from '@tanstack/react-router'
 import { actionsOf, releaseTypesOf } from './action-facts.ts'
 import type { ListedRelease, Me, Project } from './api.ts'
@@ -46,6 +46,7 @@ export function itemsOf({
     projects,
     document,
     releases,
+    projectPermissions = [],
     passkey,
     name = (key: FrameLabelKey) => key,
     words
@@ -56,6 +57,8 @@ export function itemsOf({
     projects: readonly Project[]
     document: unknown
     releases: readonly ListedRelease[]
+    /** What the person may do in this project, where the palette has read it. */
+    projectPermissions?: readonly Permission[]
     passkey: boolean
     /** The words of the frame's pages, by their key in the locale files. */
     name?: (key: FrameLabelKey) => string
@@ -95,7 +98,13 @@ export function itemsOf({
     }
     if (!project || !organization) return items
 
-    for (const page of projectPages) {
+    for (const page of pagesFor(projectPages, {
+        signedIn: true,
+        working: true,
+        permissions: me.permissions,
+        projectPermissions,
+        passkey
+    })) {
         add({
             id: page.id,
             group: group.project,

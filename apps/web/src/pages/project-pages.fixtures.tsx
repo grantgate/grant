@@ -2,6 +2,7 @@
 // Test support for the project pages: the real router and queries against a scripted server that keeps
 // the API's ETag and approval rules (09 D-09.26, 12 §17). Imported by tests only.
 
+import { AUDIT_ACTIONS } from '@grantgate/config-model'
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
     createMemoryHistory,
@@ -15,6 +16,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { readActionSearch } from '../action-sections.ts'
 import type {
+    AuditItem,
     ConnectionView,
     ConnectorKindView,
     CreatedRelease,
@@ -36,12 +38,13 @@ import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { Frame } from '../shell.tsx'
 import { ProjectAction } from './action.tsx'
 import { ProjectActions } from './actions.tsx'
+import { readAuditSearch, readProjectAuditSearch } from './audit-search.ts'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { readAt } from './follow.ts'
 import { ImportProject, readImportSearch } from './import.tsx'
-import { actionRulesChunk } from './lazy-page.tsx'
+import { AuditOrganizationPage, AuditProjectPage, actionRulesChunk, auditChunk } from './lazy-page.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
@@ -265,6 +268,16 @@ export const server = {
     holdExport: null as Promise<void> | null,
     /** Holds the next read of the roles in the project, until released. */
     holdAccessGet: null as Promise<void> | null,
+    /** The audit log, newest first. */
+    audit: [] as AuditItem[],
+    /** How many the audit list answers to a page; null: as many as asked. */
+    auditPageSize: null as number | null,
+    /** How many reads of the audit log fail (503) before one is answered. */
+    auditFailures: 0,
+    /** What the next read of the audit log answers instead, once. */
+    auditProblem: null as (Problem & { times?: number }) | null,
+    /** Holds the next read of the audit log, answered as the server has it when released. */
+    holdAudit: null as Promise<void> | null,
     /** Project web's releases, newest first. */
     releases: [] as ReleaseView[],
     /** Fewer releases to a page than asked for, so that a test of several needs few. */
@@ -617,6 +630,104 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             workingOrganizationId: server.inOrganization ? server.working : null,
             permissions: server.permissions
         })
+    }
+
+    if (url.startsWith('/api/v1/audit') && method === 'GET') {
+        if (server.auditFailures > 0) {
+            server.auditFailures -= 1
+            return json(503, { code: 'unavailable', detail: 'The audit log cannot be read just now.' })
+        }
+        if (server.auditProblem) {
+            const problem = server.auditProblem
+            const times = problem.times ?? 1
+            if (times <= 1) server.auditProblem = null
+            else problem.times = times - 1
+            return json(problem.status, problem.body)
+        }
+        const query = new URL(url, 'https://grant.test').searchParams
+        const orgWide = server.permissions.includes('audit.read')
+        const projectQuery = query.get('project')
+        const project = projectQuery
+            ? server.projects.find(
+                  (each) => each.slug === projectQuery || each.id === projectQuery.toLowerCase()
+              )
+            : undefined
+        if (projectQuery && !project) {
+            return json(404, {
+                code: 'not_found',
+                title: 'Not found',
+                detail: `There is no project ${projectQuery} in this organization.`
+            })
+        }
+        if (!orgWide && !projectQuery) {
+            return json(403, {
+                code: 'auth.forbidden',
+                title: 'Forbidden',
+                permission: 'audit.read',
+                detail: 'Name a project where you have audit.read, with ?project=, or ask an owner or admin of the organization to give you audit.read in it.'
+            })
+        }
+        if (project && !orgWide && !server.projectPermissions.includes('audit.read')) {
+            return json(403, {
+                code: 'auth.forbidden',
+                title: 'Forbidden',
+                permission: 'audit.read',
+                detail: 'You have no audit.read in that project. Ask a project admin to give you a project role that has it.'
+            })
+        }
+        const action = query.get('action')
+        if (action && !(AUDIT_ACTIONS as readonly string[]).includes(action)) {
+            return json(422, {
+                code: 'validation.failed',
+                title: 'Invalid filter',
+                detail: `Change Action (One of ${AUDIT_ACTIONS.join(', ')}), then list again.`,
+                errors: [{ pointer: '/action', code: 'invalid', message: 'Not an action.' }]
+            })
+        }
+        const actor = query.get('actor')
+        const from = query.get('from') ? Date.parse(query.get('from') as string) : undefined
+        const to = query.get('to') ? Date.parse(query.get('to') as string) : undefined
+        if ((from !== undefined && Number.isNaN(from)) || (to !== undefined && Number.isNaN(to))) {
+            return json(422, {
+                code: 'validation.failed',
+                title: 'Invalid filter',
+                detail: 'Change From and To (An ISO 8601 time with seconds and a zone), then list again.',
+                errors: [{ pointer: '/from', code: 'invalid', message: 'Not a time.' }]
+            })
+        }
+        const narrowed = server.audit.filter((item) => {
+            if (project && item.project?.id !== project.id) return false
+            if (action && item.action !== action) return false
+            if (actor) {
+                const colon = actor.indexOf(':')
+                const kind = colon === -1 ? undefined : actor.slice(0, colon)
+                const id = colon === -1 ? actor : actor.slice(colon + 1)
+                if (item.actor.id !== id || (kind && item.actor.type !== kind)) return false
+            }
+            if (from !== undefined && Date.parse(item.at) < from) return false
+            if (to !== undefined && Date.parse(item.at) > to) return false
+
+            return true
+        })
+        const asked = Number(query.get('limit') ?? 50)
+        const limit = Math.min(Number.isInteger(asked) && asked > 0 ? asked : 50, server.auditPageSize ?? 100)
+        const after = Number(query.get('cursor') ?? 0)
+        const start = Number.isInteger(after) && after > 0 ? after : 0
+        const page = narrowed.slice(start, start + limit)
+        const items = orgWide
+            ? page
+            : page.map((item) => {
+                  const { ip: _ip, userAgent: _userAgent, ...rest } = item
+
+                  return rest
+              })
+        const answer = json(200, {
+            items,
+            nextCursor: start + limit < narrowed.length ? String(start + limit) : null
+        })
+        const held = server.holdAudit
+        server.holdAudit = null
+        return held ? held.then(() => answer) : answer
     }
 
     if (url === '/api/v1/overview/needs-you') {
@@ -1090,6 +1201,7 @@ export async function render(path: string, framed = false) {
     const page = container
     // Had before it is drawn, so that no test depends on how soon the chunk comes.
     await actionRulesChunk.ask()
+    await auditChunk.ask()
     const rootRoute = createRootRoute(framed ? { component: Frame } : {})
     const configure = createRoute({
         getParentRoute: () => rootRoute,
@@ -1171,6 +1283,18 @@ export async function render(path: string, framed = false) {
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project/export',
                 component: ExportProject
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/audit',
+                validateSearch: readAuditSearch,
+                component: AuditOrganizationPage
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/audit',
+                validateSearch: readProjectAuditSearch,
+                component: AuditProjectPage
             }),
             configure.addChildren([
                 createRoute({ getParentRoute: () => configure, path: '/', component: ConfigureIndex }),
@@ -1376,6 +1500,11 @@ export function scriptedPages() {
             exportAnswer: null,
             holdExport: null,
             holdAccessGet: null,
+            audit: [],
+            auditPageSize: null,
+            auditFailures: 0,
+            auditProblem: null,
+            holdAudit: null,
             releases: [],
             pageSize: null,
             releaseEvents: {},

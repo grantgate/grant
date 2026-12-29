@@ -13,6 +13,7 @@ import {
     AUDIT_SENTENCE_KEYS,
     actionLabelKey,
     actorText,
+    isOrgRole,
     orgRoleNode,
     roleWord,
     sentenceKeyFor,
@@ -104,6 +105,9 @@ describe('the sentences of the audit catalogue', () => {
 
     it('shares the builder’s project role words', () => {
         for (const [role, word] of Object.entries(ROLES)) expect(roleWord(role)).toBe(word)
+        // A name every object has is no role of the table.
+        expect(roleWord('constructor')).toBe('constructor')
+        expect(isOrgRole('constructor')).toBe(false)
     })
 
     it('takes a role word added to the builder’s table, rather than a copy of it', () => {

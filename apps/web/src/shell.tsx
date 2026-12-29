@@ -5,15 +5,16 @@
 import { MarkIcon, SwitchIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-router'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { api, type Me, type Project } from './api.ts'
+import { api, apiFor, type Me, type Project } from './api.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
 import { organizationStopped } from './org-gate.tsx'
 import { PaletteLauncher } from './palette-launcher.tsx'
 import { Person } from './person.tsx'
 import { PhoneMenu } from './phone-menu.tsx'
+import { useProjectPermissions } from './project-access.ts'
 import { Page } from './ui.tsx'
 
 /** The routes that stand on their own. */
@@ -123,6 +124,22 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
     const working = workingIn(me)
     const name = useProjectName(working?.id, project)
     const home = working?.name ?? (me ? t('nav.chooseOrganization') : t('nav.home'))
+    // The project's Audit page is offered where the organization's role or the project's role has audit.read.
+    const needsProjectAccess = Boolean(me && project && working && !me.permissions.includes('audit.read'))
+    const viewer = me?.user.id ?? ''
+    const client = useMemo(() => apiFor(working?.id ?? '', viewer), [working?.id, viewer])
+    const pinned = useMemo(
+        () => ({
+            id: working?.id ?? '',
+            name: working?.name ?? '',
+            viewer,
+            client,
+            stopped: !needsProjectAccess
+        }),
+        [working?.id, working?.name, viewer, client, needsProjectAccess]
+    )
+    const access = useProjectPermissions(project ?? '', pinned)
+    const projectPermissions = access.permissions ?? []
 
     const entry = (page: FramePage) => {
         const Icon = page.Icon
@@ -172,7 +189,13 @@ function Menu({ me, project }: { me: Me | null; project: string | undefined }) {
                         <span className="sr">{t('nav.allProjects')}</span>
                         <SwitchIcon />
                     </Link>
-                    {projectPages.map(entry)}
+                    {pagesFor(projectPages, {
+                        signedIn: me !== null,
+                        working: true,
+                        permissions: me?.permissions ?? [],
+                        projectPermissions,
+                        passkey: true
+                    }).map(entry)}
                 </nav>
             )}
             {me && <Person user={me.user} />}
@@ -216,6 +239,7 @@ const TRAILS = {
     '/projects/$project/export': [['nav.export']],
     '/projects/$project/releases': [['nav.releases']],
     '/projects/$project/runs': [['nav.runs']],
+    '/projects/$project/audit': [['nav.audit']],
     '/projects/$project/runs/$number': [['nav.runs', '/projects/$project/runs'], ['crumbs.run']],
     '/projects/$project/releases/new': [
         ['nav.releases', '/projects/$project/releases'],
@@ -230,6 +254,7 @@ const TRAILS = {
     '/connections/$connection': [['nav.connections', '/connections'], ['crumbs.connection']],
     '/members': [['nav.members']],
     '/tokens': [['nav.apiTokens']],
+    '/audit': [['nav.audit']],
     '/account/passkeys': [['nav.passkeys']],
     '/older-release-route': [['crumbs.olderReleaseRoute']],
     [MISSING]: [['crumbs.notFound']]

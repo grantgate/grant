@@ -17,6 +17,7 @@ import {
     TokensIcon
 } from '@grantgate/ui'
 import type { LinkProps } from '@tanstack/react-router'
+import { AuditIcon } from './audit-icon.tsx'
 import { OverviewIcon } from './overview-icon.tsx'
 
 /** The frame's words for its pages, as the locale files name them. */
@@ -26,6 +27,7 @@ export type FrameLabelKey =
     | 'nav.connections'
     | 'nav.members'
     | 'nav.apiTokens'
+    | 'nav.audit'
     | 'nav.passkeys'
     | 'nav.releases'
     | 'nav.runs'
@@ -44,6 +46,8 @@ export interface FramePage {
     exact: boolean
     /** Offered only where the role includes it. */
     permission?: Permission
+    /** Offered where the organization's role or the project's role includes it. */
+    projectPermission?: Permission
     /** Offered only where the server offers passkeys. */
     passkey?: boolean
 }
@@ -76,6 +80,14 @@ export const framePages: FramePage[] = [
         permission: 'token.manage'
     },
     {
+        id: 'audit',
+        labelKey: 'nav.audit',
+        to: '/audit',
+        Icon: AuditIcon,
+        exact: true,
+        permission: 'audit.read'
+    },
+    {
         id: 'passkeys',
         labelKey: 'nav.passkeys',
         to: '/account/passkeys',
@@ -95,6 +107,14 @@ export const projectPages: FramePage[] = [
         exact: false
     },
     { id: 'runs', labelKey: 'nav.runs', to: '/projects/$project/runs', Icon: RunsIcon, exact: false },
+    {
+        id: 'project-audit',
+        labelKey: 'nav.audit',
+        to: '/projects/$project/audit',
+        Icon: AuditIcon,
+        exact: true,
+        projectPermission: 'audit.read'
+    },
     {
         id: 'configuration',
         labelKey: 'nav.configuration',
@@ -126,18 +146,26 @@ export function pagesFor(
         signedIn,
         working,
         permissions,
+        projectPermissions = [],
         passkey
     }: {
         signedIn: boolean
         working: boolean
         permissions: readonly Permission[]
+        /** What the person may do in the project whose pages these are, where they are a project's. */
+        projectPermissions?: readonly Permission[]
         passkey: boolean
     }
 ) {
     return pages.filter((page) => {
         if (page.passkey) return signedIn && passkey
         if (!working) return false
+        if (page.permission && !permissions.includes(page.permission)) return false
 
-        return !page.permission || permissions.includes(page.permission)
+        return (
+            !page.projectPermission ||
+            permissions.includes(page.projectPermission) ||
+            projectPermissions.includes(page.projectPermission)
+        )
     })
 }
