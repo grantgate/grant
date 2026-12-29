@@ -15,7 +15,14 @@ import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { DraftBar, type UnfinishedWord, why } from './draft-bar.tsx'
-import { actionRulesChunk, environmentsChunk, ruleChunk, rulesChunk } from './lazy-page.tsx'
+import {
+    actionRulesChunk,
+    environmentsChunk,
+    releaseTypeChunk,
+    releaseTypesChunk,
+    ruleChunk,
+    rulesChunk
+} from './lazy-page.tsx'
 
 /** What a check of the stored draft answers when that version is not the open one any more. */
 const NOT_THAT_DRAFT = [
@@ -79,6 +86,8 @@ export function ConfigureLayout() {
     // Fetched while there is a connection, for the page to open without one and after an upgrade.
     useEffect(() => {
         environmentsChunk.preload()
+        releaseTypesChunk.preload()
+        releaseTypeChunk.preload()
         rulesChunk.preload()
         ruleChunk.preload()
         actionRulesChunk.preload()

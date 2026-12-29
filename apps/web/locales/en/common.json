@@ -27,7 +27,8 @@
         "home": "Home",
         "organizationSuffix": ", organization",
         "allProjects": ", all projects",
-        "access": "Access"
+        "access": "Access",
+        "releaseTypes": "Release types"
     },
     "menu": {
         "open": "Open menu",
@@ -65,7 +66,8 @@
         "createRelease": "Create a release",
         "addConnection": "Add a connection",
         "olderReleaseRoute": "Older release route",
-        "notFound": "Not found"
+        "notFound": "Not found",
+        "releaseType": "Release type"
     },
     "notFound": {
         "title": "This address does not exist",

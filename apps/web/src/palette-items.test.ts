@@ -53,6 +53,22 @@ describe('what the palette offers', () => {
         expect(found.some((each) => each.id === 'connections')).toBe(true)
     })
 
+    it('offers each release type that has an id, by its name', () => {
+        const releaseTypes = [{ id: 'mobile', name: 'Mobile' }, { name: 'No id' }]
+        const found = items({ document: { releaseTypes } })
+
+        expect(found.filter((each) => each.hint === 'Release type')).toEqual([
+            {
+                id: 'release-type-mobile',
+                group: 'This project',
+                label: 'Mobile',
+                hint: 'Release type',
+                to: '/projects/$project/configure/release-types/$type',
+                params: { project: 'web', type: 'mobile' }
+            }
+        ])
+    })
+
     it('offers the organization and the project Audit pages apart', () => {
         const found = items({ me: me(['audit.read']) })
 

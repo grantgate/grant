@@ -27,7 +27,8 @@
         "home": "หน้าแรก",
         "organizationSuffix": ", องค์กร",
         "allProjects": ", Project ทั้งหมด",
-        "access": "สิทธิ์เข้าถึง"
+        "access": "สิทธิ์เข้าถึง",
+        "releaseTypes": "Release type"
     },
     "menu": {
         "open": "เปิดเมนู",
@@ -65,7 +66,8 @@
         "createRelease": "สร้าง Release",
         "addConnection": "เพิ่ม Connection",
         "olderReleaseRoute": "เส้นทาง Release รุ่นเก่า",
-        "notFound": "ไม่พบ"
+        "notFound": "ไม่พบ",
+        "releaseType": "Release type"
     },
     "notFound": {
         "title": "ไม่พบที่อยู่นี้",
