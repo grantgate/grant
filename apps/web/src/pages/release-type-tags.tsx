@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// How releases of a type arrive, and which tags and branches are its releases (04 §8, 03 §7.2–§7.4). Only
-// what the server reads has a control; the rest is named and left alone.
+// How releases of a type arrive, which tags and branches are its releases, and how a version is read from a
+// tag (04 §8, 03 §7.2–§7.4). Only what the server reads has a control; the rest is named and left alone.
 
 import { isSentKind, takesSent, type WrittenSource } from '@grantgate/config-model'
 import { Button, WarnIcon } from '@grantgate/ui'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { emptied } from '../action-facts.ts'
 import { isItemList, isObject, keyOf, member, type Path, strings } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { sourcesOf } from '../release-type-facts.ts'
@@ -15,7 +16,7 @@ import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 import { Unwritable } from './release-type.tsx'
 import { SENT, SENT_WORDS } from './release-type-new.tsx'
-import { kept } from './ways.tsx'
+import { holding, kept, Ways } from './ways.tsx'
 
 type Item = Record<string, unknown>
 
@@ -331,6 +332,104 @@ function Branches({ type, live, found, put }: TypeForm) {
                     <span>{t('releaseTypes.branchSpaced', { branch: spaced })}</span>
                 </p>
             )}
+        </>
+    )
+}
+
+/** The CalVer format where none is given. */
+const CALVER_FORMAT = 'YYYY.MM.DD'
+
+/** The setting a scheme takes, with the words of its field. */
+const SETTINGS = {
+    calverFormat: ['releaseTypes.calverFormat', 'releaseTypes.calverFormatHelp'],
+    pattern: ['releaseTypes.versionPattern', 'releaseTypes.versionPatternHelp']
+} as const
+
+const SCHEMES = {
+    semver: ['releaseTypes.semver', 'releaseTypes.semverWhat'],
+    calver: ['releaseTypes.calver', 'releaseTypes.calverWhat'],
+    regex: ['releaseTypes.byRegex', 'releaseTypes.byRegexWhat'],
+    none: ['releaseTypes.noVersion', 'releaseTypes.noVersionWhat']
+} as const
+
+export function Version({ type, live, found, put }: TypeForm) {
+    const { t } = useTranslation('build')
+    // The settings each scheme had when another was chosen over it: passing over a choice loses nothing.
+    const left = useRef(new Map<unknown, unknown>())
+    // Publishing writes out the format nobody gave: until the box is typed in, it stays the one to expect.
+    const [typedFormat, setTypedFormat] = useState(false)
+    const version = type.version
+
+    if (!holds(version)) return <Unwritable what={t('releaseTypes.version')} />
+
+    const scheme = holding(member(version, 'scheme'), 'semver')
+    const before = member(live, 'version')
+    /**
+     * A scheme comes back with the settings it had here, or those published; another scheme's are refused
+     * by publishing.
+     */
+    const choose = (next: string) => {
+        if (next === scheme) return
+        left.current.set(scheme, version)
+        const published = member(before, 'scheme') === next ? before : undefined
+        const fresh = next === 'semver' && before === undefined ? undefined : { scheme: next }
+        put(['version'], left.current.has(next) ? left.current.get(next) : (published ?? fresh), 'choice')
+    }
+    const setting = (name: 'calverFormat' | 'pattern') => {
+        const value = member(version, name)
+
+        const [label, help] = SETTINGS[name]
+
+        if (!written(value)) return <Unwritable what={t(label)} />
+        const wrong =
+            name === 'pattern' && typeof value === 'string' ? readPattern('regex', value).wrong : undefined
+
+        return (
+            <Labelled
+                label={t(label)}
+                // Passed in: written in the message, its angle brackets would be read as a tag.
+                help={t(help, { example: 'v(?P<major>\\d+)' })}
+                error={wrong && t('releaseTypes.patternWrong', { why: wrong })}
+                found={found('version', name)}
+            >
+                {(tied) => (
+                    <input
+                        {...tied}
+                        className="input input--code"
+                        value={
+                            name === 'calverFormat' && !typedFormat && value === CALVER_FORMAT
+                                ? ''
+                                : ((value as string | undefined) ?? '')
+                        }
+                        placeholder={name === 'calverFormat' ? CALVER_FORMAT : undefined}
+                        maxLength={name === 'calverFormat' ? 40 : 512}
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        onChange={(event) => {
+                            if (name === 'calverFormat') setTypedFormat(true)
+                            put(
+                                ['version', name],
+                                event.target.value || emptied(member(live, 'version'), name)
+                            )
+                        }}
+                    />
+                )}
+            </Labelled>
+        )
+    }
+
+    return (
+        <>
+            <Ways
+                legend={t('releaseTypes.versionRead')}
+                name="scheme"
+                options={Object.entries(SCHEMES).map(([value, [name, what]]) => [value, t(name), t(what)])}
+                chosen={scheme}
+                onChoose={choose}
+                found={found('version').filter((issue) => issue.at.length < 4 || issue.at[3] === 'scheme')}
+            />
+            {scheme === 'calver' && setting('calverFormat')}
+            {scheme === 'regex' && setting('pattern')}
         </>
     )
 }

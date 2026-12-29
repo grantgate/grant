@@ -16,14 +16,14 @@ import { readAt, useFollowed } from './follow.ts'
 import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
-import { Arrival, Tags } from './release-type-tags.tsx'
+import { Arrival, Tags, Version } from './release-type-tags.tsx'
 import { TypeSentence, UnreadableTypes } from './release-types.tsx'
 
 const ROUTE = '/projects/$project/configure/release-types/$type'
 type Item = Record<string, unknown>
 
 /** The members of a type that have a field here, which says what is wrong with it. */
-const FIELDS = ['id', 'name', 'description', 'detection', 'matching']
+const FIELDS = ['id', 'name', 'description', 'detection', 'matching', 'version']
 
 export function ProjectReleaseType() {
     const { t } = useTranslation('build')
@@ -202,6 +202,8 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
                     <Arrival {...form} />
                     <h2 className="h">{t('releaseTypes.tags')}</h2>
                     <Tags {...form} />
+                    <h2 className="h">{t('releaseTypes.version')}</h2>
+                    <Version {...form} />
                 </fieldset>
             </div>
         </div>

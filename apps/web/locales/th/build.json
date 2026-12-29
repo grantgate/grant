@@ -1326,6 +1326,20 @@
         "paths": "ตั้ง path ที่เปลี่ยนไว้ใน JSON แต่ Grant ไม่ได้อ่านค่านี้ตอนตัดสินว่าชนิดไหนรับ Tag",
         "branches": "Branch",
         "branchesHelp": "บรรทัดละหนึ่งรายการ * แทนข้อความที่ไม่มี / ส่วน ** แทนข้อความอะไรก็ได้ ใช้ตรวจเมื่อการแจ้งบอกว่า build จาก branch ไหน เว้นว่างคือรับทุก branch",
-        "branchSpaced": "“{branch}” มีช่องว่างนำหน้าหรือต่อท้าย จึงไม่ตรงกับ branch ไหนเลย แก้รายการเพื่อเอาช่องว่างออก"
+        "branchSpaced": "“{branch}” มีช่องว่างนำหน้าหรือต่อท้าย จึงไม่ตรงกับ branch ไหนเลย แก้รายการเพื่อเอาช่องว่างออก",
+        "version": "Version",
+        "versionRead": "อ่าน version จาก Tag อย่างไร",
+        "semver": "SemVer",
+        "semverWhat": "เช่น 1.4.2 หรือ 2.0.0-rc.1 อยู่ตรงไหนของ Tag ก็ได้",
+        "calver": "CalVer",
+        "calverWhat": "วันที่กับตัวเลข ตามรูปแบบที่กำหนด",
+        "byRegex": "กำหนดเอง",
+        "byRegexWhat": "ใช้ named group ของ regular expression ดึงแต่ละส่วนออกมา",
+        "noVersion": "ไม่มี version",
+        "noVersionWhat": "ใช้ Tag เป็น version และ Rule จะไม่มีตัวเลขให้เทียบ",
+        "calverFormat": "รูปแบบ CalVer",
+        "calverFormatHelp": "ประกอบจาก YYYY YY MM 0M DD 0D MINOR และ MICRO",
+        "versionPattern": "Version pattern",
+        "versionPatternHelp": "ไวยากรณ์ RE2 ต้องมี named group major หรือ value เช่น {example}"
     }
 }
