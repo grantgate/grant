@@ -211,7 +211,7 @@ describe('weekly freezes', () => {
 
         const said = 'Friday 18:00 to Monday 08:00, every week, by the clock of America/New_York'
         expect(text()).toContain(said)
-        expect(text()).not.toContain('by the clock of Asia/Bangkok')
+        expect(text()).not.toContain('every week, by the clock of Asia/Bangkok')
         expect(window.document.querySelector('.envbig')?.textContent).toContain(`Frozen ${said}.`)
     })
 
@@ -385,6 +385,81 @@ describe('freezes on dates', () => {
 
         expect(labelled('Ends').getAttribute('aria-invalid')).toBe('true')
         expect(text()).toContain('at most 30 days')
+    })
+})
+
+describe('the calendar', () => {
+    const cell = (date: string) => dialog().querySelector(`[data-date="${date}"]`)
+    const read = () => [...dialog().querySelectorAll('.sr-only li')].map((each) => each.textContent)
+
+    it('hatches the next four weeks and says each time in words', async () => {
+        vi.setSystemTime(new Date('2026-12-29T03:00:00Z'))
+        await open({ freeze: [weekend] })
+
+        expect(dialog().querySelectorAll('.month__cell')).toHaveLength(28)
+        expect(cell('2027-01-02')?.querySelector('.month__frozen')).not.toBeNull()
+        expect(cell('2027-01-05')?.querySelector('.month__frozen')).toBeNull()
+        expect(dialog().querySelector('.month')?.getAttribute('aria-hidden')).toBe('true')
+        expect(read()[1]).toBe('Frozen Fri, 1 Jan 2027, 18:00 to Mon, 4 Jan 2027, 08:00: Weekend freeze')
+    })
+
+    it('says so where a window cannot be read', async () => {
+        await open({ freeze: [{ ...weekend, cron: 'soon' }] })
+
+        expect(text()).toContain('Not drawn, as they cannot be read: Weekend freeze.')
+        expect(text()).toContain('No freeze in these four weeks.')
+    })
+
+    it('reads two windows that say the same as two, also after one is changed', async () => {
+        vi.setSystemTime(new Date('2026-12-29T03:00:00Z'))
+        const errors = vi.spyOn(console, 'error')
+        await open({ freeze: [weekend, { ...weekend, id: 'twin' }] })
+        const both = read().length
+        await click(dialog().querySelectorAll<HTMLElement>('button[aria-label="Edit Weekend freeze"]')[0])
+        await choose('Until: day', '2')
+
+        expect(read()).toHaveLength(both)
+        expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+        errors.mockRestore()
+    })
+
+    it('says a window that is in force the whole four weeks as that', async () => {
+        await open({ freeze: [{ ...weekend, cron: '0 0 * * *', duration: '25h', reason: 'Always' }] })
+
+        expect(read()).toEqual(['Frozen the whole four weeks: Always'])
+    })
+
+    it('gives no end of a window still in force when the four weeks end', async () => {
+        vi.setSystemTime(new Date('2026-12-29T03:00:00Z'))
+        await open({ freeze: [{ ...weekend, cron: '0 0 * JAN *', duration: '25h', reason: 'January' }] })
+
+        expect(read()).toEqual(['Frozen from Fri, 1 Jan 2027, 00:00, and on past these four weeks: January'])
+    })
+
+    it('keeps the end of a window that only crosses the end of the four weeks', async () => {
+        vi.setSystemTime(new Date('2026-12-29T03:00:00Z'))
+        await open({ freeze: [{ ...weekend, cron: '0 18 * * FRI', duration: '63h', reason: 'Weekend' }] })
+
+        expect(read().at(-1)).toBe('Frozen Fri, 22 Jan 2027, 18:00 to Mon, 25 Jan 2027, 09:00: Weekend')
+    })
+
+    it('says that a window it cannot read holds up publishing, not runs', async () => {
+        await open({ freeze: [{ ...weekend, cron: 'soon' }] })
+
+        expect(text()).toContain('The draft cannot be published until they are corrected.')
+        expect(text()).not.toContain('refused')
+    })
+
+    it('names a list it cannot read by its heading', async () => {
+        await open({ freeze: [weekend], freezeDates: 'holidays' })
+
+        expect(text()).toContain('Not drawn, as they cannot be read: On dates.')
+    })
+
+    it('is not there where nothing freezes', async () => {
+        await open()
+
+        expect(dialog().querySelector('.month')).toBeNull()
     })
 })
 

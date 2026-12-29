@@ -405,6 +405,52 @@
         width: auto;
     }
 
+    .month {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 1px;
+        font-size: var(--text-s);
+    }
+
+    .month__head {
+        color: var(--ink-soft);
+        overflow: hidden;
+    }
+
+    .month__cell {
+        position: relative;
+        isolation: isolate;
+        min-height: 2.75rem;
+        padding: var(--s-1);
+        background: var(--ground-sunken);
+    }
+
+    .month__frozen {
+        position: absolute;
+        /* A freeze of minutes is still to be seen. */
+        min-height: 2px;
+        inset-inline: 0;
+        z-index: -1;
+        background: repeating-linear-gradient(
+            135deg,
+            var(--place-flag) 0 5px,
+            color-mix(in oklch, var(--place-flag) 72%, white) 5px 10px
+        );
+    }
+
+    /* On its own ground, to be read over the hatching. */
+    .month__number {
+        background: var(--ground-sunken);
+        padding-inline: 0.125rem;
+    }
+
+    .month__cell--today {
+        /* An outline paints over the hatching; an inset shadow would be under it. */
+        outline: var(--rail) solid var(--ink);
+        outline-offset: calc(-1 * var(--rail));
+        font-weight: var(--weight-strong);
+    }
+
     .dialog__head {
         padding: var(--s-5) var(--s-6) 0;
     }
