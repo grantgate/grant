@@ -22,5 +22,6 @@ export const known: Known[] = [
     { ...search, locale: 'th' },
     { ...leave, locale: 'en' },
     { ...leave, locale: 'th' },
-    { rule, target: 'button[aria-label="นำ Bob Stone ออกจากองค์กร"]', scene: 'members', locale: 'th' }
+    { rule, target: 'button[aria-label="นำ Bob Stone ออกจากองค์กร"]', scene: 'members', locale: 'th' },
+    { rule, target: 'button[data-remove="input"]', scene: 'action', locale: 'th' }
 ]

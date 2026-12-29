@@ -12,12 +12,15 @@ import { fileURLToPath } from 'node:url'
 import { parseConfig } from '@grantgate/config-model'
 import { type Browser, chromium, type Page, type Request, type Route } from 'playwright-core'
 import { type Area, type Endpoint, Refused, type Scene, type State } from './area.ts'
+import { builderArea } from './builder.ts'
 import { AT } from './data.ts'
 import { known } from './known.ts'
 import { waitingLines } from './loading.ts'
+import { operateArea } from './operate.ts'
 import { organizationArea } from './organization.ts'
+import { uncovered } from './routes.ts'
 
-const areas: Area[] = [organizationArea]
+const areas: Area[] = [organizationArea, builderArea, operateArea]
 const scenes = areas.flatMap((area) => area.scenes)
 const endpoints = new Map<string, Endpoint>(
     areas.flatMap((area) => area.endpoints.map((each) => [`${each.method} ${each.path}`, each]))
@@ -262,6 +265,27 @@ async function look(
     }
 }
 
+/** The routes of the router, as the dashboard that was built has them. */
+async function routes(browser: Browser) {
+    const { context, page, open } = await visit(browser, {}, 'en', 'wide')
+
+    try {
+        await page.goto(`${ORIGIN}/`)
+        await settled(page, 'h1', waitingLines('en'), open)
+
+        return await page.evaluate(() => {
+            const { __TSR_ROUTER__: router } = window as unknown as {
+                __TSR_ROUTER__?: { routesByPath: Record<string, unknown> }
+            }
+            if (!router) throw new Error('the router is not on `window`: the routes cannot be read')
+
+            return Object.keys(router.routesByPath)
+        })
+    } finally {
+        await context.close()
+    }
+}
+
 /** A page with a button that has no name has to fail, or a green run says nothing. */
 async function canary(browser: Browser) {
     const page = await browser.newPage()
@@ -335,6 +359,10 @@ async function main() {
 
     try {
         await canary(browser)
+        if (!only) {
+            const addresses = scenes.map((scene) => scene.path)
+            failed.push(...uncovered(await routes(browser), addresses))
+        }
         let next = 0
         const worker = async () => {
             for (let job = jobs[next++]; job; job = jobs[next++]) {

@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: Apache-2.0
+// A project's own pages: the builder, the list of releases, access and export.
+
+import { permissionsOfProjectRoles } from '../../../packages/auth/src/rbac.ts'
+import { holders, mine } from '../../server/src/project-access.docs.ts'
+import {
+    checked,
+    draftState,
+    guardrailValues,
+    history,
+    publishedConfig
+} from '../../server/src/project-config.docs.ts'
+import { releasePage } from '../../server/src/release-reads.docs.ts'
+import { routesTested } from '../../server/src/route-test.docs.ts'
+import { rulesTested } from '../../server/src/rule-test.docs.ts'
+import { setupChecklistAnswer } from '../../server/src/setup-checklist.docs.ts'
+import { tested } from '../../server/src/tag-test.docs.ts'
+import { type Area, endpoint, has, opens, press, refused, type State } from './area.ts'
+import { AT, CHAT, HTTP, organizationPermissions, project, signedIn } from './data.ts'
+
+/** A project with something of everything. */
+const config = {
+    schemaVersion: 1,
+    project: { slug: 'shop', name: 'Shop', defaultChannel: 'team' },
+    environments: [
+        { id: 'staging', name: 'Staging', color: 'blue' },
+        {
+            id: 'production',
+            name: 'Production',
+            color: 'orange',
+            protected: true,
+            policies: {
+                freezeDates: [
+                    {
+                        id: 'holidays',
+                        start: '2027-12-24T00:00:00Z',
+                        end: '2027-12-27T00:00:00Z',
+                        reason: 'Holidays'
+                    }
+                ]
+            }
+        }
+    ],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web app',
+            detection: { sources: [{ kind: 'api' }, { kind: 'manual' }] },
+            matching: { tagPattern: { value: 'v*' } },
+            fields: [
+                { key: 'notes', label: 'Release notes', type: 'text' },
+                { key: 'risk', label: 'Risk', type: 'enum', options: ['low', 'high'] }
+            ]
+        }
+    ],
+    actions: [
+        {
+            id: 'deploy',
+            label: 'Deploy',
+            style: 'primary',
+            availability: { releaseTypes: ['web'], environments: ['staging', 'production'] },
+            inputs: [{ key: 'reason', label: 'Why now', type: 'text', required: true }],
+            executor: {
+                kind: 'http.request',
+                connection: HTTP,
+                config: { path: '/deploy', headers: { 'X-Key': '{{ secrets.DEPLOY_KEY }}' } }
+            },
+            result: { mode: 'fire_and_forget', titles: { succeeded: 'Live at {{ project.vars.STORE_URL }}' } }
+        },
+        {
+            id: 'check',
+            label: 'Smoke test',
+            availability: { releaseTypes: ['web'], environments: ['staging'] },
+            executor: {
+                kind: 'manual.checklist',
+                config: { instructions: 'Try the shop', items: [{ id: 'cart', text: 'Add to the cart' }] }
+            }
+        }
+    ],
+    rules: [
+        {
+            id: 'careful',
+            name: 'Test before production',
+            when: 'release.fields.risk == "high"',
+            // biome-ignore lint/suspicious/noThenProperty: a rule of a configuration names what it does `then`
+            then: { warn: ['deploy'] },
+            reason: 'A risky release is tried on staging first.'
+        }
+    ],
+    channels: [
+        {
+            id: 'team',
+            name: 'Release team',
+            kind: 'google_chat',
+            mode: 'webhook',
+            connection: CHAT,
+            target: 'TEAM_HOOK'
+        }
+    ],
+    routing: [{ id: 'failures', when: 'event.status == "failed"', channels: ['team'] }],
+    cards: [
+        {
+            event: 'run.started',
+            blocks: [
+                { type: 'header', title: 'Deploy of {{ release.tag }}' },
+                { type: 'text', text: 'Open {{ project.vars.STORE_URL }}' }
+            ]
+        }
+    ],
+    variables: [{ key: 'STORE_URL', value: 'https://store.acme.example' }],
+    secrets: [{ name: 'DEPLOY_KEY', description: 'Lets Grant start a deploy.' }]
+}
+
+/** The least a configuration can be: no action, rule, channel, card, variable or secret. */
+const bare = {
+    schemaVersion: 1,
+    project: { slug: 'shop', name: 'Shop' },
+    environments: [{ id: 'staging', name: 'Staging' }],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web app',
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ]
+}
+
+const document = (state: State) => (state.empty ? bare : config)
+const summary = { added: 1, removed: 0, changed: 2, touchesProtected: false }
+
+export const release = {
+    id: 'rel-1',
+    projectId: project.id,
+    type: 'web',
+    tag: 'v1.4.0',
+    version: '1.4.0',
+    commitSha: '9f2c1ab4e7d1',
+    ref: 'refs/tags/v1.4.0',
+    url: 'https://example.com/releases/v1.4.0',
+    status: 'ready' as const,
+    revision: 1,
+    fields: { notes: 'A faster cart.', risk: 'high' },
+    authors: [{ name: 'Alice Moreau', login: 'alice', commits: 3 }],
+    readyAt: AT,
+    createdAt: AT,
+    updatedAt: AT,
+    source: 'api' as const,
+    announcedBy: 'token:t-1',
+    supersededBy: null,
+    buildUrl: null,
+    changesCount: 1
+}
+
+/** What the release type reads in the tag of the release. */
+const read = {
+    scheme: 'semver' as const,
+    raw: release.version,
+    major: 1,
+    minor: 4,
+    patch: 0,
+    prerelease: [],
+    build: []
+}
+
+const draft = (state: State) => ({
+    id: 'r-1',
+    status: 'draft' as const,
+    draftVersion: 2,
+    baseRevisionId: 'r-0',
+    editors: ['u-alice'],
+    savedAt: AT,
+    savedBy: { id: 'u-alice', name: 'Alice Moreau' },
+    submittedBy: null,
+    submittedAt: null,
+    changeSummary: summary,
+    rejection: null,
+    document: document(state)
+})
+
+const done = { state: 'done' as const, skippable: false }
+const counted = (count: number) => ({ count, unhealthy: [], refused: null })
+
+export const builderArea: Area = {
+    documents: [config, bare],
+    endpoints: [
+        endpoint('GET', 'projects/shop/me', mine, (state) => {
+            const roles = state.readOnly ? ['viewer' as const] : []
+            const held = [...organizationPermissions(state), ...permissionsOfProjectRoles(roles)]
+
+            return {
+                projectId: project.id,
+                roles,
+                permissions: signedIn(state).role === 'owner' ? organizationPermissions(state) : held
+            }
+        }),
+        endpoint('GET', 'projects/shop/config', publishedConfig, (state) => ({
+            revisionId: 'r-0',
+            number: 1,
+            publishedBy: 'u-alice',
+            publishedAt: AT,
+            document: document(state)
+        })),
+        endpoint(
+            'GET',
+            'projects/shop/config/draft',
+            draftState,
+            (state) => (state.readOnly ? refused(404, 'config.no_draft') : draft(state)),
+            '"r-1.2"'
+        ),
+        endpoint('PUT', 'projects/shop/config/draft', draftState, draft, '"r-1.2"'),
+        endpoint('POST', 'projects/shop/config/draft/validate', checked, () => ({
+            valid: true as const,
+            errors: [],
+            warnings: [],
+            summary,
+            requiresApproval: false
+        })),
+        endpoint('GET', 'projects/shop/config/revisions', history, () => ({
+            items: [{ revisionId: 'r-0', number: 1, status: 'published' as const, publishedAt: AT }],
+            nextCursor: null
+        })),
+        endpoint('GET', 'projects/shop/config/guardrails', guardrailValues, () => ({
+            minApprovalsOnProtected: 1,
+            preventSelfApprovalOnProtected: true,
+            requireApprovalForProtectedScope: true
+        })),
+        endpoint('GET', 'projects/shop/setup-checklist', setupChecklistAnswer, () => ({
+            configuration: { from: 'published' as const, unreadable: [], checked: true },
+            items: [
+                { ...done, key: 'source' as const, facts: counted(1) },
+                {
+                    ...done,
+                    key: 'environments' as const,
+                    facts: { count: 2, names: ['Staging', 'Production'], refused: null }
+                },
+                {
+                    ...done,
+                    key: 'release_types' as const,
+                    facts: { count: 1, names: ['Web app'], withoutSource: [], refused: null }
+                },
+                { ...done, key: 'first_action' as const, facts: counted(2) },
+                { ...done, key: 'workflow' as const, facts: { count: 1, problems: [] } },
+                { ...done, key: 'channels' as const, facts: counted(1) },
+                { ...done, key: 'access' as const, facts: { count: 2, nobodyRuns: [], tooFewApprovers: [] } },
+                { ...done, key: 'publish' as const, facts: { revision: 1, errors: 0 } },
+                {
+                    key: 'first_release' as const,
+                    state: 'not_done' as const,
+                    skippable: false,
+                    facts: { tag: null }
+                }
+            ]
+        })),
+        endpoint('POST', 'projects/shop/release-types/test', tested, () => ({
+            config: 'draft' as const,
+            revisionId: 'r-1',
+            results: [
+                {
+                    tag: release.tag,
+                    type: 'web',
+                    version: read,
+                    refusal: null,
+                    types: [{ type: 'web', version: read, refusal: null }]
+                }
+            ]
+        })),
+        endpoint('POST', 'projects/shop/rules/test', rulesTested, () => ({
+            revisionId: 'r-1',
+            rules: [{ ruleId: 'careful', problems: [] }],
+            releases: [
+                {
+                    id: release.id,
+                    tag: release.tag,
+                    type: release.type,
+                    status: release.status,
+                    rules: [
+                        {
+                            ruleId: 'careful',
+                            judged: [
+                                {
+                                    result: 'matched' as const,
+                                    environments: ['production'],
+                                    reason: 'A risky release is tried on staging first.',
+                                    code: null,
+                                    failed: null
+                                }
+                            ]
+                        }
+                    ],
+                    recommended: [],
+                    unreadable: []
+                }
+            ],
+            warnings: []
+        })),
+        endpoint('POST', 'projects/shop/routes/test', routesTested, () => ({
+            revisionId: 'r-1',
+            routes: [{ id: 'failures', result: 'matched' as const }],
+            channels: [{ id: 'team', sure: true, routes: ['failures'], default: false, actions: [] }]
+        })),
+        endpoint('GET', 'projects/shop/releases', releasePage, (state) => ({
+            items: state.empty
+                ? []
+                : [
+                      {
+                          ...release,
+                          ran: {
+                              runs: [
+                                  {
+                                      id: 'run-1',
+                                      number: 7,
+                                      status: 'awaiting_approval' as const,
+                                      releaseRevision: 1,
+                                      environment: { id: 'production', name: 'Production' }
+                                  }
+                              ],
+                              onlyWithoutEnvironment: false,
+                              unfinished: true,
+                              olderRunsNotRead: false
+                          }
+                      }
+                  ],
+            nextCursor: null
+        })),
+        endpoint('GET', 'projects/shop/access', holders, () => ({
+            items: [
+                {
+                    userId: 'u-bob',
+                    name: 'Bob Stone',
+                    email: 'bob@acme.test',
+                    roles: ['approver' as const],
+                    expiresAt: null,
+                    grantedBy: 'u-alice',
+                    grantedByName: 'Alice Moreau',
+                    grantedAt: AT
+                }
+            ]
+        }))
+    ],
+    scenes: [
+        { name: 'project', path: '/projects/shop', ready: 'main textarea' },
+        { name: 'configure', path: '/projects/shop/configure', ready: has('Smoke test') },
+        { name: 'environments', path: '/projects/shop/configure/environments', ready: has('Staging') },
+        {
+            name: 'environments help',
+            path: '/projects/shop/configure/environments',
+            ready: has('Production'),
+            act: press('main .helpbtn'),
+            after: '.helppanel .lede'
+        },
+        {
+            // The sheet and its `?` are for those who can change it, which a phone is not.
+            name: 'environment sheet help',
+            path: '/projects/shop/configure/environments',
+            ready: has('Production'),
+            act: async (page) => {
+                await opens('.envs > li:nth-child(2) .envbig__says .btn')(page)
+                await press('dialog[open] .helpbtn')(page)
+            },
+            after: 'dialog[open] .helppanel .lede',
+            only: 'wide'
+        },
+        { name: 'release types', path: '/projects/shop/configure/release-types', ready: has('Web app') },
+        {
+            name: 'release type',
+            path: '/projects/shop/configure/release-types/web',
+            // The tags of the latest releases are tried once the releases are read.
+            ready: '.tagtest .ledger'
+        },
+        { name: 'actions', path: '/projects/shop/configure/actions', ready: has('Smoke test') },
+        {
+            name: 'actions empty',
+            path: '/projects/shop/configure/actions',
+            state: { empty: true },
+            ready: 'main .empty'
+        },
+        {
+            name: 'actions new',
+            path: '/projects/shop/configure/actions',
+            ready: has('Smoke test'),
+            act: opens('.toolbar .btn--main'),
+            after: 'dialog[open] input',
+            only: 'wide'
+        },
+        { name: 'action', path: '/projects/shop/configure/actions/deploy', ready: has('Why now') },
+        {
+            // The rules are tried against the latest releases after a pause, which no open request shows.
+            name: 'rules',
+            path: '/projects/shop/configure/rules',
+            ready: '.rulerow__hits:not(:empty)'
+        },
+        {
+            name: 'rule',
+            path: '/projects/shop/configure/rules/careful',
+            ready: '.tester__tag'
+        },
+        { name: 'cards', path: '/projects/shop/configure/cards', ready: has('Release notes') },
+        { name: 'channels', path: '/projects/shop/configure/channels', ready: has('Team chat') },
+        {
+            name: 'channels empty',
+            path: '/projects/shop/configure/channels',
+            state: { empty: true },
+            ready: 'main .empty'
+        },
+        {
+            name: 'channels new',
+            path: '/projects/shop/configure/channels',
+            ready: has('Team chat'),
+            act: opens('.toolbar .btn--main'),
+            after: 'dialog[open] input',
+            only: 'wide'
+        },
+        { name: 'variables', path: '/projects/shop/configure/variables', ready: has('TEAM_HOOK') },
+        {
+            name: 'variables empty',
+            path: '/projects/shop/configure/variables',
+            state: { empty: true },
+            ready: 'main .empty'
+        },
+        {
+            name: 'variables read only',
+            path: '/projects/shop/configure/variables',
+            state: { readOnly: true },
+            ready: has('STORE_URL')
+        },
+        {
+            name: 'variables new',
+            path: '/projects/shop/configure/variables',
+            ready: has('STORE_URL'),
+            act: opens('.toolbar .btn--main'),
+            after: 'dialog[open] input',
+            only: 'wide'
+        },
+        {
+            name: 'variables new refused',
+            path: '/projects/shop/configure/variables',
+            ready: has('STORE_URL'),
+            act: async (page) => {
+                await opens('.toolbar .btn--main')(page)
+                await page.locator('dialog[open] input').first().fill('not a name')
+                await press('dialog[open] button[type=submit]')(page)
+            },
+            after: 'dialog[open] [aria-invalid="true"]',
+            expectsError: true,
+            only: 'wide'
+        },
+        { name: 'export', path: '/projects/shop/export', ready: 'main input[type="radio"]' },
+        { name: 'releases', path: '/projects/shop/releases', ready: has('1.4.0') },
+        {
+            name: 'releases empty',
+            path: '/projects/shop/releases',
+            state: { empty: true },
+            ready: 'main .empty'
+        },
+        {
+            name: 'releases read only',
+            path: '/projects/shop/releases',
+            state: { readOnly: true },
+            ready: has('1.4.0')
+        },
+        { name: 'new release', path: '/projects/shop/releases/new', ready: 'main form input' },
+        { name: 'project audit', path: '/projects/shop/audit', ready: has('Alice Moreau') },
+        { name: 'access', path: '/projects/shop/access', ready: has('Bob Stone') }
+    ]
+}
