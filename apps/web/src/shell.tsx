@@ -251,6 +251,7 @@ const TRAILS = {
         ['crumbs.action']
     ],
     '/projects/$project/configure/rules': [['nav.configuration', '/projects/$project'], ['nav.rules']],
+    '/projects/$project/configure/cards': [['nav.configuration', '/projects/$project'], ['nav.cards']],
     '/projects/$project/access': [['nav.access']],
     '/projects/$project/configure/rules/$rule': [
         ['nav.configuration', '/projects/$project'],

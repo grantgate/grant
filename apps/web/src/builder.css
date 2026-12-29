@@ -1301,3 +1301,17 @@
         gap: var(--s-2);
     }
 }
+
+@layer components {
+    /* On the Cards page: the project's cards of an event, under what is used. */
+    .cardentries {
+        display: grid;
+        gap: var(--s-2);
+        padding-inline-start: var(--s-4);
+        border-inline-start: 1px solid var(--line);
+    }
+
+    .cardentries .chip {
+        margin-inline-start: var(--s-2);
+    }
+}

@@ -42,11 +42,12 @@ import { ProjectAccess } from './access.tsx'
 import { ProjectAction } from './action.tsx'
 import { ProjectActions } from './actions.tsx'
 import { readAuditSearch, readProjectAuditSearch } from './audit-search.ts'
+import { ProjectCards } from './cards.tsx'
 import { type Builder, ConfigureIndex, ConfigureLayout, useBuilder } from './configure.tsx'
 import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ProjectEnvironments } from './environments.tsx'
 import { ExportProject } from './export.tsx'
-import { readAt } from './follow.ts'
+import { readAt, readCardsAt } from './follow.ts'
 import { ImportProject, readImportSearch } from './import.tsx'
 import { AuditOrganizationPage, AuditProjectPage, actionRulesChunk, auditChunk } from './lazy-page.tsx'
 import { ProjectConfig } from './project-config.tsx'
@@ -1487,6 +1488,12 @@ export async function render(path: string, framed = false, prime?: (client: Quer
                     path: 'release-types/$type',
                     validateSearch: readAt,
                     component: ProjectReleaseType
+                }),
+                createRoute({
+                    getParentRoute: () => configure,
+                    path: 'cards',
+                    validateSearch: readCardsAt,
+                    component: ProjectCards
                 }),
                 createRoute({ getParentRoute: () => configure, path: 'rules', component: ProjectRules }),
                 createRoute({
