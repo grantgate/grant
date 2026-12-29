@@ -51,6 +51,8 @@ import { ExportProject } from './export.tsx'
 import { readAt, readCardsAt } from './follow.ts'
 import { ImportProject, readImportSearch } from './import.tsx'
 import { AuditOrganizationPage, AuditProjectPage, actionRulesChunk, auditChunk } from './lazy-page.tsx'
+import { Members } from './members.tsx'
+import { Passkeys } from './passkeys.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 import { readReleasePress } from './release-actions.tsx'
@@ -62,6 +64,7 @@ import { ProjectRule } from './rule.tsx'
 import { ProjectRules } from './rules.tsx'
 import { Run } from './run.tsx'
 import { Runs, readRunSearch } from './runs.tsx'
+import { Tokens } from './tokens.tsx'
 import { ProjectVariables } from './variables.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
@@ -1398,6 +1401,9 @@ export async function render(path: string, framed = false, prime?: (client: Quer
                 component: ImportProject
             }),
             createRoute({ getParentRoute: () => rootRoute, path: '/connections', component: Connections }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/members', component: Members }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/account/passkeys', component: Passkeys }),
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/connections/new',

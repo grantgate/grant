@@ -847,7 +847,7 @@
     /* The condition's head has the line over it already. */
     .ruleform__head .helphead {
         border: 0;
-        padding: 0;
+        padding-block: 0;
     }
 
     .ruleform .seg label:has(input:disabled) {

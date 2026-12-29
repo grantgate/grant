@@ -4,8 +4,9 @@
 // each connector declares, and a secret typed in never comes back.
 
 import { act } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ConnectorKindView } from '../api.ts'
+import { helpLoader } from '../help-texts.ts'
 import { chooseLocale } from '../i18n.ts'
 import {
     alert,
@@ -1059,5 +1060,54 @@ describe('connections in Thai', () => {
         expect(container.textContent).toContain('ทำงานไม่ได้')
         expect(container.textContent).toContain('Secret')
         expect(container.textContent).toContain('Key refused.')
+    })
+})
+
+describe('the help of connections', () => {
+    // Once, so that no press waits for the chunk to be made.
+    beforeAll(async () => {
+        await helpLoader.en()
+    })
+
+    const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+    const title = () => window.document.querySelector('.helppanel h2')?.textContent
+    const press = async (mark: HTMLElement | undefined) => {
+        await act(async () => {
+            mark?.focus()
+            mark?.click()
+        })
+        await settle()
+    }
+    const reads = async (headings: string[]) => {
+        expect(marks()).toHaveLength(headings.length)
+        for (const [at, heading] of headings.entries()) {
+            await press(marks()[at])
+            expect(title()).toBe(heading)
+        }
+    }
+
+    it('says what connections are beside the heading of their list', async () => {
+        await render('/connections', true)
+
+        await reads(['Connections'])
+    })
+
+    it('says what the chosen kind is, and how its secrets are kept, while one is added', async () => {
+        manage()
+        server.connectorKinds = [GITHUB, CHAT]
+        await render('/connections/new', true)
+
+        await reads(['GitHub connection', 'Secrets of a connection'])
+        await choose(field('Kind') as HTMLSelectElement, 'google_chat')
+        await reads(['Google Chat connection', 'Secrets of a connection'])
+    })
+
+    it('says the same of one that is there', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ status: 'ok' })]
+        await render('/connections/c-1', true)
+
+        await reads(['GitHub connection', 'Secrets of a connection'])
     })
 })

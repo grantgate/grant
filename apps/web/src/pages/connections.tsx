@@ -16,6 +16,8 @@ import {
     type ConnectionWrite,
     type ConnectorKindView
 } from '../api.ts'
+import { HelpBox, HelpButton } from '../help-button.tsx'
+import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -118,11 +120,20 @@ function configOf(fields: ConnectionFieldSpec[], typed: Record<string, string>):
     return config
 }
 
+const KIND_HELP: Partial<Record<string, HelpTopic>> = {
+    github: 'connection.github',
+    google_chat: 'connection.googleChat',
+    http: 'connection.http'
+}
+
+/** The text on a kind of connection; on connections as a whole for one Grant has no text on. */
+const helpOf = (kind: string): HelpTopic => KIND_HELP[kind] ?? 'connections'
+
 export function Connections() {
     const { t } = useTranslation('operate')
 
     return (
-        <OrgGate title={t('connections.title')} wide>
+        <OrgGate title={t('connections.title')} help="connections" wide>
             {(me, organization) => (
                 <ConnectionList organization={organization} manage={me.permissions.includes(MANAGE)} />
             )}
@@ -384,20 +395,22 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     return (
         <form onSubmit={submit} className="form">
             {kinds.isError && <ErrorNote error={kinds.error} />}
-            <SelectField
-                label={t('connections.selectKind')}
-                value={kind.kind}
-                options={offered.map((each) => [each.kind, each.name])}
-                onValue={(value) => {
-                    setPicked(value)
-                    setTyped({})
-                    setSecrets({})
-                    setOthers([])
-                    setRows([])
-                    setError(null)
-                    setFault(null)
-                }}
-            />
+            <HelpBox topic={helpOf(kind.kind)} name={kind.name}>
+                <SelectField
+                    label={t('connections.selectKind')}
+                    value={kind.kind}
+                    options={offered.map((each) => [each.kind, each.name])}
+                    onValue={(value) => {
+                        setPicked(value)
+                        setTyped({})
+                        setSecrets({})
+                        setOthers([])
+                        setRows([])
+                        setError(null)
+                        setFault(null)
+                    }}
+                />
+            </HelpBox>
             <TextField
                 label={t('connections.name')}
                 help={t('connections.nameHelp')}
@@ -406,8 +419,11 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                 problem={issueAt(error, '/name')}
             />
             <Settings fields={connection.fields} typed={typed} onTyped={setTyped} error={error} />
-            <section className="space-y-4">
-                <h2 className="h">{t('connections.secrets')}</h2>
+            <section className="space-y-4" data-help="connection.secrets">
+                <div className="helphead">
+                    <h2 className="h">{t('connections.secrets')}</h2>
+                    <HelpButton topic="connection.secrets" name={t('connections.secrets')} />
+                </div>
                 <p className="help">{t('connections.secretsHelp')}</p>
                 {connection.secrets.map((secret) => (
                     <SecretField
@@ -516,12 +532,15 @@ function Editor({
     const kind = kinds.data?.find((each) => each.kind === view.kind)
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help={helpOf(view.kind)}>
             {one.isError && <ErrorNote error={one.error} />}
-            <p className="statusline">
-                {view.kindName} · <Health status={view.status} />
-                {view.statusDetail && `: ${view.statusDetail}`}
-            </p>
+            <div className="helphead">
+                <p className="statusline">
+                    {view.kindName} · <Health status={view.status} />
+                    {view.statusDetail && `: ${view.statusDetail}`}
+                </p>
+                <HelpButton topic={helpOf(view.kind)} name={view.kindName} />
+            </div>
             <div className={manage ? 'split split--side' : 'split'}>
                 <div>
                     {view.hookUrl && (
@@ -803,8 +822,11 @@ function Changes({
                 error={error}
                 unshown={unshown}
             />
-            <section className="space-y-4">
-                <h3 className="label">{t('connections.secrets')}</h3>
+            <section className="space-y-4" data-help="connection.secrets">
+                <div className="helphead">
+                    <h3 className="label">{t('connections.secrets')}</h3>
+                    <HelpButton topic="connection.secrets" name={t('connections.secrets')} />
+                </div>
                 <p className="help">{t('connections.keepSecret')}</p>
                 {[
                     ...connection.secrets,

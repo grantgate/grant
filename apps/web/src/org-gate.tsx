@@ -11,6 +11,7 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { TellFrame } from './frame-organization.ts'
+import type { HelpTopic } from './help-topics.ts'
 import { returnPath } from './pages/login.tsx'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
@@ -91,9 +92,12 @@ export function OrgGate({
     denied,
     wide,
     ownHeading,
+    help,
     children
 }: {
     title: string
+    /** The text on the page as a whole, offered once the page is shown. */
+    help?: HelpTopic
     /** Needed to see the page at all. */
     permission?: Permission
     /** Why the page is not for this person, and whom to ask. */
@@ -210,7 +214,7 @@ export function OrgGate({
     const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
 
     return (
-        <Page title={ownHeading ? undefined : title} wide={wide} broad={ownHeading}>
+        <Page title={ownHeading ? undefined : title} help={help} wide={wide} broad={ownHeading}>
             {me.isError ? (
                 <ErrorNote error={me.error} />
             ) : me.data === null ? (

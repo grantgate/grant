@@ -621,6 +621,34 @@ describe('the help drawer', () => {
         }
     })
 
+    it('says what a variable is, what its name may be and where a secret is kept', async () => {
+        server.draft = draftAt(1, starterDocument(1, { slug: 'web', name: 'Web' }))
+        await render('/projects/web/configure/variables', true)
+        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        for (const [at, heading] of ['Variables and secrets', 'Secrets'].entries()) {
+            await click(marks()[at])
+            expect(title()).toBe(heading)
+        }
+
+        await click(buttonSaying('New variable'))
+        await click(window.document.querySelector<HTMLElement>('dialog[open] .helpbtn'))
+        expect(title()).toBe('Name of a variable')
+    })
+
+    it.each([
+        ['/projects/web/access', 'Roles in this project'],
+        ['/members', 'Members'],
+        ['/account/passkeys', 'Passkeys'],
+        ['/tokens', 'API tokens']
+    ])('says what %s is for, beside its heading', async (path, heading) => {
+        server.permissions = [...server.permissions, 'org.manage', 'token.manage', 'project.access.manage']
+        await render(path, true)
+
+        expect(mark().closest('.helphead')?.querySelector('h1')).not.toBeNull()
+        await click(mark())
+        expect(title()).toBe(heading)
+    })
+
     it('stands the ? of a box after the last line of its words, where they are drawn', async () => {
         server.draft = draftAt(1, {
             ...starterDocument(1, { slug: 'web', name: 'Web' }),

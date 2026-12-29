@@ -21,6 +21,7 @@ import {
 } from '../api.ts'
 import { rolesNode } from '../audit-words.tsx'
 import { Dialog } from '../dialog.tsx'
+import { HelpButton } from '../help-button.tsx'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { PROJECT_ACCESS, useProjectPermissions } from '../project-access.ts'
@@ -135,8 +136,11 @@ function AccessPage({ me, organization }: { me: Me; organization: PinnedOrganiza
     const allowed = access.permissions?.includes('project.access.manage') === true
 
     return (
-        <>
-            <h1 className="title">{t('access.title')}</h1>
+        <div className="space-y-4" data-help="access.roles">
+            <div className="helphead">
+                <h1 className="title">{t('access.title')}</h1>
+                <HelpButton topic="access.roles" name={t('access.title')} />
+            </div>
             {access.state === 'loading' ? (
                 access.waiting ? (
                     <p className="soft" role="status">
@@ -167,7 +171,7 @@ function AccessPage({ me, organization }: { me: Me; organization: PinnedOrganiza
             ) : (
                 <AccessList project={project} me={me} organization={organization} />
             )}
-        </>
+        </div>
     )
 }
 
