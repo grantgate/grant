@@ -27,6 +27,7 @@ import { keyOf } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { HelpButton } from '../help-button.tsx'
 import { CardBlocks, jumpTo } from './card-blocks.tsx'
 import { CardMode } from './card-mode.tsx'
 import { RemoveCard, WriteCard } from './card-own.tsx'
@@ -112,10 +113,13 @@ export function ProjectCards() {
     const kept = notPosted(cards)
 
     return (
-        <div className="space-y-4">
-            <h1 className="title" tabIndex={-1}>
-                {t('cards.title')}
-            </h1>
+        <div className="space-y-4" data-help="cards">
+            <div className="helphead">
+                <h1 className="title" tabIndex={-1}>
+                    {t('cards.title')}
+                </h1>
+                <HelpButton topic="cards" name={t('cards.title')} />
+            </div>
             <p className="lede">{t('cards.lede')}</p>
             <Problems issues={issuesAt(issues, ['cards']).filter((issue) => issue.at.length === 1)} />
             <Posting draft={draft} channels={channels} channel={channel} />
@@ -202,10 +206,18 @@ export function ProjectCards() {
                             pressed.event === shown &&
                             t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
                     </p>
-                    <section aria-labelledby="card-shown" className="cardshown space-y-4" ref={section}>
-                        <h2 className="h" id="card-shown" tabIndex={-1} ref={heading}>
-                            {t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
-                        </h2>
+                    <section
+                        aria-labelledby="card-shown"
+                        className="cardshown space-y-4"
+                        ref={section}
+                        data-help="card.releaseTypes"
+                    >
+                        <div className="helphead">
+                            <h2 className="h" id="card-shown" tabIndex={-1} ref={heading}>
+                                {t('cards.shown', { event: t(EVENT_WORDS[shown]) })}
+                            </h2>
+                            <HelpButton topic="card.releaseTypes" name={t('cards.writeFor')} />
+                        </div>
                         <div className={used ? 'cardwork cardwork--own' : 'cardwork'}>
                             <div className="space-y-4">
                                 {canEdit && (

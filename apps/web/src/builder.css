@@ -1481,6 +1481,30 @@
         }
     }
 
+    /* The drawer takes its width from the page, which the columns then have no room in. */
+    @media (min-width: 72rem) and (max-width: 101.99rem) {
+        .cardstudio--own:is(body:has(> .helppanel) *) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    @media (min-width: 72rem) and (max-width: 93.99rem) {
+        .cardstudio:is(body:has(> .helppanel) *) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    @media (min-width: 64rem) and (max-width: 85.99rem) {
+        .cardwork--own:is(body:has(> .helppanel) *) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .cardwork--own:is(body:has(> .helppanel) *) > .cardwork__see {
+            position: static;
+            max-height: none;
+        }
+    }
+
     .cardjump {
         justify-self: start;
         text-decoration: underline;

@@ -21,6 +21,7 @@ import {
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
+import { HelpBox, HelpButton } from '../help-button.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ChannelForm } from './channel-form.tsx'
 import { RemoveChannel } from './channel-remove.tsx'
@@ -96,11 +97,14 @@ export function ProjectChannels() {
     }
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-help="channels">
             <div className="toolbar">
-                <h1 className="title" ref={heading} tabIndex={-1}>
-                    {t('channels.title')}
-                </h1>
+                <div className="helphead">
+                    <h1 className="title" ref={heading} tabIndex={-1}>
+                        {t('channels.title')}
+                    </h1>
+                    <HelpButton topic="channels" name={t('channels.title')} />
+                </div>
                 {canEdit && !unreadable && (
                     <Button
                         variant="main"
@@ -142,52 +146,59 @@ export function ProjectChannels() {
                     <p>{t('channels.noneBody')}</p>
                 </div>
             ) : (
-                <table className="ledger" ref={table}>
-                    <caption className="sr-only">{t('channels.rooms')}</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">{t('channels.column.channel')}</th>
-                            <th scope="col">{t('channels.column.target')}</th>
-                            <th scope="col">{t('channels.column.connection')}</th>
-                            <th scope="col">{t('channels.column.hears')}</th>
-                            {canEdit && (
-                                <th scope="col">
-                                    <span className="sr-only">{t('channels.column.do')}</span>
-                                </th>
-                            )}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {items.map((channel) => (
-                            <Row key={keyOf(channel)} builder={builder} channel={channel} known={known}>
+                // It scrolls where the drawer leaves too little room, rather than run under it.
+                <div className="relative -mx-1 overflow-x-auto px-1">
+                    <table className="ledger" ref={table}>
+                        <caption className="sr-only">{t('channels.rooms')}</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">{t('channels.column.channel')}</th>
+                                <th scope="col">{t('channels.column.target')}</th>
+                                <th scope="col">{t('channels.column.connection')}</th>
+                                <th scope="col">{t('channels.column.hears')}</th>
                                 {canEdit && (
-                                    <td className="ledger__end">
-                                        <Button
-                                            variant="quiet"
-                                            size="s"
-                                            className="edits"
-                                            disabled={!known.connections || !known.senders}
-                                            aria-label={t('channels.changeNamed', { name: called(channel) })}
-                                            onClick={() => setOpen(keyOf(channel) as string)}
-                                        >
-                                            {t('channels.change')}
-                                        </Button>
-                                        <Button
-                                            variant="quiet"
-                                            size="s"
-                                            className="edits"
-                                            data-remove
-                                            aria-label={t('channels.removeNamed', { name: called(channel) })}
-                                            onClick={() => setRemoving(keyOf(channel) as string)}
-                                        >
-                                            {t('channels.removeButton')}
-                                        </Button>
-                                    </td>
+                                    <th scope="col">
+                                        <span className="sr-only">{t('channels.column.do')}</span>
+                                    </th>
                                 )}
-                            </Row>
-                        ))}
-                    </tbody>
-                </table>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {items.map((channel) => (
+                                <Row key={keyOf(channel)} builder={builder} channel={channel} known={known}>
+                                    {canEdit && (
+                                        <td className="ledger__end">
+                                            <Button
+                                                variant="quiet"
+                                                size="s"
+                                                className="edits"
+                                                disabled={!known.connections || !known.senders}
+                                                aria-label={t('channels.changeNamed', {
+                                                    name: called(channel)
+                                                })}
+                                                onClick={() => setOpen(keyOf(channel) as string)}
+                                            >
+                                                {t('channels.change')}
+                                            </Button>
+                                            <Button
+                                                variant="quiet"
+                                                size="s"
+                                                className="edits"
+                                                data-remove
+                                                aria-label={t('channels.removeNamed', {
+                                                    name: called(channel)
+                                                })}
+                                                onClick={() => setRemoving(keyOf(channel) as string)}
+                                            >
+                                                {t('channels.removeButton')}
+                                            </Button>
+                                        </td>
+                                    )}
+                                </Row>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
             )}
             {canConfigure && routed && <RouteTrial builder={builder} known={known} />}
             {(open === 'new' || changing) && known.connections && known.senders && (
@@ -246,29 +257,35 @@ function Default({
     return (
         <>
             <div className="edits channels__default">
-                <Labelled label={t('channels.default.label')} help={t('channels.default.help')} found={found}>
-                    {(tied) => (
-                        <select
-                            {...tied}
-                            className="input"
-                            disabled={!canEdit}
-                            value={chosen}
-                            onChange={(event) =>
-                                edit(
-                                    ['project', 'defaultChannel'],
-                                    defaultWritten(event.target.value, published),
-                                    'choice'
-                                )
-                            }
-                        >
-                            {options.map((each) => (
-                                <option key={each.id} value={each.id}>
-                                    {each.name}
-                                </option>
-                            ))}
-                        </select>
-                    )}
-                </Labelled>
+                <HelpBox topic="channel.default" name={t('channels.default.label')}>
+                    <Labelled
+                        label={t('channels.default.label')}
+                        help={t('channels.default.help')}
+                        found={found}
+                    >
+                        {(tied) => (
+                            <select
+                                {...tied}
+                                className="input"
+                                disabled={!canEdit}
+                                value={chosen}
+                                onChange={(event) =>
+                                    edit(
+                                        ['project', 'defaultChannel'],
+                                        defaultWritten(event.target.value, published),
+                                        'choice'
+                                    )
+                                }
+                            >
+                                {options.map((each) => (
+                                    <option key={each.id} value={each.id}>
+                                        {each.name}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                    </Labelled>
+                </HelpBox>
             </div>
             {/* On a phone nothing is changed: what is chosen is said. */}
             <div className="phone-only">

@@ -12,6 +12,7 @@ import { joinNames } from '../builder-words.ts'
 import { channelItems, reachOf, routeName } from '../channel-facts.ts'
 import { isItemList, member } from '../draft-document.ts'
 import { textOf } from '../environment-facts.ts'
+import { HelpButton } from '../help-button.tsx'
 import { EVENT_STATUSES, routeItems } from '../route-words.ts'
 import { eventWord, statusWord } from '../rule-words.ts'
 import { ErrorNote } from '../ui.tsx'
@@ -104,10 +105,13 @@ export function RouteTrial({ builder, known }: { builder: Builder; known: Sender
     )
 
     return (
-        <section className="space-y-4" aria-labelledby="trial-heading">
-            <h2 className="h h--l" id="trial-heading">
-                {t('trial.title')}
-            </h2>
+        <section className="space-y-4" aria-labelledby="trial-heading" data-help="routing.try">
+            <div className="helphead">
+                <h2 className="h h--l" id="trial-heading">
+                    {t('trial.title')}
+                </h2>
+                <HelpButton topic="routing.try" name={t('trial.title')} />
+            </div>
             <p className="soft">{t('trial.lede')}</p>
             {types.length === 0 ? (
                 <p>{t('trial.needsType')}</p>

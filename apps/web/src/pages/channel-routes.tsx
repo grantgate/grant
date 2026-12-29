@@ -14,6 +14,7 @@ import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { type Item, textOf } from '../environment-facts.ts'
+import { HelpButton } from '../help-button.tsx'
 import { routeItems, routeWhen } from '../route-words.ts'
 import type { Builder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
@@ -66,10 +67,13 @@ export function ChannelRoutes({ builder, otherwise }: { builder: Builder; otherw
     }
 
     return (
-        <section className="space-y-4" aria-labelledby="routes-heading">
-            <h2 className="h h--l" id="routes-heading" ref={heading} tabIndex={-1}>
-                {t('routes.title')}
-            </h2>
+        <section className="space-y-4" aria-labelledby="routes-heading" data-help="routing">
+            <div className="helphead">
+                <h2 className="h h--l" id="routes-heading" ref={heading} tabIndex={-1}>
+                    {t('routes.title')}
+                </h2>
+                <HelpButton topic="routing" name={t('routes.title')} />
+            </div>
             <p className="soft">{t('routes.how')}</p>
             {refused && (
                 <p role="alert" className="fault">

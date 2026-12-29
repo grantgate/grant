@@ -9,6 +9,7 @@ import type { PostedEvent } from '../card-facts.ts'
 import { keyOf } from '../draft-document.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
+import { HelpBox } from '../help-button.tsx'
 import { useBuilder } from './configure.tsx'
 
 const MODES = { in_place: 'cards.modeEdit', thread: 'cards.modeThread', new: 'cards.modeNew' } as const
@@ -68,32 +69,34 @@ export function CardMode({
     if (!card) return cannotEdit && told
 
     return (
-        <div className="control">
-            <label className="label" htmlFor={id}>
-                {t('cards.mode')}
-            </label>
-            <select
-                id={id}
-                className="input"
-                value={written}
-                disabled={!canEdit}
-                aria-describedby={`${id}-says`}
-                onChange={(each) => choose(each.target.value)}
-            >
-                {!mode && <option value={written}>{asWritten(card.updateMode)}</option>}
-                {(Object.keys(MODES) as Mode[]).map((each) => (
-                    <option key={each} value={each}>
-                        {t(MODES[each])}
-                    </option>
-                ))}
-            </select>
-            {told}
-            {refused && (
-                <p role="alert" className="fault">
-                    <WarnIcon />
-                    <span>{t(refused)}</span>
-                </p>
-            )}
-        </div>
+        <HelpBox topic="card.updateMode" name={t('cards.mode')}>
+            <div className="control">
+                <label className="label" htmlFor={id}>
+                    {t('cards.mode')}
+                </label>
+                <select
+                    id={id}
+                    className="input"
+                    value={written}
+                    disabled={!canEdit}
+                    aria-describedby={`${id}-says`}
+                    onChange={(each) => choose(each.target.value)}
+                >
+                    {!mode && <option value={written}>{asWritten(card.updateMode)}</option>}
+                    {(Object.keys(MODES) as Mode[]).map((each) => (
+                        <option key={each} value={each}>
+                            {t(MODES[each])}
+                        </option>
+                    ))}
+                </select>
+                {told}
+                {refused && (
+                    <p role="alert" className="fault">
+                        <WarnIcon />
+                        <span>{t(refused)}</span>
+                    </p>
+                )}
+            </div>
+        </HelpBox>
     )
 }

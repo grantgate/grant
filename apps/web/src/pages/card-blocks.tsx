@@ -13,6 +13,7 @@ import { cardRefs, type Sampled, sampleInput } from '../card-sample.ts'
 import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
+import { HelpButton } from '../help-button.tsx'
 import { BlockForm } from './card-form.tsx'
 import { BlockList } from './card-list.tsx'
 import { useBuilder } from './configure.tsx'
@@ -97,10 +98,13 @@ export function CardBlocks({
     const names = canEdit ? cardNames(sample.context) : []
     const entries = entryNames(sample.lists)
     return (
-        <section aria-labelledby="card-blocks" className="space-y-4">
-            <h3 className="h" id="card-blocks" tabIndex={-1}>
-                {t('cards.blocks')}
-            </h3>
+        <section aria-labelledby="card-blocks" className="space-y-4" data-help="card.blocks">
+            <div className="helphead">
+                <h3 className="h" id="card-blocks" tabIndex={-1}>
+                    {t('cards.blocks')}
+                </h3>
+                <HelpButton topic="card.blocks" name={t('cards.blocks')} />
+            </div>
             <button type="button" className="cardjump" onClick={() => jumpTo('card-seen')}>
                 {t('cards.toSeen')}
             </button>
