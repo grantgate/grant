@@ -1677,8 +1677,8 @@
         "listSecrets": "The list of secrets"
     },
     "channels": {
-        "title": "Channels",
-        "lede": "The chats this project’s cards go to, and what sends there.",
+        "title": "Channels and routing",
+        "lede": "Which chat hears about what.",
         "unreadable": "The channels are written as something other than a list of channels. Correct them as JSON on the Configuration page.",
         "none": "No channel yet",
         "noneBody": "Nothing is posted to a chat until there is a channel and something sends to it.",
@@ -1739,7 +1739,7 @@
         "changeNamed": "Change {name}",
         "default": {
             "label": "Anything else goes to",
-            "help": "News goes here when no route takes it. A run also goes to the channels its action names.",
+            "help": "The default channel. A run also goes to the channels its action names.",
             "none": "None",
             "missing": "{id}, which is not a channel",
             "said": "Anything else goes to: {name}"
@@ -1799,6 +1799,40 @@
             "actions": "actions",
             "cards": "card templates"
         },
-        "phoneOnly": "To change the channels, open this on a wider screen."
+        "rooms": "Channels",
+        "phoneOnly": "To change the channels and routes, open this on a wider screen."
+    },
+    "routes": {
+        "title": "Who hears it",
+        "how": "Read from the top. Every route that fits an event sends it to its channels, until one that ends the reading. A route that cannot be judged sends nothing, and then the default gets nothing either.",
+        "unreadable": "The routes are written as something other than a list of routes. Correct them as JSON on the Configuration page.",
+        "none": "No route yet.",
+        "numbered": "Route {number}",
+        "to": "Send to {channels}",
+        "nowhere": "Sends to no channel",
+        "stops": "Stops here: no route after it is read",
+        "when": {
+            "words": "When {when}",
+            "code": "When {code}",
+            "every": "Every event",
+            "none": "No condition yet",
+            "unwritable": "Its condition is not written as text"
+        },
+        "field": {
+            "event": "the event",
+            "status": "the status"
+        },
+        "events": {
+            "releaseReady": "a release is ready",
+            "releaseFailed": "a release failed",
+            "runWaiting": "a run waits for approval",
+            "runStarted": "a run started",
+            "runFinished": "a run finished",
+            "frozen": "an environment froze"
+        },
+        "remove": {
+            "question": "Remove {name}?",
+            "body": "Its news then goes where the other routes and the default send it."
+        }
     }
 }

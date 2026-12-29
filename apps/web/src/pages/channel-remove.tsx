@@ -11,6 +11,7 @@ import {
     channelItems,
     channelsUnread,
     channelUses,
+    routeName,
     type UnreadKind
 } from '../channel-facts.ts'
 import { Dialog } from '../dialog.tsx'
@@ -109,7 +110,7 @@ function Use({ builder, use }: { builder: Builder; use: ChannelUse }) {
     }
     const { item } = use
     if (use.kind === 'route') {
-        const name = textOf(item.name) || textOf(item.id) || t('channels.unnamed')
+        const name = routeName(builder.document, item, t)
 
         return <Trans i18nKey="channels.remove.route" ns="build" values={{ name: <b>{name}</b> }} />
     }

@@ -19,8 +19,23 @@ export const ROW_FIELDS = {
 } as const satisfies Record<string, 'number' | 'text' | 'choice' | 'yesno' | 'presence'>
 
 export type BuiltInField = keyof typeof ROW_FIELDS
-export type RowField = BuiltInField | `release.fields.${string}`
 export type RowKind = (typeof ROW_FIELDS)[BuiltInField]
+
+/**
+ * Where a condition is asked from: a rule or an action reads the release and the environment, a route the
+ * event that carries them (07 §4.8), and its kind and status.
+ */
+export type RowScope = 'release' | 'event'
+
+/** What only an event has: each is one of a few values. */
+export const EVENT_FIELDS = { 'event.type': 'choice', 'event.status': 'choice' } as const
+
+export type EventField = keyof typeof EVENT_FIELDS | `event.${BuiltInField | `release.fields.${string}`}`
+export type RowField = BuiltInField | `release.fields.${string}` | EventField
+
+/** The name as a rule reads it: what stands for the same thing, whoever asks. */
+export const plain = (field: string) =>
+    field.startsWith('event.') && !Object.hasOwn(EVENT_FIELDS, field) ? field.slice('event.'.length) : field
 
 /** The kinds a release field a project declares can have; never `presence`, which only a built-in has. */
 export type DeclaredKind = 'number' | 'text' | 'choice'
@@ -28,11 +43,15 @@ export type DeclaredKind = 'number' | 'text' | 'choice'
 /** The comparison kind of each release field the project declares. */
 export type DeclaredFields = Readonly<Record<string, DeclaredKind>>
 
+type Built<Kind extends RowKind> = {
+    [Field in BuiltInField]: (typeof ROW_FIELDS)[Field] extends Kind ? Field : never
+}[BuiltInField]
+
 type Fields<Kind extends RowKind> =
-    | {
-          [Field in BuiltInField]: (typeof ROW_FIELDS)[Field] extends Kind ? Field : never
-      }[BuiltInField]
+    | Built<Kind>
     | `release.fields.${string}`
+    | `event.${Built<Kind> | `release.fields.${string}`}`
+    | ('choice' extends Kind ? keyof typeof EVENT_FIELDS : never)
 
 const COMPARED = ['is', 'is_not', 'above', 'at_least', 'below', 'at_most'] as const
 const MATCHED = ['is', 'is_not', 'starts_with', 'ends_with', 'contains'] as const
@@ -51,7 +70,7 @@ const OPS = {
 export type RowOp = (typeof OPS)[RowKind][number]
 
 /** A release may have no value here: a tag has no branch, and a version scheme of `none` no numbers. */
-export const NULLABLE: ReadonlySet<RowField> = new Set([
+export const NULLABLE: ReadonlySet<string> = new Set<BuiltInField>([
     'release.version.major',
     'release.version.minor',
     'release.version.patch',
@@ -69,12 +88,12 @@ export const isDeclaredNumber = (value: unknown): value is number =>
     !/[eE]/.test(String(value))
 
 /** The kind of a field: one Grant records, or one the project declares, by its own key only. */
-export const rowKind = (field: string, declared: DeclaredFields = {}): RowKind | undefined =>
-    Object.hasOwn(ROW_FIELDS, field)
-        ? ROW_FIELDS[field as BuiltInField]
-        : Object.hasOwn(declared, field)
-          ? declared[field]
-          : undefined
+export const rowKind = (field: string, declared: DeclaredFields = {}): RowKind | undefined => {
+    if (Object.hasOwn(EVENT_FIELDS, field)) return 'choice'
+    if (Object.hasOwn(ROW_FIELDS, plain(field))) return ROW_FIELDS[plain(field) as BuiltInField]
+
+    return Object.hasOwn(declared, field) ? declared[field] : undefined
+}
 
 /** What a row can ask of a field. */
 export const rowOps = (field: string, declared: DeclaredFields = {}): readonly RowOp[] => {
@@ -83,7 +102,7 @@ export const rowOps = (field: string, declared: DeclaredFields = {}): readonly R
     if (!kind) return []
     if (Object.hasOwn(declared, field)) return OPS[kind]
 
-    return NULLABLE.has(field as RowField) ? [...OPS[kind], ...BLANKS] : OPS[kind]
+    return NULLABLE.has(plain(field)) ? [...OPS[kind], ...BLANKS] : OPS[kind]
 }
 
 export type ConditionRow = {
@@ -138,11 +157,12 @@ const FAILING: ReadonlySet<RowOp> = new Set([
 
 /** What has to be there before a row can be asked, so that it says no where that is missing. */
 export function guardOf({ field, op }: ConditionRow, declared: DeclaredFields = {}): string | undefined {
-    // An action without an environment has no `environment` to read at all.
+    // An action without an environment has no `environment` to read at all, and no event of a release has.
     if (field.startsWith('environment.')) return 'environment'
+    if (field.startsWith('event.environment.')) return 'event.environment'
     if (Object.hasOwn(declared, field)) return field
 
-    return NULLABLE.has(field as RowField) && FAILING.has(op) ? field : undefined
+    return NULLABLE.has(plain(field)) && FAILING.has(op) ? field : undefined
 }
 
 export const isText = (value: unknown) => typeof value === 'string'
@@ -208,7 +228,7 @@ function madeSure(row: ConditionRow, declared: DeclaredFields = {}): string | un
     // A covered row is behind the test of an earlier one, or has just had its own written.
     if (guard) return row.unguarded ? undefined : guard
 
-    return NULLABLE.has(field as RowField) && (op === 'is' || op === 'one_of' || op === 'not_empty')
+    return NULLABLE.has(plain(field)) && (op === 'is' || op === 'one_of' || op === 'not_empty')
         ? field
         : undefined
 }

@@ -9,13 +9,22 @@ import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { joinNames } from '../builder-words.ts'
 import { changed, defaultWritten, type Held, newChannel } from '../channel-edits.ts'
-import { byWebhook, channelItems, connectionOf, hearsOf, type Reach, reachOf } from '../channel-facts.ts'
+import {
+    byWebhook,
+    channelItems,
+    connectionOf,
+    hearsOf,
+    type Reach,
+    reachOf,
+    routeName
+} from '../channel-facts.ts'
 import { isItemList, keyOf, member } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
 import { ErrorNote } from '../ui.tsx'
 import { ChannelForm } from './channel-form.tsx'
 import { RemoveChannel } from './channel-remove.tsx'
+import { ChannelRoutes } from './channel-routes.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -63,6 +72,9 @@ export function ProjectChannels() {
     const fallback = member(member(draft, 'project'), 'defaultChannel')
     const chooses = !unreadable && (items.length > 0 || (fallback !== undefined && fallback !== null))
     const ofDefault = issuesAt(issues, ['project', 'defaultChannel'])
+    // Where there is a channel to send to, or something that says where to send.
+    const routing = member(draft, 'routing')
+    const routed = chooses || (Array.isArray(routing) ? routing.length > 0 : routing !== undefined)
     const changing = items.find((each) => keyOf(each) === open)
     const called = (each: Item) => textOf(each.name) || textOf(each.id) || t('channels.unnamed')
     const save = (held: Held, opened: Held) => {
@@ -114,6 +126,13 @@ export function ProjectChannels() {
                     </button>
                 </ErrorNote>
             )}
+            {routed && (
+                <ChannelRoutes
+                    builder={builder}
+                    otherwise={chooses && <Default builder={builder} channels={items} found={ofDefault} />}
+                />
+            )}
+            {routed && <h2 className="h h--l">{t('channels.rooms')}</h2>}
             {unreadable ? (
                 <p className="soft">{t('channels.unreadable')}</p>
             ) : items.length === 0 ? (
@@ -123,7 +142,7 @@ export function ProjectChannels() {
                 </div>
             ) : (
                 <table className="ledger" ref={table}>
-                    <caption className="sr-only">{t('channels.title')}</caption>
+                    <caption className="sr-only">{t('channels.rooms')}</caption>
                     <thead>
                         <tr>
                             <th scope="col">{t('channels.column.channel')}</th>
@@ -169,7 +188,6 @@ export function ProjectChannels() {
                     </tbody>
                 </table>
             )}
-            {chooses && <Default builder={builder} channels={items} found={ofDefault} />}
             {(open === 'new' || changing) && known.connections && known.senders && (
                 <ChannelForm
                     channel={changing}
@@ -386,7 +404,10 @@ function Hears({ document, id }: { document: unknown; id: unknown }) {
         routes.length > 0 &&
             t('channels.hears.routes', {
                 count: routes.length,
-                names: names(routes, 'name', t('channels.hears.unnamedRoute'))
+                names: joinNames(
+                    routes.map((each) => routeName(document, each, t)),
+                    t
+                )
             }),
         actions.length > 0 &&
             t('channels.hears.actions', {

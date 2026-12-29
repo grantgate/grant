@@ -2,11 +2,18 @@
 // A rule of a configuration said in words. The code picks a shape and a key; both languages come from the
 // message files, so a wording change is made once.
 
-import type { ReleaseSourceKind } from '@grantgate/config-model'
+import {
+    CARD_EVENTS,
+    type CardEvent,
+    RELEASE_STATUSES,
+    type ReleaseSourceKind,
+    RUN_STATUSES
+} from '@grantgate/config-model'
 import type { BuiltInField } from '@grantgate/expression/rows'
 import {
     type ConditionRow,
     type ConditionRows,
+    plain,
     type RowField,
     type RowOp,
     readRows
@@ -17,6 +24,7 @@ import { termsWord } from './error-text.ts'
 import type { ErrorTerms } from './error-words.ts'
 import { i18n } from './i18n.ts'
 import { declaredFieldsOf, releaseFieldLabel, releaseFieldsOf } from './release-fields.ts'
+import { releaseStatusWord, runStatusWord } from './status.tsx'
 
 /** The key of each built-in field's word. */
 export const FIELD_WORDS = {
@@ -167,38 +175,82 @@ const ROW_KEYS = {
     no: 'rules.row.no'
 } as const satisfies Record<RowOp, string>
 
+/** The key of each event's word, as a route's condition names it. */
+export const EVENT_WORDS = {
+    'release.ready': 'routes.events.releaseReady',
+    'release.failed': 'routes.events.releaseFailed',
+    'run.awaiting_approval': 'routes.events.runWaiting',
+    'run.started': 'routes.events.runStarted',
+    'run.finished': 'routes.events.runFinished',
+    'environment.frozen': 'routes.events.frozen'
+} as const satisfies Record<CardEvent, string>
+
+/** An event's name in words, or as it is written where it is none. */
+export const eventWord = (event: string, t?: TFunction<'build'>) => {
+    const known = CARD_EVENTS.find((each) => each === event)
+
+    return known ? words(t)(EVENT_WORDS[known]) : `“${event}”`
+}
+
+/** A status an event can have: of its run, else of its release. */
+export function statusWord(status: string) {
+    const run = RUN_STATUSES.find((each) => each === status)
+    if (run) return runStatusWord(run)
+    const release = RELEASE_STATUSES.find((each) => each === status)
+
+    return release ? releaseStatusWord(release) : `“${status}”`
+}
+
 /** A condition row: its field, comparison and value, as one sentence. */
 function rowWords(document: unknown, { field, op, value }: ConditionRow, t?: TFunction<'build'>): string {
     const say = words(t)
+    // A route asks of the same things under `event`.
+    const base = plain(field)
+    const negated = op === 'is_not' || op === 'not_one_of'
     const named =
-        field === 'release.type'
+        base === 'release.type'
             ? namesOf(document, 'releaseTypes', 'name')
-            : field === 'environment.id'
+            : base === 'environment.id'
               ? namesOf(document, 'environments', 'name')
-              : field === 'release.source'
+              : base === 'release.source'
                 ? (kind: string) => sourceWord(kind, t)
-                : undefined
+                : field === 'event.type'
+                  ? (event: string) => {
+                        const word = eventWord(event, t)
+
+                        // What it is not is quoted: "the event is not “a run finished”".
+                        return negated && !word.startsWith('“') ? `“${word}”` : word
+                    }
+                  : field === 'event.status'
+                    ? statusWord
+                    : undefined
     const said = (each: number | string) =>
         typeof each === 'number' ? String(each) : (named?.(each) ?? `“${each}”`)
     const values = value === undefined ? [] : [value].flat().map(said)
     // Several values are set apart: their `or` would else run into the one that joins the rows.
     const all = values.length > 1 ? `(${listed(values, 'or', t)})` : values.join('')
+    // Which event it is makes a sentence of its own: "When a run finished".
+    if (field === 'event.type' && !negated) return all
 
-    const projectLabel = field.startsWith('release.fields.')
-        ? releaseFieldLabel(releaseFieldsOf(document), field)
+    const projectLabel = base.startsWith('release.fields.')
+        ? releaseFieldLabel(releaseFieldsOf(document), base)
         : undefined
     const builtIn = Object.values(FIELD_WORDS).some((key) => say(key) === projectLabel)
     const fieldLabel =
-        projectLabel === undefined
-            ? fieldWord(field, t)
-            : builtIn || projectLabel === 'tag'
-              ? say('rules.scope.releaseField', { label: projectLabel })
-              : projectLabel
+        field === 'event.type'
+            ? say('routes.field.event')
+            : field === 'event.status'
+              ? say('routes.field.status')
+              : projectLabel === undefined
+                ? fieldWord(base, t)
+                : builtIn || projectLabel === 'tag'
+                  ? say('rules.scope.releaseField', { label: projectLabel })
+                  : projectLabel
 
     return say(ROW_KEYS[op], { field: fieldLabel, value: all })
 }
 
-function rowsWords(document: unknown, { join, items }: ConditionRows, t?: TFunction<'build'>): string {
+export function rowsWords(document: unknown, { join, items }: ConditionRows, t?: TFunction<'build'>): string {
     const say = words(t)
     const between = say(join === 'all' ? 'rules.clauses.and' : 'rules.clauses.or')
     const other = say(join === 'all' ? 'rules.clauses.or' : 'rules.clauses.and')
