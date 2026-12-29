@@ -172,28 +172,31 @@ export function namersUnread(document: unknown): NamersKind[] {
     ]
 }
 
-/** Whether anything in a card's blocks, however deep, is a button for this action. */
-const hasButton = (value: unknown, id: string): boolean => {
-    if (Array.isArray(value)) return value.some((each) => hasButton(each, id))
+/** Whether anything in a card's blocks, however deep, is a button for this action or environment. */
+export const hasButton = (value: unknown, id: string, field = 'actionId'): boolean => {
+    if (Array.isArray(value)) return value.some((each) => hasButton(each, id, field))
     if (!isObject(value)) return false
 
-    return value.actionId === id || Object.values(value).some((each) => hasButton(each, id))
+    return value[field] === id || Object.values(value).some((each) => hasButton(each, id, field))
 }
 
-/** A route's condition that compares the action's id with this one: an event's `action` is a map. */
-function routesBy(when: unknown, id: string) {
+/** Whether a condition compares what `read` matches, a member of an event or a context, with `id`. */
+export function comparesWith(condition: unknown, read: string, id: string) {
     const quoted = `["']${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`
-    const read = `event\\.action(?:\\.id|\\[\\s*["']id["']\\s*\\])`
 
     return (
-        typeof when === 'string' &&
+        typeof condition === 'string' &&
         [
             `${read}\\s*[=!]=\\s*${quoted}`,
             `${quoted}\\s*[=!]=\\s*${read}`,
             `${read}\\s+in\\s*\\[[^\\]]*${quoted}`
-        ].some((pattern) => new RegExp(pattern).test(when))
+        ].some((pattern) => new RegExp(pattern).test(condition))
     )
 }
+
+/** A route's condition that compares the action's id with this one: an event's `action` is a map. */
+const routesBy = (when: unknown, id: string) =>
+    comparesWith(when, `event\\.action(?:\\.id|\\[\\s*["']id["']\\s*\\])`, id)
 
 /**
  * What names the action outside itself: it is not removed while something does (D-04.7). Its own

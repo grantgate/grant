@@ -961,6 +961,12 @@
         padding: var(--s-3);
     }
 
+    .uses {
+        display: grid;
+        gap: var(--s-2);
+        padding-bottom: var(--s-3);
+    }
+
     .facts-line {
         display: flex;
         flex-wrap: wrap;

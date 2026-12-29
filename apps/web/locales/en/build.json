@@ -356,6 +356,31 @@
             "self": "Your organization never lets whoever asked for a run in a protected environment approve it.",
             "changes": "A change that affects a protected environment is published once another person approves it.",
             "unread": "Grant could not read what your organization requires. Reload the page to try again."
+        },
+        "removeButton": "Remove",
+        "removeNamed": "Remove {name}",
+        "remove": {
+            "question": "Remove {name}?",
+            "body": "Runs and releases that went there stay in the history.",
+            "last": "A project needs at least one environment before it can be published.",
+            "confirm": "Remove",
+            "used": "{name} is still used",
+            "mayBeUsed": "{name} may still be used",
+            "first": "Take it out there first, then remove it.",
+            "firstUnread": "Correct those in the JSON on the Configuration page first.",
+            "close": "Close",
+            "action": "The action {name} runs there.",
+            "input": "An input of the action {name} is filtered by it.",
+            "condition": "A condition of the action {name} names it.",
+            "rule": "The rule {name} applies to it or names it.",
+            "route": "The route {name} names it in its condition.",
+            "card": "A card for {event} has a button for it.",
+            "anyEvent": "an event",
+            "unread": "Some of the {names} are written so that this page cannot read them, and may use it.",
+            "actions": "actions",
+            "rules": "rules",
+            "cards": "cards",
+            "routes": "routes"
         }
     },
     "newAction": {

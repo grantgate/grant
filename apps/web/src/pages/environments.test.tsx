@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
+// biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // The list of a project's environments (04 §7) against a scripted server.
 import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -545,5 +546,160 @@ describe('in Thai', () => {
         expect(row('Production')?.textContent).toContain('ส้ม')
         expect(row('Production')?.textContent).toContain('Run ต้องรออนุมัติ 1 ครั้ง')
         expect(text()).toContain('องค์กรกำหนดว่า')
+    })
+})
+
+describe('removing one', () => {
+    const used = withPlaces([development, production], {
+        actions: [
+            deploy,
+            {
+                id: 'seed',
+                label: 'Seed data',
+                availability: {
+                    releaseTypes: ['release'],
+                    environments: [],
+                    visibleWhen: 'environment.id == "production"'
+                },
+                inputs: [{ key: 'from', filter: { deployedTo: ['production'] } }],
+                executor: { kind: 'manual.checklist' }
+            }
+        ],
+        rules: [
+            {
+                id: 'slow',
+                name: 'Slow Fridays',
+                when: 'true',
+                appliesTo: { environments: ['production'] },
+                then: { warn: ['deploy'] }
+            },
+            {
+                id: 'named',
+                name: 'Named in CEL',
+                when: 'environment.id in ["qa", "production"]',
+                then: { warn: ['deploy'] }
+            }
+        ],
+        cards: [
+            {
+                event: 'release.created',
+                blocks: [{ type: 'actions', items: [{ actionId: 'deploy', environmentId: 'production' }] }]
+            }
+        ],
+        routing: [{ id: 'prod', when: 'event.environment.id == "production"', channels: ['chat'] }]
+    })
+    const listed = () => [...(dialog()?.querySelectorAll('.uses li') ?? [])].map((each) => each.textContent)
+
+    it('lists what still uses it, and does not offer to remove it', async () => {
+        await open(used)
+        await click(labelled('Remove Production'))
+
+        expect(dialog()?.textContent).toContain('Production is still used')
+        expect(listed()).toEqual([
+            'The action Deploy runs there.',
+            'An input of the action Seed data is filtered by it.',
+            'A condition of the action Seed data names it.',
+            'The rule Slow Fridays applies to it or names it.',
+            'The rule Named in CEL applies to it or names it.',
+            'A card for release.created has a button for it.',
+            'The route prod names it in its condition.'
+        ])
+        expect([...(dialog()?.querySelectorAll('button') ?? [])].map((each) => each.textContent)).toEqual([
+            'Close'
+        ])
+        expect(dialog()?.querySelector('a[href="/projects/web/configure/rules/slow"]')).not.toBeNull()
+        expect(dialog()?.querySelector('a[href="/projects/web/configure/actions/deploy"]')).not.toBeNull()
+    })
+
+    it('is not misled by another id that only starts the same', async () => {
+        await open(
+            withPlaces([staging, production], {
+                rules: [{ id: 'r', name: 'R', when: 'environment.id == "production-eu"', then: {} }],
+                routing: [{ id: 'x', when: 'release.environment.id == "production"', channels: [] }]
+            })
+        )
+        await click(labelled('Remove Production'))
+
+        expect(dialog()?.textContent).toContain('Remove Production?')
+    })
+
+    it('lists a route that reads what a release has deployed there', async () => {
+        const route = (id: string, when: string) => ({ id, when, channels: [] })
+        await open(
+            withPlaces([staging, production], {
+                routing: [
+                    route('map', 'event.release.deployments.staging.status == "succeeded"'),
+                    route('key', 'has(release.deployments) && "staging" in event.release.deployments'),
+                    route('index', "release.deployments['staging'].runNumber > 1"),
+                    route('longer', 'release.deployments.staging_eu.runNumber > 1')
+                ]
+            })
+        )
+        await click(labelled('Remove Staging'))
+
+        expect(listed()).toEqual(
+            ['map', 'key', 'index'].map((id) => `The route ${id} names it in its condition.`)
+        )
+    })
+
+    it('does not break on an object where a name belongs', async () => {
+        const odd = { toString: 1 }
+        await open(
+            withPlaces([staging, production], {
+                actions: [{ ...deploy, id: odd, label: odd }],
+                routing: [{ id: odd, name: odd, when: 'environment.id == "production"', channels: [] }]
+            })
+        )
+        await click(labelled('Remove Production'))
+
+        expect(listed()).toEqual([
+            'The action Without a name runs there.',
+            'The route Without a name names it in its condition.'
+        ])
+    })
+
+    it('says so where a part that may name it cannot be read', async () => {
+        await open(withPlaces([staging, production], { rules: 'none', cards: 7 }))
+        await click(labelled('Remove Staging'))
+
+        expect(dialog()?.textContent).toContain('Staging may still be used')
+        expect(dialog()?.textContent).toContain('Some of the rules and cards are written')
+        expect(dialog()?.textContent).not.toContain('Remove Staging?')
+    })
+
+    it('removes one that nothing uses, and puts the keyboard on the next', async () => {
+        await open(withPlaces([development, staging, production]))
+        await click(labelled('Remove Staging'))
+        await inDialog('Remove')
+
+        expect(saved()?.map(({ id }) => id)).toEqual(['development', 'production'])
+        expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Remove Production')
+    })
+
+    it('says what removing the last one means, and goes to the heading', async () => {
+        await open(withPlaces([production]))
+        await click(labelled('Remove Production'))
+        expect(dialog()?.textContent).toContain('at least one environment')
+        await inDialog('Remove')
+
+        expect(saved()).toEqual([])
+        expect(text()).toContain('No environment yet')
+        expect(window.document.activeElement?.tagName).toBe('H1')
+    })
+
+    it('lets one of two with one id go, as the other keeps what names it', async () => {
+        await open(withPlaces([production, { ...production, name: 'Copy' }], { actions: [deploy] }))
+        await click(labelled('Remove Copy'))
+
+        expect(dialog()?.textContent).toContain('Remove Copy?')
+    })
+
+    it('lists in Thai', async () => {
+        await chooseLocale('th', false)
+        await open(used)
+        await click(window.document.querySelector<HTMLElement>('button[aria-label="ลบ Production"]'))
+
+        expect(dialog()?.textContent).toContain('Production ยังถูกใช้อยู่')
+        expect(listed()[0]).toBe('Action Deploy Run ที่นี่')
     })
 })
