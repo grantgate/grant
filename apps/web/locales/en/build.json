@@ -1493,7 +1493,7 @@
         "saysRejects": "A different build of the same tag is refused."
     },
     "variables": {
-        "title": "Variables",
+        "title": "Variables and secrets",
         "lede": "Values that actions, rules and cards share. A template reads one as {template}, and a condition as {condition}.",
         "notSecret": "Everyone in the organization can read these, and every revision keeps them. Do not put a password, token or key here.",
         "phoneOnly": "To change the variables, open this on a wider screen.",
@@ -1555,6 +1555,24 @@
         "renameLeft": "These cannot be changed from here. Change them by hand:",
         "renameShared": "Another variable is called {name} too, so these, which read {name}, are left as they are:",
         "renameTakes": "These read {name} already, and will read this variable from then on:",
-        "renameMayRead": "These may read it too, and are not changed:"
+        "renameMayRead": "These may read it too, and are not changed:",
+        "looksSecret": "This looks like it holds a token or a private key, and a variable is not secret. Keep it as a secret on a connection and take it out here. If a published revision has it, replace it where it was issued.",
+        "variables": "Variables",
+        "secrets": "Secrets",
+        "secretsLede": "The project keeps no value of a secret. A run reads {template} from the connection of the HTTP request it sends, and a webhook channel reads its address from the channel's connection. An owner or admin of the organization sets it there, and it is never shown again.",
+        "noSecret": "No secret is named. Write one into a header of an HTTP request, and keep its value on that action's connection.",
+        "noSecretSeen": "No secret is seen to be named.",
+        "listed": "Listed in the configuration, so an export names it.",
+        "notListed": "Not listed in the configuration, so an export does not name it as a secret.",
+        "secretKept": "Kept on {connection}.",
+        "secretMissing": "{connection} keeps no secret of this name, so it cannot be read.",
+        "secretNoConnection": "No connection is chosen, so there is nothing to read it from.",
+        "secretGone": "Its connection is not one of the organization's, so it cannot be read.",
+        "secretUnknown": "Not known yet whether its connection keeps it.",
+        "secretsUnread": "Some parts cannot be read, so they may use a secret",
+        "tryAgain": "Try again",
+        "placeChannel": "Channel {name}: its webhook address",
+        "listChannels": "The channels",
+        "listSecrets": "The list of secrets"
     }
 }

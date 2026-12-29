@@ -1493,7 +1493,7 @@
         "saysRejects": "build ที่ต่างออกไปของ Tag เดิมจะถูกปฏิเสธ"
     },
     "variables": {
-        "title": "Variable",
+        "title": "Variable และ Secret",
         "lede": "ค่าที่ Action Rule และการ์ดใช้ร่วมกัน ใน template เขียนว่า {template} และในเงื่อนไขเขียนว่า {condition}",
         "notSecret": "ทุกคนในองค์กรอ่านค่าเหล่านี้ได้ และทุกรุ่นเก็บค่าไว้ อย่าใส่รหัสผ่าน token หรือ key ที่นี่",
         "phoneOnly": "หากจะแก้ Variable ให้เปิดหน้านี้บนจอที่กว้างกว่านี้",
@@ -1555,6 +1555,24 @@
         "renameLeft": "ที่เหล่านี้แก้จากหน้านี้ไม่ได้ ให้แก้เอง",
         "renameShared": "มี Variable อีกตัวชื่อ {name} เหมือนกัน จุดที่อ่าน {name} เหล่านี้จึงคงไว้ตามเดิม",
         "renameTakes": "จุดเหล่านี้อ่าน {name} อยู่แล้ว และจะอ่าน Variable ตัวนี้นับจากนี้",
-        "renameMayRead": "ที่เหล่านี้อาจอ่านตัวนี้ด้วย และจะไม่ถูกแก้"
+        "renameMayRead": "ที่เหล่านี้อาจอ่านตัวนี้ด้วย และจะไม่ถูกแก้",
+        "looksSecret": "ค่านี้ดูเหมือนมี token หรือ private key อยู่ แต่ Variable ไม่ใช่ความลับ ให้เก็บเป็น Secret ของ Connection แล้วลบออกจากที่นี่ หากมีรุ่นที่ Publish แล้วเก็บค่านี้ไว้ ให้เปลี่ยนใหม่ที่ต้นทางที่ออกให้",
+        "variables": "Variable",
+        "secrets": "Secret",
+        "secretsLede": "โปรเจกต์ไม่เก็บค่าของ Secret ตัว Run อ่าน {template} จาก Connection ของ HTTP request ที่ส่ง และ Channel แบบ webhook อ่านที่อยู่จาก Connection ของ Channel โดยเจ้าของหรือผู้ดูแลองค์กรเป็นผู้ตั้งค่าที่นั่น และจะไม่แสดงค่าอีก",
+        "noSecret": "ยังไม่มีการอ้างชื่อ Secret เขียนชื่อไว้ใน header ของ HTTP request แล้วเก็บค่าไว้ที่ Connection ของ Action นั้น",
+        "noSecretSeen": "ไม่พบการอ้างชื่อ Secret",
+        "listed": "อยู่ในรายการของการตั้งค่า ไฟล์ส่งออกจึงระบุชื่อนี้",
+        "notListed": "ไม่อยู่ในรายการของการตั้งค่า ไฟล์ส่งออกจึงไม่ระบุว่าเป็น Secret",
+        "secretKept": "เก็บอยู่ที่ {connection}",
+        "secretMissing": "{connection} ไม่มี Secret ชื่อนี้ จึงอ่านไม่ได้",
+        "secretNoConnection": "ยังไม่ได้เลือก Connection จึงไม่มีที่ให้อ่าน",
+        "secretGone": "Connection ที่ระบุไม่ใช่ขององค์กรนี้ จึงอ่านไม่ได้",
+        "secretUnknown": "ยังไม่ทราบว่า Connection เก็บค่าไว้หรือไม่",
+        "secretsUnread": "บางส่วนอ่านไม่ได้ จึงอาจใช้ Secret อยู่",
+        "tryAgain": "ลองอีกครั้ง",
+        "placeChannel": "Channel {name}: ที่อยู่ webhook",
+        "listChannels": "รายการ Channel",
+        "listSecrets": "รายการ Secret"
     }
 }

@@ -6,7 +6,7 @@ import { checkConfig } from '@grantgate/core'
 import { parseTemplate } from '@grantgate/expression'
 import { describe, expect, it, vi } from 'vitest'
 import { keyed, withValue } from './draft-document.ts'
-import { type Part, renamed, renamer, variableUses, whenMissing } from './variable-facts.ts'
+import { holdsCredential, type Part, renamed, renamer, variableUses, whenMissing } from './variable-facts.ts'
 
 vi.mock('@grantgate/expression', async (original) => {
     const real = await original<typeof import('@grantgate/expression')>()
@@ -327,5 +327,36 @@ describe('renaming a variable', () => {
         expect(variableUses(written).named.get('KEPT')).toHaveLength(1)
         expect(variableUses(written).named.has('GONE')).toBe(false)
         expect(published(written)).toBe('silent')
+    })
+})
+
+describe('a value that is no place for a variable', () => {
+    // The shapes only: nothing here is a key or a token of anything.
+    it.each([
+        '-----BEGIN PRIVATE KEY-----',
+        'https://chat.googleapis.com/v1/spaces/EXAMPLE/messages?key=example&token=example',
+        'https://hooks.slack.com/services/EXAMPLE/EXAMPLE/example',
+        'https://hooks.slack.com/triggers/EXAMPLE/0/example',
+        'https://discord.com/api/webhooks/0/example',
+        'https://ptb.discordapp.com/api/v10/webhooks/0/example',
+        'https://acme.webhook.office.com/webhookb2/example@example/IncomingWebhook/example/example',
+        'https://outlook.office.com/webhook/example@example/IncomingWebhook/example/example',
+        'https://prod-1.eastus.logic.azure.com:443/workflows/example/triggers/manual/paths/invoke?sig=example',
+        'https://example.environment.api.powerplatform.com/powerautomate/automations/x?sp=1&sig=example',
+        'Post to https://hooks.slack.com/services/EXAMPLE/EXAMPLE/example when done'
+    ])('is told of: %s', (value) => {
+        expect(holdsCredential(value)).toBe(true)
+    })
+
+    it.each([
+        '',
+        'https://store.acme.test/hooks?token=',
+        'https://chat.googleapis.com/v1/spaces/EXAMPLE',
+        'https://hooks.slack.com/services/…',
+        'https://discord.com/channels/0/0',
+        'https://acme.webhook.office.com/',
+        'https://prod-1.eastus.logic.azure.com/workflows/example'
+    ])('is let be: %s', (value) => {
+        expect(holdsCredential(value)).toBe(false)
     })
 })

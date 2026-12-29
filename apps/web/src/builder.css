@@ -1513,6 +1513,11 @@
         gap: var(--s-2);
     }
 
+    /* With nothing in it, it takes no room. */
+    .varwarning:empty {
+        position: absolute;
+    }
+
     .varplaces {
         display: grid;
         gap: var(--s-1);

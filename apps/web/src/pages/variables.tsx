@@ -3,8 +3,7 @@
 // variable is part of the draft, so anyone in the organization can read it: it is no place for a secret.
 
 import { canonicalJson, LIMITS, VAR_NAME } from '@grantgate/config-model'
-import { Button, ErrorIcon, Field, Note, PlusIcon } from '@grantgate/ui'
-import { Link } from '@tanstack/react-router'
+import { Button, ErrorIcon, Field, Note, PlusIcon, WarnIcon } from '@grantgate/ui'
 import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Dialog } from '../dialog.tsx'
@@ -12,74 +11,22 @@ import { isItemList, keyOf, member, type Path } from '../draft-document.ts'
 import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { textOf } from '../environment-facts.ts'
-import { type Missing, type Place, renamer, type Text, variableUses, whenMissing } from '../variable-facts.ts'
+import {
+    holdsCredential,
+    type Missing,
+    type Place,
+    renamer,
+    type Text,
+    variableUses,
+    whenMissing
+} from '../variable-facts.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
+import { ProjectSecrets } from './secrets.tsx'
+import { Places } from './variable-places.tsx'
 
 type Item = Record<string, unknown>
-
-const PLACES = {
-    visible: 'variables.placeVisible',
-    inputDefault: 'variables.placeInputDefault',
-    inputVisible: 'variables.placeInputVisible',
-    remote: 'variables.placeRemote',
-    mapping: 'variables.placeMapping',
-    settings: 'variables.placeSettings',
-    result: 'variables.placeResult',
-    when: 'variables.placeWhen',
-    reason: 'variables.placeReason',
-    route: 'variables.placeRoute',
-    card: 'variables.placeCard',
-    issueUrl: 'variables.placeIssueUrl'
-} as const
-
-/** What stands in the whole of a list that is not one. */
-const LISTS = {
-    action: 'variables.listActions',
-    rule: 'variables.listRules',
-    route: 'variables.listRoutes',
-    card: 'variables.listCards',
-    releaseType: 'variables.listReleaseTypes'
-} as const
-
-const PAGES = {
-    action: '/projects/$project/configure/actions/$action',
-    rule: '/projects/$project/configure/rules/$rule',
-    releaseType: '/projects/$project/configure/release-types/$type'
-} as const
-
-/** Where a text stands, in words, with a way to what holds it where a page shows it. */
-function Where({ project, place }: { project: string; place: Place }) {
-    const { t } = useTranslation('build')
-    const { owner, part } = place
-
-    if (owner.whole) return t(LISTS[owner.kind])
-
-    const words = t(PLACES[part], { name: owner.name || t('variables.unnamed') })
-    const params = { project, action: owner.id, rule: owner.id, type: owner.id }
-
-    return owner.id && owner.kind in PAGES ? (
-        <Link to={PAGES[owner.kind as keyof typeof PAGES]} params={params} className="underline">
-            {words}
-        </Link>
-    ) : (
-        words
-    )
-}
-
-function Places({ project, places }: { project: string; places: readonly Place[] }) {
-    return (
-        <ul className="varplaces">
-            {places.map((place, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: two places may be called the same
-                <li key={at}>
-                    <Where project={project} place={place} />
-                </li>
-            ))}
-        </ul>
-    )
-}
 
 export function ProjectVariables() {
     const { t } = useTranslation('build')
@@ -158,6 +105,7 @@ export function ProjectVariables() {
                     <Places project={project} places={uses.unnamed} />
                 </Note>
             )}
+            <h2 className="h h--l">{t('variables.variables')}</h2>
             {unreadable ? (
                 <p role="alert" className="fault">
                     <ErrorIcon />
@@ -165,7 +113,7 @@ export function ProjectVariables() {
                 </p>
             ) : variables.length === 0 ? (
                 <div className="empty">
-                    <h2 className="h">{t('variables.emptyTitle')}</h2>
+                    <h3 className="h">{t('variables.emptyTitle')}</h3>
                     <p>{t('variables.emptyBody')}</p>
                     {add}
                 </div>
@@ -192,6 +140,7 @@ export function ProjectVariables() {
                     })}
                 </ul>
             )}
+            <ProjectSecrets />
             {adding && !unreadable && (
                 <NewVariable
                     builder={builder}
@@ -270,11 +219,13 @@ function Row({
     const name = textOf(variable.key)
     const called = name || t('variables.unnamed')
     const change = changeOf(variable, published, t)
+    const warning = useId()
     const box = {
         className: canEdit ? 'input input--code edits' : 'input input--code',
         'data-value': name,
         'aria-label': t('variables.valueOf', { name: called }),
         'aria-invalid': found.some((issue) => issue.severity === 'error') || undefined,
+        'aria-describedby': holdsCredential(value) ? warning : undefined,
         value,
         readOnly: !canEdit,
         maxLength: 2048,
@@ -286,9 +237,9 @@ function Row({
     return (
         <>
             <div className="varrow__name">
-                <h2>
+                <h3>
                     <code>{called}</code>
-                </h2>
+                </h3>
                 {change && <span className="chip chip--off">{change}</span>}
             </div>
             <div className="varrow__value">
@@ -351,6 +302,7 @@ function Row({
                     </div>
                 )}
                 <Problems found={found} />
+                <Credential id={warning} value={value} />
             </div>
         </>
     )
@@ -367,6 +319,24 @@ function changeOf(variable: Item, published: unknown, t: ReturnType<typeof useTr
     return canonicalJson(was.value ?? null) === canonicalJson(variable.value ?? null)
         ? null
         : t('variables.changed')
+}
+
+/** Said where a value has the shape of a token or a key: everyone can read a variable. */
+function Credential({ id, value }: { id: string; value: string }) {
+    const { t } = useTranslation('build')
+
+    // There before the warning is, so that one which comes after a change is said, and one the page opens
+    // with is only read with its box.
+    return (
+        <div className="varwarning" aria-live="polite">
+            {holdsCredential(value) && (
+                <p id={id} className="fault fault--care">
+                    <WarnIcon />
+                    <span>{t('variables.looksSecret')}</span>
+                </p>
+            )}
+        </div>
+    )
 }
 
 const OUTCOMES = {
@@ -601,6 +571,7 @@ function NewVariable({
     const { t } = useTranslation('build')
     const { canEdit, edit } = builder
     const form = useId()
+    const warning = useId()
     const [name, setName] = useState('')
     const [value, setValue] = useState('')
     const [tried, setTried] = useState(false)
@@ -651,8 +622,10 @@ function NewVariable({
                     maxLength={2048}
                     spellCheck={false}
                     autoCapitalize="off"
+                    aria-describedby={holdsCredential(value) ? warning : undefined}
                     onChange={(event) => setValue(event.target.value)}
                 />
+                <Credential id={warning} value={value} />
                 {refused && (
                     <p role="alert" className="fault">
                         <ErrorIcon />

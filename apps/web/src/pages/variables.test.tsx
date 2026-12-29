@@ -48,9 +48,9 @@ const open = async (document: unknown = document_) => {
 }
 
 const page = () => window.document.querySelector('main')?.textContent ?? window.document.body.textContent
-const rows = () => [...window.document.querySelectorAll('.varrow')]
-const names = () => rows().map((row) => row.querySelector('h2')?.textContent)
-const row = (name: string) => rows().find((each) => each.querySelector('h2')?.textContent === name)
+const rows = () => [...window.document.querySelectorAll('.varrow:not([data-secret])')]
+const names = () => rows().map((row) => row.querySelector('h3')?.textContent)
+const row = (name: string) => rows().find((each) => each.querySelector('h3')?.textContent === name)
 const labelled = <T extends HTMLElement = HTMLButtonElement>(label: string) =>
     window.document.querySelector<T>(`[aria-label="${label}"]`)
 const dialog = () => window.document.querySelector('dialog')
@@ -282,7 +282,7 @@ describe('the variables of a project', () => {
         expect(dialog()?.textContent).toContain('Nothing reads it.')
         await inDialog('Remove')
 
-        expect(window.document.activeElement?.textContent).toBe('Variables')
+        expect(window.document.activeElement?.textContent).toBe('Variables and secrets')
         expect(await saved()).not.toHaveProperty('variables')
     })
 
@@ -346,6 +346,36 @@ describe('the variables of a project', () => {
             expect(worded('New variable')).toBeUndefined()
         }
     )
+
+    it('warns where a value has the shape of a credential, and lets it be taken out', async () => {
+        // The first line of a key, with no key under it: the shape without a secret.
+        const marker = '-----BEGIN PRIVATE KEY-----'
+        await open({ ...starter, variables: [{ key: 'DEPLOY_KEY', value: marker }, variables[1]] })
+
+        const region = (name: string) => row(name)?.querySelector('[aria-live="polite"]')
+        const described = (name: string) =>
+            window.document.getElementById(box(name)?.getAttribute('aria-describedby') ?? '')?.textContent
+        expect(row('DEPLOY_KEY')?.textContent).toContain('a variable is not secret')
+        expect(described('DEPLOY_KEY')).toContain('a variable is not secret')
+        // Nothing interrupts someone who only opened the page.
+        expect(window.document.querySelector('[role="alert"]')).toBeNull()
+        expect(row('APP_NAME')?.textContent).not.toContain('a variable is not secret')
+        await type(box('DEPLOY_KEY'), 'none')
+        expect(row('DEPLOY_KEY')?.textContent).not.toContain('a variable is not secret')
+        expect(box('DEPLOY_KEY')?.getAttribute('aria-describedby')).toBeNull()
+
+        // The region is there before the warning comes into it, so that it is said then.
+        const waiting = region('APP_NAME')
+        expect(waiting?.textContent).toBe('')
+        await type(box('APP_NAME'), marker)
+        expect(region('APP_NAME')).toBe(waiting)
+        expect(waiting?.textContent).toContain('a variable is not secret')
+
+        await press(worded('New variable'))
+        expect(dialog()?.textContent).not.toContain('a variable is not secret')
+        await type(field('Value'), marker)
+        expect(dialog()?.textContent).toContain('a variable is not secret')
+    })
 
     it('shows what it cannot take as a value, and leaves it', async () => {
         await open({ ...starter, variables: [{ key: 'PORT', value: 8080 }, { value: 'x' }, {}] })
