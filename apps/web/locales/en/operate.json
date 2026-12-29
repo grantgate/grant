@@ -734,17 +734,21 @@
             "leaveTitle": "Leave {organization}?",
             "leaveAtOnce": "You leave {organization} at once.",
             "leaveProjectRoles": "Your project roles in {organization} are taken away at once. A new invitation does not bring them back.",
-            "leaveHelp": "Leaving takes you out of the organization and its projects.",
+            "leaveHelp": "You will no longer see this organization or its projects.",
             "leaveAction": "Leave organization",
+            "leaveFor": "Leave {organization}",
             "leaveConfirm": "Leave",
-            "lastOwner": "You are the organization's only owner. The last owner cannot be lowered, removed or leave. Make someone else an owner first.",
+            "lastOwner": "You are the only owner, so you cannot lower your role or leave. Make someone else an owner first.",
             "adminLimit": "An admin can change admins and members. Only an owner can change an owner.",
-            "roleCurrentOwner": "Now {name} is an owner and can manage the organization, its members and its connections, and only owners can change another owner.",
+            "roleCurrentOwner": "Now {name} is an owner and can manage the organization, its members and its connections. Only an owner can change another owner.",
             "roleCurrentAdmin": "Now {name} is an admin and can manage the organization, its members and its connections.",
             "roleCurrentMember": "Now {name} is a member and can create projects but cannot manage the organization or its members.",
-            "roleNextOwner": "As an owner, this person can manage the organization, its members and its connections, and only owners can change another owner.",
+            "roleNextOwner": "As an owner, this person can manage the organization, its members and its connections. Only an owner can change another owner.",
             "roleNextAdmin": "As an admin, this person can manage the organization, its members and its connections.",
-            "roleNextMember": "As a member, this person can create projects but cannot manage the organization or its members."
+            "roleNextMember": "As a member, this person can create projects but cannot manage the organization or its members.",
+            "selfLowerOwnerAdmin": "You will no longer be able to change or remove another owner. Only an owner can make you an owner again.",
+            "selfLowerOwnerMember": "You will no longer be able to manage the organization, its members or its connections or change another owner, and this page closes for you. Only an owner can make you an owner again.",
+            "selfLowerAdminMember": "You will no longer be able to manage the organization, its members or its connections, and this page closes for you. Only an owner or admin can give your role back."
         }
     },
     "account": {

@@ -30,6 +30,7 @@ vi.mock('./passkey.ts', () => ({
 
 const server = {
     signedIn: false,
+    meDelay: 0,
     signOut: 200,
     setupRequired: false,
     /** Whether a server still being set up takes passkeys. */
@@ -47,6 +48,9 @@ const server = {
     organizations: [] as Array<{ id: string; name: string; slug: string }>,
     active: null as string | null,
     permissions: [] as string[],
+    leaveRefusal: null as { status: number; body: Record<string, unknown> } | null,
+    leaveHeld: null as Promise<Response> | null,
+    leaveRequests: [] as string[],
     /** Holds the answer to a new token until released. */
     hold: null as Promise<void> | null
 }
@@ -89,9 +93,14 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
     }
 
     if (url === '/api/v1/me') {
-        return server.signedIn
+        const answer = server.signedIn
             ? json(200, {
-                  user: { email: 'owner@acme.test' },
+                  user: {
+                      id: 'u-1',
+                      email: 'owner@acme.test',
+                      name: 'Owner',
+                      isInstanceAdmin: false
+                  },
                   organizations: server.organizations,
                   activeOrganizationId: server.active,
                   // As the server decides: the chosen one if still a member, else the only one.
@@ -102,6 +111,10 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
+
+        return server.meDelay
+            ? new Promise<Response>((resolve) => setTimeout(() => resolve(answer), server.meDelay))
+            : answer
     }
 
     if (url === '/api/auth/passkey/list-user-passkeys') {
@@ -131,6 +144,40 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
     if (url === '/api/v1/me/active-org' && init?.method === 'POST') {
         server.active = (JSON.parse(String(init.body)) as { organizationId: string }).organizationId
         return json(200, { activeOrganizationId: server.active })
+    }
+
+    if (url === '/api/auth/organization/leave' && init?.method === 'POST') {
+        const { organizationId } = JSON.parse(String(init.body)) as { organizationId: string }
+        server.leaveRequests.push(organizationId)
+        const held = server.leaveHeld
+        if (held) {
+            server.leaveHeld = null
+            return held.then((response) => {
+                if (response.status === 200) {
+                    server.organizations = server.organizations.filter((each) => each.id !== organizationId)
+                    if (server.active === organizationId) server.active = null
+                }
+                return response
+            })
+        }
+        const refused = server.leaveRefusal
+        if (refused) {
+            server.leaveRefusal = null
+            return json(refused.status, refused.body)
+        }
+        if (!server.organizations.some((each) => each.id === organizationId)) {
+            return json(400, { code: 'MEMBER_NOT_FOUND', message: 'There is no such member.' })
+        }
+        server.organizations = server.organizations.filter((each) => each.id !== organizationId)
+        if (server.active === organizationId) server.active = null
+        return json(200, {
+            id: `m-${organizationId}`,
+            userId: 'u-1',
+            organizationId,
+            role: 'owner',
+            createdAt: '2026-12-07T09:00:00.000Z',
+            user: { id: 'u-1', name: 'Owner', email: 'owner@acme.test', image: null }
+        })
     }
 
     if (url === '/api/v1/tokens' && init?.method === 'POST' && server.hold) {
@@ -230,6 +277,7 @@ const button = (label: string) =>
 beforeEach(() => {
     Object.assign(server, {
         signedIn: false,
+        meDelay: 0,
         signOut: 200,
         setupRequired: false,
         setupPasskey: false,
@@ -246,6 +294,9 @@ beforeEach(() => {
         organizations: [],
         active: null,
         permissions: [],
+        leaveRefusal: null,
+        leaveHeld: null,
+        leaveRequests: [],
         hold: null
     })
     vi.stubGlobal(
@@ -886,6 +937,292 @@ describe('home', () => {
         expect(container.textContent).toContain('API tokens')
     })
 
+    it('offers Leave beside every organization, even to a member, and leaves one of two when the answer is late', async () => {
+        const keyWarnings: unknown[][] = []
+        const spy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+            if (String(args[0]).includes('unique "key"')) keyWarnings.push(args)
+        })
+        onTestFinished(() => spy.mockRestore())
+        server.signedIn = true
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        server.active = 'o-1'
+        server.permissions = []
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            setTimeout(
+                () =>
+                    resolve(
+                        json(200, {
+                            id: 'm-o-2',
+                            userId: 'u-1',
+                            organizationId: 'o-2',
+                            role: 'member',
+                            createdAt: '2026-12-07T09:00:00.000Z'
+                        })
+                    ),
+                15
+            )
+        })
+        const router = await render('/organizations')
+        await settle()
+
+        const rows = () => [...container.querySelectorAll('li')]
+        const leaveIn = (name: string) =>
+            [
+                ...(rows()
+                    .find((row) => row.textContent?.includes(name))
+                    ?.querySelectorAll('button') ?? [])
+            ].find((each) => each.textContent === 'Leave organization')
+        expect(rows()).toHaveLength(2)
+        expect(
+            rows().every((row) =>
+                [...row.querySelectorAll('button')].some((each) => each.textContent === 'Leave organization')
+            )
+        ).toBe(true)
+        expect(leaveIn('Acme')).toBeDefined()
+        expect(leaveIn('Acme')?.getAttribute('aria-label')).toBe('Leave Acme')
+        expect(leaveIn('Beta')).toBeDefined()
+        expect(leaveIn('Beta')?.getAttribute('aria-label')).toBe('Leave Beta')
+        queries.setQueryData(['other'], 'kept')
+        server.meDelay = 15
+
+        await act(async () => leaveIn('Beta')?.click())
+        await settle()
+        expect(container.querySelector('dialog')?.textContent).toContain('Leave Beta?')
+        expect(container.querySelector('dialog')?.textContent).toContain(
+            'Your project roles in Beta are taken away at once. A new invitation does not bring them back.'
+        )
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        expect(server.leaveRequests).toEqual(['o-2'])
+        expect(container.textContent).not.toContain('Beta')
+        expect(container.textContent).toContain('Acme')
+        expect(container.querySelector('dialog')).toBeNull()
+        expect(router.state.location.pathname).toBe('/organizations')
+        // AccountHome's way: reset every query, keeping its cache entry, not clear the cache.
+        expect(queries.getQueryData(['other'])).toBeUndefined()
+        expect(queries.getQueryCache().find({ queryKey: ['other'] })).toBeDefined()
+        expect(keyWarnings).toEqual([])
+    })
+
+    it('leaves the working organization when the answer is late, and works in the one left', async () => {
+        server.signedIn = true
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        server.active = 'o-1'
+        server.permissions = ['org.manage', 'token.manage']
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            setTimeout(
+                () =>
+                    resolve(
+                        json(200, {
+                            id: 'm-o-1',
+                            userId: 'u-1',
+                            organizationId: 'o-1',
+                            role: 'owner',
+                            createdAt: '2026-12-07T09:00:00.000Z'
+                        })
+                    ),
+                15
+            )
+        })
+        const router = await render('/organizations')
+        await settle()
+
+        server.meDelay = 15
+        const leaveAcme = [...container.querySelectorAll<HTMLButtonElement>('li button')].find(
+            (each) => each.getAttribute('aria-label') === 'Leave Acme'
+        )
+        expect(leaveAcme).toBeDefined()
+        await act(async () => leaveAcme?.click())
+        await settle()
+        expect(container.querySelector('dialog')?.textContent).toContain('Leave Acme?')
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        expect(server.leaveRequests).toEqual(['o-1'])
+        expect(server.active).toBeNull()
+        expect(container.textContent).not.toContain('Acme')
+        expect(container.textContent).toContain('Beta')
+        expect(container.textContent).toContain('working here')
+        expect(container.textContent).not.toContain('Work in Beta')
+        expect(router.state.location.pathname).toBe('/organizations')
+    })
+
+    it('shows the server’s refusal when leaving is refused', async () => {
+        server.signedIn = true
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.active = 'o-1'
+        server.leaveRefusal = {
+            status: 400,
+            body: {
+                code: 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER',
+                message: 'You cannot leave the organization as the only owner.'
+            }
+        }
+        await render('/organizations')
+        await settle()
+
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+        expect(container.querySelector('dialog')?.textContent).toContain('Leave Acme?')
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        expect(container.querySelector('dialog')?.textContent).toContain(
+            'You cannot leave the organization as the only owner.'
+        )
+        expect(container.querySelector('dialog')?.textContent).toContain(
+            'You are the only owner, so you cannot lower your role or leave. Make someone else an owner first.'
+        )
+        expect(container.textContent).toContain('Acme')
+        await act(async () => {
+            ;(container.querySelector('dialog') as HTMLDialogElement).close()
+        })
+        await settle()
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
+    it('forgets cached answers when a leave lands after the page was left', async () => {
+        server.signedIn = true
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        server.active = 'o-1'
+        server.permissions = ['token.manage']
+        let release = (_response: Response) => {}
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        const router = await render('/organizations')
+        await settle()
+
+        const leaveBeta = [...container.querySelectorAll<HTMLButtonElement>('li button')].find(
+            (each) => each.getAttribute('aria-label') === 'Leave Beta'
+        )
+        expect(leaveBeta).toBeDefined()
+        await act(async () => leaveBeta?.click())
+        await settle()
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        queries.setQueryData(['other'], 'kept')
+        await act(async () => router.navigate({ to: '/tokens' }))
+        await settle()
+        expect(router.state.location.pathname).toBe('/tokens')
+        expect(container.querySelector('dialog')).toBeNull()
+
+        await act(async () =>
+            release(
+                json(200, {
+                    id: 'm-o-2',
+                    userId: 'u-1',
+                    organizationId: 'o-2',
+                    role: 'member',
+                    createdAt: '2026-12-07T09:00:00.000Z'
+                })
+            )
+        )
+        await settle()
+
+        expect(server.leaveRequests).toEqual(['o-2'])
+        expect(queries.getQueryData(['other'])).toBeUndefined()
+        expect(router.state.location.pathname).toBe('/tokens')
+    })
+
+    it('asks again who is signed in when a leave answers 401', async () => {
+        server.signedIn = true
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.active = 'o-1'
+        server.permissions = ['org.manage']
+        let release = (_response: Response) => {}
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        const router = await render('/organizations')
+        await settle()
+
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        server.signedIn = false
+        await act(async () =>
+            release(json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' }))
+        )
+        await settle()
+
+        expect(router.state.location.pathname).toBe('/login')
+    })
+
+    it('keeps the leave dialog open while the leave is under way', async () => {
+        server.signedIn = true
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.active = 'o-1'
+        server.permissions = ['org.manage']
+        let release = (_response: Response) => {}
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await render('/organizations')
+        await settle()
+
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+        const confirm = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+            (each) => each.textContent === 'Leave'
+        )
+        await act(async () => confirm?.click())
+        await settle()
+
+        const open = container.querySelector('dialog') as HTMLDialogElement
+        const cancel = new Event('cancel', { bubbles: true, cancelable: true })
+        await act(async () => {
+            open.dispatchEvent(cancel)
+        })
+        expect(cancel.defaultPrevented).toBe(true)
+        expect(container.querySelector('dialog')).not.toBeNull()
+        expect(
+            [...container.querySelectorAll<HTMLButtonElement>('dialog button')].every((each) => each.disabled)
+        ).toBe(true)
+
+        await act(async () =>
+            release(
+                json(200, {
+                    id: 'm-o-1',
+                    userId: 'u-1',
+                    organizationId: 'o-1',
+                    role: 'owner',
+                    createdAt: '2026-12-07T09:00:00.000Z'
+                })
+            )
+        )
+        await settle()
+        expect(container.querySelector('dialog')).toBeNull()
+    })
+
     it('forgets everything cached for the user who signs out', async () => {
         server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
         const router = await render('/tokens')
@@ -921,6 +1258,8 @@ describe('home in Thai', () => {
         expect(container.textContent).toContain('เซิร์ฟเวอร์ t (node) · พรีอัลฟา')
         expect(container.querySelector('a[href="/projects"]')?.textContent).toBe('โปรเจกต์')
         expect(container.querySelector('a[href="/members"]')?.textContent).toBe('สมาชิก')
+        expect(button('ออกจากองค์กร')).toBeDefined()
+        expect(button('ออกจากองค์กร')?.getAttribute('aria-label')).toBe('ออกจาก Acme')
         expect(button('ออกจากระบบ')).toBeDefined()
 
         await chooseLocale('en', false)

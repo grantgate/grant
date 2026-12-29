@@ -4,6 +4,7 @@ import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Meta } from './api.ts'
+import { LeaveOrganizationDialog, useLeaveOrganization } from './leave-organization.tsx'
 import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
 import { Overview } from './pages/overview.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
@@ -138,20 +139,13 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
                     {organizations.length > 1 && !working && <p>{t('organizations.choose')}</p>}
                     <ul className="space-y-2">
                         {organizations.map((organization) => (
-                            <li key={organization.id} className="flex items-center justify-between gap-3">
-                                <span>{organization.name}</span>
-                                {organization.id === working ? (
-                                    <span className="text-sm">{t('organizations.workingHere')}</span>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        className="rounded-md border px-3 py-1 text-sm"
-                                        onClick={() => act(() => api.setActiveOrganization(organization.id))}
-                                    >
-                                        {t('organizations.workIn', { organization: organization.name })}
-                                    </button>
-                                )}
-                            </li>
+                            <OrganizationChoice
+                                key={organization.id}
+                                organization={organization}
+                                working={organization.id === working}
+                                viewer={user.id}
+                                onWork={() => void act(() => api.setActiveOrganization(organization.id))}
+                            />
                         ))}
                     </ul>
                 </>
@@ -205,5 +199,56 @@ function AccountHome({ meta, me }: { meta: Meta; me: Me }) {
             <Button onClick={() => act(() => api.signOut())}>{t('organizations.signOut')}</Button>
             <ErrorNote error={actionError} />
         </>
+    )
+}
+
+/** One organization on the Organizations page, with working-in and leaving beside it. */
+function OrganizationChoice({
+    organization,
+    working,
+    viewer,
+    onWork
+}: {
+    organization: Me['organizations'][number]
+    working: boolean
+    viewer: string
+    onWork: () => void
+}) {
+    const { t } = useTranslation('settings')
+    const { t: tOperate } = useTranslation('operate')
+    const leave = useLeaveOrganization({ organization, viewer })
+
+    return (
+        <li className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>{organization.name}</span>
+                <span className="flex flex-wrap items-center gap-2">
+                    {working ? (
+                        <span className="text-sm">{t('organizations.workingHere')}</span>
+                    ) : (
+                        <button
+                            type="button"
+                            className="rounded-md border px-3 py-1 text-sm"
+                            disabled={leave.busy}
+                            onClick={onWork}
+                        >
+                            {t('organizations.workIn', { organization: organization.name })}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className="rounded-md border px-3 py-1 text-sm"
+                        disabled={leave.busy}
+                        aria-label={tOperate('people.manage.leaveFor', {
+                            organization: organization.name
+                        })}
+                        onClick={leave.open}
+                    >
+                        {tOperate('people.manage.leaveAction')}
+                    </button>
+                </span>
+            </div>
+            <LeaveOrganizationDialog leave={leave} organization={organization} onClose={leave.close} />
+        </li>
     )
 }

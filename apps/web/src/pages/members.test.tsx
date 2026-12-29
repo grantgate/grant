@@ -13,7 +13,7 @@ import {
 } from '@tanstack/react-router'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { InvitationView, MemberView } from '../api.ts'
 import { chooseLocale } from '../i18n.ts'
 import { createQueryClient } from '../query-client.ts'
@@ -59,6 +59,7 @@ const refusal = (status: number, code: string, detail: string): Answer => ({ sta
 const server = {
     signedIn: true,
     userId: 'u-1',
+    meDelay: 0,
     permissions: ['org.manage'] as string[],
     organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
     working: 'o-1' as string | null,
@@ -106,7 +107,7 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
         return json(200, { version: 't', auth: { providers: [], passkey: true } })
     }
     if (url === '/api/v1/me') {
-        return server.signedIn
+        const answer = server.signedIn
             ? json(200, {
                   user: {
                       id: server.userId,
@@ -120,6 +121,19 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
                   permissions: server.permissions
               })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
+
+        return server.meDelay
+            ? new Promise<Response>((resolve) => setTimeout(() => resolve(answer), server.meDelay))
+            : answer
+    }
+    if (
+        !server.organizations.some((each) => each.id === 'o-1') &&
+        (url === '/api/v1/org/members' || url.startsWith('/api/v1/org/invitations'))
+    ) {
+        return json(403, {
+            code: 'auth.forbidden',
+            detail: 'You are not a member of this organization.'
+        })
     }
     if (url === '/api/v1/org/members') {
         const held = server.membersHeld
@@ -194,6 +208,9 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
         const member = server.members.find((each) => each.id === input.memberId)
         if (!member) return json(400, { code: 'MEMBER_NOT_FOUND', message: 'There is no such member.' })
         member.role = input.role
+        if (member.userId === server.userId && input.role === 'member') {
+            server.permissions = []
+        }
         return json(200, {
             id: member.id,
             userId: member.userId,
@@ -231,7 +248,14 @@ function respond(url: string, init: RequestInit = {}): Response | Promise<Respon
         const held = server.leaveHeld
         if (held) {
             server.leaveHeld = null
-            return held
+            return held.then((response) => {
+                if (response.status === 200) {
+                    server.members = server.members.filter((each) => each.userId !== server.userId)
+                    server.organizations = []
+                    server.working = null
+                }
+                return response
+            })
         }
         const refused = server.leaveRefusal
         if (refused) {
@@ -354,6 +378,10 @@ const submit = async () => {
     await settle()
 }
 const dialog = () => container.querySelector('dialog')
+const dialogButton = (words: string) =>
+    [...(dialog()?.querySelectorAll('button') ?? [])].find((each) => each.textContent === words) as
+        | HTMLButtonElement
+        | undefined
 const inDialog = async (words: string) => {
     const target = [...(dialog()?.querySelectorAll('button') ?? [])].find(
         (each) => each.textContent === words
@@ -396,6 +424,7 @@ beforeEach(() => {
     Object.assign(server, {
         signedIn: true,
         userId: 'u-1',
+        meDelay: 0,
         permissions: ['org.manage'],
         organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
         working: 'o-1',
@@ -1252,6 +1281,32 @@ describe('the members page', () => {
         expect(button('Create invitation link')?.disabled).toBe(false)
     })
 
+    it('keeps the member actions while an invitation is being made, and only disables them', async () => {
+        let release = (_response: Response) => {}
+        server.inviteHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await render()
+        await type('Email', 'while.busy@acme.test')
+        await submit()
+
+        expect(memberRow('carol@acme.test')).toBeDefined()
+        expect(memberAction('carol@acme.test', 'Change role for Carol')?.disabled).toBe(true)
+        expect(memberAction('carol@acme.test', 'Remove Carol from the organization')?.disabled).toBe(true)
+
+        await act(async () =>
+            release(
+                json(201, {
+                    invitation: { ...openInvite, id: 'held-1', email: 'while.busy@acme.test' },
+                    link: 'https://grant.test/invitations/held-1#token=held-secret'
+                })
+            )
+        )
+        await settle()
+        expect(memberAction('carol@acme.test', 'Change role for Carol')?.disabled).toBe(false)
+        expect(memberAction('carol@acme.test', 'Remove Carol from the organization')?.disabled).toBe(false)
+    })
+
     it('frees the page and the focus before reading the list again after a failed withdrawal', async () => {
         await render()
         let releaseWithdraw = (_response: Response) => {}
@@ -1347,6 +1402,11 @@ describe('the members page', () => {
 
 describe('changing a member’s role', () => {
     it('shows what the role is and what it will be, then changes it at once', async () => {
+        const keyWarnings: unknown[][] = []
+        const spy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+            if (String(args[0]).includes('unique "key"')) keyWarnings.push(args)
+        })
+        onTestFinished(() => spy.mockRestore())
         await render()
         const change = memberAction('carol@acme.test', 'Change role for Carol')
         expect(change).toBeDefined()
@@ -1357,6 +1417,14 @@ describe('changing a member’s role', () => {
         expect(dialog()?.textContent).toContain(
             'Now Carol is a member and can create projects but cannot manage the organization or its members.'
         )
+        const text = dialog()?.textContent ?? ''
+        const currentAt = text.indexOf('Now Carol is a member')
+        const selectAt = text.indexOf('New role')
+        const nextAt = text.indexOf('As a member')
+        expect(currentAt).toBeGreaterThanOrEqual(0)
+        expect(selectAt).toBeGreaterThan(currentAt)
+        expect(nextAt).toBeGreaterThan(selectAt)
+        expect(dialogButton('Change role')?.disabled).toBe(true)
         expect(dialog()?.textContent).toContain(
             'As a member, this person can create projects but cannot manage the organization or its members.'
         )
@@ -1365,6 +1433,7 @@ describe('changing a member’s role', () => {
         await choose('New role', 'admin')
         await settle()
         expect((field('New role') as HTMLSelectElement).value).toBe('admin')
+        expect(dialogButton('Change role')?.disabled).toBe(false)
         expect(dialog()?.textContent).toContain(
             'As an admin, this person can manage the organization, its members and its connections.'
         )
@@ -1386,6 +1455,7 @@ describe('changing a member’s role', () => {
         expect(container.textContent).toContain('Now Carol is Admin.')
         expect(dialog()).toBeNull()
         expect(document.activeElement?.getAttribute('aria-label')).toBe('Change role for Carol')
+        expect(keyWarnings).toEqual([])
     })
 
     it('offers only Admin and Member to an admin, who cannot change an owner', async () => {
@@ -1458,7 +1528,144 @@ describe('changing a member’s role', () => {
 
         expect(memberAction('alice@acme.test', 'Change role for Alice')).toBeUndefined()
         expect(button('Leave organization')?.disabled).toBe(true)
-        expect(container.textContent).toContain('The last owner cannot be lowered, removed or leave')
+        expect(container.textContent).toContain(
+            'You are the only owner, so you cannot lower your role or leave. Make someone else an owner first.'
+        )
+        expect(container.textContent).toContain('You will no longer see this organization or its projects.')
+    })
+
+    it('waits for the member list before offering Leave, and offers it when the list failed', async () => {
+        server.members = [owner]
+        let release = (_response: Response) => {}
+        server.membersHeld = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        await render()
+
+        expect(button('Leave organization')?.disabled).toBe(true)
+        expect(container.textContent).not.toContain(
+            'You are the only owner, so you cannot lower your role or leave.'
+        )
+
+        release(json(200, { items: server.members }))
+        await settle()
+        expect(button('Leave organization')?.disabled).toBe(true)
+        expect(container.textContent).toContain(
+            'You are the only owner, so you cannot lower your role or leave.'
+        )
+
+        await act(async () => root.unmount())
+        server.membersHeld = null
+        server.membersError = refusal(400, 'unavailable', 'The member list is unavailable.')
+        queries = createQueryClient()
+        root = createRoot(container)
+        await render()
+        await settle()
+        expect(button('Leave organization')?.disabled).toBe(false)
+
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+        expect(dialog()?.textContent).toContain('Leave Acme?')
+
+        server.membersError = null
+        server.members = [owner]
+        await act(async () => queries.invalidateQueries({ queryKey: ['members', 'o-1', 'u-1'] }))
+        await settle()
+        expect(dialog()).toBeNull()
+        expect(button('Leave organization')?.disabled).toBe(true)
+    })
+
+    it('says what an owner loses by lowering their own role', async () => {
+        server.members = [owner, { ...admin, role: 'owner' }, member]
+        await render()
+        await act(async () => memberAction('alice@acme.test', 'Change role for Alice')?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain(
+            'Now Alice is an owner and can manage the organization, its members and its connections. Only an owner can change another owner.'
+        )
+        expect(dialog()?.textContent).toContain(
+            'As an owner, this person can manage the organization, its members and its connections. Only an owner can change another owner.'
+        )
+        await choose('New role', 'admin')
+        await settle()
+        expect(dialog()?.textContent).toContain(
+            'You will no longer be able to change or remove another owner. Only an owner can make you an owner again.'
+        )
+        expect(dialog()?.textContent).not.toContain('this page closes')
+
+        await choose('New role', 'member')
+        await settle()
+        expect(dialog()?.textContent).toContain(
+            'You will no longer be able to manage the organization, its members or its connections or change another owner, and this page closes for you. Only an owner can make you an owner again.'
+        )
+        expect(dialog()?.textContent).toContain(
+            'As a member, this person can create projects but cannot manage the organization or its members.'
+        )
+        await inDialog('Cancel')
+    })
+
+    it('says an admin loses the page when lowering their own role', async () => {
+        server.userId = 'u-2'
+        server.members = [owner, admin, member]
+        await render()
+        await act(async () => memberAction('bob@acme.test', 'Change role for Bob')?.click())
+        await settle()
+
+        expect(dialogButton('Change role')?.disabled).toBe(true)
+        await choose('New role', 'member')
+        await settle()
+        expect(dialogButton('Change role')?.disabled).toBe(false)
+        expect(dialog()?.textContent).toContain(
+            'You will no longer be able to manage the organization, its members or its connections, and this page closes for you. Only an owner or admin can give your role back.'
+        )
+        await inDialog('Change role')
+        expect(dialog()).toBeNull()
+        expect(container.textContent).toContain(
+            'Your role in this organization no longer allows this page (it needs org.manage).'
+        )
+    })
+
+    it('offers the Passkeys page when a role change needs a passkey the person does not have', async () => {
+        server.updateRefusal = refusal(
+            403,
+            'auth.passkey_required',
+            'Making someone an admin needs a passkey confirmation from the last 5 minutes, and you have no passkey yet. Add one on the Passkeys page of the dashboard (/account/passkeys), then confirm with it and send the request again.'
+        )
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+        await choose('New role', 'admin')
+        await settle()
+        await inDialog('Change role')
+
+        expect(dialog()?.querySelector('a[href="/account/passkeys"]')).not.toBeNull()
+        expect(dialogButton('Confirm with your passkey')).toBeUndefined()
+    })
+
+    it('shows a stored role that names no role from here as stored', async () => {
+        server.members = [owner, admin, { ...member, role: 'auditor' }]
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('Now Carol is auditor.')
+        expect(dialog()?.textContent).not.toContain('Now Carol is a member.')
+        expect((field('New role') as HTMLSelectElement).value).toBe('member')
+        await inDialog('Cancel')
+    })
+
+    it('says a role with several names is replaced and still allows confirming', async () => {
+        server.members = [owner, admin, { ...member, role: 'admin, auditor' }]
+        await render()
+        await act(async () => memberAction('carol@acme.test', 'Change role for Carol')?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain(
+            'This replaces every name in their role, including names not offered here.'
+        )
+        expect((field('New role') as HTMLSelectElement).value).toBe('admin')
+        expect(dialogButton('Change role')?.disabled).toBe(false)
     })
 })
 
@@ -1482,11 +1689,7 @@ describe('removing a member and leaving', () => {
         })
         expect(cancel.defaultPrevented).toBe(true)
         expect(dialog()).not.toBeNull()
-        expect(
-            [...(dialog()?.querySelectorAll('button') ?? [])].find(
-                (each) => each.textContent === 'Change role'
-            )?.disabled
-        ).toBe(true)
+        expect(dialogButton('Change role')?.disabled).toBe(true)
 
         await act(async () =>
             releaseUpdate(
@@ -1501,6 +1704,7 @@ describe('removing a member and leaving', () => {
         )
         await settle()
         expect(dialog()).toBeNull()
+
         let releaseRemove = (_response: Response) => {}
         server.removeHeld = new Promise<Response>((resolve) => {
             releaseRemove = resolve
@@ -1619,6 +1823,55 @@ describe('removing a member and leaving', () => {
         await inDialog('Cancel')
         expect(dialog()).toBeNull()
     })
+
+    it('leaves the organization, forgets its page and goes to Organizations, even when the answer is late', async () => {
+        server.members = [owner, { ...admin, role: 'owner' }, member]
+        server.leaveHeld = new Promise<Response>((resolve) => {
+            setTimeout(() => resolve(json(200, {})), 15)
+        })
+        const router = await render()
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+
+        expect(dialog()?.textContent).toContain('Leave Acme?')
+        expect(dialog()?.textContent).toContain('You leave Acme at once.')
+        expect(dialog()?.textContent).toContain(
+            'Your project roles in Acme are taken away at once. A new invitation does not bring them back.'
+        )
+        server.meDelay = 15
+
+        await inDialog('Leave')
+
+        expect(
+            server.requests.find((request) => request.url === '/api/auth/organization/leave')
+        ).toMatchObject({ body: { organizationId: 'o-1' } })
+        expect(router.state.location.pathname).toBe('/organizations')
+        expect(server.organizations).toEqual([])
+        expect(queries.getQueryData(['members', 'o-1', 'u-1'])).toBeUndefined()
+    })
+
+    it('says a refusal and does not leave the organization', async () => {
+        server.members = [owner, { ...admin, role: 'owner' }, member]
+        const router = await render()
+        server.leaveRefusal = {
+            status: 400,
+            body: {
+                code: 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER',
+                message: 'You cannot leave the organization as the only owner.'
+            }
+        }
+        await act(async () => button('Leave organization')?.click())
+        await settle()
+        await inDialog('Leave')
+
+        expect(dialog()?.textContent).toContain('You cannot leave the organization as the only owner.')
+        expect(dialog()?.textContent).toContain(
+            'You are the only owner, so you cannot lower your role or leave. Make someone else an owner first.'
+        )
+        expect(router.state.location.pathname).toBe('/members')
+        await inDialog('Cancel')
+        expect(dialog()).toBeNull()
+    })
 })
 
 describe('the members page in Thai', () => {
@@ -1635,9 +1888,25 @@ describe('the members page in Thai', () => {
         expect(container.textContent).toContain('Members down.')
     })
 
-    it('says a role change and a removal in Thai', async () => {
+    it('says a role change, a removal and leaving in Thai', async () => {
         await chooseLocale('th')
+        server.members = [owner, { ...admin, role: 'owner' }, member]
         await render()
+        const openRole = async (email: string, name: string) => {
+            const found = [...(memberRow(email)?.querySelectorAll('button') ?? [])].find(
+                (each) => each.getAttribute('aria-label') === `เปลี่ยนบทบาทของ ${name}`
+            )
+            expect(found).toBeDefined()
+            await act(async () => found?.click())
+            await settle()
+        }
+
+        await openRole('alice@acme.test', 'Alice')
+        expect(dialog()?.textContent).toContain(
+            'ตอนนี้ Alice เป็นเจ้าของ และจัดการองค์กร สมาชิก และ Connections ขององค์กรได้ เฉพาะเจ้าของเท่านั้นที่เปลี่ยนบทบาทของเจ้าของได้'
+        )
+        await inDialog('ยกเลิก')
+
         const change = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
             (each) => each.getAttribute('aria-label') === 'เปลี่ยนบทบาทของ Carol'
         )
@@ -1648,6 +1917,14 @@ describe('the members page in Thai', () => {
         expect(dialog()?.textContent).toContain('เปลี่ยนบทบาทของ Carol')
         expect(dialog()?.textContent).toContain('ตอนนี้ Carol เป็นสมาชิก')
         expect(dialog()?.textContent).toContain('บทบาทใหม่')
+        await choose('บทบาทใหม่', 'owner')
+        await settle()
+        expect(dialog()?.textContent).toContain(
+            'เมื่อเป็นเจ้าของ คนนี้จัดการองค์กร สมาชิก และ Connections ขององค์กรได้ เฉพาะเจ้าของเท่านั้นที่เปลี่ยนบทบาทของเจ้าของได้'
+        )
+        expect(dialog()?.textContent).toContain(
+            'การให้ใครเป็นเจ้าของหรือผู้ดูแลต้องยืนยันด้วย Passkey ภายใน 5 นาทีที่ผ่านมา'
+        )
         await inDialog('ยกเลิก')
 
         const remove = [...(memberRow('carol@acme.test')?.querySelectorAll('button') ?? [])].find(
@@ -1658,7 +1935,25 @@ describe('the members page in Thai', () => {
         await settle()
         expect(dialog()?.textContent).toContain('นำ Carol ออกจาก Acme หรือไม่?')
         expect(dialog()?.textContent).toContain('บทบาทโปรเจกต์ของคนนี้ใน Acme ถูกถอดออกทันที')
+        expect(dialog()?.textContent).toContain('คำเชิญใหม่จะไม่คืนบทบาทเหล่านั้นให้')
         await inDialog('ยกเลิก')
+
+        await act(async () => button('ออกจากองค์กร')?.click())
+        await settle()
+        expect(dialog()?.textContent).toContain('ออกจาก Acme หรือไม่?')
+        expect(dialog()?.textContent).toContain('คำเชิญใหม่จะไม่คืนบทบาทเหล่านั้นให้')
+        await inDialog('ยกเลิก')
+    })
+
+    it('says the only owner and leaving help in Thai', async () => {
+        await chooseLocale('th')
+        server.members = [owner]
+        await render()
+
+        expect(container.textContent).toContain(
+            'คุณเป็นเจ้าของคนเดียว จึงลดบทบาทของตัวเองหรือออกจากองค์กรไม่ได้ ให้คนอื่นเป็นเจ้าของก่อน'
+        )
+        expect(container.textContent).toContain('คุณจะไม่เห็นองค์กรนี้และโปรเจกต์ในองค์กรอีก')
     })
 
     it('re-translates a clipboard refusal after a language switch', async () => {
