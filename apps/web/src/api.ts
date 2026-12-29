@@ -148,6 +148,33 @@ export interface RuleTest {
     warnings: string[]
 }
 
+/** What one release type makes of a tag: the version it reads, or why it does not take it. */
+export interface TagRead {
+    version: TagVersion | null
+    refusal: { code: string; message: string } | null
+}
+
+export interface TagVersion {
+    raw: string
+    major?: number
+    minor?: number
+    patch?: number
+    prerelease: string[]
+    build: string[]
+}
+
+/** What announcing a tag would do, and what each release type makes of it by itself. */
+export interface TestedTag extends TagRead {
+    tag: string
+    type: string | null
+    types: Array<TagRead & { type: string; captures?: Record<string, string> }>
+}
+
+export interface TagTest {
+    warning?: string
+    results: TestedTag[]
+}
+
 /** A `${NAME}` of an export (03 §21, 14 §2.3), with where its document uses it. */
 export type ImportPlaceholder = {
     name: string
@@ -1540,6 +1567,21 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 releaseTypes,
                 ...(sample && { sample })
             }),
+        /** What announcing each tag would do, by the stored draft or the published configuration. */
+        testTags: (
+            project: string,
+            test: {
+                tags: string[]
+                config: 'draft' | 'published'
+                source: { kind: 'api' | 'manual' }
+                /** The one release type to ask about, as a release made by hand names it. */
+                type?: string
+            }
+        ) =>
+            post<TagTest>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/release-types/test`,
+                test
+            ),
         publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
             post<PublishOutcome>(
                 configPath(project, '/publish'),

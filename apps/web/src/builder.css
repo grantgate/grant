@@ -1245,6 +1245,49 @@
 }
 
 @layer components {
+    /* Tags tried on a type, under its fields or beside them where there is room for both. */
+    .tagtest {
+        display: grid;
+        align-content: start;
+        gap: var(--s-3);
+        min-width: 0;
+        max-width: 40rem;
+    }
+
+    .tagtest__typed {
+        display: grid;
+        gap: var(--s-1);
+        overflow-wrap: anywhere;
+    }
+
+    .tagtest__line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    @media (min-width: 90rem) {
+        .rtype {
+            display: grid;
+            grid-template-columns: minmax(0, 40rem) minmax(0, 1fr);
+            column-gap: var(--s-8);
+            align-items: start;
+        }
+
+        .rtype > * {
+            grid-column: 1 / -1;
+        }
+
+        .rtype > .ruleform {
+            grid-column: 1;
+        }
+
+        .rtype > .tagtest {
+            grid-column: 2;
+        }
+    }
+
     /* The buttons of a question asked under a field. */
     .rtype__do {
         display: flex;

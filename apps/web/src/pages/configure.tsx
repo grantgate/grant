@@ -44,6 +44,8 @@ export interface Builder {
     /** What is published, to mark what differs; undefined before the first publish. */
     published: unknown
     canEdit: boolean
+    /** What the server holds, once it holds all of this: what a tool of the server can be asked about. */
+    saved?: { draft: boolean; version: string } | undefined
     /** Of the server's last check while nothing changed since it, else of the browser's. */
     issues: Located[]
     edit: DraftSaver['edit']
@@ -318,6 +320,9 @@ function Live({
         document: state.document,
         published: published.data?.document,
         canEdit,
+        saved: state.unsaved
+            ? undefined
+            : { draft: stored.draft !== null, version: String(versionOf(stored)) },
         issues,
         edit: (...change) => saver.edit(...change),
         setUnfinished,

@@ -17,6 +17,7 @@ import { IdField } from './id-field.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
 import { Arrival, Tags, Version } from './release-type-tags.tsx'
+import { TagTester } from './release-type-tester.tsx'
 import { TypeSentence, UnreadableTypes } from './release-types.tsx'
 
 const ROUTE = '/projects/$project/configure/release-types/$type'
@@ -206,6 +207,8 @@ function Page({ type, alike, first }: { type: Item; alike: number; first: boolea
                     <Version {...form} />
                 </fieldset>
             </div>
+            {/* Asked of the server, which answers only who may configure the project. */}
+            {canEdit && <TagTester type={type} />}
         </div>
     )
 }
