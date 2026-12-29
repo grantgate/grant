@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // The Cards page: which card Grant uses for each message, against a scripted server.
-import { STATUS_ICONS } from '@grantgate/card-model'
+import { defaultCards, STATUS_ICONS } from '@grantgate/card-model'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
@@ -15,7 +15,8 @@ import {
     render,
     scriptedPages,
     server,
-    settle
+    settle,
+    waitInAct
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
@@ -108,20 +109,20 @@ describe('the Cards page', () => {
 
         expect(said('release.ready')).toBe('Grant’s own card')
         expect(entries('release.ready')).toEqual([
-            'Written for Mobile on every channel',
-            'Written for the channel Other'
+            'Written for Mobile on every channelRemove',
+            'Written for the channel OtherRemove'
         ])
 
         await choose('Release type', 'Mobile')
 
         expect(said('release.ready')).toBe('A card of this project')
         expect(entries('release.ready')).toEqual([
-            'Written for Mobile on every channelUsed here',
-            'Written for the channel Other'
+            'Written for Mobile on every channelUsed hereRemove',
+            'Written for the channel OtherRemove'
         ])
         expect(said('run.started')).toBe('A card of this project')
         expect(entries('run.started')).toEqual([
-            'Written for Mobile and Release on the channel TeamUsed here'
+            'Written for Mobile and Release on the channel TeamUsed hereRemove'
         ])
 
         await choose('Channel', 'Other')
@@ -254,7 +255,7 @@ describe('the Cards page', () => {
 
         expect(main().querySelector('h1')?.textContent).toBe('การ์ด')
         expect(said('release.ready')).toBe('การ์ดของโปรเจกต์นี้')
-        expect(entries('release.ready')[0]).toBe('เขียนไว้สำหรับ Mobile ในทุก Channelใช้ที่นี่')
+        expect(entries('release.ready')[0]).toBe('เขียนไว้สำหรับ Mobile ในทุก Channelใช้ที่นี่ลบ')
 
         await chooseLocale('en', false)
     })
@@ -644,5 +645,155 @@ describe('a release of the project on the card', () => {
 
         expect(shown().textContent).toContain('The project’s releases cannot be read')
         expect(drawn().textContent).toContain('v1.4.2')
+    })
+})
+
+describe('a card of one’s own', () => {
+    const dialog = () => window.document.querySelector('dialog') as HTMLDialogElement
+    const choices = () => [...dialog().querySelectorAll('label')].map((each) => each.textContent)
+    const written = () => (server.draft?.document as { cards?: unknown[] } | undefined)?.cards
+    const saved = () => waitInAct(() => expect(server.draft?.draftVersion).toBeGreaterThan(1))
+
+    it('starts as Grant’s own, for the messages chosen, with nothing written that is left out', async () => {
+        await open({ ...starter, releaseTypes: [plain, mobile], channels: [chat, slack] })
+
+        await press('Write a card of your own')
+
+        expect(choices()).toEqual([
+            'Written for every channel and release type',
+            'Written for Release on every channel',
+            'Written for the channel Team',
+            'Written for Release on the channel Team'
+        ])
+        expect(dialog().textContent).toContain('Its words are copied in English')
+
+        await press('Write the card', dialog())
+        await saved()
+
+        expect(written()).toEqual([
+            { event: 'release.ready', blocks: defaultCards('en')['release.ready'].blocks }
+        ])
+        expect(said('release.ready')).toBe('A card of this project')
+        expect(dialog()).toBeNull()
+        expect(() => asStored(server.draft?.document)).not.toThrow()
+    })
+
+    it('offers one quietly over a card of the project, and keeps the keyboard once written', async () => {
+        const offer = () =>
+            [...shown().querySelectorAll('button')].find(
+                (each) => each.textContent === 'Write a card of your own'
+            )
+        await open({ ...starter, channels: [chat] })
+        expect(offer()?.classList.contains('btn--quiet')).toBe(false)
+
+        await press('Write a card of your own')
+        await press('Write the card', dialog())
+        await saved()
+
+        // For every channel: one for this channel alone can still be made.
+        expect(offer()?.classList.contains('btn--quiet')).toBe(true)
+        expect(window.document.activeElement).toBe(shown().querySelector('h2'))
+    })
+
+    it('names the channels of another language that would get its words', async () => {
+        const thai = { ...chat, id: 'thai', name: 'ทีมงาน', locale: 'th' }
+        const own = { ...chat, id: 'own', name: 'Own', locale: 'th' }
+        const cards = [card('release.ready', { channel: 'own' })]
+        await open({ ...starter, channels: [chat, thai, own, { ...slack, locale: 'th' }], cards })
+        await press('Write a card of your own')
+
+        // Not one with a card of its own, which keeps its words, nor one Grant cannot post to.
+        expect(dialog().querySelector('[role="status"]')?.textContent).toBe(
+            'These channels post in another language and get these words too: ทีมงาน'
+        )
+
+        const narrow = [...dialog().querySelectorAll('input')].at(-1) as HTMLInputElement
+        await act(async () => narrow.click())
+
+        expect(dialog().querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('asks in a dialog that the spacing of the page leaves in the middle', async () => {
+        await open({ ...starter, cards: [{ event: 'environment.frozen', blocks: [{ type: 'divider' }] }] })
+
+        await press('Write a card of your own')
+
+        // What spaces a page sets the margin of every child but the last.
+        const dialog = window.document.querySelector('dialog') as HTMLElement
+        expect(dialog.parentElement?.lastElementChild).toBe(dialog)
+    })
+
+    it('can be narrower than the one used, and is only offered where it would be used', async () => {
+        await open({
+            ...starter,
+            releaseTypes: [plain, mobile],
+            channels: [chat],
+            cards: [card('run.started', { releaseTypes: ['release'] })]
+        })
+        await press('A run starts')
+        await press('Write a card of your own')
+
+        // What is written for every channel would come before a card for the channel or for all.
+        expect(choices()).toEqual(['Written for Release on the channel Team'])
+
+        await act(async () => dialog().querySelector('input')?.click())
+        await press('Write the card', dialog())
+        await saved()
+
+        expect(written()?.[1]).toMatchObject({ channel: 'team', releaseTypes: ['release'] })
+        expect([...shown().querySelectorAll('button')].map((each) => each.textContent)).not.toContain(
+            'Write a card of your own'
+        )
+    })
+
+    it('goes back to Grant’s own once that is confirmed, and says what is used then', async () => {
+        const cards = [card('release.ready'), card('release.ready', { channel: 'team' })]
+        await open({ ...starter, channels: [chat], cards })
+
+        await press('Back to Grant’s own')
+
+        expect(dialog().textContent).toContain(
+            'Another of your cards is used in its place. Written for every channel and release type'
+        )
+        await press('Cancel', dialog())
+        expect(written()).toHaveLength(2)
+
+        await press('Back to Grant’s own')
+        await press('Remove', dialog())
+        await press('Back to Grant’s own')
+
+        expect(dialog().textContent).toContain('Grant’s own card is used in its place.')
+
+        await press('Remove', dialog())
+        await saved()
+
+        expect(said('release.ready')).toBe('Grant’s own card')
+        expect(window.document.activeElement).toBe(shown().querySelector('h2'))
+        await waitInAct(() => expect(written()).toEqual([]))
+    })
+
+    it('can remove one that is not used here, from its entry', async () => {
+        await open({ ...starter, cards: [card('release.ready', { channel: 'gone' })] })
+
+        await press('Remove', event('release.ready'))
+
+        expect(dialog().textContent).toContain('It is not the card used for the message')
+    })
+
+    it('is not offered to someone who may only look', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-01T10:00:00.000Z',
+            document: asStored(project)
+        }
+
+        await render('/projects/web/configure/cards?channel=other')
+
+        const labels = [...main().querySelectorAll('button')].map((each) => each.textContent)
+        expect(labels).not.toContain('Write a card of your own')
+        expect(labels).not.toContain('Back to Grant’s own')
+        expect(labels).not.toContain('Remove')
     })
 })

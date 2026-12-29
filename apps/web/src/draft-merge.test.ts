@@ -113,6 +113,65 @@ describe('putting ours on a newer document', () => {
         ])
     })
 
+    const written = (...texts: string[]) => ({
+        event: 'release.ready',
+        blocks: texts.map((text) => ({ type: 'text', text }))
+    })
+    const wrote = (card: Item) => (doc: Doc) => ({ ...doc, cards: [card] })
+
+    it('takes whole a card both wrote for the same messages, and never puts their blocks together', () => {
+        const { result, conflicts } = both(
+            wrote(written('Ship it', 'Notes')),
+            wrote(written('Ship it today', 'Notes'))
+        )
+
+        expect(result.cards).toEqual([written('Ship it', 'Notes')])
+        expect(told(conflicts)).toEqual(['changed cards[release.ready@*:*]'])
+        expect(conflicts[0]?.other).toMatchObject({ value: written('Ship it today', 'Notes') })
+    })
+
+    it('has one card, and nothing to tell, where both wrote it alike', () => {
+        const { result, conflicts } = both(wrote(written('Ship it')), wrote(written('Ship it')))
+
+        expect(result.cards).toEqual([written('Ship it')])
+        expect(conflicts).toEqual([])
+    })
+
+    it('takes it whole too where it is not known whether our save arrived', () => {
+        const fresh = counter()
+        const was = keyed(original, fresh) as Doc
+        const sent = keyed(wrote(written('Ship it'))(was), fresh) as Doc
+        const theirs = plain(wrote(written('Ship it today'))(original))
+
+        const out = merge3(sent, sent, theirs, fresh, { was, sent })
+        const unsent = merge3(was, sent, theirs, fresh, { was, sent })
+
+        for (const each of [out, unsent]) {
+            expect((plain(each.mine) as Doc).cards).toHaveLength(1)
+            expect(((plain(each.mine) as Doc).cards as Item[])[0]?.blocks).toHaveLength(1)
+        }
+        expect(told(unsent.conflicts)).toEqual(['changed cards[release.ready@*:*]'])
+    })
+
+    it('does not put together the unnamed lists of another thing both added under one name', () => {
+        const action = (label: string, item: string) => ({
+            id: 'deploy',
+            label,
+            fields: [{ key: label, value: 1 }],
+            executor: { kind: 'manual.checklist', config: { items: [{ label: item }] } }
+        })
+        const { result, conflicts } = both(added(action('Ours', 'Check')), added(action('Theirs', 'Ask')))
+
+        expect(result.actions).toHaveLength(3)
+        // What has a name is put together by it, as before.
+        expect(result.actions[2]?.fields).toHaveLength(2)
+        expect(result.actions[2]?.executor).toEqual(action('Ours', 'Check').executor)
+        expect(told(conflicts).toSorted()).toEqual([
+            'changed actions[deploy].executor.config.items',
+            'changed actions[deploy].label'
+        ])
+    })
+
     it('finds our renamed item again in a newer document, where it is still called as before', () => {
         const { result, conflicts } = both(set('ota', { id: 'ship' }), set('ota', { label: 'Release' }))
 

@@ -3,6 +3,7 @@
 // project's cards it takes for each, and which channels it can post to. A draft may hold anything, as people
 // edit the JSON too. `card-facts.test.ts` holds what is said here to what `core` does.
 
+import { defaultCards, type Locale } from '@grantgate/card-model'
 import type { CardEvent } from '@grantgate/config-model'
 import { isItemList, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
@@ -76,6 +77,54 @@ export function cardInForce(
         written.find((each) => each.channel === null && each.types.length === 0)
 
     return found?.card
+}
+
+/**
+ * The cards the project could write for an event that would be used in this channel for this release type:
+ * those no card is written for yet, as publishing takes no two for one (CFG-213), and that nothing it has
+ * comes before.
+ */
+export function scopesToWrite(
+    cards: readonly Item[],
+    event: CardEvent,
+    channel: string | null,
+    type: string | null
+): CardScope[] {
+    const channels = channel === null ? [null] : [null, channel]
+    const types = type === null ? [[]] : [[], [type]]
+    const written = cards.flatMap((card) => {
+        const scope = card.event === event ? scopeOf(card) : undefined
+
+        return scope ? [scope] : []
+    })
+
+    return channels
+        .flatMap((each) => types.map((list) => ({ channel: each, types: list })))
+        .filter((scope) => {
+            const taken = written.some(
+                (other) =>
+                    other.channel === scope.channel &&
+                    (scope.types.length === 0
+                        ? other.types.length === 0
+                        : other.types.includes(scope.types[0] as string))
+            )
+            const card = cardFor(event, scope, 'en')
+
+            return !taken && cardInForce([...cards, card], event, channel, type) === card
+        })
+}
+
+/**
+ * A card of the project for an event, as Grant's own is in the locale, with nothing written of what leaving it
+ * out says.
+ */
+export function cardFor(event: CardEvent, { channel, types }: CardScope, locale: Locale): Item {
+    return {
+        event,
+        ...(channel !== null && { channel }),
+        ...(types.length > 0 && { releaseTypes: types }),
+        blocks: structuredClone(defaultCards(locale)[event].blocks)
+    }
 }
 
 /**

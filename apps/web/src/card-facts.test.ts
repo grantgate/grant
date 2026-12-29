@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment node
 // What the Cards page says of a project's cards, held against what the server does with them.
-import { parseConfig, RELEASE_STATUSES, RUN_STATUSES } from '@grantgate/config-model'
+import { defaultCards } from '@grantgate/card-model'
+import { parseConfig, RELEASE_STATUSES, RUN_STATUSES, validateReferences } from '@grantgate/config-model'
 import { releaseCardEvent, runCardPlacements, selectCardTemplate } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
-import { canPost, cardInForce, channelName, notPosted, POSTED_EVENTS, scopeOf } from './card-facts.ts'
+import {
+    canPost,
+    cardFor,
+    cardInForce,
+    channelName,
+    notPosted,
+    POSTED_EVENTS,
+    scopeOf,
+    scopesToWrite
+} from './card-facts.ts'
 import { starterDocument } from './draft-data.ts'
 
 type Config = Parameters<typeof selectCardTemplate>[0]
@@ -138,5 +148,64 @@ describe('a card Grant does not post', () => {
         ]
 
         expect(notPosted(cards)).toEqual(cards.slice(1))
+    })
+})
+
+describe('a card that can be written', () => {
+    const starter = starterDocument(1, { slug: 'web', name: 'Web' })
+    const scopes = [null, 'a'].flatMap((channel) => [[], ['x'], ['y']].map((types) => ({ channel, types })))
+    const written = scopes.map((scope) => cardFor('release.ready', scope, 'en'))
+    /** Whether publishing refuses the cards for two that are written for the same. */
+    const overlapping = (cards: unknown[]) => {
+        const { config, issues } = parseConfig({ ...starter, cards })
+        if (!config) throw new Error(issues.map((issue) => issue.message).join())
+
+        return validateReferences(config).some((issue) => issue.code === 'CFG-213')
+    }
+
+    it('is one publishing takes beside the others, and one that would be used here', () => {
+        let offered = 0
+
+        for (let have = 0; have < 1 << written.length; have++) {
+            const cards = written.filter((_, at) => have & (1 << at))
+
+            for (const channel of ['a', null]) {
+                for (const type of ['x', null]) {
+                    const found = scopesToWrite(cards, 'release.ready', channel, type)
+
+                    for (const scope of scopes) {
+                        const card = cardFor('release.ready', scope, 'en')
+                        // For here, not taken, and ahead of all there is.
+                        const fits =
+                            (scope.channel === null || scope.channel === channel) &&
+                            (scope.types.length === 0 || scope.types[0] === type) &&
+                            !overlapping([...cards, card]) &&
+                            cardInForce([...cards, card], 'release.ready', channel, type) === card
+                        const listed = found.some((each) => JSON.stringify(each) === JSON.stringify(scope))
+
+                        if (listed !== fits) expect({ cards, channel, type, scope, listed }).toBe(fits)
+                        offered += listed ? 1 : 0
+                    }
+                }
+            }
+        }
+
+        expect(offered).toBeGreaterThan(100)
+    })
+
+    it('counts a card for two release types as taking each of them', () => {
+        const both = cardFor('release.ready', { channel: null, types: ['x', 'y'] }, 'en')
+
+        expect(scopesToWrite([both], 'release.ready', null, 'x')).toEqual([])
+        expect(overlapping([both, cardFor('release.ready', { channel: null, types: ['x'] }, 'en')])).toBe(
+            true
+        )
+    })
+
+    it('is a copy of Grant’s own, with nothing written that is left out', () => {
+        const card = cardFor('run.started', { channel: null, types: [] }, 'th')
+
+        expect(card).toEqual({ event: 'run.started', blocks: defaultCards('th')['run.started'].blocks })
+        expect(card.blocks).not.toBe(defaultCards('th')['run.started'].blocks)
     })
 })
