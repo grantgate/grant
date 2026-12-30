@@ -5,7 +5,7 @@
 // What the project names, and how a message says a name, is shared with condition-names.ts.
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
-import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
+import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
 import { type Issue, nearestName, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
 import { defaultFills } from './release-type.ts'
 
@@ -48,6 +48,7 @@ export function textOn({ scalar, defaulted }: Field) {
 interface Scope {
     action: Action
     vars: ReadonlySet<string>
+    environments: readonly string[]
     inputs: ReadonlyMap<string, Action['inputs'][number]>
     /** Absent when the action lists no type there is, which is said of the list itself (CFG-204). */
     fields?: ReadonlyMap<string, Field>
@@ -218,6 +219,7 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
 
     for (const [at, segment] of rest.entries()) {
         if (name === 'open') break
+        if (name === 'deployments') name = deploymentNames(scope.environments)
         if (name === 'fields') return field(scope, part)
         if (name === 'vars') {
             const last = at === rest.length - 1
@@ -383,6 +385,7 @@ export function withNamespaceHint(found: Issue, ast: TemplateAst, action: Action
  */
 export function runNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
+    const environments = config.environments.map(({ id }) => id)
     const scopes = new Map<Action, Scope>()
     const searches = { left: MAX_SUGGESTIONS }
     // Each `default` is read once, however many actions allow its type.
@@ -407,6 +410,7 @@ export function runNameCheck(config: ProjectConfig) {
             scope = {
                 action,
                 vars,
+                environments,
                 suggest: suggester(searches),
                 inputs: new Map(action.inputs.map((input) => [input.key, input])),
                 ...(allowed.length > 0 && { fields: fieldsOf(allowed, fills) })

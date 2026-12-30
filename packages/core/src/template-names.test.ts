@@ -136,6 +136,8 @@ describe('the names a run’s template reads', () => {
     it.each([
         '{{ release.tag }} {{ release.version.minor }} {{ release.commit.sha }} {{ release.url }}',
         '{{ release.fields }} {{ release.fields.image }} {{ release.fields.meta.any.depth }}',
+        '{{ release.deployments.staging.status }} {{ release.deployments.staging.runNumber }}',
+        '{{ release.deployments.staging.finishedAt }} {{ release.succeededEnvironments | join }}',
         '{{ project.vars }} {{ project.vars.REGION }} {{ project.timezone }}',
         '{{ environment }} {{ environment.lockReason }} {{ action.executorKind }}',
         '{{ actor.email }} {{ actor.roles[0] }} {{ actor.groups | join }}',
@@ -150,6 +152,8 @@ describe('the names a run’s template reads', () => {
         '{{ release.tag.length }}',
         '{{ release.version.minor.x }}',
         '{{ release.fields[0] }}',
+        '{{ release.deployments.stagin.status }}',
+        '{{ release.deployments.staging.nope }}',
         '{{ release.fields.image.x }}',
         '{{ project.vars.REGON }}',
         '{{ project.vars.REGION.x }}',
@@ -167,7 +171,6 @@ describe('the names a run’s template reads', () => {
 
     it.each([
         'release.changedPaths',
-        'release.deployments.staging.status',
         'release.pullRequests',
         'release.commit.message',
         'actor.groups[0]',

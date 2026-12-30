@@ -418,7 +418,7 @@ describe('why an action cannot be pressed', () => {
         const availability = {
             releaseTypes: ['web'],
             environments: ['staging'],
-            visibleWhen: 'has(release.deployments)'
+            visibleWhen: 'has(release.commit.message)'
         }
         await publish({
             actions: [another('purge', nowhere), another('wipe', { availability })],
@@ -447,7 +447,7 @@ describe('why an action cannot be pressed', () => {
         const availability = {
             releaseTypes: ['web'],
             environments: ['staging'],
-            visibleWhen: 'has(release.deployments)'
+            visibleWhen: 'has(release.commit.message)'
         }
         await publish({ actions: [another('promote', { availability })] })
 
@@ -492,7 +492,7 @@ describe('why an action cannot be pressed', () => {
         // D-07.4: a rule that cannot be evaluated disables what it would hide, and says so to everyone.
         [
             'a hide rule that cannot be evaluated',
-            rule('broken', { hide: ['ship'] }, 'has(release.deployments)'),
+            rule('broken', { hide: ['ship'] }, 'has(release.commit.message)'),
             'Rule could not be evaluated: broken'
         ],
         ['a rule that disables', rule('off', { disable: ['ship'], recommend: 'ship' }), 'Reason of off']

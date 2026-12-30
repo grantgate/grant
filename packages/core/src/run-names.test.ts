@@ -18,9 +18,7 @@ describe('RUN_NAMES', () => {
         expect([...UNRECORDED_RELEASE_FACTS].sort()).toEqual([
             'changedPaths',
             'commit.message',
-            'deployments',
-            'pullRequests',
-            'succeededEnvironments'
+            'pullRequests'
         ])
     })
 })

@@ -133,6 +133,7 @@ export {
     validateReferences
 } from './references.ts'
 export {
+    deploymentNames,
     FIELD_VALUE_TYPES,
     NAMESPACE_TYPES,
     RESULT_NAMES,

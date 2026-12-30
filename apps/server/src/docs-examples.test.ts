@@ -16,7 +16,13 @@ import {
 } from '@grantgate/config-model'
 import { MASK } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
-import { checkConfig, type ReleaseRecord, releaseNamespace, runRuleContext } from '@grantgate/core'
+import {
+    checkConfig,
+    type DeploymentRun,
+    type ReleaseRecord,
+    releaseNamespace,
+    runRuleContext
+} from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { type ContextId, compileCel, evaluateCel, render } from '@grantgate/expression'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -209,7 +215,8 @@ function documentOf(example: Example) {
                 name: 'Production',
                 protected: true,
                 policies: { approvals: { required: 1 } }
-            }
+            },
+            { id: 'staging', name: 'Staging' }
         ],
         releaseTypes: [
             {
@@ -231,7 +238,7 @@ function documentOf(example: Example) {
                 label: 'Deploy',
                 availability: {
                     releaseTypes: ['web'],
-                    environments: ['production'],
+                    environments: ['production', 'staging'],
                     visibleWhen: example.visibleWhen ?? null
                 },
                 inputs: [
@@ -354,6 +361,7 @@ const SAMPLES = [
             changesCount: 60,
             createdAt: new Date('2026-12-15T10:00:00Z')
         }),
+        deploymentRuns: [] as DeploymentRun[],
         inputs: { strategy: 'canary' },
         event: { type: 'run.finished', status: 'failed', environment: { protected: true } }
     },
@@ -367,16 +375,28 @@ const SAMPLES = [
             changesCount: 1,
             createdAt: new Date('2026-12-20T02:00:00Z')
         }),
+        // This one has been to staging.
+        deploymentRuns: [
+            {
+                releaseId: 'release-1',
+                environmentId: 'staging',
+                actionId: 'deploy',
+                releaseRevision: 1,
+                number: 1,
+                status: 'succeeded',
+                finishedAt: NOW
+            }
+        ] as DeploymentRun[],
         inputs: { strategy: 'rolling' },
         event: { type: 'run.finished', status: 'succeeded', environment: null }
     }
 ]
 
-function activationOf({ release, now, inputs, event }: (typeof SAMPLES)[number]) {
+function activationOf({ release, now, deploymentRuns, inputs, event }: (typeof SAMPLES)[number]) {
     const config = configOf({})
     const [environment] = config.environments
     const { unavailableReleaseFacts: _, ...facts } = runRuleContext({
-        deploymentRuns: [],
+        deploymentRuns,
         release,
         config,
         project: { id: 'project-1', slug: 'app', name: 'App' },

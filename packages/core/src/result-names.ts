@@ -4,7 +4,7 @@
 // not given, with that name empty, so every finding is a warning.
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
-import { RESULT_NAMES, type RunName } from '@grantgate/config-model'
+import { deploymentNames, RESULT_NAMES, type RunName } from '@grantgate/config-model'
 import { allows, type Issue, type TemplateAst, type TemplatePart } from '@grantgate/expression'
 import { defaultFills } from './release-type.ts'
 import {
@@ -29,6 +29,7 @@ const NAMESPACES = '`release`, `project`, `environment`, `action`, `actor`, `run
 interface Scope {
     action: Action
     vars: ReadonlySet<string>
+    environments: readonly string[]
     /** Absent when the action lists no type there is, which is said of the list itself (CFG-204). */
     fields?: ReadonlyMap<string, Field>
     suggest: Suggest
@@ -57,8 +58,6 @@ const unavailable = (part: Interpolation) =>
 const UNRECORDED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
     ['release.changedPaths', '`[]`'],
     ['release.pullRequests', '`[]`'],
-    ['release.deployments', 'a map of every environment, with `null` where Grant does not know'],
-    ['release.succeededEnvironments', '`[]`'],
     ['actor.roles', '`[]`'],
     ['actor.groups', '`[]`']
 ])
@@ -141,6 +140,7 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
 
     for (const [at, segment] of rest.entries()) {
         if (name === 'open') break
+        if (name === 'deployments') name = deploymentNames(scope.environments)
         if (name === 'fields') return field(scope, part)
         if (name === 'vars') {
             if (typeof segment === 'string' && scope.vars.has(segment)) {
@@ -196,6 +196,7 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
  */
 export function resultNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
+    const environments = config.environments.map(({ id }) => id)
     const scopes = new Map<Action, Scope>()
     const searches = { left: MAX_SUGGESTIONS }
     // Each `default` is read once, however many actions allow its type.
@@ -220,6 +221,7 @@ export function resultNameCheck(config: ProjectConfig) {
             scope = {
                 action,
                 vars,
+                environments,
                 suggest: suggester(searches),
                 ...(allowed.length > 0 && { fields: fieldsOf(allowed, fills) })
             }

@@ -16,8 +16,8 @@ import { matchesActionTarget } from './action-rules.ts'
 import {
     type CardProject,
     projectNamespace,
+    RELEASE_EVENT_NULLS,
     releaseCardEvent,
-    releaseEventNulls,
     routeEvent,
     type UnknownNames
 } from './release-card.ts'
@@ -82,11 +82,12 @@ function probe(
  * What every event holds of a release, whatever the release (07 §4.8): no change list, and null or nothing for
  * what Grant does not record.
  */
-const ofEveryRelease = (config: ProjectConfig) => {
-    // Where a release has been deployed is its own to say, so a made-up event does not know it.
-    const { deployments: _, ...nulls } = releaseEventNulls(config).release
-
-    return { changes: [], changesTruncated: false, changedPaths: [], pullRequests: [], ...nulls }
+const OF_EVERY_RELEASE = {
+    changes: [],
+    changesTruncated: false,
+    changedPaths: [],
+    pullRequests: [],
+    ...RELEASE_EVENT_NULLS.release
 }
 
 /** What every event of its kind holds of its run: of one that has not started or ended, null. */
@@ -108,7 +109,7 @@ function known(config: ProjectConfig, trial: RouteTrial, now: Date) {
     const type = config.releaseTypes.find((each) => each.id === releaseType)
     const onRun = event !== releaseCardEvent('ready') && event !== releaseCardEvent('failed')
     const release: Record<string, unknown> = {
-        ...ofEveryRelease(config),
+        ...OF_EVERY_RELEASE,
         type: releaseType,
         typeName: type?.name ?? releaseType,
         // What a run's release has become by then is not picked.

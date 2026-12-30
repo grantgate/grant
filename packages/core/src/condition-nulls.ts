@@ -13,7 +13,7 @@ import {
     orSides
 } from '@grantgate/expression'
 import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
-import { releaseEventNulls } from './release-card.ts'
+import { RELEASE_EVENT_NULLS } from './release-card.ts'
 import { RUN_EVENT_NULLS } from './run-card.ts'
 
 /** Whether a name holds null whatever happens, or only sometimes. */
@@ -21,7 +21,7 @@ type Null = 'always' | 'sometimes'
 
 /** What a release is without when it was made without them (`releaseNamespace`). */
 const SOMETIMES =
-    /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build)|buildUrl|authors\.\d+\.login|changes\.\d+\.(author|pr))$/
+    /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build)|buildUrl|authors\.\d+\.login|changes\.\d+\.(author|pr)|deployments\.[^.]+\.[^.]+)$/
 /** What a rule's or an action's condition holds null where Grant was told no list (`runRuleContext`). */
 const UNTOLD = /^(authors|changes|changesTruncated)$/
 /** What is read through a position of such a list, which fails with the list. */
@@ -30,7 +30,7 @@ const ENTRY = /^(authors|changes)\.\d+(\.|$)/
 const UNCARRIED = /^changes(Truncated)?$/
 const NUMBER = /^version\.(major|minor|patch)$/
 /** What a release event holds as null, as Grant does not record it yet. */
-const NOT_RECORDED = /^(commit\.message|deployments\.[^.]+\.[^.]+)$/
+const NOT_RECORDED = /^commit\.message$/
 const RUN = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.run))
 const ENVIRONMENT = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.environment))
 const KIND = ['release.type', 'release.version.scheme']
@@ -97,7 +97,7 @@ export function conditionNullCheck(config: ProjectConfig) {
             if ((namespace === 'environment' && name === 'locked') || nullOf(path) === 'always') return true
             if (routed && namespace === 'release' && UNCARRIED.test(name)) return true
 
-            // What stands under an unrecorded fact too, as `deployments.<id>.status` does.
+            // What stands under an unrecorded fact too.
             const facts = [name, name.split('.')[0] as string]
 
             return namespace === 'release' && facts.some((fact) => UNRECORDED_RELEASE_FACTS.has(fact))
@@ -113,8 +113,7 @@ export function conditionNullCheck(config: ProjectConfig) {
         )
         const told = (names: readonly string[] = []) => names.some((name) => mentioned.has(name))
         // A release event passes over a route it could never make true (`routeEvent`).
-        const reachable =
-            routed && !nullRulesOutTrue(source, place.context, { event: releaseEventNulls(config) })
+        const reachable = routed && !nullRulesOutTrue(source, place.context, { event: RELEASE_EVENT_NULLS })
 
         /** What goes null with a list of a release, and how a condition comes to fail on it. */
         const holds = (path: Array<string | number>): Held | undefined => {

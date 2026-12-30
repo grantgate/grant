@@ -468,7 +468,7 @@ describe('what a place offers', () => {
     it('carries an action whose own condition cannot be evaluated, which a card has no button for', () => {
         const change = (document: Record<string, any>) => {
             document.actions = [
-                only('wipe', 'has(release.deployments)'),
+                only('wipe', 'has(release.pullRequests)'),
                 only('ship', 'false'),
                 action('tell', ['staging'])
             ]

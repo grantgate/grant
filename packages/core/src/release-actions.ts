@@ -55,7 +55,7 @@ export function runRuleContext({
             ),
             type: release.releaseTypeId,
             status: release.status,
-            ...(!UNRECORDED_RELEASE_FACTS.has('deployments') && { deployments: countedRuns(deployments) }),
+            deployments: countedRuns(deployments),
             revision: BigInt(release.revision),
             version: actionRuleVersion(version),
             // Whole numbers of CEL, as revision is: a rule may add them up.

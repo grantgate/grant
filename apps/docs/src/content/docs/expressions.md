@@ -25,11 +25,28 @@ recommends nothing; an action is hidden; an input is shown; and a route sends no
 `matches()` runs on [RE2](https://github.com/google/re2/wiki/Syntax), so it has no backreferences and cannot
 take exponential time.
 
+## Where a release is deployed
+
+`release.deployments.<environment>` holds the `status`, `runNumber` and `finishedAt` of the release in one
+environment, and `release.succeededEnvironments` lists the environments whose `status` is `succeeded`. Grant
+tells them from the release's runs that were, or may have been, sent; a run of an action that does not deploy
+to its environments is passed over.
+
+- All three are null where this build of the release has not been. That an earlier build was there does not
+  count, and after it was, the environment is null until this build goes there again.
+- The run that happened last says what the environment is. Where an action that can still be run there has,
+  for this build, a run there that did not succeed and none since, the environment is that run's: run that
+  action again to clear it.
+- A run that goes on has no `finishedAt`.
+- Once an action is removed or renamed, Grant cannot tell whether it deployed anything: its successes no
+  longer count, while its runs that did not succeed still do.
+
+To hold something back until an environment has the release, ask whether its status is not `"succeeded"`.
+
 ## What is not recorded yet
 
-Grant does not record these facts of a release yet: `release.changedPaths`, `release.pullRequests`,
-`release.deployments`, `release.succeededEnvironments` and `release.commit.message`. Publishing says so of a
-condition that reads one, `pathsChanged()` among them.
+Grant does not record these facts of a release yet: `release.changedPaths`, `release.pullRequests` and
+`release.commit.message`. Publishing says so of a condition that reads one, `pathsChanged()` among them.
 
 ## Recipes
 
@@ -49,6 +66,7 @@ These read the release, the project, the environment and the time.
 | the release is a big one      | `release.changes != null && (size(release.changes) > 50 \|\| release.changesTruncated)` |
 | a bot wrote some of it        | `release.authors != null && release.authors.exists(a, a.login == "acme-bot")`           |
 | it is more than a week old    | `now - release.createdAt > duration("168h")`                                            |
+| it has not been to staging    | `!("staging" in release.succeededEnvironments)`                                         |
 
 A list that a release was told nothing of is null, so ask for `!= null` before looking into it.
 

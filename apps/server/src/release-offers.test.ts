@@ -143,7 +143,7 @@ describe('what a release offers whoever asks', () => {
 
     it('offers an action whose own condition cannot be evaluated, refused with why', () => {
         const answered = offers({
-            actions: [action('ship', ['staging'], 'has(release.deployments)')],
+            actions: [action('ship', ['staging'], 'has(release.commit.message)')],
             rules: [rule('best', { recommend: 'ship' })]
         })
 
