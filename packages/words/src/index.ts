@@ -50,6 +50,38 @@ export interface Joined {
     hint?: (Words | Quoted)[]
 }
 
+/** A sentence of a string, or several of them, with what names them where Grant wrote them. */
+export interface Sentence {
+    message?: string | undefined
+    hint?: string | undefined
+    words?: Words | Joined | undefined
+}
+
+/**
+ * The sentences as one message and one hint, naming each: by its id, or as its English where it has none. A
+ * string with no id at all has no list, as its English says all there is.
+ */
+export function joined(messages: Sentence[], hints: Sentence[]) {
+    const named = (field: 'message' | 'hint', sentences: Sentence[]) => {
+        const parts = sentences.flatMap(({ words, [field]: english }): (Words | Quoted)[] => {
+            if (words && !('id' in words) && words[field]) return words[field]
+            if (words && 'id' in words && says(words, field)) return [words]
+
+            return english === undefined ? [] : [{ english }]
+        })
+
+        return parts.some((part) => 'id' in part) ? parts : undefined
+    }
+    const message = named('message', messages)
+    const hint = named('hint', hints)
+
+    return {
+        message: messages.map((each) => each.message).join(' '),
+        hint: hints.map((each) => each.hint).join(' '),
+        ...((message || hint) && { words: { ...(message && { message }), ...(hint && { hint }) } })
+    }
+}
+
 /** Whether a saying has a sentence for a field. */
 export const says = (words: Words | undefined, field: Field) =>
     !!words &&

@@ -405,6 +405,30 @@ describe('what a failed call is recorded as', () => {
         expect(failure.options.hintLooksFirst).toBe(looksFirst)
     })
 
+    const name = (id: string) => ({ id })
+    const words = { message: [name('failure.not_answered')], hint: [name('provider.unknown')] }
+
+    it.each([
+        ['message', SECRET, 'Try later.', [name('failure.withheld_message')], words.hint],
+        ['hint', 'Refused.', SECRET, words.message, [name('failure.withheld_hint')]]
+    ])('keeps the connector’s name for what is kept when its %s quotes', (_case, message, hint, ...kept) => {
+        const error = new ConnectorError('invalid_request', message, { ...options, hint, words })
+
+        const failure = failureOf(error, running, holding(SECRET)) as ConnectorError
+
+        expect(failure.options.words).toEqual({ message: kept[0], hint: kept[1] })
+    })
+
+    it('drops a name whose parameter quotes a credential, whatever the sentence says', () => {
+        const quoting = { id: 'failure.connection_off', params: { name: SECRET } }
+        const error = new ConnectorError('invalid_request', 'Refused.', { ...options, words: quoting })
+
+        const failure = failureOf(error, running, holding(SECRET)) as ConnectorError
+
+        expect(failure.options).not.toHaveProperty('words')
+        expect(failure.message).toBe('Refused.')
+    })
+
     it('may be tried again when Grant stopped before anything left', () => {
         const stop = new AbortController()
         stop.abort()

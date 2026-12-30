@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { SAYINGS, type Saying, said } from './index.ts'
+import { joined, SAYINGS, type Saying, said } from './index.ts'
 import { untold } from './testing.ts'
 
 const sayings: Record<string, Saying> = SAYINGS
@@ -78,5 +78,36 @@ describe('untold', () => {
     it('names what is wrong with an answer that has no words, or an id of its own', () => {
         expect(untold({})).toEqual(['no words'])
         expect(untold({ words: { id: 'toString' } })).toEqual(['unknown id toString'])
+    })
+})
+
+describe('joined', () => {
+    const lead = said('failure.search_failed_as', { message: 'The search failed:' })
+    const advice = said('provider.unknown', { hint: 'Check there.' })
+
+    it('names each sentence by its id, or as its English, and flattens what is joined already', () => {
+        const theirs = { message: 'It said no.', hint: 'Sign in.' }
+        const first = joined([lead, theirs], [advice, theirs])
+
+        expect(first).toEqual({
+            message: 'The search failed: It said no.',
+            hint: 'Check there. Sign in.',
+            words: {
+                message: [lead.words, { english: 'It said no.' }],
+                hint: [advice.words, { english: 'Sign in.' }]
+            }
+        })
+        expect(joined([first], [first]).words).toEqual(first.words)
+    })
+
+    // Its English says all there is, so there is nothing to name.
+    it('has no list for a string with no id at all', () => {
+        expect(joined([{ message: 'No.' }], [{ hint: 'Wait.' }])).toEqual({ message: 'No.', hint: 'Wait.' })
+    })
+
+    it('takes a saying that has no such field for none', () => {
+        expect(joined([{ message: 'No.', words: advice.words }, lead], []).words).toEqual({
+            message: [{ english: 'No.' }, lead.words]
+        })
     })
 })

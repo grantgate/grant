@@ -478,6 +478,9 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../config-model
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../words
     devDependencies:
       miniflare:
         specifier: 4.20260730.0

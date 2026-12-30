@@ -75,6 +75,45 @@ describe('ConnectorError.fromResponse', () => {
         expect(first.amended({ hint: 'Look.', hintLooksFirst: true }).options.hintLooksFirst).toBe(true)
     })
 
+    it('names Grant’s hint beside what it says of the answer, and what failed where that is named', async () => {
+        const failed = { id: 'failure.not_answered' }
+        const bare = await ConnectorError.fromResponse(response(401), 'Send')
+        const named = await ConnectorError.fromResponse(response(401), 'Send', { failed })
+        const waits = await ConnectorError.fromResponse(response(429), 'Send', {
+            rateLimitOnRetryAfter: true,
+            failed,
+            message: 'Refused.',
+            words: { id: 'failure.withheld_message' }
+        })
+
+        const hint = [{ id: 'provider.auth_failed' }]
+        expect(bare.options.words).toEqual({ hint })
+        expect(named.options.words).toEqual({ message: [failed], hint })
+        // The message given is not said then, and neither is its name.
+        expect(waits.options.words).toEqual({ message: [failed], hint: [{ id: 'provider.wait_rate_limit' }] })
+    })
+
+    it('keeps the name of what stays when something is said anew', () => {
+        const [first, second] = [{ id: 'failure.not_answered' }, { id: 'failure.searched_none' }]
+        const advice = { id: 'provider.unknown' }
+        const error = new ConnectorError('unknown', 'First.', {
+            retryable: false,
+            sentToProvider: 'yes',
+            hint: 'Look.',
+            words: { message: [first], hint: [advice] }
+        })
+
+        expect(error.amended({ retryable: true }).options.words).toBe(error.options.words)
+        expect(error.amended({ hint: 'Wait.' }).options.words).toEqual({ message: [first] })
+        expect(error.amended({}, 'Second.').options.words).toEqual({ hint: [advice] })
+        expect(error.amended({ words: second }, 'Second.').options.words).toEqual({
+            message: [second],
+            hint: [advice]
+        })
+        expect(error.amended({ hint: 'Wait.' }, 'Second.').options).not.toHaveProperty('words')
+        expect(error.amended({ hint: undefined }).options.words).toEqual({ message: [first] })
+    })
+
     it('keeps the code and the cause of what is said anew', () => {
         const cause = new TypeError('bound-secret')
         const code: ConnectorErrorCode = 'unavailable'
