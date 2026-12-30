@@ -46,6 +46,7 @@ import { jobHandlers } from './job-handlers.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { createLinkTokens } from './link-token.ts'
+import { createLiveHub, type LiveHub } from './live-hub.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { tellingMembers } from './member-changes.ts'
 import type { ReleaseCardOptions } from './release-cards.ts'
@@ -191,6 +192,9 @@ const tester = createConnectionTester({
     test: (connection, signal) =>
         testConnection(runtime, MODULES.get(connection.kind), connection, signal, store)
 })
+/** The open pages this process tells what changed; none where it serves no people. */
+let live: LiveHub | undefined
+
 /** Sign-in, first-run setup and the API: what a process that serves people needs, and a worker does not. */
 async function webApp() {
     const login = loginFrom(config)
@@ -212,6 +216,14 @@ async function webApp() {
         log: betterAuthLog(log)
     })
     const setup = { setup: store, tokens: createSetupTokens(), clock, ids }
+    live = createLiveHub({
+        feed: changes,
+        store,
+        auth,
+        clock,
+        log: log.child({ component: 'live' }),
+        maxStreams: config.GRANT_SSE_MAX_CONNECTIONS
+    })
 
     if (passkeyIssue) {
         // Setup asks for a passkey, so it cannot finish until this is fixed.
@@ -334,6 +346,7 @@ async function webApp() {
             },
             runDecisions: { store, clock, ids, log, onEvent: also },
             runWork: { store, clock, log, onEvent: also },
+            live: { hub: live },
             audit: { store, clock },
             tokens: {
                 ports: {
@@ -475,6 +488,8 @@ async function shutdown(signal: string) {
     }, SHUTDOWN_GRACE_MS + 10_000).unref()
 
     try {
+        // Open pages are let go first: their requests would otherwise last the whole grace period.
+        live?.close()
         // No new requests, ticks or jobs; those under way share one grace period, then the database closes.
         await Promise.all([
             closeServer(SHUTDOWN_GRACE_MS),

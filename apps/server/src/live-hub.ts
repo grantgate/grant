@@ -34,6 +34,8 @@ export interface LiveStream {
     next(idleMs: number): Promise<LiveEvent[] | null>
     /** The browser went, or could not be written to. */
     close(): void
+    /** Aborted once the stream has ended, for whoever is not waiting in `next`. */
+    readonly closed: AbortSignal
     readonly ended: Ended | 'left' | undefined
 }
 
@@ -62,8 +64,13 @@ export const RECHECK_MS = 30_000
 const WAITING_PER_STREAM = 200
 /** Hints waiting to be read at most; past it, everyone is told to read again. */
 const WAITING_HINTS = 1000
-/** How long a look at the store or at sign-in may take before what it was for is given up. */
+/** How long a look at the store or at sign-in may take, from its start, before what it was for is given up. */
 export const LOOK_LIMIT_MS = 10_000
+/**
+ * How many checks and role reads are under way at once, over all people. What changed is read one at a time
+ * besides: the hub takes this many and one of the pool at most, and the rest is for people's requests.
+ */
+export const LOOKS_AT_ONCE = 4
 
 const RESET: LiveEvent = { kind: 'reset' }
 
@@ -85,6 +92,27 @@ function within<T>(look: Promise<T>): Promise<T> {
     return Promise.race([look, late]).finally(() => clearTimeout(timer))
 }
 
+/**
+ * Runs what it is given a few at a time, in the order asked. Each has its limit from its own start, so that
+ * waiting in line is never taken for a hang; one that hangs gives its place up with that.
+ */
+function inTurn(places: number) {
+    const line: (() => void)[] = []
+    let free = places
+
+    return async <T>(look: () => Promise<T>) => {
+        if (free > 0) free--
+        else await new Promise<void>((turn) => line.push(turn))
+        try {
+            return await within(look())
+        } finally {
+            const next = line.shift()
+            if (next) next()
+            else free++
+        }
+    }
+}
+
 const keyOf = (hint: Hint) =>
     `${hint.kind} ${hint.kind === 'run' ? hint.runId : hint.kind === 'release' ? hint.releaseId : hint.revisionId}`
 
@@ -100,10 +128,12 @@ function streamOf(who: Watcher, left: (stream: Open) => void): Open {
     const waiting = new Map<string, LiveEvent>()
     let ended: Ended | 'left' | undefined
     let wake = () => {}
+    const closed = new AbortController()
 
     const stream: Open = {
         who,
         orgRole: who.orgRole,
+        closed: closed.signal,
         get ended() {
             return ended
         },
@@ -124,6 +154,7 @@ function streamOf(who: Watcher, left: (stream: Open) => void): Open {
             waiting.clear()
             left(stream)
             wake()
+            closed.abort()
         },
         close() {
             stream.end('left')
@@ -158,7 +189,7 @@ interface Person {
     checking?: Promise<void>
     /** Something changed since the check under way began. */
     again: boolean
-    /** How many rounds of the check have begun: what was asked before the latest of them is not current. */
+    /** How many times a check has been asked for: what was read before the latest is not current. */
     round: number
     /** By organization and project: whether they may configure it, as last asked. */
     configures: Map<string, boolean>
@@ -170,6 +201,7 @@ interface Person {
 export function createLiveHub(options: LiveHubOptions): LiveHub {
     const { feed, store, auth, clock, log, maxStreams } = options
     const people = new Map<string, Person>()
+    const look = inTurn(LOOKS_AT_ONCE)
     const hints = new Map<string, Hint>()
     let count = 0
     let draining = false
@@ -219,14 +251,19 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
 
     async function rounds(person: Person) {
         do {
-            person.again = false
-            person.round++
-            person.configures.clear()
-            await within(askAbout(person))
+            await look(() => {
+                // What was heard while this waited for its turn is answered by it.
+                person.again = false
+
+                return askAbout(person)
+            })
         } while (person.again && person.streams.size > 0)
     }
 
     function check(person: Person) {
+        // What was asked before this is not current, whether or not the turn of this check has come.
+        person.round++
+        person.configures.clear()
         if (person.checking) {
             person.again = true
             return
@@ -285,7 +322,12 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
 
         if (may === undefined) {
             const { round } = person
-            const held = await within(store.projectRolesOf({ orgId }, projectId, person.userId, clock.now()))
+            const held = await look(async () =>
+                // Nothing is asked for a person whose streams all went while this waited.
+                person.streams.size > 0
+                    ? store.projectRolesOf({ orgId }, projectId, person.userId, clock.now())
+                    : []
+            )
             may = permissionsOfProjectRoles(held).has('project.configure')
             if (round === person.round) person.configures.set(key, may)
         }
@@ -297,6 +339,7 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
         for (;;) {
             // A change to what they may see is judged before anything more reaches them.
             while (person.checking) await person.checking
+            if (stream.ended) return
             const { round } = person
             const may = event.kind !== 'draft' || (await mayConfigure(person, stream, event.projectId))
 
