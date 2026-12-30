@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
+import { describe, expect, it } from 'vitest'
+import { type DeploymentRun, deploymentsOf, succeededEnvironments } from './deployments.ts'
+
+const action = (id: string) => ({
+    id,
+    label: id,
+    availability: { releaseTypes: ['app'], environments: ['staging', 'production'] },
+    executor: { kind: 'manual.checklist', config: { items: ['Done'] } }
+})
+
+const parsed = parseConfig({
+    schemaVersion: 1,
+    project: { name: 'Web', slug: 'web' },
+    sources: [],
+    environments: [
+        { id: 'staging', name: 'Staging' },
+        { id: 'production', name: 'Production' }
+    ],
+    releaseTypes: [
+        {
+            id: 'app',
+            name: 'App',
+            version: { scheme: 'semver' },
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ],
+    actions: [action('deploy'), action('smoke')],
+    rules: []
+})
+if (!parsed.config) throw new Error(JSON.stringify(parsed.issues))
+const config: ProjectConfig = parsed.config
+
+const release = { id: 'r1', revision: 2, releaseTypeId: 'app' }
+const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute))
+
+let number = 0
+/** A run that ended at minute `number`, unless it goes on. */
+const run = (over: Partial<DeploymentRun> = {}): DeploymentRun => {
+    number += 1
+    const status = over.status ?? 'succeeded'
+
+    return {
+        releaseId: 'r1',
+        environmentId: 'staging',
+        actionId: 'deploy',
+        releaseRevision: 2,
+        number,
+        status,
+        finishedAt: status === 'running' || status === 'queued' ? null : at(number),
+        ...over
+    }
+}
+
+const staging = (...runs: DeploymentRun[]) => deploymentsOf(config, release, runs).staging
+const nowhere = { status: null, runNumber: null, finishedAt: null }
+const of = ({ status, number, finishedAt }: DeploymentRun) => ({ status, runNumber: number, finishedAt })
+
+describe('deploymentsOf', () => {
+    it('has every environment of the configuration, with nothing where no run counts', () => {
+        expect(deploymentsOf(config, release, [])).toEqual({ staging: nowhere, production: nowhere })
+        expect(succeededEnvironments(deploymentsOf(config, release, []))).toEqual([])
+    })
+
+    it('says what the last run there came to, in whatever order they are given', () => {
+        const first = run({ status: 'failed' })
+        const second = run()
+
+        expect(staging(second, first)).toEqual(of(second))
+        expect(staging(first, second)).toEqual(of(second))
+        expect(succeededEnvironments(deploymentsOf(config, release, [second]))).toEqual(['staging'])
+    })
+
+    it('goes by when a run ended, not by its number', () => {
+        const later = run({ status: 'failed', finishedAt: at(100) })
+        const newer = run({ finishedAt: at(50) })
+
+        expect(staging(later, newer)).toEqual(of(later))
+    })
+
+    it('takes a run that goes on as later than every ended one, with no end', () => {
+        const going = run({ status: 'running' })
+        const newer = run({ finishedAt: at(100) })
+
+        expect(staging(going, newer)).toEqual({
+            status: 'running',
+            runNumber: going.number,
+            finishedAt: null
+        })
+        const queued = run({ status: 'queued' })
+        expect(staging(going, queued)?.runNumber).toBe(queued.number)
+    })
+
+    it('has nothing where an earlier build was last there, whatever this build did before', () => {
+        const current = run()
+        const earlier = run({ releaseRevision: 1 })
+
+        expect(staging(current, earlier)).toEqual(nowhere)
+        expect(staging(run({ releaseRevision: 1 }))).toEqual(nowhere)
+        expect(staging(run({ releaseRevision: null }))).toEqual(nowhere)
+        const again = run()
+        expect(staging(current, earlier, again)).toEqual(of(again))
+    })
+
+    it('is not covered by the success of another action, and names the run that holds it', () => {
+        const failed = run({ status: 'failed' })
+        const smoke = run({ actionId: 'smoke' })
+
+        expect(staging(failed, smoke)).toEqual(of(failed))
+
+        const again = run()
+        expect(staging(failed, smoke, again)).toEqual(of(again))
+    })
+
+    it('names the latest of the actions that did not succeed', () => {
+        const deploy = run({ status: 'timed_out' })
+        const smoke = run({ actionId: 'smoke', status: 'cancelled' })
+
+        expect(staging(deploy, smoke, run({ actionId: 'other' }))).toEqual(of(smoke))
+    })
+
+    it('does not hold an action’s failure of an earlier build against this one', () => {
+        const old = run({ status: 'failed', releaseRevision: 1 })
+        const smoke = run({ actionId: 'smoke' })
+
+        expect(staging(old, smoke)).toEqual(of(smoke))
+    })
+
+    it('judges an action no longer configured by what happened last alone', () => {
+        const gone = run({ actionId: 'gone', status: 'failed' })
+
+        expect(staging(gone)).toEqual(of(gone))
+        const later = run()
+        expect(staging(gone, later)).toEqual(of(later))
+    })
+
+    // Nothing could run it again there, so it must not hold the environment for good.
+    it.each([
+        ['that environment', { environments: ['production'] }],
+        ['releases of this type', { releaseTypes: ['other'] }]
+    ])('judges an action no longer offered for %s by what happened last alone', (_, change) => {
+        const changed: ProjectConfig = {
+            ...config,
+            actions: config.actions.map((each) =>
+                each.id === 'smoke' ? { ...each, availability: { ...each.availability, ...change } } : each
+            )
+        }
+        const here = (...runs: DeploymentRun[]) => deploymentsOf(changed, release, runs).staging
+        const smoke = run({ actionId: 'smoke', status: 'failed' })
+
+        expect(here(smoke)).toEqual(of(smoke))
+        const deploy = run()
+        expect(here(smoke, deploy)).toEqual(of(deploy))
+        // One that is still offered there does hold.
+        const failed = run({ status: 'failed' })
+        expect(here(failed, run({ actionId: 'smoke' }))).toEqual(of(failed))
+    })
+
+    it('passes over other releases and environments the configuration has not', () => {
+        const runs = [run({ releaseId: 'r2' }), run({ environmentId: 'gone' })]
+
+        expect(deploymentsOf(config, release, runs)).toEqual({ staging: nowhere, production: nowhere })
+    })
+})

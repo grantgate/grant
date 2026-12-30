@@ -173,19 +173,32 @@ function actionConditionActivation<T extends { release: Record<string, unknown> 
     return { ...activation, release: wrap(activation.release, '') }
 }
 
-/** An empty environment list means an action without an environment, not every environment. */
-export function matchesActionTarget(
+/**
+ * Whether an action is there for releases of this type in this place, whatever their status. An empty
+ * environment list means an action without an environment, not every environment.
+ */
+export function coversActionTarget(
     { availability }: Pick<Action, 'availability'>,
+    releaseType: string,
+    environmentId: string | null
+): boolean {
+    return (
+        availability.releaseTypes.includes(releaseType) &&
+        (environmentId === null
+            ? availability.environments.length === 0
+            : availability.environments.includes(environmentId))
+    )
+}
+
+export function matchesActionTarget(
+    action: Pick<Action, 'availability'>,
     releaseType: string,
     releaseStatus: ReleaseStatus,
     environmentId: string | null
 ): boolean {
     return (
-        availability.releaseTypes.includes(releaseType) &&
-        availability.releaseStatuses.includes(releaseStatus) &&
-        (environmentId === null
-            ? availability.environments.length === 0
-            : availability.environments.includes(environmentId))
+        action.availability.releaseStatuses.includes(releaseStatus) &&
+        coversActionTarget(action, releaseType, environmentId)
     )
 }
 

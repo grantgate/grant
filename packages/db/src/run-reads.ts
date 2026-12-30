@@ -5,6 +5,7 @@
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type {
+    DeploymentRun,
     ExternalRunRef,
     LastSucceededRun,
     OrgScope,
@@ -259,6 +260,17 @@ export interface RunReadStore extends RunHistoryRepository {
         releaseIds: readonly string[],
         look: number
     ): Promise<ReleaseNewestRuns[]>
+    /**
+     * The runs that say which environments these releases of a project have reached, as `DeploymentRun`
+     * says, in no order. In one statement that reads every run of each release, off the releases' index.
+     * `exceptRunId` leaves out a run that is being judged.
+     */
+    listDeploymentRuns(
+        scope: OrgScope,
+        projectId: string,
+        releaseIds: readonly string[],
+        exceptRunId?: string
+    ): Promise<DeploymentRun[]>
     /** Undefined when the organization has no such run. */
     viewRun(scope: OrgScope, ref: RunRef): Promise<ViewedRun | undefined>
     /** Oldest first. */
