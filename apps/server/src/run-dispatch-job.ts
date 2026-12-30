@@ -100,9 +100,9 @@ async function whyNotToSend(claimedAt: Date, now: () => Promise<Date>, signal: A
         code: 'cancelled' | 'timeout' | 'unavailable',
         { message, hint, words }: { message: string; hint?: string; words: Words }
     ) => {
-        const options = { retryable: true, sentToProvider: 'no' as const, ...(hint && { hint }) }
+        const options = { retryable: true, sentToProvider: 'no' as const, words, ...(hint && { hint }) }
 
-        return Object.assign(new ConnectorError(code, message, options), { words })
+        return new ConnectorError(code, message, options)
     }
     const hint =
         'Check how long Grant’s database and the provider take to answer, then request the run again.'

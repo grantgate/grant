@@ -2,6 +2,8 @@
 // Contract between Grant and its connectors (.plan/11).
 
 export { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
+// What a connector says to a person, by id, so that a page can say it in another language.
+export { type Joined, joined, type Sentence, said, type Words } from '@grantgate/words'
 export * from './crypto.ts'
 export { createFetchTransport } from './egress/fetch-transport.ts'
 export {

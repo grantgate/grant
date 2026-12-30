@@ -61,15 +61,13 @@ const LOOK = 'Check the run at the provider before running the action again.'
 
 /** Why a provider could not be asked, as the run keeps it. Its hint says to look first. */
 const unable = ({ message, hint, words }: { message: string; hint: string; words: Words }) =>
-    Object.assign(
-        new ConnectorError('invalid_request', message, {
-            retryable: false,
-            sentToProvider: 'no',
-            hint,
-            hintLooksFirst: true
-        }),
-        { words }
-    )
+    new ConnectorError('invalid_request', message, {
+        retryable: false,
+        sentToProvider: 'no',
+        hint,
+        hintLooksFirst: true,
+        words
+    })
 
 /** Stopping is no verdict on a run; a job out of time is one on its provider. */
 const stopping = (signal: AbortSignal) =>
@@ -102,9 +100,7 @@ async function call<T>(calls: Calls, ask: () => Promise<T>): Promise<T> {
         const { message, words } = said('failure.not_answered', {
             message: 'The provider did not answer in time.'
         })
-        const options = { retryable: true, sentToProvider: 'yes' as const }
-
-        return Object.assign(new ConnectorError('timeout', message, options), { words })
+        return new ConnectorError('timeout', message, { retryable: true, sentToProvider: 'yes', words })
     }
     try {
         if (calls.signal.aborted) throw late()

@@ -7,18 +7,16 @@
 // Every time is the database's.
 
 import type { ResultMode } from '@grantgate/config-model'
-import { said } from '@grantgate/words'
+import { joined, type Sentence, said } from '@grantgate/words'
 import {
     type DispatchTarget,
     dispatchDiagnostic,
-    joinedError,
     type LookupError,
     lookupError,
     type ReconcilePorts,
     readClock,
     readClockOr,
     reconcileUncertainDispatch,
-    type Sentence,
     STATUS_BACKOFF_MS,
     wasAccepted,
     wasMisaddressed
@@ -377,7 +375,7 @@ function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
 
     return {
         code: 'run_timed_out',
-        ...joinedError(
+        ...joined(
             [...(diagnostic ? [diagnostic] : []), lostRun, ...searched],
             [...misaddressed, ...lookFirst(look, lost), ...named]
         )
@@ -420,7 +418,7 @@ function timeoutError(run: RunDetail, look: Look) {
             hint: 'Check the run at the provider before running the action again.'
         })
 
-        return { code, ...joinedError(statusUnread(error), lookFirst(own, error)) }
+        return { code, ...joined(statusUnread(error), lookFirst(own, error)) }
     }
 
     return {

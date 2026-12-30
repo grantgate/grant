@@ -208,7 +208,6 @@ export const SAYINGS = {
     'failure.look_before_another': { fields: hint, params: {} },
     'failure.withheld': { fields: advised, params: {} },
     'failure.withheld_message': { fields: message, params: {} },
-    'failure.withheld_message_look': { fields: advised, params: {} },
     'failure.withheld_hint': { fields: hint, params: {} },
     'failure.withheld_held': { fields: advised, params: {} },
     'failure.withheld_hint_held': { fields: hint, params: {} },
@@ -285,5 +284,16 @@ export const SAYINGS = {
     'failure.cannot_ask': { fields: advised, params: { kind: 'string' } },
     'failure.nothing_to_look_for': { fields: advised, params: {} },
     'failure.unkept_reference': { fields: advised, params: {} },
-    'failure.reads_failed': { fields: advised, params: {} }
+    'failure.reads_failed': { fields: advised, params: {} },
+    // What a connector says where it knows no better.
+    'provider.auth_failed': { fields: hint, params: {} },
+    'provider.permission_denied': { fields: hint, params: {} },
+    'provider.not_found': { fields: hint, params: {} },
+    'provider.invalid_request': { fields: hint, params: {} },
+    'provider.conflict': { fields: hint, params: {} },
+    'provider.rate_limited': { fields: hint, params: {} },
+    'provider.unavailable': { fields: hint, params: {} },
+    'provider.response_too_large': { fields: hint, params: {} },
+    'provider.unknown': { fields: hint, params: {} },
+    'provider.wait_rate_limit': { fields: hint, params: {} }
 } as const satisfies Record<string, Saying>

@@ -2,6 +2,7 @@
 // Error taxonomy shared by every connector (.plan/11 §11). `sentToProvider` decides whether a failed
 // dispatch may be retried (D-11.13, 09 §8.4).
 
+import { type Joined, joined, said, type Words } from '@grantgate/words'
 import type { Logger } from './types.ts'
 
 export type ConnectorErrorCode =
@@ -38,6 +39,11 @@ export interface ConnectorErrorOptions {
      * own to it. It belongs to that hint, so `amended` drops it with a hint that replaces it.
      */
     hintLooksFirst?: boolean
+    /**
+     * Names what Grant wrote of `message` and `hint`, so that a page can say it in another language. Copying
+     * `options` copies it too, past what it names: say something anew with `amended`, which does not.
+     */
+    words?: Words | Joined
 }
 
 /** A `providerMessage` this long may have been cut. */
@@ -64,13 +70,28 @@ export class ConnectorError extends Error {
         }
     }
 
-    /** The same failure said or judged anew, by whoever knows more of it: its code and cause stay. */
+    /**
+     * The same failure said or judged anew, by whoever knows more of it: its code and cause stay. `words` of
+     * `changes` names what is said anew; what stays keeps its name.
+     */
     amended(changes: Partial<ConnectorErrorOptions>, message = this.message): ConnectorError {
         const { hintLooksFirst, ...rest } = this.options
         // Also `hint: undefined`, which takes the hint away.
         const kept = 'hint' in changes ? rest : this.options
+        const options = { ...kept, ...changes }
+        const [renamed, rehinted] = [message !== this.message, 'hint' in changes]
 
-        return new ConnectorError(this.code, message, { ...kept, ...changes }, this.cause)
+        if (renamed || rehinted) {
+            const named = (anew: boolean) => (anew ? changes.words : this.options.words)
+            const { words } = joined(
+                [{ message, words: named(renamed) }],
+                options.hint === undefined ? [] : [{ hint: options.hint, words: named(rehinted) }]
+            )
+            delete options.words
+            if (words) options.words = words
+        }
+
+        return new ConnectorError(this.code, message, options, this.cause)
     }
 
     /**
@@ -80,7 +101,16 @@ export class ConnectorError extends Error {
     static async fromResponse(
         response: Response,
         operation: string,
-        override: { message?: string; hint?: string; now?: Date; rateLimitOnRetryAfter?: boolean } = {}
+        override: {
+            message?: string
+            hint?: string
+            now?: Date
+            rateLimitOnRetryAfter?: boolean
+            /** Names `message` and `hint` of this override. */
+            words?: Words | Joined
+            /** Names what is said where no `message` is given: that `operation` failed, with the status. */
+            failed?: Words
+        } = {}
     ): Promise<ConnectorError> {
         const providerMessage = await readProviderMessage(response)
         const { status } = response
@@ -93,14 +123,20 @@ export class ConnectorError extends Error {
             /rate limit/i.test(providerMessage)
         const code = codeForStatus(status, rateLimited)
         const retryable = code === 'rate_limited' || code === 'unavailable' || code === 'unknown'
-        const message =
-            (code === 'rate_limited' && override.rateLimitOnRetryAfter ? undefined : override.message) ??
-            `${operation} failed: the provider answered HTTP ${status}.`
-
         const waits = code === 'rate_limited' && override.rateLimitOnRetryAfter
-        const hint = waits
-            ? 'Wait for the provider rate limit before trying again.'
-            : (override.hint ?? DEFAULT_HINTS[code])
+        const given = waits ? undefined : override.message
+        const message = given ?? `${operation} failed: the provider answered HTTP ${status}.`
+        const advice = waits
+            ? said('provider.wait_rate_limit', {
+                  hint: 'Wait for the provider rate limit before trying again.'
+              })
+            : override.hint === undefined
+              ? DEFAULT_HINTS[code]
+              : { hint: override.hint, words: override.words }
+        const { words } = joined(
+            [{ message, words: given === undefined ? override.failed : override.words }],
+            advice ? [advice] : []
+        )
         const hintLooksFirst = !waits && override.hint === undefined && HINTS_THAT_LOOK_FIRST.has(code)
         return new ConnectorError(code, message, {
             retryable,
@@ -109,8 +145,9 @@ export class ConnectorError extends Error {
             providerStatus: status,
             ...(providerMessage && { providerMessage }),
             ...(retryAfterMs !== undefined && { retryAfterMs }),
-            ...(hint !== undefined && { hint }),
-            ...(hintLooksFirst && { hintLooksFirst })
+            ...(advice && { hint: advice.hint }),
+            ...(hintLooksFirst && { hintLooksFirst }),
+            ...(words && { words })
         })
     }
 }
@@ -121,21 +158,35 @@ export const isConnectorError = (error: unknown): error is ConnectorError => err
  * What to do about a provider's refusal, where the caller knows no better. Where the provider may have acted,
  * the advice starts with looking there, so that it cannot be read as "do it again".
  */
-const DEFAULT_HINTS: Partial<Record<ConnectorErrorCode, string>> = {
-    auth_failed: 'Check the connection’s credentials, and set them again.',
-    permission_denied: 'Check what the connection’s app or account may do at the provider.',
-    not_found:
-        'Check the names and addresses in the settings, and that the connection’s account can see them.',
-    invalid_request: 'Check the settings against what the provider accepts.',
-    conflict: 'Check its state at the provider before you try again.',
-    rate_limited: 'Wait for the provider’s rate limit to pass, then try again.',
-    unavailable:
-        'The provider is having trouble. Check there whether anything already happened before you try again.',
+const DEFAULT_HINTS: Partial<Record<ConnectorErrorCode, { hint: string; words: Words }>> = {
+    auth_failed: said('provider.auth_failed', {
+        hint: 'Check the connection’s credentials, and set them again.'
+    }),
+    permission_denied: said('provider.permission_denied', {
+        hint: 'Check what the connection’s app or account may do at the provider.'
+    }),
+    not_found: said('provider.not_found', {
+        hint: 'Check the names and addresses in the settings, and that the connection’s account can see them.'
+    }),
+    invalid_request: said('provider.invalid_request', {
+        hint: 'Check the settings against what the provider accepts.'
+    }),
+    conflict: said('provider.conflict', {
+        hint: 'Check its state at the provider before you try again.'
+    }),
+    rate_limited: said('provider.rate_limited', {
+        hint: 'Wait for the provider’s rate limit to pass, then try again.'
+    }),
+    unavailable: said('provider.unavailable', {
+        hint: 'The provider is having trouble. Check there whether anything already happened before you try again.'
+    }),
     // Only HTTP 413 leads here from a response: the request was too large, not the answer.
-    response_too_large:
-        'The request was too large for the provider: send fewer or smaller inputs, or a smaller card.',
-    unknown:
-        'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address and any proxy between Grant and the provider.'
+    response_too_large: said('provider.response_too_large', {
+        hint: 'The request was too large for the provider: send fewer or smaller inputs, or a smaller card.'
+    }),
+    unknown: said('provider.unknown', {
+        hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address and any proxy between Grant and the provider.'
+    })
 }
 
 /** The codes whose default hint says to look at the provider first. */

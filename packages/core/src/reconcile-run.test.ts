@@ -746,8 +746,7 @@ describe('an uncertain dispatch', () => {
         return run().result?.error?.words
     }
     const rejects = (more: object, words?: object) => ({
-        correlate: () =>
-            Promise.reject(Object.assign(failure('auth_failed', { retryable: false, ...more }), words))
+        correlate: () => Promise.reject(failure('auth_failed', { retryable: false, ...more, ...words }))
     })
 
     it('names each sentence of what it tells, around what a search said', async () => {

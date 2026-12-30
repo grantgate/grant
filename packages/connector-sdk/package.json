@@ -33,7 +33,8 @@
     },
     "dependencies": {
         "@grantgate/config-model": "workspace:*",
-        "@grantgate/card-model": "workspace:*"
+        "@grantgate/card-model": "workspace:*",
+        "@grantgate/words": "workspace:*"
     },
     "publishConfig": {
         "access": "public",

@@ -807,13 +807,51 @@ describe('dispatchRun', () => {
         }
     )
 
+    it('keeps a connector’s name for its message beside Grant’s advice, unless the text is cut', async () => {
+        const words = { message: [{ id: 'failure.not_answered' }], hint: [{ id: 'provider.unknown' }] }
+        const said = async (runId: string, hint: string) => {
+            runs.add({ id: runId, status: 'queued' })
+            const lost = target(async () => {
+                throw failure('unavailable', 'unknown', { hint, words })
+            })
+            await dispatchRun(ports, { runId, target: lost, attempt: 1 })
+
+            return runs.events.findLast(({ type }) => type === 'error')?.payload
+        }
+
+        expect(await said('r2', 'Try it again.')).toMatchObject({
+            words: { message: words.message, hint: [{ id: 'failure.look_before_another' }] }
+        })
+        expect(await said('r3', 'x'.repeat(5000))).toMatchObject({
+            words: { id: 'failure.look_before_another' }
+        })
+    })
+
+    // Some sentences arise only on a send like this, where Grant's advice takes the hint's place.
+    it.each([
+        ['a message alone', 'failure.not_answered', {}],
+        ['a message and a hint that does not look first', 'failure.settings_unread', { hint: 'Try again.' }]
+    ])('keeps the one id of %s beside Grant’s advice', async (_case, id, extra) => {
+        const lost = target(async () => {
+            throw failure('unavailable', 'unknown', { ...extra, words: { id } })
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: lost, attempt: 1 })
+
+        expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
+            message: 'unavailable happened',
+            hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
+            words: { message: [{ id }], hint: [{ id: 'failure.look_before_another' }] }
+        })
+    })
+
     it.each([
         ['looks first nowhere', { hint: 'Try it again.' }],
         ['is absent', {}]
     ])('keeps the id of Grant’s withheld sentence when the hint beside it %s', async (_case, extra) => {
         const words = { id: 'failure.withheld_message' }
         const withheld = target(async () => {
-            throw Object.assign(failure('unavailable', 'unknown', extra), { words })
+            throw failure('unavailable', 'unknown', { ...extra, words })
         })
 
         await dispatchRun(ports, { runId: 'r1', target: withheld, attempt: 1 })
@@ -821,7 +859,7 @@ describe('dispatchRun', () => {
         expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
             message: 'unavailable happened',
             hint: expect.stringContaining('If nothing started, cancel this run.'),
-            words: { id: 'failure.withheld_message_look' }
+            words: { message: [words], hint: [{ id: 'failure.look_before_another' }] }
         })
     })
 

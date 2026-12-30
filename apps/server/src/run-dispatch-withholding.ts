@@ -9,7 +9,7 @@ import {
     type ExternalRef
 } from '@grantgate/connector-sdk'
 import { type DispatchAccepted, isPlainRefusal, isStorableText } from '@grantgate/core'
-import { said, type Words } from '@grantgate/words'
+import { joined, said } from '@grantgate/words'
 
 /** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
 const MAX_DEPTH = 8
@@ -184,32 +184,39 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     // Stopping Grant is no fault of the run: what certainly never left may go later.
     const again = retryable || (signal.aborted && sentToProvider === 'no')
     const [code, message, advice] = [error.code, error.message, hint].map((each) => seen.quoted(each))
+    // A parameter is part of the sentence it names, but a connector is not trusted to have kept to that.
+    if (error.options.words && seen.quoted(error.options.words)) delete error.options.words
 
     if (code || message || advice) {
         const own = advice || hint === undefined
 
-        const inPlace = new ConnectorError(
-            code ? 'unknown' : error.code,
-            message ? WITHHELD : error.message,
-            {
-                sentToProvider,
-                retryable: again,
-                hint: own ? WITHHELD_HINT : hint,
-                // Grant's own hint here says to look first; the connector's says so where it did.
-                ...((own || error.options.hintLooksFirst) && { hintLooksFirst: true }),
-                ...(providerStatus !== undefined && { providerStatus }),
-                ...(retryAfterMs !== undefined && { retryAfterMs })
-            }
-        )
+        const [told, advised] = [message ? WITHHELD : error.message, own ? WITHHELD_HINT : hint]
+        const theirs = error.options.words
+        const ours = withheldWords(Boolean(message), Boolean(own))
+        // What stays of the connector's keeps its name, beside Grant's for what is withheld.
+        const words =
+            !theirs || (message && own)
+                ? ours
+                : joined(
+                      [{ message: told, words: message ? ours : theirs }],
+                      [{ hint: advised, words: own ? ours : theirs }]
+                  ).words
 
-        return Object.assign(inPlace, { words: withheldWords(Boolean(message), Boolean(own)) })
+        return new ConnectorError(code ? 'unknown' : error.code, told, {
+            sentToProvider,
+            retryable: again,
+            hint: advised,
+            // Grant's own hint here says to look first; the connector's says so where it did.
+            ...((own || error.options.hintLooksFirst) && { hintLooksFirst: true }),
+            ...(providerStatus !== undefined && { providerStatus }),
+            ...(retryAfterMs !== undefined && { retryAfterMs }),
+            ...(words && { words })
+        })
     }
 
-    if (again === retryable && sentToProvider === error.options.sentToProvider) return error
-    // Of what Grant itself said: the amended error says the same, under the same id.
-    const { words } = error as { words?: Words }
-
-    return Object.assign(error.amended({ sentToProvider, retryable: again }), { words })
+    return again === retryable && sentToProvider === error.options.sentToProvider
+        ? error
+        : error.amended({ sentToProvider, retryable: again })
 }
 
 /** Cuts what a provider answered down to what may be stored, noting the name of what it leaves out. */

@@ -5,7 +5,7 @@
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { type Joined, said, says, type Words } from '@grantgate/words'
+import { type Joined, joined, said, type Words } from '@grantgate/words'
 import { classOf } from './class-of.ts'
 import { isPlainRefusal } from './plain-refusal.ts'
 import type {
@@ -54,8 +54,6 @@ export interface DispatchAccepted {
 interface DispatchFailure {
     code: string
     message: string
-    /** Of what Grant itself says in place of a connector. */
-    words?: Words
     options: {
         retryable: boolean
         sentToProvider: 'no' | 'yes' | 'unknown'
@@ -64,6 +62,8 @@ interface DispatchFailure {
         hint?: string
         /** Of `hint`: it says to look at the provider before anything is run again. */
         hintLooksFirst?: boolean
+        /** Of `message` and `hint`: what names Grant's own sentences in them. */
+        words?: Words | Joined
     }
 }
 
@@ -160,8 +160,7 @@ const unconfirmed = said('failure.claim_unconfirmed', {
 const UNCONFIRMED_CLAIM: DispatchFailure = {
     code: 'dispatch_claim_unconfirmed',
     message: unconfirmed.message,
-    words: unconfirmed.words,
-    options: { retryable: true, sentToProvider: 'no', hint: unconfirmed.hint }
+    options: { retryable: true, sentToProvider: 'no', hint: unconfirmed.hint, words: unconfirmed.words }
 }
 
 const failureResult = (failure: DispatchFailure): RunResult => ({
@@ -172,7 +171,7 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
         ...(failure.options.providerStatus !== undefined && {
             providerStatus: failure.options.providerStatus
         }),
-        ...(failure.words && { words: failure.words })
+        ...(failure.options.words && { words: failure.options.words })
     }
 })
 
@@ -613,7 +612,7 @@ async function attachExternalRef(
 }
 
 /** What was said of a send that leaves the run held, with what frees it. */
-function saidOfDoubt(error: unknown): Omit<LookupError, 'words'> & { words?: Words | Joined } {
+function saidOfDoubt(error: unknown): LookupError {
     const { words, ...of } = lookupError(error)
     // What is no connector's failure is worded as a lookup's, which a send is not.
     if (!isFailure(error)) {
@@ -626,13 +625,11 @@ function saidOfDoubt(error: unknown): Omit<LookupError, 'words'> & { words?: Wor
     }
     // A hint that does not look first may be about a refusal, which this is not known to be.
     if (!of.hintLooksFirst || !of.hint) {
-        // Grant's own sentence in the connector's place keeps its Thai: one saying then holds both.
-        const look =
-            words?.id === 'failure.withheld_message'
-                ? said('failure.withheld_message_look', { message: of.message, hint: LOOK_BEFORE_ANOTHER })
-                : said('failure.look_before_another', { hint: LOOK_BEFORE_ANOTHER })
+        const look = said('failure.look_before_another', { hint: LOOK_BEFORE_ANOTHER })
+        // What named the message stays beside Grant's advice.
+        const both = words ? joined([{ message: of.message, words }], [look]) : look
 
-        return { ...of, ...look, hintLooksFirst: true }
+        return { ...of, ...both, hintLooksFirst: true }
     }
 
     return { ...of, ...heldToo(words, of.message, of.hint), hintLooksFirst: true }
@@ -642,14 +639,15 @@ function saidOfDoubt(error: unknown): Omit<LookupError, 'words'> & { words?: Wor
  * A hint with what frees the run added to it, and what then names both: Grant's own saying has an id for the
  * two together, and a connector's hint is quoted before Grant's addition.
  */
-function heldToo(words: Words | undefined, message: string, theirs: string) {
+function heldToo(words: Words | Joined | undefined, message: string, theirs: string) {
     const both = `${theirs} ${CANCEL_IF_NOT}`
-    if (words?.id === 'failure.withheld') return said('failure.withheld_held', { message, hint: both })
-    if (words?.id === 'failure.withheld_hint') return said('failure.withheld_hint_held', { hint: both })
+    const id = words && 'id' in words ? words.id : undefined
+    if (id === 'failure.withheld') return said('failure.withheld_held', { message, hint: both })
+    if (id === 'failure.withheld_hint') return said('failure.withheld_hint_held', { hint: both })
 
-    return joinedError(
+    return joined(
         [{ message, words }],
-        [{ hint: theirs }, said('failure.cancel_if_not', { hint: CANCEL_IF_NOT })]
+        [{ hint: theirs, words }, said('failure.cancel_if_not', { hint: CANCEL_IF_NOT })]
     )
 }
 
@@ -659,7 +657,7 @@ async function markUncertain(
     at: Date,
     executorState: Record<string, unknown>,
     reason: string,
-    said?: ReturnType<typeof saidOfDoubt> & { providerStatus?: number }
+    said?: LookupError & { providerStatus?: number }
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
@@ -689,7 +687,7 @@ export interface LookupError {
     hintLooksFirst?: boolean
     /** Of what is not a connector's failure: its class, which unlike its message is safe to keep. */
     errorName?: string
-    words?: Words
+    words?: Words | Joined
 }
 
 export function lookupError(error: unknown): LookupError {
@@ -705,16 +703,17 @@ export function lookupError(error: unknown): LookupError {
         }
     }
 
-    const { hint, hintLooksFirst } = error.options
+    const { hint, hintLooksFirst, words } = error.options
     const message = storedText(error.message, MAX_ERROR_TEXT)
+    const advice = hint === undefined ? undefined : storedText(hint, MAX_ERROR_TEXT)
 
     return {
         code: error.code,
         message,
-        ...(hint !== undefined && { hint: storedText(hint, MAX_ERROR_TEXT) }),
+        ...(advice !== undefined && { hint: advice }),
         ...(hintLooksFirst === true && { hintLooksFirst }),
         // Its Thai would say in full what was cut or hidden here.
-        ...(error.words && message === error.message && { words: error.words })
+        ...(words && message === error.message && advice === hint && { words })
     }
 }
 
@@ -728,35 +727,6 @@ export type ReconcileOutcome =
     /** `nextAt` is a database time. Queue the next pass `afterMs` from now on the queue's own clock. */
     | { kind: 'pending'; afterMs: number; nextAt: Date }
     | { kind: 'skipped'; status: string }
-
-/** A sentence of a run's error: with its id where it is Grant's own. */
-export interface Sentence {
-    message?: string | undefined
-    hint?: string | undefined
-    words?: Words | undefined
-}
-
-/**
- * The sentences as one message and one hint, naming each: by its id, or as its English where it has none. A
- * string with no id at all has no list, as its English says all there is.
- */
-export function joinedError(messages: Sentence[], hints: Sentence[]) {
-    const named = (field: 'message' | 'hint', sentences: Sentence[]) => {
-        const parts = sentences.map((each) =>
-            says(each.words, field) ? (each.words as Words) : { english: each[field] as string }
-        )
-
-        return parts.some((part) => 'id' in part) ? parts : undefined
-    }
-    const message = named('message', messages)
-    const hint = named('hint', hints)
-
-    return {
-        message: messages.map((each) => each.message).join(' '),
-        hint: hints.map((each) => each.hint).join(' '),
-        ...((message || hint) && { words: { ...(message && { message }), ...(hint && { hint }) } })
-    }
-}
 
 /** What the answer to a dispatch gave away, when it was a status that neither accepts nor plainly refuses. */
 export function dispatchDiagnostic(run: RunDetail) {
@@ -883,7 +853,7 @@ export async function reconcileUncertainDispatch(
                     error: {
                         // The code under which a result the workflow reports later is still taken.
                         code: 'correlation_timeout',
-                        ...joinedError(
+                        ...joined(
                             diagnostic
                                 ? [
                                       diagnostic,
