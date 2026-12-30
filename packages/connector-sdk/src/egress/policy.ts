@@ -2,6 +2,7 @@
 // What SafeFetch may reach (.plan/13 §7.1–§7.3): scheme, userinfo, port, the connection's host allowlist,
 // GRANT_EGRESS_ALLOW_PRIVATE and the address of every hop. Pure; the transport only connects.
 
+import { joined, said, type Words } from '@grantgate/words'
 import { ConnectorError } from '../errors.ts'
 import {
     type Address,
@@ -84,15 +85,27 @@ export interface EgressPolicy {
     hostAllowlist?: readonly string[]
 }
 
-const blocked = (message: string, hint?: string) =>
-    new ConnectorError('egress_blocked', message, {
+const blocked = (
+    { message, hint, words }: { message: string; hint?: string; words: Words },
+    advice?: { hint: string; words: Words }
+) => {
+    const both = advice ? joined([{ message, words }], [advice]).words : words
+    const shown = advice?.hint ?? hint
+
+    return new ConnectorError('egress_blocked', message, {
         retryable: false,
         sentToProvider: 'no',
-        ...(hint && { hint })
+        ...(shown && { hint: shown }),
+        ...(both && { words: both })
     })
+}
 
-const PRIVATE_HINT =
-    'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE (13 §7.3).'
+const PRIVATE_HINT = said('egress.allow_private', {
+    hint: 'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE (13 §7.3).'
+})
+
+const needsHttps = (host: string) =>
+    said('egress.needs_https', { params: { host }, message: `${host} must be reached over https.` })
 
 /** Lowercase, without a trailing dot or IPv6 brackets. */
 export const normalizeHost = (hostname: string) =>
@@ -144,7 +157,7 @@ export function checkUrl(
     try {
         url = new URL(input)
     } catch {
-        throw blocked('The URL is not valid.')
+        throw blocked(said('egress.invalid_url', { message: 'The URL is not valid.' }))
     }
 
     const host = normalizeHost(url.hostname)
@@ -154,35 +167,46 @@ export function checkUrl(
         (literal !== undefined && privateAllowed(literal, host, policy.privateAccess))
 
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-        throw blocked(`Grant only makes https requests, not ${url.protocol}.`)
+        const message = `Grant only makes https requests, not ${url.protocol}.`
+
+        throw blocked(said('egress.not_https', { params: { protocol: url.protocol }, message }))
     }
 
     // Named first: whatever else is wrong, the real reason is that Grant never calls these.
     if (METADATA_HOSTNAMES.includes(host) || (literal && classifyAddress(literal) === 'metadata')) {
-        throw blocked(`${host} is a cloud metadata service, which Grant never calls.`)
+        const message = `${host} is a cloud metadata service, which Grant never calls.`
+
+        throw blocked(said('egress.metadata_service', { params: { host }, message }))
     }
 
     // http only to destinations an operator opted in (13 §7.1 step 1), by name or by range. A host name in
     // an allowed range is known only after DNS, so where Grant resolves, checkResolved decides; where it
     // cannot (Workers), only listed names and literals can use http.
     if (url.protocol === 'http:' && !inPrivateList && (literal !== undefined || !options.resolves)) {
-        throw blocked(`${host} must be reached over https.`, PRIVATE_HINT)
+        throw blocked(needsHttps(host), PRIVATE_HINT)
     }
 
     if (url.username !== '' || url.password !== '') {
-        throw blocked('URLs with a user name or password are not allowed. Send credentials as a header.')
+        const message = 'URLs with a user name or password are not allowed. Send credentials as a header.'
+
+        throw blocked(said('egress.userinfo', { message }))
     }
 
     const allowlisted = (policy.hostAllowlist ?? []).some((pattern) => hostMatches(host, pattern))
 
     if (policy.hostAllowlist && policy.hostAllowlist.length > 0 && !allowlisted) {
-        throw blocked(`${host} is not in this connection's host allowlist.`)
+        const message = `${host} is not in this connection's host allowlist.`
+
+        throw blocked(said('egress.not_allowlisted', { params: { host }, message }))
     }
 
     if (!allowlisted && !(url.protocol === 'https:' ? HTTPS_PORTS : HTTP_PORTS).has(url.port)) {
         throw blocked(
-            `Port ${url.port} is not allowed.`,
-            "Use 443 or 8443, or add the host to the connection's host allowlist."
+            said('egress.port', {
+                params: { port: url.port },
+                message: `Port ${url.port} is not allowed.`,
+                hint: "Use 443 or 8443, or add the host to the connection's host allowlist."
+            })
         )
     }
 
@@ -204,11 +228,18 @@ export function checkAddress(address: Address, host: string, policy: EgressPolic
     const shown = formatAddress(embeddedIPv4(address) ?? address)
 
     if (verdict === 'metadata') {
-        throw blocked(`${host} points at a cloud metadata address (${shown}), which Grant never calls.`)
+        const message = `${host} points at a cloud metadata address (${shown}), which Grant never calls.`
+
+        throw blocked(said('egress.metadata_address', { params: { host, address: shown }, message }))
     }
 
     if (verdict === 'private' && !privateAllowed(address, host, policy.privateAccess)) {
-        throw blocked(`${host} points at a private address (${shown}).`, PRIVATE_HINT)
+        const message = `${host} points at a private address (${shown}).`
+
+        throw blocked(
+            said('egress.private_address', { params: { host, address: shown }, message }),
+            PRIVATE_HINT
+        )
     }
 }
 
@@ -222,17 +253,21 @@ export function checkResolved(
     policy: EgressPolicy
 ): Address[] {
     if (addresses.length === 0) {
-        throw new ConnectorError('unavailable', `${checked.host} did not resolve to any address.`, {
-            retryable: true,
-            sentToProvider: 'no'
+        const { message, words } = said('egress.no_address', {
+            params: { host: checked.host },
+            message: `${checked.host} did not resolve to any address.`
         })
+
+        throw new ConnectorError('unavailable', message, { retryable: true, sentToProvider: 'no', words })
     }
 
     const parsed = addresses.map((text) => {
         const address = parseAddress(text)
 
         if (!address) {
-            throw blocked(`${checked.host} resolved to something that is not an IP address.`)
+            const message = `${checked.host} resolved to something that is not an IP address.`
+
+            throw blocked(said('egress.not_ip', { params: { host: checked.host }, message }))
         }
 
         return address
@@ -243,7 +278,7 @@ export function checkResolved(
 
         // An http destination must be opted in by name or range, even when its address is public.
         if (checked.needsPrivateAccess && !privateAllowed(address, checked.host, policy.privateAccess)) {
-            throw blocked(`${checked.host} must be reached over https.`, PRIVATE_HINT)
+            throw blocked(needsHttps(checked.host), PRIVATE_HINT)
         }
     }
 

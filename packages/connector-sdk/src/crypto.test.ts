@@ -6,15 +6,16 @@ import {
     base64UrlEncode,
     decodeJwt,
     hmacSha256,
-    normalizePrivateKey,
-    readPrivateKey,
-    signJwtRs256,
+    normalizePrivateKey as normalized,
+    readPrivateKey as read,
+    signJwtRs256 as signed,
     timingSafeEqual,
     toHex,
     verifyRs256
 } from './crypto.ts'
 import { ConnectorError } from './errors.ts'
 import { type FakeGitHub, fakeGitHub } from './testing/index.ts'
+import { told } from './told.fixtures.ts'
 
 let github: FakeGitHub
 
@@ -49,6 +50,8 @@ async function verifies(token: string, pem: string): Promise<boolean> {
         new TextEncoder().encode(`${header}.${claims}`)
     )
 }
+
+const [normalizePrivateKey, readPrivateKey, signJwtRs256] = [told(normalized), told(read), told(signed)]
 
 describe('normalizePrivateKey', () => {
     it('keeps PKCS#8 and wraps PKCS#1 into the same PKCS#8 key', () => {

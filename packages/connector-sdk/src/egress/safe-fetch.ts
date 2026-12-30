@@ -3,6 +3,7 @@
 // address is resolved once and the connection pinned to it (on Node), redirects are followed by hand,
 // and responses are capped in time and size. The transport is the only part that differs per edition.
 
+import { joined, said, type Words } from '@grantgate/words'
 import { ConnectorError } from '../errors.ts'
 import type { Logger, SafeFetch, SafeRequestInit } from '../types.ts'
 import type { Address } from './ip.ts'
@@ -89,14 +90,11 @@ function bodyBytes(body: BodyInit | null | undefined): { bytes?: Uint8Array; con
         return { bytes: new Uint8Array(body) }
     }
 
-    throw new ConnectorError(
-        'invalid_request',
-        'SafeFetch sends string, URLSearchParams or byte bodies only.',
-        {
-            retryable: false,
-            sentToProvider: 'no'
-        }
-    )
+    const { message, words } = said('egress.body_type', {
+        message: 'SafeFetch sends string, URLSearchParams or byte bodies only.'
+    })
+
+    throw new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', words })
 }
 
 /** The request left on an earlier hop, so a failure now cannot mean "never sent". */
@@ -120,15 +118,17 @@ function headersOf(init: SafeRequestInit): Headers {
     }
 
     if (!headers || [...headers].some(([, value]) => NOT_IN_A_HEADER.test(value))) {
-        throw new ConnectorError(
-            'invalid_request',
-            'The request cannot be sent: a header has a name or a value that HTTP does not allow.',
-            {
-                retryable: false,
-                sentToProvider: 'no',
-                hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
-            }
-        )
+        const { message, hint, words } = said('egress.header', {
+            message: 'The request cannot be sent: a header has a name or a value that HTTP does not allow.',
+            hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
+        })
+
+        throw new ConnectorError('invalid_request', message, {
+            retryable: false,
+            sentToProvider: 'no',
+            hint,
+            words
+        })
     }
 
     return headers
@@ -141,14 +141,16 @@ function limit(value: number | undefined, name: string, fallback: number, min: n
     }
 
     if (Number.isNaN(value) || value < min || (Number.isFinite(value) && !Number.isInteger(value))) {
-        throw new ConnectorError(
-            'invalid_request',
-            `SafeFetch ${name} must be a whole number of at least ${min}.`,
-            {
-                retryable: false,
-                sentToProvider: 'no'
-            }
-        )
+        const { message, words } = said('egress.limit', {
+            params: { name, min },
+            message: `SafeFetch ${name} must be a whole number of at least ${min}.`
+        })
+
+        throw new ConnectorError('invalid_request', message, {
+            retryable: false,
+            sentToProvider: 'no',
+            words
+        })
     }
 
     return value
@@ -162,15 +164,21 @@ export function abortError(
 ): ConnectorError {
     const reason = signal.reason as { name?: string } | undefined
 
-    return reason?.name === 'TimeoutError'
-        ? new ConnectorError('timeout', `${host || 'The provider'} did not answer in time.`, {
-              retryable: true,
-              sentToProvider
-          })
-        : new ConnectorError('cancelled', `The request to ${host || 'the provider'} was cancelled.`, {
-              retryable: false,
-              sentToProvider
-          })
+    if (reason?.name === 'TimeoutError') {
+        const message = `${host || 'The provider'} did not answer in time.`
+        const { words } = host
+            ? said('egress.no_answer', { params: { host }, message })
+            : said('egress.no_answer_provider', { message })
+
+        return new ConnectorError('timeout', message, { retryable: true, sentToProvider, words })
+    }
+
+    const message = `The request to ${host || 'the provider'} was cancelled.`
+    const { words } = host
+        ? said('egress.cancelled', { params: { host }, message })
+        : said('egress.cancelled_provider', { message })
+
+    return new ConnectorError('cancelled', message, { retryable: false, sentToProvider, words })
 }
 
 async function readCapped(
@@ -180,11 +188,19 @@ async function readCapped(
     signal: AbortSignal,
     bodiless: boolean
 ): Promise<Uint8Array> {
-    const tooLarge = () =>
-        new ConnectorError('response_too_large', `${host} sent more than ${Math.floor(cap / 1024)} KB.`, {
-            retryable: false,
-            sentToProvider: 'yes'
+    const tooLarge = () => {
+        const kb = Math.floor(cap / 1024)
+        const { message, words } = said('egress.too_large', {
+            params: { host, kb },
+            message: `${host} sent more than ${kb} KB.`
         })
+
+        return new ConnectorError('response_too_large', message, {
+            retryable: false,
+            sentToProvider: 'yes',
+            words
+        })
+    }
     const declared = Number(response.headers.get('content-length') ?? Number.NaN)
 
     // HEAD and 304 state the length of a body they never send.
@@ -213,12 +229,14 @@ async function readCapped(
         }
 
         // The server answered, then the body stopped: a timeout or cancel, or a broken connection.
-        throw signal.aborted
-            ? abortError(signal, host, 'yes')
-            : new ConnectorError('unavailable', `The connection to ${host} broke while reading its answer.`, {
-                  retryable: true,
-                  sentToProvider: 'yes'
-              })
+        if (signal.aborted) throw abortError(signal, host, 'yes')
+
+        const { message, words } = said('egress.broke', {
+            params: { host },
+            message: `The connection to ${host} broke while reading its answer.`
+        })
+
+        throw new ConnectorError('unavailable', message, { retryable: true, sentToProvider: 'yes', words })
     }
 
     const out = new Uint8Array(size)
@@ -324,42 +342,55 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
 
                     if (status < 200 || status > 599) {
                         response.cancel()
-                        throw new ConnectorError(
-                            'invalid_request',
-                            `${checked.host} answered with HTTP ${status}, which is not a valid response.`,
-                            { retryable: false, sentToProvider: 'yes', providerStatus: status }
-                        )
+                        const { message, words } = said('egress.bad_status', {
+                            params: { host: checked.host, status },
+                            message: `${checked.host} answered with HTTP ${status}, which is not a valid response.`
+                        })
+
+                        throw new ConnectorError('invalid_request', message, {
+                            retryable: false,
+                            sentToProvider: 'yes',
+                            providerStatus: status,
+                            words
+                        })
                     }
 
                     if (REDIRECTS.has(status) && init.redirect === 'error' && !manual) {
                         response.cancel()
-                        throw new ConnectorError(
-                            'invalid_request',
-                            `${checked.host} redirected, which this request does not allow.`,
-                            {
-                                retryable: false,
-                                sentToProvider: 'yes',
-                                providerStatus: status
-                            }
-                        )
+                        const { message, words } = said('egress.redirect_refused', {
+                            params: { host: checked.host },
+                            message: `${checked.host} redirected, which this request does not allow.`
+                        })
+
+                        throw new ConnectorError('invalid_request', message, {
+                            retryable: false,
+                            sentToProvider: 'yes',
+                            providerStatus: status,
+                            words
+                        })
                     }
 
                     const location = response.headers.get('location')
 
                     if (REDIRECTS.has(status) && location !== null && !manual) {
                         response.cancel()
-                        const redirected = (message: string, code: 'invalid_request' | 'egress_blocked') =>
+                        const redirected = (
+                            { message, words }: { message: string; words: Words },
+                            code: 'invalid_request' | 'egress_blocked' = 'invalid_request'
+                        ) =>
                             new ConnectorError(code, message, {
                                 retryable: false,
                                 sentToProvider: 'yes',
-                                providerStatus: status
+                                providerStatus: status,
+                                words
                             })
+                        const params = { host: checked.host }
 
                         if (hop >= maxRedirects) {
-                            throw redirected(
-                                `${checked.host} redirected more than ${maxRedirects} times.`,
-                                'invalid_request'
-                            )
+                            const message = `${checked.host} redirected more than ${maxRedirects} times.`
+                            const both = { ...params, max: maxRedirects }
+
+                            throw redirected(said('egress.too_many_redirects', { params: both, message }))
                         }
 
                         let next: URL
@@ -367,14 +398,15 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                         try {
                             next = new URL(location, checked.url)
                         } catch {
-                            throw redirected(`${checked.host} sent an invalid redirect.`, 'invalid_request')
+                            const message = `${checked.host} sent an invalid redirect.`
+
+                            throw redirected(said('egress.invalid_redirect', { params, message }))
                         }
 
                         if (checked.url.protocol === 'https:' && next.protocol === 'http:') {
-                            throw redirected(
-                                `${checked.host} redirected from https to http, which Grant does not follow.`,
-                                'egress_blocked'
-                            )
+                            const message = `${checked.host} redirected from https to http, which Grant does not follow.`
+
+                            throw redirected(said('egress.downgrade', { params, message }), 'egress_blocked')
                         }
 
                         if (next.origin !== checked.url.origin) {
@@ -416,19 +448,31 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
             }
 
             // Nothing should get here; if it does, it still says what happened and whether it was sent.
-            throw controller.signal.aborted
-                ? abortError(controller.signal, host, status > 0 ? 'yes' : 'unknown')
-                : new ConnectorError(
-                      'unknown',
-                      `The request to ${host || 'the provider'} failed unexpectedly.`,
-                      {
-                          retryable: false,
-                          sentToProvider: status > 0 ? 'yes' : 'unknown',
-                          hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address in the connection’s settings and any proxy between Grant and the provider.',
-                          hintLooksFirst: true
-                      },
-                      error
-                  )
+            if (controller.signal.aborted) {
+                throw abortError(controller.signal, host, status > 0 ? 'yes' : 'unknown')
+            }
+
+            const message = `The request to ${host || 'the provider'} failed unexpectedly.`
+            const failed = host
+                ? said('egress.unexpected', { params: { host }, message })
+                : said('egress.unexpected_provider', { message })
+            const advice = said('egress.check_before_again', {
+                hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address in the connection’s settings and any proxy between Grant and the provider.'
+            })
+            const { words } = joined([{ message, words: failed.words }], [advice])
+
+            throw new ConnectorError(
+                'unknown',
+                message,
+                {
+                    retryable: false,
+                    sentToProvider: status > 0 ? 'yes' : 'unknown',
+                    hint: advice.hint,
+                    hintLooksFirst: true,
+                    ...(words && { words })
+                },
+                error
+            )
         } finally {
             clearTimeout(timer)
             init.signal?.removeEventListener('abort', onCallerAbort)

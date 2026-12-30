@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
+import { told } from '../told.fixtures.ts'
 import { classifyAddress, formatAddress, parseAddress, parseCidr, parseIPv6 } from './ip.ts'
 import {
-    checkResolved,
-    checkUrl,
     describeAllowlist,
     type EgressPolicy,
     NO_PRIVATE_ACCESS,
-    parseEgressAllowPrivate
+    parseEgressAllowPrivate,
+    checkResolved as resolved,
+    checkUrl as urlChecked
 } from './policy.ts'
+
+const [checkUrl, checkResolved] = [told(urlChecked), told(resolved)]
 
 const open: EgressPolicy = { privateAccess: NO_PRIVATE_ACCESS }
 

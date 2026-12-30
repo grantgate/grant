@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest'
-import { createFetchTransport } from './fetch-transport.ts'
+import { told } from '../told.fixtures.ts'
+import { createFetchTransport as create } from './fetch-transport.ts'
 
 const request = (method: string, body?: Uint8Array) => ({
     url: new URL('https://api.example.com/x'),
@@ -10,6 +11,8 @@ const request = (method: string, body?: Uint8Array) => ({
     addresses: [],
     signal: new AbortController().signal
 })
+
+const createFetchTransport: typeof create = (fetchImpl) => ({ send: told(create(fetchImpl).send) })
 
 describe('createFetchTransport', () => {
     it('reports a request fetch refuses as the caller’s mistake, before sending', async () => {
