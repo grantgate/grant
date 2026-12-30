@@ -17,6 +17,7 @@ import type {
     RunUnstarted
 } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
+import type { Words } from '@grantgate/words'
 import type { ErrorTerms } from './error-words.ts'
 
 export class ApiError extends Error {
@@ -897,11 +898,18 @@ export interface RunRefusing {
     status: RunStatus
 }
 
+/** What a rule says of an action. `words` is there where the reason is Grant's, not the rule writer's. */
+export interface RuleSaid {
+    ruleId: string
+    reason: string
+    words?: Words
+}
+
 /** Why a button cannot be pressed by this person now. */
-export type Blocked = { title: string; detail: string } & (
+export type Blocked = { title: string; detail: string; words?: Words } & (
     | { code: 'auth.forbidden'; permission: 'action.run' }
     | { code: 'run.not_in_run_list'; teamsOnly?: true }
-    | { code: 'run.rule_blocked'; reasons: Array<{ ruleId: string; reason: string }> }
+    | { code: 'run.rule_blocked'; reasons: RuleSaid[] }
     /** The action's own condition could not be evaluated. */
     | { code: 'run.unavailable' }
     | { code: 'run.freeze_active'; freezeReason: string | null; freezeEndsAt: string | null }
@@ -917,7 +925,7 @@ export interface ActionOffer {
     dangerous: boolean
     recommended: boolean
     recommendReason: string | null
-    warnings: Array<{ ruleId: string; reason: string }>
+    warnings: RuleSaid[]
     inputs: LinkInput[]
     /** What a press sends as `X-Grant-Confirm`, and what the person types first; null sends none. */
     confirm:
@@ -951,7 +959,7 @@ export interface ActionPlace {
     } | null
     lastSucceeded: LastSucceeded | null
     /** Set when nothing can be offered here at all. */
-    blocked: { code: 'run.policy_unavailable'; title: string; detail: string } | null
+    blocked: { code: 'run.policy_unavailable'; title: string; detail: string; words?: Words } | null
     /** Recommended first, then as the configuration orders them. */
     actions: ActionOffer[]
 }
@@ -964,6 +972,8 @@ export interface ReleaseActions {
     places: ActionPlace[]
     /** Says that actions may be missing. */
     incomplete: string | null
+    /** The sentences `incomplete` joins. */
+    incompleteWords?: Words[]
 }
 
 /** A run in a list. */

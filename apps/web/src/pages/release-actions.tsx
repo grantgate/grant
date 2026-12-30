@@ -20,6 +20,8 @@ import {
     type ReleaseActions
 } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { Titled } from '../said.tsx'
+import { shownSentences, titled } from '../server-words.ts'
 import { StatusStamp } from '../status.tsx'
 import { Trail } from '../trail.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -397,6 +399,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
     const forbidden = places
         .flatMap((place) => place.actions)
         .find((offer) => offer.blocked?.code === 'auth.forbidden')?.blocked
+    const short = data?.incomplete ? shownSentences(data.incompleteWords, data.incomplete) : undefined
 
     const form = ({ environment, offer: pressed, key, started, ...then }: Open, place: ActionPlace) => {
         const offer = place.actions.find((each) => each.id === pressed.id)
@@ -405,6 +408,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         const current = data as NonNullable<typeof data>
         // Not listed where the list does not have everything: it may only have been left out.
         const untold = !offer && !place.blocked && current.incomplete !== null
+        const gone = place.blocked && titled(place.blocked)
         const changed =
             !started &&
             (current.releaseRevision !== then.releaseRevision ||
@@ -466,13 +470,8 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                         tag: release.tag,
                         environment: environment?.name
                     }}
-                    unavailable={
-                        offer || untold
-                            ? undefined
-                            : place.blocked
-                              ? `${place.blocked.title}. ${place.blocked.detail}`
-                              : t('releases.unavailable')
-                    }
+                    unavailable={offer || untold ? undefined : gone ? gone.text : t('releases.unavailable')}
+                    unavailableLang={offer || untold ? undefined : gone?.lang}
                     blockedWhy={
                         organization.stopped ? (
                             <p className="text-sm">{t('releases.stopped')}</p>
@@ -697,14 +696,14 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
             {data?.incomplete && (
                 <p role="alert" className="note note--care">
                     <WarnIcon />
-                    <span>{data.incomplete}</span>
+                    <span lang={short?.lang}>{short?.text}</span>
                 </p>
             )}
             {forbidden && (
                 <div id="actions-forbidden" className="note">
                     <InfoIcon />
                     <p>
-                        <strong>{forbidden.title}.</strong> {forbidden.detail}
+                        <Titled said={forbidden} />
                     </p>
                 </div>
             )}

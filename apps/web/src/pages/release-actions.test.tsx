@@ -228,6 +228,53 @@ describe('what may be run on a release', () => {
     })
 })
 
+describe('what the server says, in a Thai page', () => {
+    afterEach(() => chooseLocale('en', false))
+
+    it('words a missing permission and what may be missing by their ids', async () => {
+        await act(async () => void (await chooseLocale('th', false)))
+        const viewer = {
+            code: 'auth.forbidden' as const,
+            permission: 'action.run' as const,
+            title: 'Needs action.run',
+            detail: 'Ask a project admin.',
+            words: { id: 'auth.forbidden.action_run' }
+        }
+        api.actions = offered([place(production, offer('ship', 'Ship', { blocked: viewer }))], {
+            incomplete: 'An action is not shown.',
+            incompleteWords: [{ id: 'incomplete.unevaluated' }]
+        })
+
+        await open()
+
+        const page = container.textContent
+        expect(page).toContain('คุณไม่มีสิทธิ์ action.run คุณยังไม่มีสิทธิ์รัน Action')
+        expect(page).toContain('มี Action ที่ไม่แสดง')
+        expect(page).not.toContain('Ask a project admin')
+        expect(page).not.toContain('An action is not shown')
+        expect(container.querySelector('[lang="en"]')).toBeNull()
+    })
+
+    it('marks as English what it has no Thai for, in a form that can no longer run too', async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship'))])
+        api.posts = [problem(404, 'not_found', 'Not found', 'Choose a published action.')]
+        await open()
+        await press('Ship')
+        await act(async () => void (await chooseLocale('th', false)))
+        const blocked = {
+            code: 'run.policy_unavailable' as const,
+            title: 'Cannot judge',
+            detail: 'Try later.'
+        }
+        api.actions = offered([{ ...place(production), blocked }])
+
+        await press('รัน Ship')
+
+        const english = [...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)
+        expect(english).toContain('Cannot judge. Try later.')
+    })
+})
+
 describe('the places of a release', () => {
     const at = (id: string, order: number): NonNullable<ActionPlace['environment']> => ({
         id,

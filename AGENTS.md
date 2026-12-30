@@ -73,7 +73,8 @@ These are enforced by dependency-cruiser and Biome. Do not work around them.
   `@grantgate/config-model` and `@grantgate/auth`. Do not invent new spellings.
 - Errors shown to users say what is wrong and how to fix it. Never fail silently.
 - A sentence the server says to a person is written inside `said()` of `@grantgate/words`, with an id from
-  its registry and the values it names, so that a page can say it in another language.
+  its registry and the values it names, so that a page can say it in another language. Its Thai goes in
+  `apps/web/locales/th/words.json`.
 
 ## Testing
 

@@ -22,6 +22,7 @@ import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from
 import { Trans, useTranslation } from 'react-i18next'
 import type { ActionOffer, ActionPlace, Blocked, ListedRun } from '../api.ts'
 import { i18n } from '../i18n.ts'
+import { RuleReason, Titled } from '../said.tsx'
 import { StatusStamp } from '../status.tsx'
 import { gateOf, otherBuild } from './release-shape.ts'
 import { ageText, timeText } from './shown.ts'
@@ -88,7 +89,7 @@ export function Place({
             )}
             {blocked && (
                 <p className="text-s">
-                    <strong>{blocked.title}.</strong> {blocked.detail}
+                    <Titled said={blocked} />
                 </p>
             )}
             {children ?? (
@@ -256,7 +257,13 @@ function Offers({ place, held, focus, onFocused, onPress, unconfirmed }: Pressin
                             key: warning.ruleId,
                             icon: <WarnIcon />,
                             tone: 'care' as const,
-                            content: t('releases.warning', { reason: warning.reason })
+                            content: (
+                                <Trans
+                                    ns="operate"
+                                    i18nKey="releases.warning"
+                                    values={{ reason: <RuleReason key="reason" rule={warning} /> }}
+                                />
+                            )
                         }))
                     ]
                     if (own) {
@@ -398,7 +405,7 @@ export function Why({ id, blocked }: { id?: string; blocked: Blocked }) {
     return (
         <div id={id} className="text-sm">
             <p>
-                <strong>{blocked.title}.</strong> {blocked.detail}
+                <Titled said={blocked} />
             </p>
             {holder && (
                 <p>{t('releases.runHolder', { number: holder.number, word: t(HOLDER[holder.status]) })}</p>
@@ -406,7 +413,9 @@ export function Why({ id, blocked }: { id?: string; blocked: Blocked }) {
             {blocked.code === 'run.rule_blocked' && (
                 <ul className="list-disc pl-5">
                     {blocked.reasons.map((rule) => (
-                        <li key={rule.ruleId}>{rule.reason}</li>
+                        <li key={rule.ruleId}>
+                            <RuleReason rule={rule} />
+                        </li>
                     ))}
                 </ul>
             )}

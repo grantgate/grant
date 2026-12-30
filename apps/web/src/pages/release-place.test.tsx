@@ -129,6 +129,65 @@ describe('an environment of the action panel', () => {
         expect(gate()).toBe('เปิด')
     })
 
+    it('says in Thai what the server names, and marks the English it does not as English', async () => {
+        await chooseLocale('th', false)
+        const rerun = {
+            code: 'run.rerun_not_allowed' as const,
+            title: 'Rerun not allowed',
+            detail: 'Run #4 counts.',
+            words: { id: 'run.rerun_not_allowed.after', params: { number: 4 } },
+            blockedBy: { id: 'r', number: 4, status: 'succeeded' as const }
+        }
+        const unknown = {
+            code: 'run.unavailable' as const,
+            title: 'Action unavailable',
+            detail: 'Newer words.'
+        }
+
+        await show(
+            production(
+                offer('ship', {
+                    blocked: rerun,
+                    warnings: [
+                        { ruleId: 'mine', reason: 'Ask Kim first.' },
+                        {
+                            ruleId: 'grant',
+                            reason: 'Rule "slow" matched',
+                            words: { id: 'rule.matched', params: { name: 'slow' } }
+                        }
+                    ]
+                }),
+                offer('old', { blocked: unknown })
+            )
+        )
+
+        expect(text()).toContain('รันซ้ำไม่ได้ ')
+        expect(text()).toContain('Run #4')
+        expect(text()).not.toContain('Rerun not allowed')
+        expect(text()).toContain('Rule "slow" ตรงเงื่อนไข')
+        expect(text()).toContain('Ask Kim first.')
+        const english = [...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)
+        // Not the writer's own words: nothing says which language those are in.
+        expect(english).toEqual(['Action unavailable.', 'Newer words.'])
+    })
+
+    it('names a gate that is shut for a place in the language shown', async () => {
+        const blocked = {
+            code: 'run.policy_unavailable' as const,
+            title: 'Calendar policy could not be evaluated',
+            detail: 'Ask an administrator.',
+            words: { id: 'run.policy_unavailable.ask' }
+        }
+        await show({ ...production(), blocked })
+        expect(text()).toContain('Calendar policy could not be evaluated. Ask an administrator.')
+
+        await act(async () => void (await chooseLocale('th', false)))
+
+        expect(text()).toContain('อ่านปฏิทินของ Environment ไม่ได้')
+        expect(text()).not.toContain('Calendar policy')
+        expect(container.querySelector('[lang="en"]')).toBeNull()
+    })
+
     it('never gives a dangerous action the main button', async () => {
         await show(
             production(

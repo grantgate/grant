@@ -6,6 +6,7 @@ import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type { GateProps } from '@grantgate/ui'
 import type { TFunction } from 'i18next'
 import type { ActionPlace, Blocked, ListedRun } from '../api.ts'
+import { shownWords } from '../server-words.ts'
 
 export type Placed = ActionPlace & { environment: NonNullable<ActionPlace['environment']> }
 
@@ -79,7 +80,11 @@ const ofPerson = (blocked: Blocked | null) =>
 
 /** What a place's gate asks for. None where there is nothing to say. */
 export function gateOf(place: ActionPlace, t: TFunction<'operate'>): GateProps | undefined {
-    if (place.blocked) return { state: 'shut', title: place.blocked.title }
+    if (place.blocked) {
+        const { text, lang } = shownWords(place.blocked.words, 'title', place.blocked.title)
+
+        return { state: 'shut', title: text, lang }
+    }
 
     const offers = place.actions.filter((offer) => !ofPerson(offer.blocked))
     // Where each refuses the person, nothing here can be called open.

@@ -8,5 +8,6 @@ import errors from './errors.json'
 import guide from './guide.json'
 import operate from './operate.json'
 import settings from './settings.json'
+import words from './words.json'
 
-export default { common, operate, build, settings, errors, guide, audit }
+export default { common, operate, build, settings, errors, guide, audit, words }
