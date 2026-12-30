@@ -13,8 +13,12 @@ import {
     type DispatchRequest,
     type DispatchResult,
     type Executor,
+    type Joined,
+    joined,
     type Logger,
-    MASK
+    MASK,
+    said,
+    type Words
 } from '@grantgate/connector-sdk'
 import { keptOf } from './answer.ts'
 import {
@@ -32,8 +36,11 @@ import { baseUrlOf, joinPath } from './url.ts'
 
 const MAX_ANSWER_BYTES = 1024 * 1024
 
-const notSent = (message: string, hint: string) =>
-    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
+const notSent = ({ message, hint, words }: { message: string; hint: string; words?: Words }) => {
+    const options = { retryable: false, sentToProvider: 'no' as const, hint, ...(words && { words }) }
+
+    return new ConnectorError('invalid_request', message, options)
+}
 
 /** Plain JSON only: a secret reference, or anything with a class of its own, never goes in a body (D-18). */
 const isJson = (value: unknown): boolean =>
@@ -67,8 +74,10 @@ function bodyOf(
 ): string | undefined {
     if (mapping.kind === 'inputs') {
         throw notSent(
-            'An HTTP request takes a JSON body, not string inputs.',
-            'Change the action’s mapping to a JSON body.'
+            said('http.string_inputs', {
+                message: 'An HTTP request takes a JSON body, not string inputs.',
+                hint: 'Change the action’s mapping to a JSON body.'
+            })
         )
     }
 
@@ -78,20 +87,34 @@ function bodyOf(
 
     if (!isJson(value)) {
         throw notSent(
-            'The body holds a value that is not plain JSON. Secrets go only in headers and auth.',
-            'Map only text, numbers, booleans, timestamps, lists and maps in the action’s mapping.'
+            said('http.not_json', {
+                message:
+                    'The body holds a value that is not plain JSON. Secrets go only in headers and auth.',
+                hint: 'Map only text, numbers, booleans, timestamps, lists and maps in the action’s mapping.'
+            })
         )
     }
 
     if (method === 'GET') {
         if (isPlain(value) && Object.keys(value).length === 0) return undefined
 
-        throw notSent('A GET request sends no body.', 'Remove the action’s mapping, or change the method.')
+        throw notSent(
+            said('http.get_body', {
+                message: 'A GET request sends no body.',
+                hint: 'Remove the action’s mapping, or change the method.'
+            })
+        )
     }
 
     if (contentType === 'json') return jsonText(value)
-    if (!isPlain(value))
-        throw notSent('A form body is a map of fields.', 'Map fields, or use contentType json.')
+    if (!isPlain(value)) {
+        throw notSent(
+            said('http.form_map', {
+                message: 'A form body is a map of fields.',
+                hint: 'Map fields, or use contentType json.'
+            })
+        )
+    }
 
     const form = new URLSearchParams()
 
@@ -99,8 +122,11 @@ function bodyOf(
         for (const each of Array.isArray(item) ? item : [item]) {
             if (Array.isArray(each) || isPlain(each)) {
                 throw notSent(
-                    `A form body takes single values or lists of them, and ${key} is nested.`,
-                    'Flatten the mapping, or use contentType json.'
+                    said('http.form_nested', {
+                        params: { key },
+                        message: `A form body takes single values or lists of them, and ${key} is nested.`,
+                        hint: 'Flatten the mapping, or use contentType json.'
+                    })
                 )
             }
 
@@ -110,6 +136,10 @@ function bodyOf(
 
     return form.toString()
 }
+
+const UNSENDABLE =
+    'cannot be sent: it is over 8 KB, or holds a line break, a control character or one outside Latin-1.'
+const CHECK_PARTS = 'Check the settings and secrets it is made of.'
 
 /** Where a secret goes in a request that is only shown: its place is kept, and it is never read. */
 const UNREAD = 'unread'
@@ -129,26 +159,34 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
 
     if (!base) {
         throw notSent(
-            'The HTTP connection has no usable base URL.',
-            'Set an https:// base URL without a user, query, #fragment, spaces, backslashes or . and .. segments on the connection’s page.'
+            said('http.no_base_url', {
+                message: 'The HTTP connection has no usable base URL.',
+                hint: 'Set an https:// base URL without a user, query, #fragment, spaces, backslashes or . and .. segments on the connection’s page.'
+            })
         )
     }
 
     const { config, issues } = readConfig(request.config, rendered)
 
     if (issues[0]) {
-        throw notSent(
-            `The action’s HTTP settings are wrong: ${issues[0].message}`,
-            'Correct the action’s settings, then run it again.'
-        )
+        const lead = said('http.settings_wrong', { message: 'The action’s HTTP settings are wrong:' })
+        const advice = said('http.correct_settings', {
+            hint: 'Correct the action’s settings, then run it again.'
+        })
+        const { message, words } = joined([lead, { message: issues[0].message }], [advice])
+        const options = { retryable: false, sentToProvider: 'no' as const, hint: advice.hint }
+
+        throw new ConnectorError('invalid_request', message, { ...options, ...(words && { words }) })
     }
 
     const url = config.path === undefined ? base : joinPath(base, config.path)
 
     if (!url) {
         throw notSent(
-            'The action’s path cannot be added to the connection’s base URL.',
-            'Use a path such as /deploys, without . or .. segments, and check what its template takes in.'
+            said('http.bad_path', {
+                message: 'The action’s path cannot be added to the connection’s base URL.',
+                hint: 'Use a path such as /deploys, without . or .. segments, and check what its template takes in.'
+            })
         )
     }
 
@@ -179,8 +217,11 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
 
             if (value.trim() === '' || /\p{Cc}/u.test(value)) {
                 throw notSent(
-                    `The secret ${part.secret} is empty or holds a line break or control character.`,
-                    `Set ${part.secret} again on the connection’s page.`
+                    said('http.secret_empty', {
+                        params: { secret: part.secret },
+                        message: `The secret ${part.secret} is empty or holds a line break or control character.`,
+                        hint: `Set ${part.secret} again on the connection’s page.`
+                    })
                 )
             }
 
@@ -199,20 +240,30 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
         // Without the surrounding spaces a header's value loses on the way.
         shown[name.toLowerCase()] = asShown.replace(/^[\t ]+|[\t ]+$/g, '')
     }
-    /** `told` says which header it is: a written name may be a value pasted where the name belongs. */
-    const set = (name: string, { wire, shown: asShown }: Sent, told = `The header ${name}`) => {
-        if (!headerText(wire)) {
-            throw notSent(
-                `${told} cannot be sent: it is over 8 KB, or holds a line break, a control character or one outside Latin-1.`,
-                'Check the settings and secrets it is made of.'
-            )
-        }
+    /** `unsendable` says which header it is: a written name may be a value pasted where the name belongs. */
+    const set = (
+        name: string,
+        { wire, shown: asShown }: Sent,
+        unsendable = () =>
+            said('http.header_unsendable', {
+                params: { name },
+                message: `The header ${name} ${UNSENDABLE}`,
+                hint: CHECK_PARTS
+            })
+    ) => {
+        if (!headerText(wire)) throw notSent(unsendable())
 
         put(name, wire, asShown)
     }
 
     for (const [at, [name, parts]] of config.headers.entries()) {
-        set(name, await text(parts), headerAt(name, at + 1))
+        set(name, await text(parts), () =>
+            said('http.header_unsendable_at', {
+                params: { place: at + 1, length: name.length },
+                message: `${headerAt(name, at + 1)} ${UNSENDABLE}`,
+                hint: CHECK_PARTS
+            })
+        )
     }
 
     const { auth } = config
@@ -225,14 +276,21 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
     } else if (auth.type === 'header') {
         const { wire } = await text(auth.secret)
 
-        set(auth.name, { wire, shown: MASK }, 'The header auth.name names')
+        set(auth.name, { wire, shown: MASK }, () =>
+            said('http.header_unsendable_auth', {
+                message: `The header auth.name names ${UNSENDABLE}`,
+                hint: CHECK_PARTS
+            })
+        )
     } else if (auth.type === 'basic') {
         const { wire: user } = await text(auth.username)
 
         if (/[:\p{Cc}]/u.test(user)) {
             throw notSent(
-                'The basic auth user name holds a colon or a line break, which HTTP forbids.',
-                'Use a user name without them, in the action’s settings or in the secret it comes from.'
+                said('http.basic_colon', {
+                    message: 'The basic auth user name holds a colon or a line break, which HTTP forbids.',
+                    hint: 'Use a user name without them, in the action’s settings or in the secret it comes from.'
+                })
             )
         }
 
@@ -251,8 +309,10 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
     if (config.includeGrantContext) {
         if (!request.grantContext) {
             throw notSent(
-                'This action sends grant_context, but the run has none.',
-                'Run it again. If this repeats, turn includeGrantContext off and do not use the callback result mode.'
+                said('http.no_grant_context', {
+                    message: 'This action sends grant_context, but the run has none.',
+                    hint: 'Run it again. If this repeats, turn includeGrantContext off and do not use the callback result mode.'
+                })
             )
         }
 
@@ -286,56 +346,89 @@ async function beforeSending<T>(log: Logger, step: () => Promise<T>): Promise<T>
         }
 
         log.warn('Preparing an HTTP request failed unexpectedly', { errorName: classNameOf(error) })
+        const { message, hint, words } = said('http.prepare_failed', {
+            message: 'Preparing the HTTP request failed.',
+            hint: 'Check Grant’s server log, and that its database is up.'
+        })
+
         throw new ConnectorError(
             'unknown',
-            'Preparing the HTTP request failed.',
-            {
-                retryable: true,
-                sentToProvider: 'no',
-                hint: 'Check Grant’s server log, and that its database is up.'
-            },
+            message,
+            { retryable: true, sentToProvider: 'no', hint, words },
             error
         )
     }
 }
 
 const checkFirst = (host: string) =>
-    `Check at ${host} whether anything started before you run the action again.`
+    said('http.check_first', {
+        params: { host },
+        hint: `Check at ${host} whether anything started before you run the action again.`
+    })
 
 /** What `ctx.http` threw: only what certainly never left may be sent again. */
 function sendFailure(log: Logger, error: unknown, host: string, retry: boolean): ConnectorError {
+    const check = checkFirst(host)
     const unsure = {
         retryable: false,
         sentToProvider: 'unknown',
-        hint: checkFirst(host),
+        hint: check.hint,
         hintLooksFirst: true
     } as const
+    /** The message as it is said, and the advice to look first. */
+    const failed = (
+        code: ConnectorErrorCode,
+        told: { message: string; words?: Words | Joined | undefined },
+        more: { providerStatus?: number } = {}
+    ) => {
+        const { words } = joined([told], [check])
+
+        return new ConnectorError(code, told.message, { ...unsure, ...more, ...(words && { words }) })
+    }
 
     if (!(error instanceof ConnectorError)) {
         log.warn('An HTTP request failed unexpectedly', { errorName: classNameOf(error) })
-        return new ConnectorError('unknown', `The request to ${host} failed unexpectedly.`, unsure)
+        const message = `The request to ${host} failed unexpectedly.`
+
+        return failed('unknown', said('http.unexpected', { params: { host }, message }))
     }
 
-    const { retryable, sentToProvider, providerStatus } = error.options
+    const { retryable, sentToProvider, providerStatus, words } = error.options
 
     if (sentToProvider === 'no') return error.amended({ retryable: retryable && retry })
 
-    return new ConnectorError(
+    const tooLarge = () => {
+        const message = `${host} answered with more than 1 MB, so Grant cannot tell whether it took the request.`
+
+        return said('http.too_large_answer', { params: { host }, message })
+    }
+
+    return failed(
         error.code,
-        error.code === 'response_too_large'
-            ? `${host} answered with more than 1 MB, so Grant cannot tell whether it took the request.`
-            : error.message,
-        { ...unsure, ...(providerStatus !== undefined && { providerStatus }) }
+        error.code === 'response_too_large' ? tooLarge() : { message: error.message, words },
+        providerStatus === undefined ? {} : { providerStatus }
     )
 }
 
-const HINTS: Partial<Record<ConnectorErrorCode, string>> = {
-    auth_failed: 'Check the action’s auth settings, and set the secret it uses again.',
-    permission_denied: 'Check what these credentials may do at the target.',
-    not_found: 'Check the connection’s base URL and the action’s path.',
+type Advice = { hint: string; words: Words }
+
+const HINTS: Partial<Record<ConnectorErrorCode, Advice>> = {
+    auth_failed: said('http.hint_auth', {
+        hint: 'Check the action’s auth settings, and set the secret it uses again.'
+    }),
+    permission_denied: said('http.hint_permission', {
+        hint: 'Check what these credentials may do at the target.'
+    }),
+    not_found: said('http.hint_not_found', {
+        hint: 'Check the connection’s base URL and the action’s path.'
+    }),
     // Only 429 is `unavailable` among the 4xx.
-    unavailable: 'The target limits how often it is asked: wait, then run the action again.',
-    invalid_request: 'Check the method, headers and body against what the target accepts.'
+    unavailable: said('http.hint_limited', {
+        hint: 'The target limits how often it is asked: wait, then run the action again.'
+    }),
+    invalid_request: said('http.hint_invalid', {
+        hint: 'Check the method, headers and body against what the target accepts.'
+    })
 }
 
 const STATUS_CODES: Partial<Record<number, ConnectorErrorCode>> = {
@@ -350,38 +443,51 @@ const STATUS_CODES: Partial<Record<number, ConnectorErrorCode>> = {
 
 /** An answer that does not count as success. Which 4xx say the target took nothing on is core's to judge. */
 function refusal(status: number, host: string): ConnectorError {
+    const params = { host, status }
     const answered = `${host} answered HTTP ${status}`
     /** `after` is what to do once the target was looked at; `instead`, a hint that says nothing of looking. */
     const failed = (
         code: ConnectorErrorCode,
         sentToProvider: 'yes' | 'unknown',
-        message: string,
-        { after, instead }: { after?: string; instead?: string | undefined } = {}
-    ) =>
-        new ConnectorError(code, message, {
+        told: { message: string; words: Words },
+        { after, instead }: { after?: Advice; instead?: Advice | undefined } = {}
+    ) => {
+        const advice = instead ? [instead] : [checkFirst(host), ...(after ? [after] : [])]
+        const { hint, words } = joined([told], advice)
+
+        return new ConnectorError(code, told.message, {
             retryable: false,
             sentToProvider,
             providerStatus: status,
-            hint: instead ?? [checkFirst(host), after].filter(Boolean).join(' '),
-            ...(instead === undefined && { hintLooksFirst: true })
+            hint,
+            ...(instead === undefined && { hintLooksFirst: true }),
+            ...(words && { words })
         })
+    }
+    const plain = said('http.answered', { params, message: `${answered}.` })
 
-    if (status >= 500) return failed('unavailable', 'unknown', `${answered}.`)
+    if (status >= 500) return failed('unavailable', 'unknown', plain)
 
     if (status >= 400) {
         const code = STATUS_CODES[status] ?? 'invalid_request'
 
-        return failed(code, 'yes', `${answered}.`, { instead: HINTS[code] })
+        return failed(code, 'yes', plain, { instead: HINTS[code] })
     }
 
     if (status >= 300) {
-        return failed('unknown', 'unknown', `${answered}, a redirect, which Grant does not follow.`, {
-            after: 'Use the address that answers in the base URL and path.'
+        const message = `${answered}, a redirect, which Grant does not follow.`
+
+        return failed('unknown', 'unknown', said('http.answered_redirect', { params, message }), {
+            after: said('http.use_address', {
+                hint: 'Use the address that answers in the base URL and path.'
+            })
         })
     }
 
-    return failed('unknown', 'unknown', `${answered}, which this action does not count as success.`, {
-        after: 'If it means accepted, add it to success.statusCodes.'
+    const message = `${answered}, which this action does not count as success.`
+
+    return failed('unknown', 'unknown', said('http.answered_not_success', { params, message }), {
+        after: said('http.add_status', { hint: 'If it means accepted, add it to success.statusCodes.' })
     })
 }
 

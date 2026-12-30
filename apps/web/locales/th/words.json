@@ -1168,5 +1168,108 @@
             "message": "โหลด private key เป็น RSA key ไม่ได้",
             "hint": "วาง private key ใหม่จากหน้าการตั้งค่าของผู้ให้บริการ"
         }
+    },
+    "http": {
+        "string_inputs": {
+            "message": "คำขอ HTTP รับ body แบบ JSON ไม่รับ input เป็น string",
+            "hint": "เปลี่ยน mapping ของ Action เป็น body แบบ JSON"
+        },
+        "not_json": {
+            "message": "body มีค่าที่ไม่ใช่ JSON ธรรมดา secret ใส่ได้เฉพาะใน header และ auth",
+            "hint": "map เฉพาะข้อความ ตัวเลข boolean เวลา list และ map ใน mapping ของ Action"
+        },
+        "get_body": {
+            "message": "คำขอแบบ GET ไม่ส่ง body",
+            "hint": "ลบ mapping ของ Action หรือเปลี่ยน method"
+        },
+        "form_map": {
+            "message": "body แบบ form ต้องเป็น map ของ field",
+            "hint": "map เป็น field หรือใช้ contentType json"
+        },
+        "form_nested": {
+            "message": "body แบบ form รับค่าเดี่ยวหรือ list ของค่าเดี่ยว แต่ {key} ซ้อนอยู่ข้างใน",
+            "hint": "ทำ mapping ให้เป็นชั้นเดียว หรือใช้ contentType json"
+        },
+        "no_base_url": {
+            "message": "Connection HTTP ไม่มี base URL ที่ใช้ได้",
+            "hint": "ตั้ง base URL แบบ https:// ที่ไม่มีผู้ใช้ query #fragment ช่องว่าง backslash หรือ segment . และ .. ในหน้าของ Connection"
+        },
+        "settings_wrong": {
+            "message": "การตั้งค่า HTTP ของ Action ผิด:"
+        },
+        "correct_settings": {
+            "hint": "แก้การตั้งค่าของ Action แล้วรันอีกครั้ง"
+        },
+        "bad_path": {
+            "message": "ต่อ path ของ Action กับ base URL ของ Connection ไม่ได้",
+            "hint": "ใช้ path แบบ /deploys ที่ไม่มี segment . หรือ .. และตรวจค่าที่ template ใส่เข้ามา"
+        },
+        "secret_empty": {
+            "message": "secret {secret} ว่างเปล่าหรือมีการขึ้นบรรทัดหรืออักขระควบคุม",
+            "hint": "ตั้ง {secret} ใหม่ในหน้าของ Connection"
+        },
+        "header_unsendable": {
+            "message": "ส่ง header {name} ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
+            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+        },
+        "header_unsendable_at": {
+            "message": "ส่ง header ลำดับ {place} ของ headers (ชื่อยาว {length} อักขระ) ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
+            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+        },
+        "header_unsendable_auth": {
+            "message": "ส่ง header ที่ auth.name ระบุ ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
+            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+        },
+        "basic_colon": {
+            "message": "ชื่อผู้ใช้ของ basic auth มีเครื่องหมาย : หรือการขึ้นบรรทัด ซึ่ง HTTP ไม่อนุญาต",
+            "hint": "ใช้ชื่อผู้ใช้ที่ไม่มีสิ่งเหล่านี้ ในการตั้งค่าของ Action หรือใน secret ที่เป็นต้นทาง"
+        },
+        "no_grant_context": {
+            "message": "Action นี้ส่ง grant_context แต่ Run ไม่มี",
+            "hint": "รันอีกครั้ง ถ้าเกิดซ้ำ ให้ปิด includeGrantContext และอย่าใช้ result mode แบบ callback"
+        },
+        "prepare_failed": {
+            "message": "เตรียมคำขอ HTTP ไม่สำเร็จ",
+            "hint": "ตรวจ server log ของ Grant และตรวจว่าฐานข้อมูลทำงานอยู่"
+        },
+        "check_first": {
+            "hint": "ตรวจที่ {host} ว่ามีอะไรเริ่มแล้วหรือยังก่อนรัน Action อีกครั้ง"
+        },
+        "unexpected": {
+            "message": "คำขอถึง {host} ล้มเหลวโดยไม่คาดคิด"
+        },
+        "too_large_answer": {
+            "message": "{host} ตอบมาเกิน 1 MB Grant จึงบอกไม่ได้ว่าปลายทางรับคำขอแล้วหรือยัง"
+        },
+        "hint_auth": {
+            "hint": "ตรวจการตั้งค่า auth ของ Action แล้วตั้ง secret ที่ใช้ใหม่"
+        },
+        "hint_permission": {
+            "hint": "ตรวจว่าข้อมูลรับรองนี้มีสิทธิ์ทำอะไรได้ที่ปลายทาง"
+        },
+        "hint_not_found": {
+            "hint": "ตรวจ base URL ของ Connection และ path ของ Action"
+        },
+        "hint_limited": {
+            "hint": "ปลายทางจำกัดความถี่ในการเรียก รอก่อนแล้วรัน Action อีกครั้ง"
+        },
+        "hint_invalid": {
+            "hint": "ตรวจว่า method header และ body ตรงกับที่ปลายทางรับ"
+        },
+        "answered": {
+            "message": "{host} ตอบ HTTP {status}"
+        },
+        "answered_redirect": {
+            "message": "{host} ตอบ HTTP {status} ซึ่งเป็นการส่งต่อไปที่อื่น และ Grant ไม่ตาม"
+        },
+        "answered_not_success": {
+            "message": "{host} ตอบ HTTP {status} ซึ่ง Action นี้ไม่นับว่าสำเร็จ"
+        },
+        "use_address": {
+            "hint": "ใช้ที่อยู่ที่ตอบจริงใน base URL และ path"
+        },
+        "add_status": {
+            "hint": "ถ้าคำตอบนี้แปลว่ารับแล้ว ให้เพิ่มใน success.statusCodes"
+        }
     }
 }
