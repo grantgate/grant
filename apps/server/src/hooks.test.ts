@@ -372,14 +372,14 @@ describe('a button press', () => {
         expect(logged()).not.toContain(releaseId)
     })
 
-    it('says that approving, rejecting and cancelling cannot be done from chat yet', async () => {
+    it('says that nothing is approved, rejected or cancelled from chat', async () => {
         for (const op of ['approve', 'reject', 'cancel']) {
             const message = await addonMessage(
                 await send({ body: pressed({ v: '1', op, runId: ids.next(), rev: '1' }) })
             )
 
             expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
-            expect(message.text).toContain('cannot')
+            expect(message.text).toContain('Nothing is approved, rejected or cancelled from chat.')
             expect(linkIn(message)).toBeUndefined()
         }
     })

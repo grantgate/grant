@@ -3,7 +3,13 @@
 // The made-up release and run of the Cards page, held against what the server makes of the same ones.
 import { type CardTemplate, defaultCards, howToApprove, type Locale, renderCard } from '@grantgate/card-model'
 import { type ProjectConfig, parseConfig, runApprovalRequirement } from '@grantgate/config-model'
-import { releaseButtons, releaseCardInput, runCardInput, selectCardTemplate } from '@grantgate/core'
+import {
+    approvalButtons,
+    releaseButtons,
+    releaseCardInput,
+    runCardInput,
+    selectCardTemplate
+} from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
 import { POSTED_EVENTS, type PostedEvent } from './card-facts.ts'
 import {
@@ -130,7 +136,7 @@ function served(event: PostedEvent, locale: Locale, document: object = document_
         email: `${name.split(' ')[0]?.toLowerCase()}@example.com`
     })
 
-    return runCardInput({
+    const facts = {
         ...options,
         deploymentRuns: [],
         admitted: config,
@@ -165,7 +171,11 @@ function served(event: PostedEvent, locale: Locale, document: object = document_
             startedAt,
             finishedAt: event === 'run.finished' && startedAt ? new Date(startedAt.getTime() + 192_000) : null
         }
-    }).input
+    } as Parameters<typeof runCardInput>[0]
+    const asking = facts.channel as ProjectConfig['channels'][number]
+
+    // As the server gives them: the links that decide, on the card that asks.
+    return runCardInput({ ...facts, ...(waiting && { buttons: approvalButtons(facts, asking) }) }).input
 }
 
 /** A card of every path a template reads that the sample fills. */
@@ -623,13 +633,34 @@ describe('the sample a card is drawn from', () => {
         expect(tag({ toString: 1 })).toBe('v1.4.2')
     })
 
-    it('says how to approve only while the run can be, and leaves a release’s card as it is', () => {
+    it('gives the card that asks links that open the run’s page, and no press', () => {
+        const drawn = sampleCard({ ...sampled('run.awaiting_approval'), card: undefined })
+        const buttons = drawn?.blocks.flatMap((block) => (block.type === 'actions' ? block.buttons : []))
+
+        expect(buttons?.map(({ label, payload, url }) => [label, payload, url])).toEqual(
+            ['approve', 'reject'].map((intent) => [
+                intent === 'approve' ? 'Approve' : 'Reject',
+                null,
+                `${BASE}/projects/web/runs/7?org=org-1&intent=${intent}`
+            ])
+        )
+    })
+
+    it('offers no approving of a chosen release that the action no longer takes', () => {
+        const event = 'run.awaiting_approval'
+        const release = { ...sampleRelease(type, event, NOW), status: 'superseded' as const }
+        const { buttons } = sampleInput({ ...sampled(event), release })
+
+        expect(buttons?.auto?.map(({ label }) => label)).toEqual(['Reject'])
+    })
+
+    it('leaves the line on how to approve off a run’s card, and keeps a release’s as it is', () => {
         const card = { blocks: [{ type: 'context', text: howToApprove('en') }, { type: 'divider' }] }
         const kept = (event: PostedEvent) =>
             sampleTemplate({ event, card, channel: undefined })?.blocks.length
 
         expect(kept('release.ready')).toBe(2)
-        expect(kept('run.awaiting_approval')).toBe(2)
+        expect(kept('run.awaiting_approval')).toBe(1)
         expect(kept('run.started')).toBe(1)
         expect(kept('run.finished')).toBe(1)
         // Written in one language, it is posted to a channel of the other too.

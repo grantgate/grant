@@ -62,6 +62,11 @@ export function jumpTo(id: 'card-seen' | 'card-blocks') {
     part?.focus()
 }
 
+/** Whether a block gives the card that asks its buttons to approve or reject. */
+const givesDecisions = ({ type, items }: Record<string, unknown>) =>
+    type === 'actions' &&
+    (items === 'auto' || (isItemList(items) && items.some(({ op }) => op === 'approve' || op === 'reject')))
+
 export function CardBlocks({
     card,
     sampled
@@ -133,6 +138,7 @@ export function CardBlocks({
                         buttoned={hasButtons(event)}
                         status={sample.status}
                         asking={event === 'run.awaiting_approval'}
+                        decides={blocks.some(givesDecisions)}
                         change={change}
                     />
                 )}

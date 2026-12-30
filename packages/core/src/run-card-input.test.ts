@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { plainText, renderCard, renderGoogleChat } from '@grantgate/card-model'
+import type { Channel } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import { selectCardTemplate } from './release-card.ts'
 import {
@@ -18,7 +19,7 @@ import {
     run,
     TOKEN
 } from './run-card.fixtures.ts'
-import { runCardInput } from './run-card-input.ts'
+import { approvalButtons, runCardInput } from './run-card-input.ts'
 import { runReleaseSnapshot } from './run-release-snapshot.ts'
 
 /** The card as the channel would get it, and its text, one line for each thing it says. */
@@ -57,6 +58,99 @@ function cardOf(options: Options & { channel?: string } = {}) {
 
 const PAGE = 'https://grant.example.com/projects/web/releases/0193d1f2-0000-7000-8000-0000000000e1?org=org-1'
 
+const RUN_PAGE = 'https://grant.example.com/projects/web/runs/7?org=org-1'
+
+describe('the buttons of the card that asks', () => {
+    const buttons = (options: Options = {}, channel = 'releases') => {
+        const facts = factsOf({ card: 'approval', ...options })
+
+        return approvalButtons(facts, facts.config.channels.find(({ id }) => id === channel) as Channel)
+    }
+    const shown = (made: ReturnType<typeof buttons>) =>
+        made?.auto?.map(({ label, style, payload, url }) => [label, style, payload, url])
+
+    it('are links to the run’s page, one for each way to decide, in the channel’s words', () => {
+        expect(shown(buttons())).toEqual([
+            ['Approve', 'primary', null, `${RUN_PAGE}&intent=approve`],
+            ['Reject', 'default', null, `${RUN_PAGE}&intent=reject`]
+        ])
+        expect(shown(buttons({}, 'oncall'))?.map(([label]) => label)).toEqual(['อนุมัติ', 'ปฏิเสธ'])
+    })
+
+    it('offer cancelling where a card lists it, and nothing listed for another run', () => {
+        const { resolve } = buttons() ?? {}
+        const { actionId, environmentId } = run()
+        const own = { actionId, ...(environmentId && { environmentId }) }
+
+        expect(resolve?.({ op: 'cancel' })?.url).toBe(`${RUN_PAGE}&intent=cancel`)
+        expect(resolve?.({ op: 'approve', ...own })?.url).toBe(`${RUN_PAGE}&intent=approve`)
+        expect(resolve?.({ op: 'approve', actionId: 'another' })).toBeUndefined()
+        expect(resolve?.({ op: 'reject', environmentId: 'elsewhere' })).toBeUndefined()
+        expect(resolve?.({ op: 'run', ...own })).toBeUndefined()
+    })
+
+    const labels = (options: Options) => shown(buttons(options))?.map(([label]) => label)
+    const superseded = release({ status: 'superseded' })
+
+    // The route answers to the release's status at the approval that would send the run, and at no earlier one.
+    it.each<[string, Options, string[]]>([
+        ['superseded, at the last approval', { release: superseded }, ['Reject']],
+        ['being built again, at the last approval', { release: release({ status: 'building' }) }, ['Reject']],
+        [
+            'superseded, with an approval to come after this one',
+            { release: superseded, people: people({ decisions: [] }) },
+            ['Approve', 'Reject']
+        ],
+        [
+            'superseded, and the action takes such a release',
+            {
+                release: superseded,
+                config: configOf((document) => {
+                    document.actions[0].availability.releaseStatuses = ['ready', 'superseded']
+                })
+            },
+            ['Approve', 'Reject']
+        ]
+    ])('offer what the route would take of a release %s', (_how, options, offered) => {
+        expect(labels(options)).toEqual(offered)
+    })
+
+    it.each<[string, Options]>([
+        ['its release has been built again', { release: release({ revision: run().releaseRevision + 1 }) }],
+        [
+            'its action is gone from the configuration',
+            {
+                config: configOf((document) => {
+                    document.actions[0].id = 'another'
+                })
+            }
+        ],
+        [
+            'its environment is gone from the configuration',
+            {
+                config: configOf((document) => {
+                    for (const environment of document.environments) environment.id = `new-${environment.id}`
+                })
+            }
+        ]
+    ])('offer no vote, and still cancelling, once %s', (_why, options) => {
+        const made = buttons(options)
+
+        expect(shown(made)).toEqual([])
+        expect(made?.resolve?.({ op: 'approve' })).toBeUndefined()
+        expect(made?.resolve?.({ op: 'reject' })).toBeUndefined()
+        expect(made?.resolve?.({ op: 'cancel' })?.url).toBe(`${RUN_PAGE}&intent=cancel`)
+    })
+
+    it.each<[string, Options]>([
+        ['the run no longer waits', { run: run({ status: 'queued', queued: true }) }],
+        ['its deadline has passed', { run: run({ expiresAt: at('10:59') }) }],
+        ['the card is the release’s', { run: finished(), card: 'release' }]
+    ])('are none once %s', (_when, options) => {
+        expect(buttons(options)).toBeUndefined()
+    })
+})
+
 describe('a run’s card', () => {
     it('asks for approval with who asked, why, and what has been decided', () => {
         const { input, lines } = cardOf()
@@ -70,7 +164,7 @@ describe('a run’s card', () => {
             'Reason: Hotfix for checkout',
             expect.stringContaining('Expires: '),
             expect.stringMatching(/^Bob approved · /),
-            `Open in Grant <${PAGE}>`
+            `Open in Grant <${RUN_PAGE}>`
         ])
     })
 
@@ -316,7 +410,7 @@ describe('a run’s card', () => {
         expect(`${card.text}${JSON.stringify(card.warnings)}`).not.toContain(TOKEN)
         expect(card.text).not.toContain('ci.example.com')
         expect(card.lines).toContain('Next: Using [REDACTED:github-token]')
-        expect(card.input.urls).toEqual({ openInGrant: PAGE })
+        expect(card.input.urls).toEqual({ openInGrant: PAGE, release: PAGE })
         expect(card.warnings.map(({ code, path }) => [code, path])).toEqual([
             ['CARD-208', 'urls.releaseNotes'],
             ['CARD-208', 'urls.runLog']

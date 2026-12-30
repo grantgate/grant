@@ -169,7 +169,9 @@ export function CardPreview(props: Props) {
                     )}
                 </>
             )}
-            {channel?.mode === 'webhook' ? (
+            {event === 'run.awaiting_approval' ? (
+                <p className="soft small">{t('cards.decisionLinks')}</p>
+            ) : channel?.mode === 'webhook' ? (
                 <p className="soft small">{t('cards.webhook')}</p>
             ) : (
                 hasButtons(event) && <p className="soft small">{t('cards.buttonsVary')}</p>

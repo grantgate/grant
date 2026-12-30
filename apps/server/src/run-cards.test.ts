@@ -250,7 +250,11 @@ async function releaseCard(
 }
 
 describe('a run that waits for approval', () => {
-    it('gets a card of its own, which says how it is approved today', async () => {
+    /** What each button of the card sent last opens, and whether any of them is a press. */
+    const links = () =>
+        [...(sent.at(-1)?.card ?? '').matchAll(/intent=([a-z]+)/g)].map(([, intent]) => intent)
+
+    it('gets a card of its own, with buttons that open its page to decide', async () => {
         const runId = await waiting()
 
         await show(runId)
@@ -258,7 +262,13 @@ describe('a run that waits for approval', () => {
 
         expect(sent).toMatchObject([{ op: 'post', title: 'Approval needed: Ship' }])
         expect(sent[0]?.card).toContain('0 of 1')
-        expect(sent[0]?.card).toContain(`/api/v1/runs/${runId}/approve`)
+        const number = (await store.getRunDetail(runId))?.number
+        const page = `${BASE}/projects/web/runs/${number}?org=${orgId}`
+        for (const intent of ['approve', 'reject']) {
+            expect(sent[0]?.card).toContain(`"payload":null,"url":"${page}&intent=${intent}"`)
+        }
+        expect(links()).toEqual(['approve', 'reject'])
+        expect(sent[0]?.card).not.toContain('/api/v1/')
         expect(await card(runCardKey(runId))).toMatchObject([
             { runId, lastEvent: 'run.awaiting_approval', releaseId }
         ])
@@ -269,8 +279,73 @@ describe('a run that waits for approval', () => {
 
         expect(sent.map(({ op }) => op)).toEqual(['post', 'update'])
         expect(sent[1]?.card).toContain('Queued')
-        // How to approve it is no longer said.
-        expect(sent[1]?.card).not.toContain('/approve')
+        // Nothing is left to decide.
+        expect(links()).toEqual([])
+    })
+
+    it.each([
+        ['on a webhook channel', 'webhook', true],
+        ['where runs are not turned on, which deciding does not ask', 'app', undefined]
+    ] as const)('has the buttons %s', async (_where, mode, runActions) => {
+        await configured(mode)
+        const runId = await waiting()
+
+        await show(runId, { runActions })
+
+        expect(links()).toEqual(['approve', 'reject'])
+    })
+
+    it('has no button once its deadline has passed, though nothing has expired it yet', async () => {
+        const runId = await waiting()
+        exec('UPDATE run SET expires_at = ? WHERE id = ?', after(-1).toISOString(), runId)
+
+        await show(runId)
+
+        expect(sent).toMatchObject([{ op: 'post' }])
+        expect(links()).toEqual([])
+    })
+
+    it('offers no vote from the card once its release has been built again', async () => {
+        const runId = await waiting()
+        exec('UPDATE release SET revision = 2, row_version = row_version + 1 WHERE id = ?', releaseId)
+
+        await show(runId)
+
+        expect(sent).toMatchObject([{ op: 'post' }])
+        expect(links()).toEqual([])
+    })
+
+    it('can only be rejected from the card once its release is superseded', async () => {
+        const runId = await waiting()
+        exec(
+            "UPDATE release SET status = 'superseded', row_version = row_version + 1 WHERE id = ?",
+            releaseId
+        )
+
+        await show(runId)
+
+        expect(links()).toEqual(['reject'])
+    })
+
+    it('has the button to cancel where its card lists it', async () => {
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+            cards: [
+                {
+                    event: 'run.awaiting_approval',
+                    blocks: [
+                        { type: 'header', title: 'Approve' },
+                        { type: 'actions', items: [{ op: 'cancel' }, { op: 'approve' }] }
+                    ]
+                }
+            ]
+        })
+        const runId = await waiting()
+
+        await show(runId)
+
+        expect(links()).toEqual(['cancel', 'approve'])
     })
 
     it('takes the line on how to approve off a card written in the other language than the channel’s', async () => {
@@ -290,10 +365,11 @@ describe('a run that waits for approval', () => {
             ]
         })
 
-        const runId = await approved()
+        const runId = await waiting()
+        await show(runId)
 
-        expect(sent[0]?.card).toContain(`/api/v1/runs/${runId}/approve`)
-        expect(sent[1]?.card).not.toContain('/approve')
+        expect(sent).toMatchObject([{ op: 'post', title: 'Approve' }])
+        expect(sent[0]?.card).not.toContain('/api/v1/')
     })
 
     it('has that card edited as it is rejected, and its release’s card says nothing', async () => {
@@ -1659,12 +1735,12 @@ describe('a project that is restored', () => {
         )
     })
 
-    it('has an approval card written while it was archived say how to approve again', async () => {
+    it('gives an approval card written while it was archived its buttons', async () => {
         const runId = await waiting()
         await set(true)
         await show(runId)
         expect(sent).toMatchObject([{ op: 'post', title: 'Approval needed: Ship' }])
-        expect(sent[0]?.card).not.toContain('/approve')
+        expect(sent[0]?.card).not.toContain('intent=')
 
         const jobs = await restore()
 
@@ -1672,7 +1748,7 @@ describe('a project that is restored', () => {
         sent = []
         await work(jobs[0])
         expect(sent).toMatchObject([{ op: 'update' }])
-        expect(sent[0]?.card).toContain(`/api/v1/runs/${runId}/approve`)
+        expect(sent[0]?.card).toContain('intent=approve')
     })
 
     it('leaves the cards from before it was archived as they are', async () => {

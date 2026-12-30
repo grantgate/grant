@@ -2,6 +2,7 @@
 // Card Block Model shared by every notifier (.plan/08): templates, rendering to a platform-neutral card,
 // validation, and the Google Chat and Slack renderers.
 
+export { type Decidable, decisionButtons } from './decision-buttons.ts'
 export { DEFAULT_CARDS, defaultCards, howToApprove, isHowToApprove } from './defaults.ts'
 export { fitToBudget } from './fit.ts'
 export { defaultRunTitle, STATUS_ICONS, strings } from './i18n.ts'

@@ -30,6 +30,7 @@ import {
 import type { Channel, ChannelMode } from '@grantgate/config-model'
 import { ConnectorError, type MessageRef, type RenderedMessage } from '@grantgate/connector-sdk'
 import {
+    approvalButtons,
     builtAgain,
     channelCardJobKey,
     type IdGenerator,
@@ -231,14 +232,8 @@ export function drawRunCard(
     const news = newsOf(placement)
     const mode = (channel.mode ?? 'app') as ChannelMode
     const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
-    // How to approve the run is said only while it can be: an archived project takes no approval.
-    const asked =
-        placement.status === 'awaiting_approval' && !archived
-            ? chosen
-            : {
-                  ...chosen,
-                  blocks: chosen.blocks.filter((block) => !isHowToApprove(block))
-              }
+    // A copy of the card from before it had buttons still says how to approve: the buttons stand for that.
+    const asked = { ...chosen, blocks: chosen.blocks.filter((block) => !isHowToApprove(block)) }
     const replaced = placement.card === 'release' && builtAgain(release, run.releaseRevision)
     const build = facts.snapshot?.commitSha?.slice(0, 9) ?? `#${run.releaseRevision}`
     const template = replaced
@@ -264,8 +259,11 @@ export function drawRunCard(
               deploymentRuns: facts.deploymentRuns
           })
         : undefined
-    const buttons = answers?.buttons()
+    const presses = answers?.buttons()
     if (answers?.spent()) log.warn({ project: project.slug, channel: channel.id }, CARD_SPENT)
+    // Links, which a webhook and a connection that only posts can take too. An archived project has none.
+    const links = archived ? undefined : approvalButtons({ ...facts, placement, now, baseUrl }, channel)
+    const buttons = presses ?? links
     const { input, warnings } = runCardInput({
         ...facts,
         placement,
@@ -284,7 +282,7 @@ export function drawRunCard(
         // A connection set up to post only cannot take a press: its card still goes, without buttons.
         const refused = error instanceof ConnectorError && error.code === 'invalid_request'
 
-        if (!buttons || !refused) throw error
+        if (!presses || !refused) throw error
         document = renderCard(template, { ...input, buttons: { auto: [] } })
         message = card.notifier.render(document, { mode })
         log.warn(

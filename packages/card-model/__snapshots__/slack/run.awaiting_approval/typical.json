@@ -63,8 +63,8 @@
               "text": "Approve",
               "emoji": false
             },
-            "action_id": "grant:approve:0",
-            "value": "{\"v\":1,\"op\":\"approve\",\"runId\":\"0193d1f2-0000-7000-8000-0000000000u1\",\"rev\":7}",
+            "action_id": "grant:link:0",
+            "url": "https://grant.example.com/projects/acme-web/runs/7?org=org-1&intent=approve",
             "style": "primary"
           },
           {
@@ -74,9 +74,8 @@
               "text": "Reject",
               "emoji": false
             },
-            "action_id": "grant:reject:1",
-            "value": "{\"v\":1,\"op\":\"reject\",\"runId\":\"0193d1f2-0000-7000-8000-0000000000u1\",\"rev\":7}",
-            "style": "danger"
+            "action_id": "grant:link:1",
+            "url": "https://grant.example.com/projects/acme-web/runs/7?org=org-1&intent=reject"
           }
         ]
       },
@@ -92,7 +91,7 @@
               "emoji": false
             },
             "action_id": "grant:link:2",
-            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+            "url": "https://grant.example.com/projects/acme-web/runs/7?org=org-1"
           }
         ]
       }

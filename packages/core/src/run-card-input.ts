@@ -2,9 +2,17 @@
 // What a run's card is rendered with for a channel (.plan/08 §6), the `result` texts of its action included
 // (03 §8.8). Pure, as `run-card.ts` is.
 
-import { type CardInput, type CardIssue, defaultRunTitle, strings } from '@grantgate/card-model'
+import {
+    type CardInput,
+    type CardIssue,
+    type Decidable,
+    decisionButtons,
+    defaultRunTitle,
+    strings
+} from '@grantgate/card-model'
 import { type Channel, LIMITS } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
+import { matchesActionTarget } from './action-rules.ts'
 import { cardText } from './card-values.ts'
 import type { RunResult } from './ports.ts'
 import { storedText } from './redact.ts'
@@ -19,6 +27,7 @@ import {
     OF_ONE_BUILD,
     type RunCardFacts,
     runEventNamespace,
+    runPage,
     runReleasePage,
     runScope
 } from './run-card.ts'
@@ -188,13 +197,53 @@ const withheld = (name: string, path: string): CardIssue => ({
     path
 })
 
+/**
+ * The votes the decision route would still take. None of a release built again since, or of an action or an
+ * environment the published configuration no longer has. Where an approval would be the last one, it also
+ * answers to the release as it stands (superseded, or being built again, the action mostly does not take it),
+ * and only rejecting is left. An earlier approval is taken whatever the status has become.
+ */
+function votesLeft(facts: RunCardFacts): Decidable['votes'] {
+    const { run, release, config } = facts
+    const action = actionIn(config, run.actionId)
+    const placed =
+        run.environmentId === null || config.environments.some(({ id }) => id === run.environmentId)
+
+    if (!action || !placed || release.revision !== run.releaseRevision) return 'none'
+    if (cardApprovals(facts).length + 1 < run.approvalsRequired) return 'both'
+
+    return matchesActionTarget(action, release.releaseTypeId, release.status, run.environmentId)
+        ? 'both'
+        : 'reject'
+}
+
+/**
+ * The buttons of the card that asks, while pressing one could still work for someone: the run waits, and its
+ * deadline has not passed by what the card can know. A vote the page would refuse has no button. An archived
+ * project's card is the caller's to leave without them.
+ */
+export function approvalButtons(facts: RunCardFacts, channel: Channel): CardInput['buttons'] {
+    const { run, placement, now } = facts
+
+    if (placement.card !== 'approval' || placement.status !== 'awaiting_approval') return undefined
+    if (run.expiresAt && run.expiresAt <= now) return undefined
+
+    return decisionButtons({
+        page: runPage(facts),
+        locale: channel.locale,
+        actionId: run.actionId,
+        environmentId: run.environmentId,
+        votes: votesLeft(facts)
+    })
+}
+
 /** What a run's card is rendered with for a channel (08 §6). */
 export function runCardInput(
     facts: RunCardFacts & {
         channel: Channel
         /** The published revision's number, carried in buttons to tell old cards (08 §2). */
         revision: number
-        /** The release's buttons; none unless given. No run has buttons of its own yet. */
+        /** The release's buttons, or those that decide on the run; none unless given. */
         buttons?: CardInput['buttons']
     }
 ): { input: CardInput; warnings: CardIssue[] } {
@@ -283,7 +332,9 @@ export function runCardInput(
             run.result?.error?.code === CANCELLED_UNCONFIRMED && { mayStillBeRunning: true }),
         buttons: facts.buttons ?? { auto: [] },
         urls: {
-            openInGrant: runReleasePage(facts),
+            // The card of a release opens the release, the run's own card the run.
+            openInGrant: placement.card === 'release' ? runReleasePage(facts) : runPage(facts),
+            release: runReleasePage(facts),
             ...(scope.release.url && { releaseNotes: scope.release.url }),
             ...(scope.release.buildUrl && { buildLog: scope.release.buildUrl }),
             ...(scope.run.externalUrl && { runLog: scope.run.externalUrl })
