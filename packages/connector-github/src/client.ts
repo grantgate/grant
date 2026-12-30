@@ -2,7 +2,7 @@
 // GitHub App authentication and REST calls (.plan/11 §17.3). App JWTs and installation tokens are cached
 // in ctx.kv; nothing here is persisted.
 
-import { type ConnectorContext, ConnectorError } from '@grantgate/connector-sdk'
+import { type ConnectorContext, ConnectorError, joined, said, type Words } from '@grantgate/connector-sdk'
 
 /** GitHub itself: any other address is a GitHub Enterprise Server. */
 export const PUBLIC_API = 'https://api.github.com'
@@ -20,20 +20,38 @@ const JWT_TTL_SECONDS = 480
 const INSTALLATION_TTL_SECONDS = 3600
 const TOKEN_TTL_SECONDS = 55 * 60
 
-const invalid = (message: string, hint?: string) =>
+const invalid = ({ message, hint, words }: { message: string; hint?: string; words: Words }) =>
     new ConnectorError('invalid_request', message, {
         retryable: false,
         sentToProvider: 'no',
+        words,
         ...(hint && { hint })
     })
+
+/** What was being done at GitHub: as the English says it, and what names it. */
+export interface Operation {
+    text: string
+    of: 'installation' | 'token' | 'start' | 'branch' | 'run' | 'cancel' | 'search'
+    /** The workflow file, or the run's id. */
+    name?: string
+    repo?: string
+}
+
+const INSTALLATION: Operation = { text: 'Finding the GitHub App installation', of: 'installation' }
+const TOKEN: Operation = { text: 'Requesting a GitHub installation token', of: 'token' }
+
+const textOf = (operation: Operation | string) => (typeof operation === 'string' ? operation : operation.text)
+const paramsOf = ({ of, name = '', repo = '' }: Operation) => ({ of, name, repo })
 
 export function parseConnectionConfig(config: unknown): GitHubConfig {
     const { apiUrl, webUrl, clientId } = (config ?? {}) as Record<string, unknown>
 
     if (typeof clientId !== 'string' || clientId === '') {
         throw invalid(
-            'The GitHub connection has no client ID.',
-            'Copy the Client ID from the GitHub App settings.'
+            said('github.no_client_id', {
+                message: 'The GitHub connection has no client ID.',
+                hint: 'Copy the Client ID from the GitHub App settings.'
+            })
         )
     }
 
@@ -42,7 +60,9 @@ export function parseConnectionConfig(config: unknown): GitHubConfig {
         ['webUrl', webUrl]
     ] as const) {
         if (value !== undefined && (typeof value !== 'string' || !/^https:\/\//.test(value))) {
-            throw invalid(`The GitHub connection's ${name} must be an https:// URL.`)
+            const message = `The GitHub connection's ${name} must be an https:// URL.`
+
+            throw invalid(said('github.not_https', { params: { name }, message }))
         }
     }
 
@@ -99,27 +119,36 @@ export interface RequestOptions {
 interface AnswerContext {
     /** `unknown` only for the answer to a request that acts; reading again is safe. */
     sentToProvider?: 'yes' | 'unknown'
-    hint?: string
+    hint?: { hint: string; words: Words }
     cause?: unknown
 }
 
+const CHECK_API_URL = said('github.check_api_url', {
+    hint: 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+})
+
 /** An answer Grant cannot use, said without quoting any of it. */
 export const unusableAnswer = (
-    operation: string,
+    operation: Operation | string,
     what: string,
     status: number,
-    {
-        sentToProvider = 'yes',
-        hint = 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.',
-        cause
-    }: AnswerContext = {}
-) =>
-    new ConnectorError(
+    { sentToProvider = 'yes', hint = CHECK_API_URL, cause }: AnswerContext = {}
+) => {
+    const message = `${textOf(operation)} got ${what}.`
+    const answer = what === INCOMPLETE ? 'incomplete' : 'not_json'
+    const named =
+        typeof operation === 'string'
+            ? undefined
+            : said('github.unusable', { params: { ...paramsOf(operation), answer }, message }).words
+    const { words } = joined([{ message, words: named }], [hint])
+
+    return new ConnectorError(
         'unknown',
-        `${operation} got ${what}.`,
-        { retryable: true, sentToProvider, providerStatus: status, hint },
+        message,
+        { retryable: true, sentToProvider, providerStatus: status, hint: hint.hint, ...(words && { words }) },
         cause
     )
+}
 
 export const INCOMPLETE = 'an answer without what Grant needs from it'
 
@@ -129,7 +158,7 @@ export const INCOMPLETE = 'an answer without what Grant needs from it'
  */
 export async function jsonOf<T>(
     response: Response,
-    operation: string,
+    operation: Operation | string,
     complete: (answer: Partial<T>) => boolean,
     context: Omit<AnswerContext, 'cause'> = {}
 ): Promise<T> {
@@ -168,11 +197,20 @@ const LONGEST_RESET_WAIT_MS = 60 * 60_000
  */
 export async function githubError(
     response: Response,
-    operation: string,
-    override: { message?: string; hint?: string; now: Date }
+    operation: Operation | string,
+    override: { message?: string; hint?: string; words?: Words; now: Date }
 ): Promise<ConnectorError> {
-    const error = await ConnectorError.fromResponse(response, operation, {
+    const { status } = response
+    const failed =
+        typeof operation === 'string'
+            ? undefined
+            : said('github.failed', {
+                  params: { ...paramsOf(operation), status },
+                  message: `${operation.text} failed: the provider answered HTTP ${status}.`
+              }).words
+    const error = await ConnectorError.fromResponse(response, textOf(operation), {
         ...override,
+        ...(failed && { failed }),
         rateLimitOnRetryAfter: true
     })
     const { headers } = response
@@ -203,11 +241,20 @@ interface Kept<T> {
  * What was refused had been kept from an earlier call and is dropped now, so the next call, which gets it anew,
  * may well work. GitHub did nothing but refuse, and nothing has been sent: this is only the way to a token.
  */
-const stale = (error: ConnectorError) =>
-    error.amended({
-        retryable: true,
-        sentToProvider: 'no',
-        hint: `Grant had kept this from earlier and has dropped it, so a new try may work. If not: ${error.options.hint}`
+const stale = (error: ConnectorError) => {
+    const dropped = said('github.stale', {
+        hint: 'Grant had kept this from earlier and has dropped it, so a new try may work. If not:'
+    })
+    const then = { hint: error.options.hint, words: error.options.words }
+    const { hint, words } = joined([], [dropped, then])
+
+    return error.amended({ retryable: true, sentToProvider: 'no', hint, ...(words && { words }) })
+}
+
+const refusedCredentials = () =>
+    said('github.app_refused', {
+        message: 'GitHub refused the App credentials.',
+        hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
     })
 
 export class GitHubClient {
@@ -289,7 +336,7 @@ export class GitHubClient {
     /** `kept` says which of what was sent came from the cache. */
     async #appError(
         response: Response,
-        operation: string,
+        operation: Operation,
         repo: string,
         kept: { jwt: boolean; installation?: boolean }
     ): Promise<ConnectorError> {
@@ -298,8 +345,7 @@ export class GitHubClient {
             await this.#ctx.kv.delete(this.#key('jwt'))
             const refused = await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                message: 'GitHub refused the App credentials.',
-                hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
+                ...refusedCredentials()
             })
 
             return kept.jwt ? stale(refused) : refused
@@ -308,8 +354,11 @@ export class GitHubClient {
         if (response.status === 404) {
             const missing = await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                message: `The GitHub App is not installed on ${repo}.`,
-                hint: 'Add the repository to the App installation.'
+                ...said('github.not_installed', {
+                    params: { repo },
+                    message: `The GitHub App is not installed on ${repo}.`,
+                    hint: 'Add the repository to the App installation.'
+                })
             })
 
             return kept.installation ? stale(missing) : missing
@@ -326,9 +375,12 @@ export class GitHubClient {
             return { value: cached, cached: true }
         }
 
-        const operation = 'Finding the GitHub App installation'
+        const operation = INSTALLATION
         const jwt = await appJwt()
-        const response = await this.request(`/repos/${repo}/installation`, { operation, token: jwt.value })
+        const response = await this.request(`/repos/${repo}/installation`, {
+            operation: operation.text,
+            token: jwt.value
+        })
 
         if (!response.ok) {
             throw await this.#appError(response, operation, repo, { jwt: jwt.cached })
@@ -361,11 +413,11 @@ export class GitHubClient {
             return signing
         }
         const installation = await this.#installation(repo, appJwt)
-        const operation = 'Requesting a GitHub installation token'
+        const operation = TOKEN
         const jwt = await appJwt()
         const response = await this.request(`/app/installations/${installation.value}/access_tokens`, {
             method: 'POST',
-            operation,
+            operation: operation.text,
             token: jwt.value,
             body: { repositories: [splitRepo(repo)?.name], permissions }
         })
@@ -378,8 +430,11 @@ export class GitHubClient {
         if (response.status === 403 || response.status === 422) {
             throw await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                message: `The GitHub App may not use ${scope} on ${repo}.`,
-                hint: 'Grant the App these permissions and add the repository to its installation.'
+                ...said('github.may_not_use', {
+                    params: { scope, repo },
+                    message: `The GitHub App may not use ${scope} on ${repo}.`,
+                    hint: 'Grant the App these permissions and add the repository to its installation.'
+                })
             })
         }
 
@@ -392,7 +447,7 @@ export class GitHubClient {
     }
 
     /** The token of an answer that issued one, kept while it lasts. */
-    async #keep(key: string, response: Response, operation: string): Promise<string> {
+    async #keep(key: string, response: Response, operation: Operation): Promise<string> {
         const { token, expires_at } = await jsonOf<{ token: string; expires_at?: unknown }>(
             response,
             operation,
@@ -426,11 +481,11 @@ export class GitHubClient {
 
         if (cached) return cached
 
-        const operation = 'Requesting a GitHub installation token'
+        const operation = TOKEN
         const jwt = await this.#appJwt()
         const response = await this.request(`/app/installations/${installationId}/access_tokens`, {
             method: 'POST',
-            operation,
+            operation: operation.text,
             token: jwt.value,
             body: { permissions }
         })
@@ -450,17 +505,17 @@ export class GitHubClient {
     }
 
     /** A refusal of a call made with the App's JWT that is not about one repository. */
-    async #jwtError(response: Response, operation: string, cached: boolean): Promise<ConnectorError> {
+    async #jwtError(
+        response: Response,
+        operation: Operation | string,
+        cached: boolean
+    ): Promise<ConnectorError> {
         const now = this.#ctx.clock.now()
 
         if (response.status !== 401) return githubError(response, operation, { now })
 
         await this.#ctx.kv.delete(this.#key('jwt'))
-        const refused = await githubError(response, operation, {
-            now,
-            message: 'GitHub refused the App credentials.',
-            hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
-        })
+        const refused = await githubError(response, operation, { now, ...refusedCredentials() })
 
         return cached ? stale(refused) : refused
     }

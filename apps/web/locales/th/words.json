@@ -857,5 +857,175 @@
         "wait_rate_limit": {
             "hint": "รอให้พ้น rate limit ของผู้ให้บริการก่อนลองอีกครั้ง"
         }
+    },
+    "github": {
+        "no_client_id": {
+            "message": "Connection GitHub ไม่มี client ID",
+            "hint": "คัดลอก Client ID จากการตั้งค่า GitHub App"
+        },
+        "not_https": {
+            "message": "{name} ของ Connection GitHub ต้องเป็น URL แบบ https://"
+        },
+        "failed": {
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} other {เรียก GitHub}} ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
+        },
+        "unusable": {
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} other {เรียก GitHub}} แล้วได้ {answer, select, not_json {คำตอบที่ไม่ใช่ JSON} other {คำตอบที่ไม่มีข้อมูลที่ Grant ต้องใช้}}"
+        },
+        "check_api_url": {
+            "hint": "ตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง ไม่ใช่ proxy หรือหน้า sign-in"
+        },
+        "check_run_and_url": {
+            "hint": "ตรวจ Run บน GitHub ก่อนเริ่ม Run ใหม่ และตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง"
+        },
+        "app_refused": {
+            "message": "GitHub ไม่รับข้อมูลรับรองของ App",
+            "hint": "ตรวจ Client ID ของ App และวาง private key ปัจจุบันจากการตั้งค่า App"
+        },
+        "not_installed": {
+            "message": "GitHub App ไม่ได้ติดตั้งบน {repo}",
+            "hint": "เพิ่ม repository เข้าใน App installation"
+        },
+        "may_not_use": {
+            "message": "GitHub App ใช้สิทธิ์ {scope} บน {repo} ไม่ได้",
+            "hint": "ให้สิทธิ์เหล่านี้กับ App แล้วเพิ่ม repository เข้าใน installation"
+        },
+        "stale": {
+            "hint": "Grant เก็บข้อมูลนี้ไว้จากก่อนหน้าและลบทิ้งแล้ว การลองใหม่อาจสำเร็จ ถ้าไม่สำเร็จ:"
+        },
+        "incomplete": {
+            "message": "การตั้งค่า GitHub ของ Action ไม่ครบ:"
+        },
+        "string_inputs": {
+            "message": "workflow ของ GitHub รับ input เป็น string เท่านั้น ไม่รับ JSON body"
+        },
+        "in_mapping": {
+            "message": "(ในการ map input ของ Action)"
+        },
+        "no_grant_context": {
+            "message": "Action นี้ส่ง grant_context แต่ Run ไม่มี"
+        },
+        "too_many_inputs": {
+            "message": "GitHub รับ input ได้ไม่เกิน {max} ตัว แต่ Run นี้มี {count} ตัว"
+        },
+        "inputs_too_large": {
+            "message": "input รวมกันใหญ่กว่า {kb} KB"
+        },
+        "redirected": {
+            "message": "GitHub ส่งคำขอรันไปที่อื่น ตรวจ API URL ที่ตั้งไว้ และหา Run ก่อนลองอีกครั้ง"
+        },
+        "unexpected_response": {
+            "message": "GitHub ตอบคำขอรันแบบที่ไม่คาดไว้ ตรวจ Run ที่ผู้ให้บริการก่อนลองอีกครั้ง"
+        },
+        "compat_unread": {
+            "message": "Grant อ่านข้อมูลความเข้ากันได้ของ GitHub ไม่ได้",
+            "hint": "ตรวจ cache ของ connector แล้วลองอีกครั้งเมื่อใช้ได้"
+        },
+        "no_repo_on_run": {
+            "message": "Run นี้ไม่บอกว่ารันใน repository ไหนของ GitHub"
+        },
+        "no_workflow": {
+            "message": "GitHub ไม่พบ workflow {workflow} ใน {repo} บน {ref}",
+            "hint": "ตรวจชื่อไฟล์ ว่ามีอยู่บน {ref} และ App installation รวม {repo} ไว้"
+        },
+        "may_not_run": {
+            "message": "GitHub App รัน workflow ใน {repo} ไม่ได้",
+            "hint": "ให้สิทธิ์ Actions: Read and write กับ App แล้วกดยอมรับบน installation"
+        },
+        "value_not_allowed": {
+            "message": "{workflow} ไม่รับค่าที่ Grant ส่งให้ input {name}",
+            "hint": "ตรวจชนิดและตัวเลือกของ input ใต้ on.workflow_dispatch.inputs แล้ว map ค่าที่รับได้"
+        },
+        "value_not_allowed_some": {
+            "message": "{workflow} ไม่รับค่าของ input ตัวหนึ่ง",
+            "hint": "ตรวจชนิดและตัวเลือกของ input ใต้ on.workflow_dispatch.inputs แล้ว map ค่าที่รับได้"
+        },
+        "too_many_declared": {
+            "message": "GitHub ไม่รับ {workflow}: input ของ workflow_dispatch มากเกินไป",
+            "hint": "ประกาศและส่ง input ให้น้อยลง โดยรวมบางตัวเป็น JSON ตัวเดียว GitHub Enterprise Server รุ่นเก่ารับได้แค่ 10 ตัว"
+        },
+        "cannot_parse": {
+            "message": "GitHub อ่าน {workflow} บน {ref} ไม่ได้: ไฟล์ workflow มีข้อผิดพลาด",
+            "hint": "เปิดไฟล์ใน {repo} บน {ref} ใน GitHub แก้ข้อผิดพลาดที่แสดง แล้วรันอีกครั้ง"
+        },
+        "disabled": {
+            "message": "{workflow} ถูกปิดอยู่ใน {repo}",
+            "hint": "เปิดใช้ใน GitHub: ที่ Actions เลือก workflow แล้วกด Enable workflow"
+        },
+        "no_trigger": {
+            "message": "Grant สั่งรัน {workflow} ไม่ได้",
+            "hint": "เพิ่ม `on: workflow_dispatch` ใน workflow"
+        },
+        "no_default_branch": {
+            "message": "GitHub ระบุว่า {ref} คือ default branch ของ {repo} แต่ไม่พบ branch นั้น",
+            "hint": "ตรวจใน GitHub ว่า {repo} มี commit บน default branch แล้วรันอีกครั้ง"
+        },
+        "no_ref": {
+            "message": "GitHub ไม่พบ branch หรือ tag {ref} ใน {repo}",
+            "hint": "ตั้ง ref ของ Action เป็น branch หรือ tag ที่มีใน {repo}"
+        },
+        "undeclared": {
+            "message": "{workflow} ไม่ได้ประกาศ input ที่ Grant ส่งครบทุกตัว{listed, select, all { ที่ไม่ได้ประกาศ: {names}} more { ที่ไม่ได้ประกาศ: {names} และอาจมีอีก} other {}}",
+            "hint": "ประกาศ input ทุกตัวที่ Action ส่ง{context, select, yes { รวมทั้ง grant_context} other {}} ใต้ on.workflow_dispatch.inputs"
+        },
+        "empty_value": {
+            "message": "{workflow} ต้องการค่าของ input {name} แต่ Action ส่งค่าว่าง",
+            "hint": "map ให้เป็นสิ่งที่มีค่าเสมอใน Action"
+        },
+        "value_refused": {
+            "message": "GitHub ไม่รับค่าที่ Grant ส่งให้ input {name} ของ {workflow}",
+            "hint": "ตรวจ input นั้นใต้ on.workflow_dispatch.inputs และค่าที่ Action map ให้"
+        },
+        "input_missing": {
+            "message": "{workflow} ต้องการ input ที่ Action ไม่ได้ส่ง",
+            "hint": "map input นั้นใน Action"
+        },
+        "input_missing_named": {
+            "message": "{workflow} ต้องการ input {name} แต่ Action ไม่ได้ส่ง",
+            "hint": "map input นั้นใน Action"
+        },
+        "refused": {
+            "message": "GitHub ไม่ยอมเริ่ม {workflow}",
+            "hint": "เปิด {workflow} ใน {repo} บน GitHub แล้วลองเริ่มที่นั่นบน {ref} GitHub จะแสดงเหตุผลเอง"
+        },
+        "token_refused": {
+            "message": "GitHub ไม่รับ installation token"
+        },
+        "token_retry": {
+            "hint": "Grant จะขอ token ใหม่ในการลองครั้งถัดไป ถ้าเกิดซ้ำ ให้ตรวจ App installation และสิทธิ์"
+        },
+        "token_check": {
+            "hint": "ถ้าเกิดอีก ให้ตรวจ App installation และสิทธิ์"
+        },
+        "cannot_correlate": {
+            "message": "GitHub นี้ไม่บอกว่าคำขอรันเริ่ม Run ไหน Grant จึงหา Run จาก marker grant:<run id> ใน run-name ซึ่งต้องมี grant_context",
+            "hint": "เปิด includeGrantContext ประกาศ grant_context ใน workflow แล้วใส่ grant:<run id> ใน run-name หรือใช้ result mode แบบ fire_and_forget"
+        },
+        "prepare_failed": {
+            "message": "เตรียมคำขอถึง GitHub ไม่สำเร็จ",
+            "hint": "ตรวจ server log ของ Grant และตรวจว่าฐานข้อมูลทำงานอยู่"
+        },
+        "already_finished": {
+            "message": "GitHub ไม่ได้ยกเลิก Run {id} เพราะ Run นี้จบไปแล้ว",
+            "hint": "ไม่ต้องยกเลิกอะไร เปิด Run ใน GitHub เพื่อดูว่าจบอย่างไร"
+        },
+        "see_run_state": {
+            "hint": "เปิด Run ใน GitHub เพื่อดูสถานะ อาจเพิ่งจบ"
+        },
+        "no_context_to_search": {
+            "message": "Action นี้ไม่ส่ง grant_context จึงไม่มี marker grant:<run id> บน Run การค้นหาไม่พบจึงไม่ได้แปลว่าไม่มี Run เริ่ม",
+            "hint": "ตรวจ Actions ของ repository ก่อนรัน Action อีกครั้ง เปิด includeGrantContext ประกาศ grant_context และใส่ grant:<run id> ใน run-name เพื่อให้ Grant หา Run ครั้งต่อไปพบ"
+        },
+        "unmarked_run": {
+            "message": "มี Run ของ {workflow} ที่สร้างช่วงเดียวกับคำขอนี้และไม่มี marker grant:<run id> เลย อาจเป็น Run นี้ Grant จึงบอกไม่ได้ว่าเริ่มแล้วหรือยัง",
+            "hint": "ตรวจ Actions ของ repository ก่อนรัน Action อีกครั้ง ใส่ grant:<run id> ใน run-name ของ workflow เพื่อให้ Grant หา Run ครั้งต่อไปพบ"
+        },
+        "capped": {
+            "message": "Grant อ่าน Run ของ {workflow} ไป {count} รายการแล้วไม่พบ Run นี้ และอาจมีอีก จึงบอกไม่ได้ว่าเริ่มแล้วหรือยัง",
+            "hint": "ตรวจ Actions ของ repository ก่อนรัน Action อีกครั้ง"
+        },
+        "wait_then_look": {
+            "hint": "รอให้พ้น rate limit แล้วหา Run ที่มีอยู่ใน GitHub เริ่ม Run ใหม่เมื่อไม่มีอะไรเริ่มเท่านั้น"
+        }
     }
 }
