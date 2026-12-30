@@ -193,7 +193,7 @@ const needsPermission: Problem = {
     ),
     permission: 'run.approve'
 }
-const invalidConfig = refusedAs(
+export const invalidConfig = refusedAs(
     409,
     'run.invalid_config',
     said('run.invalid_config.decision', {

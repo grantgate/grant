@@ -157,19 +157,24 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
     const app = new Hono()
     const reads = rateLimit({ max: ACTION_READS_PER_MINUTE, windowMs: 60_000, clock })
 
-    const conflict = (code: string, title: string, detail: string) => ({
-        refusal: { status: 409 as const, code, title, detail }
+    const conflict = (code: string, answer: { title: string; detail: string; words?: Words }) => ({
+        refusal: { status: 409 as const, code, ...answer }
     })
     const archived = (project: ProjectRow) =>
         conflict(
             'project.archived',
-            'Project archived',
-            `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+            said('project.archived.run', {
+                params: { slug: project.slug },
+                title: 'Project archived',
+                detail: `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+            })
         )
     const INVALID = conflict(
         'run.invalid_config',
-        'Published configuration is invalid',
-        'Ask a project builder to fix and publish the configuration before running an action.'
+        said('run.invalid_config.published', {
+            title: 'Published configuration is invalid',
+            detail: 'Ask a project builder to fix and publish the configuration before running an action.'
+        })
     )
     // Only what is the same for everyone: who asks, their roles and the runs are read anew each time.
     type Judged = Awaited<ReturnType<typeof judgeRevision>>['value'] | { patterns: ConfigIssue }
@@ -179,8 +184,10 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         problem(c, {
             status: 404,
             code: 'not_found',
-            title: 'Not found',
-            detail: 'There is no such release in this organization.'
+            ...said('not_found.release_actions', {
+                title: 'Not found',
+                detail: 'There is no such release in this organization.'
+            })
         })
     const unread = (c: Context) =>
         problem(
@@ -188,8 +195,10 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
             {
                 status: 503,
                 code: 'run.snapshot_unavailable',
-                title: 'Could not read what can be run',
-                detail: 'Load the release again.'
+                ...said('run.snapshot_unavailable.offers', {
+                    title: 'Could not read what can be run',
+                    detail: 'Load the release again.'
+                })
             },
             { 'retry-after': '1' }
         )
@@ -202,11 +211,10 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         if (project.archived) return archived(project)
         const revisionId = project.publishedRevisionId
         if (!revisionId) {
-            return conflict(
-                'project.not_published',
-                'Project not published',
-                `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
-            )
+            return conflict('project.not_published', {
+                title: 'Project not published',
+                detail: `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
+            })
         }
         // Every write to a release raises its row version, and every publish makes a new revision. A run
         // raises neither, so what the runs say of where the release is deployed is in the key too.
@@ -453,8 +461,11 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
                 {
                     status: 429,
                     code: 'rate_limited',
-                    title: 'Too many reads',
-                    detail: `You can read what a release offers ${ACTION_READS_PER_MINUTE} times a minute. Wait a minute, then load it again.`
+                    ...said('rate_limited.release_actions', {
+                        params: { max: ACTION_READS_PER_MINUTE },
+                        title: 'Too many reads',
+                        detail: `You can read what a release offers ${ACTION_READS_PER_MINUTE} times a minute. Wait a minute, then load it again.`
+                    })
                 },
                 { 'retry-after': '60' }
             )

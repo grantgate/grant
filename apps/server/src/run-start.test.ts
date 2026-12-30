@@ -807,6 +807,13 @@ describe('run dispatch snapshot', () => {
 })
 
 describe('POST /api/v1/runs', () => {
+    it('says by id that a request is too large, as a long text typed into the run form makes it', async () => {
+        const answered = await start(person('owner'), { inputs: { notes: 'x'.repeat(64 * 1024) } })
+
+        expect(answered.status).toBe(413)
+        expect(await json(answered)).toMatchObject({ words: { id: 'request.too_large.run' } })
+    })
+
     it('authenticates before parsing, scopes the release to the organization, and requires action.run', async () => {
         expect((await app.request(`${BASE}/api/v1/runs`, { method: 'POST', body: 'bad JSON' })).status).toBe(
             401

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ticking and finishing a run by hand: POST /api/v1/runs/{runId}/checklist and /finish.
 
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asIfSent } from './rate-limit.fixtures.ts'
 import {
@@ -90,9 +91,22 @@ interface Answer {
     checklist?: { done: number; total: number; items: { id: string; checked: boolean }[] }
     missing?: unknown
 }
+/** Refusals only a caller of the API can meet, which have no id, and those of the sign-in, not yet worded. */
+const UNWORDED = [
+    'Run has no checklist',
+    'Invalid tick',
+    'Run is not finished by hand',
+    'Invalid request',
+    'Two kinds of credentials',
+    'Body too large',
+    'Not signed in'
+]
 const read = async (response: Response | Promise<Response>): Promise<Answer> => {
     const got = await response
-    return { http: got.status, ...((await got.json()) as object) }
+    const body = (await got.json()) as { title?: string }
+    // Whatever else is refused here, a person at the run page can meet: it names what it says.
+    if (got.status >= 400 && !UNWORDED.includes(body.title ?? '')) expect(untold(body)).toEqual([])
+    return { http: got.status, ...(body as object) }
 }
 const tick = (user: string, runId: string, itemId = 'login', checked = true, options?: Options) =>
     read(post(app(options), user, `/${runId}/checklist`, { itemId, checked }))

@@ -18,7 +18,11 @@ export const mayCancel = 'its requester, a project admin or an organization owne
  * told so, not that the run is busy. `meanwhile` says what else can end the run, and `id` names the whole.
  */
 export function unusableId(
-    id: 'run.unusable_id.start' | 'run.unusable_id.decision' | 'run.unusable_id.cancel' | undefined,
+    id:
+        | 'run.unusable_id.start'
+        | 'run.unusable_id.decision'
+        | 'run.unusable_id.cancel'
+        | 'run.unusable_id.work',
     meanwhile: string
 ): Problem {
     const text = {
@@ -26,7 +30,7 @@ export function unusableId(
         detail: `Nothing was recorded, and sending it again will not help: the id of your account is not stored the way Grant writes ids, as imported data may not be, so Grant cannot use it. Ask a Grant administrator to correct your account. ${meanwhile}`
     }
 
-    return { status: 409, code: 'run.unusable_id', ...(id ? said(id, text) : text) }
+    return { status: 409, code: 'run.unusable_id', ...said(id, text) }
 }
 
 /** Who may not run anything in a project, as a button says it and a start does. */

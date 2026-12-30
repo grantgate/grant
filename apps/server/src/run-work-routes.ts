@@ -6,6 +6,7 @@
 import { RUN_TOKEN_PREFIX } from '@grantgate/auth'
 import { type Clock, storedText } from '@grantgate/core'
 import { RunIdUnusableError, type RunReadStore, type RunWorkStore } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -89,8 +90,8 @@ export function runWorkRoutes({
     const app = new Hono()
     // A checklist has up to 30 items, ticked one by one.
     const rate = rateLimit({ max: 120, windowMs: 60_000, clock })
-    const retry = (c: Context, code: string, title: string, detail: string) =>
-        problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
+    const retry = (c: Context, code: string, answer: { title: string; detail: string; words: Words }) =>
+        problem(c, { status: 503, code, ...answer }, { 'retry-after': '1' })
 
     const answer = (c: Context, { run, checklist }: Pick<Ready, 'run' | 'checklist'>) =>
         c.json({
@@ -143,8 +144,10 @@ export function runWorkRoutes({
         return retry(
             c,
             'run.work_recorded',
-            'Recorded, run not read',
-            'What you sent is recorded. Send it again to see the run.'
+            said('run.work_recorded', {
+                title: 'Recorded, run not read',
+                detail: 'What you sent is recorded. Send it again to see the run.'
+            })
         )
     }
 
@@ -176,8 +179,10 @@ export function runWorkRoutes({
                 return retry(
                     c,
                     'run.snapshot_unavailable',
-                    'Could not check the run',
-                    'This request recorded nothing. Send it again.'
+                    said('run.snapshot_unavailable.work', {
+                        title: 'Could not check the run',
+                        detail: 'This request recorded nothing. Send it again.'
+                    })
                 )
             }
             if (judged.kind === 'refused') return problem(c, judged.problem)
@@ -196,7 +201,7 @@ export function runWorkRoutes({
                     )
                     const meanwhile =
                         'Meanwhile someone else who may work on the run can send this, and the run also ends at its time limit.'
-                    return problem(c, unusableId(undefined, meanwhile))
+                    return problem(c, unusableId('run.unusable_id.work', meanwhile))
                 }
                 // run.busy rolled back completely. Anything else may have been written; sending it again is
                 // safe, as a tick that is stored changes nothing and a finished run is answered as it is.
@@ -208,8 +213,10 @@ export function runWorkRoutes({
                     return retry(
                         c,
                         'run.write_unconfirmed',
-                        'Could not confirm the write',
-                        'It may or may not be recorded. Send it again to find out; it is never recorded twice.'
+                        said('run.work_unconfirmed', {
+                            title: 'Could not confirm the write',
+                            detail: 'It may or may not be recorded. Send it again to find out; it is never recorded twice.'
+                        })
                     )
                 }
             }
@@ -220,8 +227,10 @@ export function runWorkRoutes({
         return retry(
             c,
             'run.busy',
-            'The run is busy',
-            'This request recorded nothing, because the run kept changing, or the database is busy. Send it again.'
+            said('run.busy.work', {
+                title: 'The run is busy',
+                detail: 'This request recorded nothing, because the run kept changing, or the database is busy. Send it again.'
+            })
         )
     }
 
@@ -250,8 +259,10 @@ export function runWorkRoutes({
                 {
                     status: 429,
                     code: 'rate_limited',
-                    title: 'Too many changes to runs',
-                    detail: 'You can send up to 120 changes to running runs per minute. Wait a minute, then retry.'
+                    ...said('rate_limited.run_work', {
+                        title: 'Too many changes to runs',
+                        detail: 'You can send up to 120 changes to running runs per minute. Wait a minute, then retry.'
+                    })
                 },
                 { 'retry-after': '60' }
             )

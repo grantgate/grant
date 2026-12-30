@@ -102,6 +102,9 @@ function wrongWords(body: Actions): string[] {
     ]
 }
 
+/** Without an id: what a page cannot meet, and the sign-in's. A page never reads the draft either. */
+const UNWORDED = ['Not signed in', 'Project not published', 'No such configuration']
+
 /** `null` for someone signed out. */
 async function read(
     user: string | null = requester,
@@ -113,6 +116,10 @@ async function read(
     const body = (await response.json()) as Actions & { code?: string }
     // Every reading of these tests: what can be said in another language is, and says no more than the English.
     if (response.status === 200) expect(wrongWords(body)).toEqual([])
+    else if (!query.includes('draft')) {
+        const refusal = body as unknown as { title: string; words?: Words }
+        if (!UNWORDED.includes(refusal.title)) expect(untold(refusal)).toEqual([])
+    }
     return { http: response.status, headers: response.headers, body }
 }
 
