@@ -7,6 +7,7 @@ import { type OrgScope, type RunPatch, readRunReleaseSnapshot, runReleaseSnapsho
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
+import { sqliteDeploymentRunsStand } from './deployment-runs.ts'
 import {
     admissionSessionParameters,
     captureSessionAdmission,
@@ -261,6 +262,20 @@ const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission
                 AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
                 AND row_version = ${admission.releaseRowVersion})`
 
+/** True where nothing was judged by the release's runs, or they still stand as they were judged. */
+const deploymentsStand = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
+    admission.deploymentRuns
+        ? sqliteDeploymentRunsStand(
+              {
+                  orgId: input.orgId,
+                  projectId: input.projectId,
+                  releaseIds: [input.releaseId],
+                  exceptRunId: input.id
+              },
+              admission.deploymentRuns
+          )
+        : sql`1 = 1`
+
 const conflictingRunLock = (input: Pick<NewRun, 'lockKey' | 'envKey' | 'envExclusive'>) => sql`
     (${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))`
@@ -373,6 +388,7 @@ export function createSqliteStore(
                 )
                 SELECT id, number, status, lockKey, actorId, version, requestHash, matchesKey, replay
                 FROM scoped WHERE ${guarded} AND (replay OR (holds AND ${windowOpen} AND ${currentSnapshot(input, a)}
+                    AND ${deploymentsStand(input, a)}
                     AND NOT EXISTS (SELECT 1 FROM run WHERE id = ${input.id}
                         OR (org_id = ${input.orgId} AND idempotency_key = ${input.idempotencyKey ?? null}))))
                 ORDER BY replay DESC, CASE WHEN id = ${input.id} THEN 0 ELSE 1 END LIMIT 1`)
@@ -399,9 +415,11 @@ export function createSqliteStore(
                 scoped_holder: number
                 rerun: number
                 window_open: number
+                deployed: number
             }>(sql`
                 SELECT (${sqliteApprovalSessionCurrent(session)}) AS live, (${access}) AS access,
                     (${currentSnapshot(input, a)}) AS snapshot, (${owner}) AS owned,
+                    (${deploymentsStand(input, a)}) AS deployed,
                     EXISTS (SELECT 1 FROM run WHERE id = ${input.id}
                         OR (org_id = ${input.orgId} AND idempotency_key = ${input.idempotencyKey ?? null})) AS collision,
                     EXISTS (SELECT 1 FROM run WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
@@ -420,6 +438,8 @@ export function createSqliteStore(
             if (!state.snapshot) return { created: false, reason: 'stale' }
             if (state.collision) return { created: false, reason: 'key_conflict' }
             if (!state.window_open) return { created: false, reason: 'outside_window' }
+            // Before the lock and the rerun rule: a run that moved may be what now holds either.
+            if (!state.deployed) return { created: false, reason: 'deployments_changed' }
             if (state.scoped_holder) return undefined
             if (state.blocked) return { created: false, reason: 'lock_conflict' }
             if (!state.rerun) return rerunRefusal(input, a, guarded)
@@ -456,6 +476,13 @@ export function createSqliteStore(
         if (a?.timeWindow) {
             const [state] = await db.all<{ open: number }>(sql`SELECT (${windowOpen}) AS open`)
             if (!state?.open) return { created: false, reason: 'outside_window' }
+        }
+
+        if (a) {
+            const [state] = await db.all<{ stands: number }>(
+                sql`SELECT (${deploymentsStand(input, a)}) AS stands`
+            )
+            if (!state?.stands) return { created: false, reason: 'deployments_changed' }
         }
 
         const holders = await db.all<RunRow>(sql`
@@ -866,6 +893,7 @@ export function createSqliteStore(
                           AND ${a ? currentProjectAccess(input, a.projectAccess, session ? databaseInstant : checkedAt) : sql`1 = 1`}
                           AND ${a ? rerunAllowed(input, a) : sql`1 = 1`}
                           AND ${a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}
+                          AND ${a ? deploymentsStand(input, a) : sql`1 = 1`}
                           AND (${input.envKey} IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
                               AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
@@ -881,7 +909,8 @@ export function createSqliteStore(
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
                         AND (${currentSnapshot(input, a)}) AND ${session ? sqliteApprovalSessionCurrent(session) : sql`1 = 1`}
                         AND (${currentProjectAccess(input, a.projectAccess, session ? databaseInstant : checkedAt)})
-                        AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}`,
+                        AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}
+                        AND ${deploymentsStand(input, a)}`,
                           'approval_expired',
                           undefined,
                           undefined,

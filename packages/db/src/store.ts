@@ -18,6 +18,7 @@ import type {
     CallbackMismatch,
     CallbackStartEvidence,
     Clock,
+    DeploymentRun,
     DispatchEvidence,
     NewJob,
     NewRelease,
@@ -86,6 +87,11 @@ export interface RunAdmission {
     releaseRowVersion: number
     /** What the run keeps of that release for its cards, which a later build overwrites on the release. */
     releaseSnapshot?: RunReleaseSnapshot | null
+    /**
+     * The release's runs that counted when it was judged, where a condition reads them
+     * (`readsDeployments`): the write is refused unless the same ones count and stand as they did.
+     */
+    deploymentRuns?: readonly Pick<DeploymentRun, 'number' | 'status'>[] | undefined
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
     projectAccess: ProjectAccessSnapshot
     /**
@@ -218,11 +224,15 @@ export type CreateRunResult = (
     | { created: false; reason: 'key_conflict' }
     /** A lock held outside the scope in which this guarded caller may see its holder. */
     | { created: false; reason: 'lock_conflict' }
-    /** Stale, or the caller lost access, or the database clock left the admission's time window. */
+    /**
+     * Stale, or the caller lost access, or the database clock left the admission's time window, or a run of
+     * the release counts otherwise than when it was judged.
+     */
     | {
           created: false
           reason:
               | 'stale'
+              | 'deployments_changed'
               | 'access_changed'
               | 'outside_window'
               | 'revision_busy'

@@ -26,6 +26,7 @@ import {
     type OrgScope,
     RETRY_CLOCK_SKEW_MS,
     type ReleaseRecord,
+    readsDeployments,
     ruleEffectsFor,
     runRuleContext,
     TOO_MUCH_TOGETHER,
@@ -471,7 +472,10 @@ async function judge(
                 environmentId: admission.environmentId,
                 publishedRevisionId: policyId,
                 rerun: action.rerun,
-                connection: connection && { id: connection.id, rowVersion: connection.rowVersion }
+                connection: connection && { id: connection.id, rowVersion: connection.rowVersion },
+                ...(readsDeployments(policy, action) && {
+                    deploymentRuns: deploymentRuns.map(({ number, status }) => ({ number, status }))
+                })
             }
         }
     }

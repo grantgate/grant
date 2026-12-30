@@ -3,7 +3,12 @@
 // or may have been, sent count: the store reads those alone (`listDeploymentRuns`). Rules guard with it, so
 // wherever there is doubt an environment does not say `succeeded`.
 
-import { type ProjectConfig, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import {
+    type Action,
+    type ProjectConfig,
+    type RunStatus,
+    TERMINAL_RUN_STATUSES
+} from '@grantgate/config-model'
 import { coversActionTarget } from './action-rules.ts'
 
 /**
@@ -114,3 +119,22 @@ export const deploymentStamp = (runs: readonly DeploymentRun[]) =>
         .map(({ number, status }) => `${number}:${status}`)
         .sort()
         .join(' ')
+
+const NAMES = /\b(?:deployments|succeededEnvironments)\b/
+
+/**
+ * Whether a condition that judges a run of `action` reads where its release is deployed, so that what was read
+ * of that has to stand until the write. A name anywhere in a condition counts, in text too.
+ */
+export function readsDeployments(config: ProjectConfig, action: Action) {
+    const conditions = [
+        ...config.rules.map(({ when }) => when),
+        action.availability.visibleWhen,
+        ...action.inputs.flatMap(({ visibleWhen, default: from }) => [
+            visibleWhen,
+            typeof from === 'object' && from !== null && 'expr' in from ? from.expr : null
+        ])
+    ]
+
+    return conditions.some((source) => source !== null && NAMES.test(source))
+}

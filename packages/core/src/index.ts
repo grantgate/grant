@@ -74,6 +74,7 @@ export {
     type Deployments,
     deploymentStamp,
     deploymentsOf,
+    readsDeployments,
     succeededEnvironments
 } from './deployments.ts'
 export {

@@ -13,6 +13,7 @@ import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
+import { pgDeploymentRunsStand } from './deployment-runs.ts'
 import { appendPgCallbackEvent, recordPgCallbackMismatch } from './pg-callback-event.ts'
 import { commitPgCallbackResult, commitPgCallbackStart } from './pg-callback-result.ts'
 import {
@@ -389,6 +390,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         conflict:
             | false
             | 'stale'
+            | 'deployments_changed'
             | 'access_changed'
             | 'outside_window'
             | 'revision_busy'
@@ -973,6 +975,19 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                 if (revisionBusy) return 'revision_busy' as const
                                 if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
                                     return 'stale' as const
+                                // Every claim takes the project's run lock too, which this write holds.
+                                if (a.deploymentRuns) {
+                                    const query = {
+                                        orgId: input.orgId,
+                                        projectId: input.projectId,
+                                        releaseIds: [input.releaseId],
+                                        exceptRunId: input.id
+                                    }
+                                    const read = await tx.execute<{ stands: boolean }>(
+                                        sql`SELECT ${pgDeploymentRunsStand(query, a.deploymentRuns)} AS stands`
+                                    )
+                                    if (!read.rows[0]?.stands) return 'deployments_changed' as const
+                                }
                                 // Overdue approvals in the way expire with the write. A session or windowed one
                                 // judges their deadline by the database's clock, and only while its window is
                                 // open. Whatever ends in session_changed, access_changed or a session write's
@@ -1107,7 +1122,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 .transaction(
                     async (tx) => {
                         // Before any other statement of this transaction: it takes the locks in their order.
-                        if (evidence && !(await holdDispatchEvidence(tx, evidence))) return false
+                        if (evidence && !(await holdDispatchEvidence(tx, evidence, id))) return false
                         let projectId: string | undefined
                         if (newSuccess) {
                             // Without a row lock: every holder of the project lock takes it before any row.

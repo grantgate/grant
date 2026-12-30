@@ -94,3 +94,34 @@ export const deploymentRun = (row: DeploymentRunRow): DeploymentRun => ({
     status: row.status as RunStatus,
     finishedAt: row.finished_at === null ? null : new Date(row.finished_at)
 })
+
+/**
+ * True while the counting runs of the release are those of `seen`, standing as they did. Run numbers are
+ * unique in a project, so the pairs say it exactly. What a write judged from them holds it to.
+ *
+ * On PostgreSQL a run can still fail between this and the write, as a callback takes no run lock. A success
+ * that was seen stays one, so a condition that guards asks `!= "succeeded"`; one that asks `== "failed"` may
+ * be passed by.
+ */
+const standing = (runs: SQL, pair: SQL, listed: SQL, count: number) =>
+    sql`(SELECT count(*) = ${count} AND count(CASE WHEN ${pair} IN (${listed}) THEN 1 END) = ${count}
+        FROM (${runs}) AS counting)`
+
+type Seen = readonly Pick<DeploymentRun, 'number' | 'status'>[]
+const pairs = (seen: Seen) => JSON.stringify(seen.map(({ number, status }) => `${number}:${status}`))
+
+export const sqliteDeploymentRunsStand = (query: DeploymentRunsQuery, seen: Seen) =>
+    standing(
+        sqliteDeploymentRuns(query),
+        sql`counting.number || ':' || counting.status`,
+        sql`SELECT value FROM json_each(${pairs(seen)})`,
+        seen.length
+    )
+
+export const pgDeploymentRunsStand = (query: DeploymentRunsQuery, seen: Seen) =>
+    standing(
+        pgDeploymentRuns(query),
+        sql`counting.number::text || ':' || counting.status`,
+        sql`SELECT jsonb_array_elements_text(${pairs(seen)}::jsonb)`,
+        seen.length
+    )
