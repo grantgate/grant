@@ -26,6 +26,7 @@ import {
 } from '@grantgate/core'
 import type { NewRun, ProjectRow } from '@grantgate/db'
 import { type RenderOptions, render } from '@grantgate/expression'
+import { type ParamsOf, said, type Words } from '@grantgate/words'
 import type { RunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 
 /** A person as templates name one. The email is a verified one, or null. */
@@ -76,7 +77,7 @@ export type BuiltDispatch =
      * A template cannot be rendered. It says which and what to do, and quotes no value: `message` to whoever
      * reads of a run that was refused, `problem` alone to one who is only trying the action.
      */
-    | { ok: false; message: string; problem: string }
+    | { ok: false; message: string; problem: string; words?: Words }
 
 /** Why a template failed, in words that hold nothing of the values it read (07 §11.7). */
 const FAILURES: Record<string, string> = {
@@ -92,6 +93,10 @@ const FAILURES: Record<string, string> = {
 }
 
 const MAX_NAME = 60
+
+/** A failure as the registry names it, which takes no hyphen. */
+const named = (code: string) =>
+    (code in FAILURES ? code.replace('-', '') : 'unknown') as ParamsOf<'failure.template'>['why']
 
 class TemplateFailure extends Error {
     /** What the message calls the place: the field's path, unless that would repeat what must not be. */
@@ -233,11 +238,15 @@ function templateFailed(error: unknown, actionId: string, not: 'sent' | 'started
 
     const why = FAILURES[error.code] ?? 'cannot be rendered'
     const problem = `The template in ${error.where} of the action \`${actionId}\` ${why}`
+    const params = { where: error.where, action: actionId, why: named(error.code), not }
 
     return {
         ok: false as const,
         problem,
-        message: `${problem}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+        ...said('failure.template', {
+            params,
+            message: `${problem}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+        })
     }
 }
 
@@ -299,7 +308,7 @@ export interface ChecklistText {
 
 export type RenderedChecklist =
     | { ok: true; text: ChecklistText }
-    | { ok: false; message: string; problem: string }
+    | { ok: false; message: string; problem: string; words?: Words }
 
 /**
  * The templates of a checklist's `instructions` and item texts, rendered as a request's settings are: its ids

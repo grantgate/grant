@@ -10,7 +10,21 @@ const hinted = ['title', 'detail', 'hint'] as const
 const title = ['title'] as const
 const reason = ['reason'] as const
 const message = ['message'] as const
+const hint = ['hint'] as const
+const advised = ['message', 'hint'] as const
 
+/** Why a template stopped a run: its error's code with no hyphen. */
+const templateFaults = [
+    'TPL111',
+    'TPL120',
+    'TPL130',
+    'TPL131',
+    'TPL132',
+    'TPL133',
+    'blank',
+    'unstorable',
+    'unknown'
+] as const
 /** What was sent about a run. */
 const nouns = ['approval', 'rejection', 'cancellation'] as const
 /** Where a run stands for someone who came to decide on it: `start_again` is any end but success. */
@@ -183,5 +197,61 @@ export const SAYINGS = {
     'incomplete.recommendation_draft': { fields: message, params: {} },
     'incomplete.unevaluated': { fields: message, params: {} },
     'incomplete.too_large_release': { fields: message, params: { field: 'string' } },
-    'incomplete.too_large_given': { fields: message, params: { field: 'string' } }
+    'incomplete.too_large_given': { fields: message, params: { field: 'string' } },
+    // Why a run failed, or is held: what Grant itself says of sending it.
+    'failure.claim_unconfirmed': { fields: advised, params: {} },
+    'failure.attempt_limit': { fields: message, params: {} },
+    'failure.retry_deadline_invalid': { fields: message, params: {} },
+    'failure.retry_delay_invalid': { fields: message, params: {} },
+    'failure.lookup_unexpected': { fields: advised, params: {} },
+    'failure.send_unexpected': { fields: advised, params: {} },
+    'failure.look_before_another': { fields: hint, params: {} },
+    'failure.withheld': { fields: advised, params: {} },
+    'failure.withheld_message': { fields: message, params: {} },
+    'failure.withheld_message_look': { fields: advised, params: {} },
+    'failure.withheld_hint': { fields: hint, params: {} },
+    'failure.withheld_held': { fields: advised, params: {} },
+    'failure.withheld_hint_held': { fields: hint, params: {} },
+    'failure.stopped_unsent': { fields: message, params: {} },
+    'failure.job_timeout': { fields: advised, params: {} },
+    'failure.wait_unread': { fields: advised, params: {} },
+    'failure.not_judged': { fields: message, params: {} },
+    'failure.gave_up': { fields: message, params: {} },
+    'failure.no_executor': { fields: message, params: { kind: 'string' } },
+    // And what it found before sending that keeps a run from being sent.
+    'failure.project_unavailable': { fields: message, params: {} },
+    'failure.snapshot_unreadable': { fields: message, params: {} },
+    'failure.put_off': { fields: message, params: { untilAt: 'time', minutes: 'number' } },
+    'failure.waited_too_long': { fields: message, params: { sinceAt: 'time', minutes: 'number' } },
+    'failure.too_large_release': { fields: message, params: { field: 'string' } },
+    'failure.too_large_given': { fields: message, params: { field: 'string' } },
+    'failure.config_unverified': { fields: message, params: {} },
+    'failure.action_removed': { fields: message, params: { action: 'string' } },
+    'failure.environment_removed': { fields: message, params: { environment: 'string' } },
+    'failure.action_changed': { fields: message, params: { action: 'string' } },
+    'failure.environment_changed': { fields: message, params: { environment: 'string' } },
+    'failure.release_gone': { fields: message, params: {} },
+    'failure.release_rebuilt': { fields: message, params: { before: 'number', now: 'number' } },
+    'failure.release_state': { fields: message, params: { status: 'string', action: 'string' } },
+    'failure.calendar_unreadable': { fields: message, params: { environment: 'string' } },
+    'failure.frozen': { fields: message, params: { environment: 'string', untilAt: 'time', why: 'string' } },
+    'failure.outside_hours': { fields: message, params: { environment: 'string' } },
+    'failure.condition_too_much': { fields: message, params: {} },
+    'failure.condition_broken': { fields: message, params: { action: 'string', code: 'string' } },
+    'failure.condition_false': { fields: message, params: { action: 'string' } },
+    'failure.rule_matched': { fields: message, params: { action: 'string', rules: 'list' } },
+    'failure.rule_broken': { fields: message, params: { action: 'string', failed: 'string' } },
+    'failure.rules_too_much': { fields: message, params: { action: 'string' } },
+    'failure.approvals_raised': { fields: message, params: { required: 'number', admitted: 'number' } },
+    'failure.approval_rules_too_much': { fields: message, params: { action: 'string' } },
+    'failure.requester_not_allowed': { fields: message, params: { action: 'string' } },
+    'failure.connection_missing': { fields: message, params: { action: 'string' } },
+    'failure.connection_off': { fields: message, params: { name: 'string' } },
+    'failure.connection_unusable': { fields: message, params: { name: 'string', kind: 'string' } },
+    'failure.rerun_not_allowed': { fields: message, params: { action: 'string' } },
+    'failure.checklist_invalid': { fields: message, params: { action: 'string', problem: 'string' } },
+    'failure.template': {
+        fields: message,
+        params: { where: 'string', action: 'string', why: templateFaults, not: ['sent', 'started'] }
+    }
 } as const satisfies Record<string, Saying>

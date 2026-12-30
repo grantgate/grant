@@ -14,6 +14,7 @@ import type {
     RunEventType,
     RunStatus
 } from '@grantgate/config-model'
+import type { Words } from '@grantgate/words'
 import type { DeploymentRun } from './deployments.ts'
 import type { ReleaseAuthor } from './release-authors.ts'
 import type { KeptChange } from './release-changes.ts'
@@ -94,6 +95,8 @@ export interface RunResult {
         providerStatus?: number
         /** A time the message names, written as it is there, so that a card can say it in its own zone. */
         instant?: string
+        /** Of a sentence of Grant's own: its id, so that a page can say it in another language. */
+        words?: Words
     }
 }
 

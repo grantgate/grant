@@ -665,6 +665,19 @@ describe('the page of a run in Thai', () => {
         expect(container.textContent).toContain('The trigger is missing.')
     })
 
+    it('says Grant’s own reason for a failure in Thai, and marks as English what has no Thai', async () => {
+        await chooseLocale('th')
+        const ended = { status: 'dispatch_failed' as const, unstarted: 'never' as const, startedAt: null }
+        const said = { message: 'The provider call failed.', hint: 'Check at the provider.' }
+        await open({ ...ended, result: { error: { ...said, words: { id: 'failure.withheld_message' } } } })
+        const reason = () => container.querySelector('.said')
+        const hint = () => container.querySelector('.said + p')
+
+        expect(reason()?.textContent).toContain('เรียกผู้ให้บริการไม่สำเร็จ')
+        expect(reason()?.querySelector('[lang]')).toBeNull()
+        expect(hint()?.querySelector('[lang="en"]')?.textContent).toBe('Check at the provider.')
+    })
+
     it('writes the running station’s since in Thai', async () => {
         await chooseLocale('th')
         await open({ status: 'running', startedAt: at('09:00:10') })

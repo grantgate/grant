@@ -124,7 +124,7 @@ export function runView(run: ListedRun, config: ProjectConfig | undefined, names
 }
 
 /** Of an error Grant stored with a run or an event. */
-const ERROR_FIELDS = ['code', 'message', 'hint', 'providerStatus']
+const ERROR_FIELDS = ['code', 'message', 'hint', 'providerStatus', 'words']
 const RESULT_FIELDS = ['conclusion', 'providerStatus', 'note', 'links', 'error']
 
 /** What each kind of event says, field by field. Nothing else of a payload goes out. */
@@ -158,7 +158,7 @@ const EVENT_FIELDS: Record<RunEventType, readonly string[]> = {
     link: [],
     card_updated: [],
     late_update: ['source', 'status', 'note', 'links', 'title', 'requestedBy', 'detailsOmitted'],
-    error: ['during', 'code', 'message', 'hint', 'providerStatus', 'reported', 'provider']
+    error: ['during', 'code', 'message', 'hint', 'providerStatus', 'words', 'reported', 'provider']
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -177,6 +177,18 @@ const linksView = (value: unknown) =>
         ? value.filter(isRecord).map(({ label, url }) => ({ label: scalar(label), url: scalar(url) }))
         : undefined
 
+/**
+ * The id of what Grant said, and its parameters. Dropped where a sentence beside it is redacted as it is read:
+ * the other language would say what the English no longer does.
+ */
+function wordsView({ words, message, hint }: Record<string, unknown>) {
+    const hidden = [message, hint].some((each) => typeof each === 'string' && redactSecrets(each) !== each)
+    if (hidden || !isRecord(words) || typeof words.id !== 'string') return undefined
+    const params = isRecord(words.params) ? words.params : undefined
+
+    return { id: words.id, ...(params && { params }) }
+}
+
 /** The fields of `source` named in `fields`, and no others. */
 function pick(source: unknown, fields: readonly string[]): Record<string, unknown> {
     if (!isRecord(source)) return {}
@@ -191,7 +203,9 @@ function pick(source: unknown, fields: readonly string[]): Record<string, unknow
                       ? isRecord(value)
                           ? pick(value, ERROR_FIELDS)
                           : undefined
-                      : scalar(value)
+                      : field === 'words'
+                        ? wordsView(source)
+                        : scalar(value)
             return shown === undefined ? [] : [[field, shown]]
         })
     )

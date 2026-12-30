@@ -12,6 +12,7 @@ import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api
 import { i18n } from '../i18n.ts'
 import { useLiveState } from '../live-state.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
+import { kept } from '../said.tsx'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { Trail } from '../trail.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -421,8 +422,10 @@ function RunNotes({ run, events, readAt, link, sent, reported }: NotesProps) {
     const said = error?.message ?? result?.note
     const words = (
         <>
-            {said && <p className="said">{said}</p>}
-            {error?.hint && <p>{error.hint}</p>}
+            {said && (
+                <p className="said">{error?.message ? kept(error.words, 'message', error.message) : said}</p>
+            )}
+            {error?.hint && <p>{kept(error.words, 'hint', error.hint)}</p>}
         </>
     )
     // Where the server says what to do, the page does not say it a second time.

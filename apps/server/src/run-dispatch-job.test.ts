@@ -160,7 +160,11 @@ describe('a job with nothing to send', () => {
         expect(ended).toMatchObject({ status: 'dispatch_failed', callbackTokenHash: null, timeoutAt: null })
         expect(ended.result?.error).toEqual({
             code: 'dispatch_template_failed',
-            message: expect.stringContaining('`mapping.tag`')
+            message: expect.stringContaining('`mapping.tag`'),
+            words: {
+                id: 'failure.template',
+                params: { where: '`mapping.tag`', action: 'ship', why: 'TPL111', not: 'sent' }
+            }
         })
         expect(issued).toEqual([])
     })

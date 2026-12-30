@@ -4,6 +4,7 @@
 
 import { Button, Stamp, type Step } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RunAnswer, RunDetail, RunEvent } from '../api.ts'
@@ -237,7 +238,7 @@ const doubtful = (event: RunEvent | undefined) =>
 const saidOfSend = ({ type, payload }: RunEvent) => type === 'error' && payload.during === 'dispatch'
 
 /** The sentence's second line, and the links a report gave with it. */
-function detailOf({ payload }: RunEvent, more: string | undefined) {
+function detailOf({ payload }: RunEvent, more: ReactNode) {
     const links = (Array.isArray(payload.links) ? payload.links : []) as Array<{
         label?: unknown
         url?: unknown

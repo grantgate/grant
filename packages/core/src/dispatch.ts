@@ -5,6 +5,7 @@
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import { said, type Words } from '@grantgate/words'
 import { classOf } from './class-of.ts'
 import { isPlainRefusal } from './plain-refusal.ts'
 import type {
@@ -53,6 +54,8 @@ export interface DispatchAccepted {
 interface DispatchFailure {
     code: string
     message: string
+    /** Of what Grant itself says in place of a connector. */
+    words?: Words
     options: {
         retryable: boolean
         sentToProvider: 'no' | 'yes' | 'unknown'
@@ -149,15 +152,16 @@ const isFailure = (error: unknown): error is DispatchFailure =>
 const mayHaveStarted = ({ options: { sentToProvider, providerStatus } }: DispatchFailure) =>
     sentToProvider === 'unknown' || (sentToProvider === 'yes' && !isPlainRefusal(providerStatus))
 
+const unconfirmed = said('failure.claim_unconfirmed', {
+    message: 'The database did not confirm that this run could be sent, so it was not sent.',
+    hint: 'Check the database, then request the run again.'
+})
 /** A claim whose write was not answered: nothing was sent from it, so it is given back like any such failure. */
 const UNCONFIRMED_CLAIM: DispatchFailure = {
     code: 'dispatch_claim_unconfirmed',
-    message: 'The database did not confirm that this run could be sent, so it was not sent.',
-    options: {
-        retryable: true,
-        sentToProvider: 'no',
-        hint: 'Check the database, then request the run again.'
-    }
+    message: unconfirmed.message,
+    words: unconfirmed.words,
+    options: { retryable: true, sentToProvider: 'no', hint: unconfirmed.hint }
 }
 
 const failureResult = (failure: DispatchFailure): RunResult => ({
@@ -167,7 +171,8 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
         ...(failure.options.hint !== undefined && { hint: failure.options.hint }),
         ...(failure.options.providerStatus !== undefined && {
             providerStatus: failure.options.providerStatus
-        })
+        }),
+        ...(failure.words && { words: failure.words })
     }
 })
 
@@ -275,8 +280,10 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
                 result: {
                     error: {
                         code: 'dispatch_attempt_limit',
-                        message:
-                            'Dispatch ran out of attempts. Check the job failures before starting another run.'
+                        ...said('failure.attempt_limit', {
+                            message:
+                                'Dispatch ran out of attempts. Check the job failures before starting another run.'
+                        })
                     }
                 }
             },
@@ -298,8 +305,10 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
                     result: {
                         error: {
                             code: 'dispatch_retry_deadline_invalid',
-                            message:
-                                'The stored retry deadline is invalid. Check the run before starting another one.'
+                            ...said('failure.retry_deadline_invalid', {
+                                message:
+                                    'The stored retry deadline is invalid. Check the run before starting another one.'
+                            })
                         }
                     }
                 },
@@ -473,8 +482,10 @@ async function handleFailure(
                 result: {
                     error: {
                         code: 'dispatch_retry_delay_invalid',
-                        message:
-                            'The provider requested an invalid retry delay. Check the provider before starting another run.'
+                        ...said('failure.retry_delay_invalid', {
+                            message:
+                                'The provider requested an invalid retry delay. Check the provider before starting another run.'
+                        })
                     }
                 }
             })
@@ -603,13 +614,39 @@ async function attachExternalRef(
 
 /** What was said of a send that leaves the run held, with what frees it. */
 function saidOfDoubt(error: unknown): LookupError {
-    const said = lookupError(error)
+    const { words, ...of } = lookupError(error)
     // What is no connector's failure is worded as a lookup's, which a send is not.
-    const message = isFailure(error) ? said.message : 'Sending the run met an unexpected error.'
-    // A hint that does not look first may be about a refusal, which this is not known to be.
-    const hint = said.hintLooksFirst && said.hint ? `${said.hint} ${CANCEL_IF_NOT}` : LOOK_BEFORE_ANOTHER
+    if (!isFailure(error)) {
+        const unexpected = said('failure.send_unexpected', {
+            message: 'Sending the run met an unexpected error.',
+            hint: LOOK_BEFORE_ANOTHER
+        })
 
-    return { ...said, message, hint, hintLooksFirst: true }
+        return { ...of, ...unexpected, hintLooksFirst: true }
+    }
+    // A hint that does not look first may be about a refusal, which this is not known to be.
+    if (!of.hintLooksFirst || !of.hint) {
+        // Grant's own sentence in the connector's place keeps its Thai: one saying then holds both.
+        const look =
+            words?.id === 'failure.withheld_message'
+                ? said('failure.withheld_message_look', { message: of.message, hint: LOOK_BEFORE_ANOTHER })
+                : said('failure.look_before_another', { hint: LOOK_BEFORE_ANOTHER })
+
+        return { ...of, ...look, hintLooksFirst: true }
+    }
+
+    return { ...of, ...heldToo(words, of.message, `${of.hint} ${CANCEL_IF_NOT}`), hintLooksFirst: true }
+}
+
+/**
+ * A hint with what frees the run added to it, and the id that then fits both. A saying that has a hint, and no
+ * longer all of it, is dropped: its Thai would leave the addition out.
+ */
+function heldToo(words: Words | undefined, message: string, hint: string) {
+    if (words?.id === 'failure.withheld') return said('failure.withheld_held', { message, hint })
+    if (words?.id === 'failure.withheld_hint') return said('failure.withheld_hint_held', { hint })
+
+    return { hint, ...(words?.id === 'failure.withheld_message' && { words }) }
 }
 
 async function markUncertain(
@@ -648,6 +685,7 @@ export interface LookupError {
     hintLooksFirst?: boolean
     /** Of what is not a connector's failure: its class, which unlike its message is safe to keep. */
     errorName?: string
+    words?: Words
 }
 
 export function lookupError(error: unknown): LookupError {
@@ -655,19 +693,24 @@ export function lookupError(error: unknown): LookupError {
     if (!isFailure(error)) {
         return {
             code: 'error',
-            message: 'The lookup met an unexpected error.',
             errorName: classOf(error),
-            hint: 'If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
+            ...said('failure.lookup_unexpected', {
+                message: 'The lookup met an unexpected error.',
+                hint: 'If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
+            })
         }
     }
 
     const { hint, hintLooksFirst } = error.options
+    const message = storedText(error.message, MAX_ERROR_TEXT)
 
     return {
         code: error.code,
-        message: storedText(error.message, MAX_ERROR_TEXT),
+        message,
         ...(hint !== undefined && { hint: storedText(hint, MAX_ERROR_TEXT) }),
-        ...(hintLooksFirst === true && { hintLooksFirst })
+        ...(hintLooksFirst === true && { hintLooksFirst }),
+        // Its Thai would say in full what was cut or hidden here.
+        ...(error.words && message === error.message && { words: error.words })
     }
 }
 
