@@ -18,6 +18,7 @@ import {
     blockedByRules,
     type CalendarState,
     calendarAt,
+    type DeploymentRun,
     type DispatchInput,
     evaluateActionRules,
     matchesActionTarget,
@@ -40,6 +41,7 @@ import {
     type ProjectRoleStore,
     type ProjectRow,
     type ReleaseStore,
+    type RunReadStore,
     type RunStore,
     type StoredRunDetail
 } from '@grantgate/db'
@@ -54,7 +56,8 @@ export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevisi
     Pick<ProjectRoleStore, 'listApprovalCandidates'> &
     Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
     Pick<RunStore, 'getRunAdmission' | 'getDispatchState'> &
-    Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
+    Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'> &
+    Pick<RunReadStore, 'listDeploymentRuns'>
 
 export interface DispatchPreflightOptions {
     store: DispatchPreflightReads
@@ -122,6 +125,8 @@ export type DispatchPreflight =
           project: ProjectRow
           release: ReleaseRecord
           connection: ConnectionRow | null
+          /** The release's runs that counted when it was judged, without this one: templates read these. */
+          deploymentRuns: DeploymentRun[]
           /** The database's time it was judged at, and what the environment's calendar said then. */
           now: Date
           calendar: CalendarState
@@ -337,13 +342,16 @@ async function judge(
                   `It is outside the business hours of the environment \`${environment?.id}\`, so this run was not sent. Start a new run during its business hours.`
               )
 
+    // The run that is judged does not see itself.
+    const deploymentRuns = await store.listDeploymentRuns(scope, project.id, [release.id], runId)
     const context = runRuleContext({
         release,
         config: policy,
         project,
         environment,
         calendar: calendar.state,
-        now
+        now,
+        deploymentRuns
     })
     // What the action's condition and the rules may take together.
     const work = newWorkBudget()
@@ -446,6 +454,7 @@ async function judge(
         project,
         release,
         connection,
+        deploymentRuns,
         now,
         calendar: calendar.state,
         claim: {

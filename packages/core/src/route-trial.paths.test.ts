@@ -57,11 +57,28 @@ const releases = [
     } as never)
 ]
 
+/** One of the two has been to production, which a trial cannot pick. */
+const deploymentRunsOf = ({ id, revision }: ReturnType<typeof release>, which: 0 | 1) =>
+    which === 0
+        ? []
+        : [
+              {
+                  releaseId: id,
+                  environmentId: 'production',
+                  actionId: 'ship',
+                  releaseRevision: revision,
+                  number: 3,
+                  status: 'succeeded' as const,
+                  finishedAt: at('09:00')
+              }
+          ]
+
 function sent(config: ReturnType<typeof routed>, event: TriedEvent, status: string, which: 0 | 1) {
     const before = releases[which] as ReturnType<typeof release>
+    const deploymentRuns = deploymentRunsOf(before, which)
     if (event.startsWith('release.')) {
         const holds = { ...before, status: status as 'ready' }
-        const namespace = releaseEventNamespace(holds, config, event)
+        const namespace = releaseEventNamespace(holds, config, event, deploymentRuns)
         const activation = { event: namespace, project: projectNamespace(project, config), now: NOW }
 
         return { namespace, routed: routeEvent(config, activation) }
@@ -87,6 +104,7 @@ function sent(config: ReturnType<typeof routed>, event: TriedEvent, status: stri
     const facts = factsOf({
         config,
         run: made,
+        deploymentRuns,
         release: { ...before, status: other ? 'superseded' : 'ready' },
         people: other
             ? people({ requester: carol, decisions: [approval(dan)] })

@@ -18,6 +18,7 @@ import {
     blockedByRules,
     type Clock,
     calendarAt,
+    type DeploymentRun,
     evaluateActionRules,
     type IdGenerator,
     matchesActionTarget,
@@ -40,6 +41,7 @@ import type {
     GuardedCallbackResultStore,
     ProjectRoleStore,
     ReleaseStore,
+    RunReadStore,
     RunRow,
     RunStore
 } from '@grantgate/db'
@@ -83,7 +85,8 @@ export interface RunStartOptions {
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
         Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest' | 'getRunAdmission'> &
-        Pick<GuardedCallbackResultStore, 'databaseTime' | 'getRunDetail'>
+        Pick<GuardedCallbackResultStore, 'databaseTime' | 'getRunDetail'> &
+        Pick<RunReadStore, 'listDeploymentRuns'>
     clock: Clock
     ids: IdGenerator
     log?: { error(message: string): void }
@@ -641,6 +644,19 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 )
             if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
                 return unavailableAction('AVAILABILITY')
+            // Where the release is deployed, as its runs say: conditions read it.
+            let deploymentRuns: DeploymentRun[]
+            try {
+                deploymentRuns = await store.listDeploymentRuns(scope, project.id, [release.id])
+            } catch {
+                log?.error('deployment read for run admission failed')
+                return refuse({
+                    status: 503,
+                    code: 'run.snapshot_unavailable',
+                    title: 'Could not read the runs of the release',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
+            }
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
             let refreshedCandidates = false
             const governed = hasCalendarPolicy(environment)
@@ -680,7 +696,8 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     project,
                     environment,
                     calendar: calendar.state,
-                    now
+                    now,
+                    deploymentRuns
                 })
                 // What the action's condition, the rules and the inputs' conditions may take together.
                 const work = newWorkBudget()

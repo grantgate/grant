@@ -230,6 +230,7 @@ const calendar = {
 }
 const contextOf = (config: ProjectConfig, of: ReleaseRecord, environment: string | null) =>
     runRuleContext({
+        deploymentRuns: [],
         release: of,
         config,
         project,
@@ -339,7 +340,7 @@ const PLACES: Record<string, Place> = {
                 if (!event) return []
 
                 const activation = {
-                    event: releaseEventNamespace(each, config, event),
+                    event: releaseEventNamespace(each, config, event, []),
                     project: projectNamespace(project, config),
                     now: NOW
                 }
@@ -725,7 +726,7 @@ describe('what publishing says of a name, and what the server finds', () => {
             const config = configOf({ route, stop, fallback })
             const [first] = RELEASES.filter(({ status }) => status === 'ready')
             const routed = routeEvent(config, {
-                event: releaseEventNamespace(first as ReleaseRecord, config, 'release.ready'),
+                event: releaseEventNamespace(first as ReleaseRecord, config, 'release.ready', []),
                 project: projectNamespace(project, config),
                 now: NOW
             })
@@ -736,7 +737,7 @@ describe('what publishing says of a name, and what the server finds', () => {
             expect(findings({ route, stop, fallback })[0]?.message).toContain(said)
             expect(
                 routeEvent(alone, {
-                    event: releaseEventNamespace(first as ReleaseRecord, alone, 'release.ready'),
+                    event: releaseEventNamespace(first as ReleaseRecord, alone, 'release.ready', []),
                     project: projectNamespace(project, alone),
                     now: NOW
                 }).channels.map(({ id }) => id)

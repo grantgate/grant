@@ -281,6 +281,7 @@ export function runDispatchHandler({
             snapshot,
             project,
             release,
+            deploymentRuns,
             calendar,
             now
         }: Verdict): Promise<DispatchFacts | undefined> {
@@ -296,6 +297,7 @@ export function runDispatchHandler({
                 snapshot,
                 project,
                 release,
+                deploymentRuns,
                 calendar,
                 now,
                 source: people.source,

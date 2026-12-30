@@ -88,7 +88,14 @@ const release = {
 const project = { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' }
 
 const buttons = (change?: (document: Record<string, any>) => void, of: ReleaseRecord = release) =>
-    releaseButtons({ release: of, config: configOf(change), project, now: NOW, revision: 7 })
+    releaseButtons({
+        deploymentRuns: [],
+        release: of,
+        config: configOf(change),
+        project,
+        now: NOW,
+        revision: 7
+    })
 
 /** Each button as `op actionId@environmentId`. */
 const offered = (change?: (document: Record<string, any>) => void, of?: ReleaseRecord) =>
@@ -156,7 +163,7 @@ describe('the buttons of a release', () => {
                 rule('held', { disable: ['ship'] }, { when: 'release.changes == null', reason })
             ]
         })
-        const [first] = releasePlaces({ release, config, project, now: NOW })
+        const [first] = releasePlaces({ deploymentRuns: [], release, config, project, now: NOW })
 
         expect(first?.rules.applied).toMatchObject([{ reason: 'By [], with [].' }])
     })
@@ -391,7 +398,14 @@ describe('the buttons of a release', () => {
         const config = configOf()
         // More dates than any configuration may hold.
         Object.assign(config.environments[0] as object, { policies: { freezeDates: Array(10_000) } })
-        const { auto } = releaseButtons({ release, config, project, now: NOW, revision: 7 })
+        const { auto } = releaseButtons({
+            deploymentRuns: [],
+            release,
+            config,
+            project,
+            now: NOW,
+            revision: 7
+        })
 
         expect(auto.map(({ label }) => label)).toEqual(['Wipe', 'Ship', 'Tell'])
     })
@@ -439,6 +453,7 @@ describe('what a place offers', () => {
     const inStaging = (change: (document: Record<string, any>) => void, work?: number) => {
         const config = configOf(change)
         const [staging] = releasePlaces({
+            deploymentRuns: [],
             release,
             config,
             project,
@@ -489,7 +504,14 @@ describe('what a place offers', () => {
         })
         const calendarNow = new Date('2026-12-12T12:00:00Z')
 
-        const [staging] = releasePlaces({ release, config, project, now: NOW, calendarNow })
+        const [staging] = releasePlaces({
+            deploymentRuns: [],
+            release,
+            config,
+            project,
+            now: NOW,
+            calendarNow
+        })
 
         expect(staging?.calendar.frozen).toBe(true)
         expect(staging?.context).toMatchObject({ now: NOW, environment: { frozen: true } })

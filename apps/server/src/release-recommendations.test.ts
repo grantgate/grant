@@ -78,7 +78,7 @@ const release = {
 const project = { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' } as ProjectRow
 
 const recommended = (change?: (document: Record<string, any>) => void) =>
-    releaseRecommendations({ release, config: configOf(change), project, now: NOW })
+    releaseRecommendations({ deploymentRuns: [], release, config: configOf(change), project, now: NOW })
 const names = (change?: (document: Record<string, any>) => void) =>
     recommended(change).map(({ name }) => name)
 
@@ -150,7 +150,9 @@ describe('what a release card says is recommended', () => {
         Object.assign(config.environments[0] as object, { policies: { freezeDates: Array(10_000) } })
 
         expect(
-            releaseRecommendations({ release, config, project, now: NOW }).map(({ name }) => name)
+            releaseRecommendations({ deploymentRuns: [], release, config, project, now: NOW }).map(
+                ({ name }) => name
+            )
         ).toEqual(['Ship · Staging'])
     })
 
@@ -170,12 +172,21 @@ describe('what a release card says is recommended', () => {
                 rule('held', { disable: ['hold'] }, { when: 'environment.id == "production"' })
             )
         })
-        const places = releasePlaces({ release, config, project, now: NOW })
-        releaseButtons({ release, config, project, now: NOW, revision: 1, places })
+        const places = releasePlaces({ deploymentRuns: [], release, config, project, now: NOW })
+        releaseButtons({ deploymentRuns: [], release, config, project, now: NOW, revision: 1, places })
 
-        const handed = releaseRecommendations({ release, config, project, now: NOW, places })
+        const handed = releaseRecommendations({
+            deploymentRuns: [],
+            release,
+            config,
+            project,
+            now: NOW,
+            places
+        })
 
-        expect(handed).toEqual(releaseRecommendations({ release, config, project, now: NOW }))
+        expect(handed).toEqual(
+            releaseRecommendations({ deploymentRuns: [], release, config, project, now: NOW })
+        )
         expect(handed).toHaveLength(2)
     })
 

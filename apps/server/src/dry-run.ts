@@ -7,7 +7,7 @@
 import { ORG_ROLES, permissionsOfOrgRole } from '@grantgate/auth'
 import { parseDuration, resultModeOf } from '@grantgate/config-model'
 import { calendarAt, DEFAULT_RUN_TIMEOUT_MS, type ReleaseRecord } from '@grantgate/core'
-import type { ReleaseStore } from '@grantgate/db'
+import type { ReleaseStore, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
@@ -44,7 +44,10 @@ const PER_MINUTE = 30
 const ASKS_PER_MINUTE = 2 * (PER_MINUTE + CHECKS_PER_MINUTE)
 
 export interface DryRunOptions extends ConfigToolPorts, Omit<PreviewPorts, 'store' | 'clock'> {
-    store: ConfigToolPorts['store'] & CheckPorts['store'] & Pick<ReleaseStore, 'getRelease'>
+    store: ConfigToolPorts['store'] &
+        CheckPorts['store'] &
+        Pick<ReleaseStore, 'getRelease'> &
+        Pick<RunReadStore, 'listDeploymentRuns'>
     /** A person's checks, which trying the draft takes one of. */
     checks: RateLimit
 }
@@ -190,12 +193,17 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
                 warnings.push(...made.warnings)
             }
 
+            // A made-up release has not been anywhere.
+            const deploymentRuns = asked.release
+                ? await store.listDeploymentRuns(scope, project.id, [release.id])
+                : []
             const tried: Tried = {
                 project,
                 config,
                 action,
                 environment,
                 release,
+                deploymentRuns,
                 sample: !asked.release,
                 person,
                 orgRole,

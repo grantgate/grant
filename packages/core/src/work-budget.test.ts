@@ -56,7 +56,7 @@ const { config: parsed } = parseConfig({
 })
 const config = parsed as NonNullable<typeof parsed>
 const action = config.actions[0] as (typeof config.actions)[number]
-const judged = { release: release(), config, project, now: NOW }
+const judged = { release: release(), config, project, now: NOW, deploymentRuns: [] }
 const context = () => {
     const [place] = releasePlaces(judged)
 

@@ -27,7 +27,7 @@ import { accountOf, admittedConfigs, type RunViewPorts } from './run-view.ts'
 
 export type RunCardStore = Pick<
     RunReadStore,
-    'viewRun' | 'listRunDecisions' | 'readStatusChange' | 'listUserIdentities'
+    'viewRun' | 'listRunDecisions' | 'readStatusChange' | 'listUserIdentities' | 'listDeploymentRuns'
 > &
     Pick<RunStore, 'getRunAdmission' | 'listRunEvents'> &
     Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'> &
@@ -113,6 +113,7 @@ export async function readRunCard(
             },
             people: await peopleOf(store, orgId, run, config, queued),
             release,
+            deploymentRuns: await store.listDeploymentRuns(scope, project.id, [release.id]),
             snapshot: admission?.releaseSnapshot ?? null,
             project: { id: project.id, slug: project.slug, name: project.name },
             config,

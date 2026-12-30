@@ -11,6 +11,7 @@ import type { CardEvent, ProjectConfig, RunStatus } from '@grantgate/config-mode
 import type { WorkBudget } from '@grantgate/expression'
 import { calendarAt } from './calendar.ts'
 import { cardLink, cardText } from './card-values.ts'
+import type { DeploymentRun } from './deployments.ts'
 import type { ReleaseRecord, RunResult } from './ports.ts'
 import {
     type CardProject,
@@ -163,6 +164,8 @@ export interface RunCardFacts {
     config: ProjectConfig
     /** The revision the run was admitted on: its environment, action and result texts. */
     admitted: ProjectConfig
+    /** The release's runs that count (`listDeploymentRuns`). */
+    deploymentRuns: readonly DeploymentRun[]
     /** GRANT_BASE_URL. */
     baseUrl: string
     now: Date
@@ -214,9 +217,12 @@ export const changesCountOf = ({ release, run, snapshot }: RunCardFacts) =>
  * takes it from what the run kept, where it kept it. A route that reads it does not match (`routeRunEvent`).
  * The tag stays, so its version does.
  */
-function releaseOf({ release, config, admitted, run, snapshot }: RunCardFacts, announced: boolean) {
+function releaseOf(
+    { release, config, admitted, run, snapshot, deploymentRuns }: RunCardFacts,
+    announced: boolean
+) {
     const namespaceOf = announced ? releaseNamespace : cardReleaseNamespace
-    if (release.revision === run.releaseRevision) return namespaceOf(release, config)
+    if (release.revision === run.releaseRevision) return namespaceOf(release, config, deploymentRuns)
 
     const scheme = admitted.releaseTypes.find((type) => type.id === release.releaseTypeId)?.version
     const version = (scheme && parseVersion(release.tag, scheme)) ?? {
@@ -260,7 +266,8 @@ function releaseOf({ release, config, admitted, run, snapshot }: RunCardFacts, a
         : tagOnly
 
     return {
-        ...namespaceOf(asRun, config),
+        // Where an earlier build had reached is not told from what is read now.
+        ...namespaceOf(asRun, config, []),
         revision: run.releaseRevision,
         status: null,
         source: null
@@ -422,7 +429,9 @@ export const OF_ONE_BUILD = [
     'fields',
     'changes',
     'changesTruncated',
-    'authors'
+    'authors',
+    'deployments',
+    'succeededEnvironments'
 ]
 
 /** Of them, what an event holds the same whatever the build, as it carries no change list (07 §4.8). */

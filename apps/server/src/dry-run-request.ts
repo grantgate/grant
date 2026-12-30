@@ -20,7 +20,13 @@ import {
     MASK,
     type PrivateAllowlist
 } from '@grantgate/connector-sdk'
-import { type CalendarState, type Clock, type ReleaseRecord, storedText } from '@grantgate/core'
+import {
+    type CalendarState,
+    type Clock,
+    type DeploymentRun,
+    type ReleaseRecord,
+    storedText
+} from '@grantgate/core'
 import type { ConnectionRow, ConnectionStore, ProjectRow } from '@grantgate/db'
 import { memoryKv } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry, MODULES, orgConnectionOf } from './connectors.ts'
@@ -52,6 +58,8 @@ export interface RequestFacts {
     action: Action
     environment: Environment | null
     release: ReleaseRecord
+    /** The release's runs that count; none for a made-up release. */
+    deploymentRuns: readonly DeploymentRun[]
     /** The person asking, as templates name them. */
     person: DispatchFacts['actor']
     calendar: CalendarState
@@ -218,6 +226,7 @@ function startOf(text: string, limit: number) {
 /** The request the run's executor would send, or why there is none. */
 export async function requestOf(tried: RequestFacts, ports: PreviewPorts): Promise<Previewed> {
     const { project, config, action, environment, release, person, calendar, now, inputs, reason } = tried
+    const { deploymentRuns } = tried
     const { kind } = action.executor
     // Who will approve is not known yet, and a template may name them.
     const approvers = Array.from({ length: tried.approvals }, (_, at) => ({
@@ -237,6 +246,7 @@ export async function requestOf(tried: RequestFacts, ports: PreviewPorts): Promi
         },
         project,
         release,
+        deploymentRuns,
         calendar,
         now,
         source: 'web',

@@ -16,6 +16,7 @@ import {
     type SharedAnswers
 } from './action-rules.ts'
 import { type CalendarState, calendarAt } from './calendar.ts'
+import type { DeploymentRun, Deployments } from './deployments.ts'
 import type { ReleaseRecord } from './ports.ts'
 import { type CardProject, projectNamespace, releaseNamespace } from './release-card.ts'
 import { newWorkBudget } from './work-budget.ts'
@@ -27,7 +28,8 @@ export function runRuleContext({
     project,
     environment,
     calendar,
-    now
+    now,
+    deploymentRuns
 }: {
     release: ReleaseRecord
     config: ProjectConfig
@@ -35,11 +37,11 @@ export function runRuleContext({
     environment: Environment | null
     calendar: CalendarState
     now: Date
+    /** The release's runs that count (`listDeploymentRuns`), without one that is being judged. */
+    deploymentRuns: readonly DeploymentRun[]
 }) {
-    const { commit, version, authors, changes, changesTruncated, ...releaseFields } = releaseNamespace(
-        release,
-        config
-    )
+    const { commit, version, authors, changes, changesTruncated, deployments, ...releaseFields } =
+        releaseNamespace(release, config, deploymentRuns)
     // Grant cannot tell a list it was told nothing of from a list of nothing, and says neither: what takes it
     // fails, as for a fact not recorded, so what a rule holds stays held (07 D-07.4). A comparison with it
     // answers instead, so a condition that guards something asks for null first: publishing warns of one.
@@ -53,6 +55,7 @@ export function runRuleContext({
             ),
             type: release.releaseTypeId,
             status: release.status,
+            ...(!UNRECORDED_RELEASE_FACTS.has('deployments') && { deployments: countedRuns(deployments) }),
             revision: BigInt(release.revision),
             version: actionRuleVersion(version),
             // Whole numbers of CEL, as revision is: a rule may add them up.
@@ -95,6 +98,15 @@ export const asksApproval = (effects: ActionRuleEffects, calendar: CalendarState
 export const inOrder = <Item extends { order?: number | undefined }>(items: readonly Item[]) =>
     [...items].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
 
+/** Each entry's run number as a whole number of CEL, as the release's revision is. */
+const countedRuns = (deployments: Deployments) =>
+    Object.fromEntries(
+        Object.entries(deployments).map(([id, { runNumber, ...entry }]) => [
+            id,
+            { ...entry, runNumber: runNumber === null ? null : BigInt(runNumber) }
+        ])
+    )
+
 /**
  * The places the project's actions run for a release, its environments in their order and then none, each
  * with its calendar and rules read at `now`. They are one unit of work: they share its budget and what was
@@ -106,12 +118,15 @@ export function releasePlaces({
     project,
     now,
     calendarNow = now,
-    work = newWorkBudget()
+    work = newWorkBudget(),
+    deploymentRuns
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: CardProject
     now: Date
+    /** As `runRuleContext` takes them. */
+    deploymentRuns: readonly DeploymentRun[]
     /** When the calendars are read, where not at `now`: a run is held to them by the database's clock. */
     calendarNow?: Date
     work?: WorkBudget
@@ -137,7 +152,8 @@ export function releasePlaces({
             project,
             environment,
             calendar: calendar.state,
-            now
+            now,
+            deploymentRuns
         })
         const asking = { work, shared, here: new Map() as SharedAnswers }
         const rules = evaluateActionRules(config.rules, context, asking)
@@ -181,7 +197,8 @@ export function releaseButtons({
     now,
     revision,
     work,
-    places = releasePlaces({ release, config, project, now, work })
+    deploymentRuns,
+    places = releasePlaces({ release, config, project, now, work, deploymentRuns })
 }: {
     release: ReleaseRecord
     config: ProjectConfig
@@ -189,6 +206,8 @@ export function releaseButtons({
     now: Date
     /** The published revision's number, carried in the buttons (08 §9.1). */
     revision: number
+    /** As `runRuleContext` takes them. */
+    deploymentRuns: readonly DeploymentRun[]
     /** What the conditions may take together, where `places` are not given. */
     work?: WorkBudget
     /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */

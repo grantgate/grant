@@ -7,6 +7,7 @@ import type { ProjectConfig } from '@grantgate/config-model'
 import {
     type ActionRuleEffects,
     type CardRecommendation,
+    type DeploymentRun,
     offeredEffects,
     type ReleasePlaces,
     type ReleaseRecord,
@@ -23,12 +24,15 @@ export function releaseRecommendations({
     config,
     project,
     now,
-    places = releasePlaces({ release, config, project, now })
+    deploymentRuns,
+    places = releasePlaces({ release, config, project, now, deploymentRuns })
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: ProjectRow
     now: Date
+    /** The release's runs that count (`listDeploymentRuns`). */
+    deploymentRuns: readonly DeploymentRun[]
     /** releasePlaces() of the same release, config, project and `now`, where the caller has them. */
     places?: ReleasePlaces
 }): CardRecommendation[] {

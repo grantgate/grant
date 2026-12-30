@@ -91,6 +91,7 @@ function served(event: PostedEvent, locale: Locale, document: object = document_
 
     if (event === 'release.ready' || event === 'release.failed') {
         return releaseCardInput({
+            deploymentRuns: [],
             ...options,
             event,
             ...(event === 'release.ready' && { buttons })
@@ -121,6 +122,7 @@ function served(event: PostedEvent, locale: Locale, document: object = document_
 
     return runCardInput({
         ...options,
+        deploymentRuns: [],
         admitted: config,
         // As the server gives them: on the card of an ended run whose release is still ready.
         ...(event === 'run.finished' && place?.status === 'ready' && { buttons }),
@@ -385,6 +387,7 @@ describe('the sample a card is drawn from', () => {
                 release: shown
             })
             const there = releaseCardInput({
+                deploymentRuns: [],
                 release: record as unknown as Parameters<typeof releaseCardInput>[0]['release'],
                 config: settings,
                 project,
@@ -554,6 +557,7 @@ describe('the sample a card is drawn from', () => {
             typeof releaseButtons
         >[0]['release']
         const served = releaseButtons({
+            deploymentRuns: [],
             release,
             config: parseConfig(long).config as ProjectConfig,
             project,

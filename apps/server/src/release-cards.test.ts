@@ -6,6 +6,7 @@ import type { CardDocument } from '@grantgate/card-model'
 import {
     diffConfig,
     documentHash,
+    type ProjectConfig,
     parseConfig,
     projectConfig,
     SCHEMA_VERSION,
@@ -21,16 +22,19 @@ import {
 } from '@grantgate/connector-sdk'
 import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
 import {
+    type DeploymentRun,
     type NewRelease,
     newCardJobKey,
     parseVersion,
     RELEASE_CARD_JOB,
+    type ReleaseRecord,
     type ReleaseVersion,
     uuidv7Generator,
     versionSortKey
 } from '@grantgate/core'
-import { type CardLease, type CardRecord, type JobRow, openSqlite } from '@grantgate/db'
+import { type CardLease, type CardRecord, type JobRow, openSqlite, type ProjectRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cardJudgement } from './card-judgement.ts'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import {
@@ -716,6 +720,55 @@ describe('release cards', () => {
         expect(await cards(building)).toEqual([])
         await run(ids.next())
         expect(sent).toEqual([])
+    })
+
+    /** A run of the release that succeeded in production. */
+    const reached = (releaseId: string): DeploymentRun => ({
+        releaseId,
+        environmentId: 'production',
+        actionId: 'deploy',
+        releaseRevision: 1,
+        number: 1,
+        status: 'succeeded',
+        finishedAt: now
+    })
+
+    it('routes and draws by where the release has been deployed', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'live',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'spaces/BBB'
+            })
+            const production = 'release.deployments.production.status'
+            document.routing = [
+                { id: 'there', when: `event.${production} == 'succeeded'`, channels: ['live'] }
+            ]
+            const title = `In production: {{ ${production} }}`
+            document.cards = [{ event: 'release.ready', blocks: [{ type: 'header', title }] }]
+        })
+        const release = await announce()
+
+        await run(release, handlerOver({ listDeploymentRuns: async () => [reached(release)] }))
+
+        expect(sent.map((item) => `${item.target?.address} ${item.title}`)).toEqual([
+            'spaces/BBB In production: succeeded'
+        ])
+    })
+
+    it('judges a card again where the runs of its release have changed, not before', async () => {
+        await publish()
+        const release = (await store.getRelease({ orgId: org }, await announce())) as ReleaseRecord
+        const config = (await store.getPublished(project))?.document as ProjectConfig
+        const row = (await store.getProject(project)) as ProjectRow
+        const judge = cardJudgement()
+        const judged = (deploymentRuns: DeploymentRun[]) =>
+            judge({ release, config, project: row, now, revision: 1, left: undefined, deploymentRuns })
+        const first = judged([])
+
+        expect(judged([])).toBe(first)
+        expect(judged([reached(release.id)])).not.toBe(first)
     })
 
     it('sends the card where the routes say, and to the default channel when none matches', async () => {

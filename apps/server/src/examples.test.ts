@@ -137,6 +137,7 @@ describe('the example projects', () => {
 
         // As run start judges them.
         const context = runRuleContext({
+            deploymentRuns: [],
             release: found,
             config,
             project: row,

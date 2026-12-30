@@ -155,7 +155,7 @@ const release = {
 const project = { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' }
 
 const placesOf = (config: ReturnType<typeof configOf>) =>
-    releasePlaces({ release, config, project, now: NOW })
+    releasePlaces({ deploymentRuns: [], release, config, project, now: NOW })
 
 /** What every place says of its rules and actions, with what it shares and with nothing shared. */
 function both(config: ReturnType<typeof configOf>) {
@@ -259,7 +259,7 @@ describe('what the places of a release share', () => {
         asked.length = 0
 
         const places = placesOf(config)
-        releaseButtons({ release, config, project, now: NOW, revision: 1, places })
+        releaseButtons({ deploymentRuns: [], release, config, project, now: NOW, revision: 1, places })
 
         const times = (source: string) => asked.filter((each) => each === source).length
         expect(places).toHaveLength(4)
@@ -279,7 +279,7 @@ describe('what the places of a release share', () => {
         const places = placesOf(config)
         // As a card's recommendations do, ahead of its buttons.
         for (const { context, asking } of places) actionAvailability(ship, context, asking)
-        releaseButtons({ release, config, project, now: NOW, revision: 1, places })
+        releaseButtons({ deploymentRuns: [], release, config, project, now: NOW, revision: 1, places })
 
         expect(asked.filter((each) => each === where)).toHaveLength(places.length)
     })
@@ -302,8 +302,15 @@ describe('what the places of a release share', () => {
             [...plain, action('seen', 'release.version.major >= 1', EVERYWHERE)]
         )
         const made = (places?: ReturnType<typeof placesOf>) =>
-            releaseButtons({ release, config, project, now: NOW, revision: 1, ...(places && { places }) })
-                .auto
+            releaseButtons({
+                deploymentRuns: [],
+                release,
+                config,
+                project,
+                now: NOW,
+                revision: 1,
+                ...(places && { places })
+            }).auto
 
         expect(made(placesOf(config))).toEqual(made())
     })

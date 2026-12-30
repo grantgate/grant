@@ -178,6 +178,22 @@ describe('what a run’s card is read from', () => {
         expect((await read(runId))?.facts.people.endedBy).toMatchObject({ id: requester })
     })
 
+    it('holds the runs of its release that say where it is deployed', async () => {
+        const runId = await waiting()
+        expect((await read(runId))?.facts.deploymentRuns).toEqual([])
+
+        const finishedAt = '2026-01-05T09:30:00.000Z'
+        exec(
+            "UPDATE run SET status = 'succeeded', callback_token_hash = 'h', finished_at = ? WHERE id = ?",
+            finishedAt,
+            runId
+        )
+
+        expect((await read(runId))?.facts.deploymentRuns).toMatchObject([
+            { environmentId: 'staging', actionId: 'ship', status: 'succeeded', number: 1 }
+        ])
+    })
+
     it('reads the list of changes only to draw a card of the present build', async () => {
         const runId = await waiting()
         const scope = { orgId }

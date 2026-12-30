@@ -55,7 +55,11 @@ export const operateArea: Area = {
             ],
             project,
             events: [{ id: 1, type: 'announced' as const, actor: 'token:t-1', payload: {}, createdAt: AT }],
-            olderEvents: false
+            olderEvents: false,
+            deployments: {
+                staging: { status: 'succeeded' as const, runNumber: 1, finishedAt: AT },
+                production: { status: null, runNumber: null, finishedAt: null }
+            }
         })),
         endpoint('GET', 'releases/rel-1/actions', releaseActionsAnswer, () => ({
             releaseId: release.id,

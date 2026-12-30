@@ -163,6 +163,7 @@ function factsOf(kind: Kind, settings: object): DispatchFacts {
             archived: false
         },
         release,
+        deploymentRuns: [],
         calendar: {
             frozen: false,
             freezeReason: null,

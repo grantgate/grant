@@ -73,7 +73,19 @@ export const releaseDetail = z.strictObject({
     changes: z.array(change),
     project: z.strictObject({ id: z.string(), slug: z.string(), name: z.string() }),
     events: z.array(event),
-    olderEvents: z.boolean()
+    olderEvents: z.boolean(),
+    deployments: z
+        .record(
+            z.string(),
+            z.strictObject({
+                status: z.enum(RUN_STATUSES).nullable(),
+                runNumber: z.int().nullable(),
+                finishedAt: z.iso.datetime().nullable()
+            })
+        )
+        .describe(
+            'Where this build of the release has been deployed, by the id of each environment of the published configuration: what conditions read as `release.deployments`. All null where it has not been.'
+        )
 })
 
 export const listReleases: RouteDoc = {

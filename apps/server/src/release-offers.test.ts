@@ -80,7 +80,7 @@ function configOf({
 }
 
 const offers = (document: Parameters<typeof configOf>[0], calendarNow = NOW) =>
-    releaseOffers({ release, config: configOf(document), project, now: NOW, calendarNow })
+    releaseOffers({ deploymentRuns: [], release, config: configOf(document), project, now: NOW, calendarNow })
 
 const found = (answered: ReturnType<typeof offers>, environment: string, id: string) => {
     const place = answered.places.find((each) => each.environment?.id === environment)
@@ -119,7 +119,14 @@ describe('what a release offers whoever asks', () => {
             ['production', ['notify']],
             [null, ['tag']]
         ])
-        const card = releaseButtons({ release, config: configOf(document), project, now: NOW, revision: 1 })
+        const card = releaseButtons({
+            deploymentRuns: [],
+            release,
+            config: configOf(document),
+            project,
+            now: NOW,
+            revision: 1
+        })
         for (const { environment, actions } of answered.places) {
             expect(
                 actions.filter(({ refused }) => !refused).map(({ offer }) => [offer.id, offer.recommended])
@@ -193,6 +200,7 @@ describe('what a release offers whoever asks', () => {
         const fields = { images: Array(1001).fill('x') }
 
         const answered = releaseOffers({
+            deploymentRuns: [],
             release: { ...release, fields },
             config: configOf({ actions: [action('ship', ['staging'], 'true')] }),
             project,

@@ -4,8 +4,8 @@
 // token; these are read with the session, like the rest of the dashboard.
 
 import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
-import type { KeptChange, ReleaseSummary } from '@grantgate/core'
-import type { ConfigStore, ReleaseEventRow, ReleaseStore, RunReadStore } from '@grantgate/db'
+import { deploymentsOf, type KeptChange, type ReleaseRecord, type ReleaseSummary } from '@grantgate/core'
+import type { ConfigStore, ProjectRow, ReleaseEventRow, ReleaseStore, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -15,14 +15,14 @@ import { problem } from './problem.ts'
 import { whereRan } from './release-ran.ts'
 import * as api from './release-reads.docs.ts'
 import { releaseView } from './releases.ts'
-import type { RunViewPorts } from './run-view.ts'
+import { admittedConfigs, type RunViewPorts } from './run-view.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface ReleaseReadOptions {
     auth: OrgAuth
     projects: Pick<ConfigStore, 'findProject' | 'getRevision'>
     releases: Pick<ReleaseStore, 'listReleases' | 'getRelease' | 'listReleaseEvents'> &
-        Pick<RunReadStore, 'listNewestRuns'>
+        Pick<RunReadStore, 'listNewestRuns' | 'listDeploymentRuns'>
     log: RunViewPorts['log']
 }
 
@@ -206,6 +206,29 @@ export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseRead
         } satisfies z.infer<typeof api.releasePage>)
     })
 
+    /** By the published configuration; empty where the project has none that can be read. */
+    async function deploymentsNow(orgId: string, project: ProjectRow, release: ReleaseRecord) {
+        const published = project.publishedRevisionId
+            ? await admittedConfigs(
+                  { store: projects, log },
+                  orgId
+              )({
+                  id: null,
+                  project,
+                  configRevisionId: project.publishedRevisionId
+              })
+            : undefined
+        if (!published) return {}
+        const runs = await releases.listDeploymentRuns({ orgId }, project.id, [release.id])
+
+        return Object.fromEntries(
+            Object.entries(deploymentsOf(published, release, runs)).map(([id, { finishedAt, ...entry }]) => [
+                id,
+                { ...entry, finishedAt: finishedAt?.toISOString() ?? null }
+            ])
+        )
+    }
+
     app.get('/releases/:releaseId', describe(api.release))
     app.get('/releases/:releaseId', async (c) => {
         const allowed = await orgAccess(c, auth)
@@ -232,7 +255,8 @@ export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseRead
             changes: release.changes.map(changeView),
             project: { id: project.id, slug: project.slug, name: project.name },
             events: events.slice(-RELEASE_EVENTS_SHOWN).map(eventView),
-            olderEvents: events.length > RELEASE_EVENTS_SHOWN
+            olderEvents: events.length > RELEASE_EVENTS_SHOWN,
+            deployments: await deploymentsNow(scope.orgId, project, release)
         } satisfies z.infer<typeof api.releaseDetail>)
     })
 

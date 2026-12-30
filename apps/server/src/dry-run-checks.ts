@@ -190,7 +190,16 @@ export async function judge(
     say: Say
 ): Promise<{ inputs?: DispatchFacts['snapshot']['admission']['inputs']; untold?: true; approvals: number }> {
     const { project, config, action, environment, release, sample, person, asked, now } = tried
-    const context = runRuleContext({ release, config, project, environment, calendar, now })
+    const { deploymentRuns } = tried
+    const context = runRuleContext({
+        release,
+        config,
+        project,
+        environment,
+        calendar,
+        now,
+        deploymentRuns
+    })
     const where = environment ? `in ${environment.name}` : 'without an environment'
     // The same budget as a start has, taken in the same order.
     const work = newWorkBudget()

@@ -172,6 +172,7 @@ export interface Options {
     card?: RunCardPlacement['card']
     reported?: ReportedWords
     expiredBy?: string
+    deploymentRuns?: RunCardFacts['deploymentRuns']
 }
 
 export function factsOf(options: Options = {}): RunCardFacts {
@@ -187,6 +188,7 @@ export function factsOf(options: Options = {}): RunCardFacts {
         placement,
         people: options.people ?? people(),
         release: options.release ?? release(),
+        deploymentRuns: options.deploymentRuns ?? [],
         snapshot: options.snapshot,
         reported: options.reported,
         expiredBy: options.expiredBy,

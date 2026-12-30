@@ -119,6 +119,7 @@ const release = {
 } as unknown as ReleaseRecord
 const project = { id: 'project', name: 'Web', slug: 'web' } as ProjectRow
 const rules = runRuleContext({
+    deploymentRuns: [],
     release,
     config,
     project,
@@ -168,7 +169,7 @@ const ACTIVATIONS: [ContextId, Record<string, unknown>][] = [
     [
         'routing.when',
         {
-            event: releaseEventNamespace(release, config, 'release.ready'),
+            event: releaseEventNamespace(release, config, 'release.ready', []),
             project: projectNamespace(project, config),
             now: NOW
         }
