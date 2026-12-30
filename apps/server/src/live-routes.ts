@@ -14,6 +14,8 @@ import { problem } from './problem.ts'
 export interface LiveRouteOptions {
     auth: OrgAuth
     hub: LiveHub
+    /** The name of the cookie a sign-in comes with. */
+    sessionCookie: string
 }
 
 /** Sent when there is nothing to say, so that no proxy takes the connection for dead. */
@@ -26,6 +28,11 @@ export const STALL_MS = 30_000
  * not wait behind them.
  */
 export const OPENS_AT_ONCE = 100
+/**
+ * Of those, for one sign-in: past this, one person could keep every place full. A tab holds a stream only
+ * while it is on screen, so few of one person's ever come at once.
+ */
+export const OPENS_PER_SESSION = 4
 /** The seconds a tab sent away is told to wait, each answer the next one, so that they spread as they return. */
 const AGAIN_IN = [2, 3, 4, 5] as const
 
@@ -39,6 +46,27 @@ const HEADERS = {
     'x-accel-buffering': 'no',
     // A server that stops does not wait for a connection kept for a next request.
     connection: 'close'
+}
+
+/**
+ * The sign-in a request comes with, as far as it can be told without asking anyone: the token of its session
+ * cookie, read as sign-in reads it (the first of that name, unquoted and decoded, its signature left off).
+ */
+function sessionOf(cookies: string, name: string) {
+    const pair = cookies
+        .split(';')
+        .find((each) => each.includes('=') && each.slice(0, each.indexOf('=')).trim() === name)
+    if (!pair) return undefined
+    let value = pair.slice(pair.indexOf('=') + 1).trim()
+    if (value.startsWith('"')) value = value.slice(1, -1)
+    try {
+        value = decodeURIComponent(value)
+    } catch {
+        // Not encoded as it says: taken as it came.
+    }
+    const signature = value.lastIndexOf('.')
+
+    return signature > 0 ? value.slice(0, signature) : value
 }
 
 /** The body of one stream. `cut` drops the connection, for a response that cannot be finished. */
@@ -88,10 +116,23 @@ const REFUSALS = {
         'This server holds as many live connections as it may (GRANT_SSE_MAX_CONNECTIONS). Pages ask for changes every few seconds meanwhile.'
 }
 
-export function liveRoutes({ auth, hub }: LiveRouteOptions): Hono {
+export function liveRoutes({ auth, hub, sessionCookie }: LiveRouteOptions): Hono {
     const app = new Hono()
     let opening = 0
     let sentAway = 0
+    const openingOf = new Map<string, number>()
+
+    const sendAway = (c: Context, why: string) =>
+        problem(
+            c,
+            {
+                status: 503,
+                code: 'events.unavailable',
+                title: 'No live updates just now',
+                detail: `${why} Pages ask for changes every few seconds meanwhile, and try again.`
+            },
+            { 'retry-after': String(AGAIN_IN[sentAway++ % AGAIN_IN.length]) }
+        )
 
     app.get('/', describe(api.events))
     app.get('/', async (c) => {
@@ -107,24 +148,26 @@ export function liveRoutes({ auth, hub }: LiveRouteOptions): Hono {
         }
 
         // Counted before who is there is asked: that asking is what there is too much of.
+        const session = sessionOf(c.req.header('cookie') ?? '', sessionCookie)
+        const theirs = session === undefined ? 0 : (openingOf.get(session) ?? 0)
+        if (theirs >= OPENS_PER_SESSION) {
+            return sendAway(c, 'This server is opening as many live connections for you as it does at once.')
+        }
         if (opening >= OPENS_AT_ONCE) {
-            return problem(
-                c,
-                {
-                    status: 503,
-                    code: 'events.unavailable',
-                    title: 'No live updates just now',
-                    detail: 'This server is opening as many live connections as it can at once. Pages ask for changes every few seconds meanwhile, and try again.'
-                },
-                { 'retry-after': String(AGAIN_IN[sentAway++ % AGAIN_IN.length]) }
-            )
+            return sendAway(c, 'This server is opening as many live connections as it can at once.')
         }
         opening++
+        if (session !== undefined) openingOf.set(session, theirs + 1)
         try {
             return await openStream(c)
         } finally {
             // The stream stands, or was refused.
             opening--
+            if (session !== undefined) {
+                const left = (openingOf.get(session) as number) - 1
+                if (left > 0) openingOf.set(session, left)
+                else openingOf.delete(session)
+            }
         }
     })
 

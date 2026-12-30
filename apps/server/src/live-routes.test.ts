@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { createLiveHub, type LiveHubOptions, STREAMS_PER_PERSON } from './live-hub.ts'
-import { HEARTBEAT_MS, OPENS_AT_ONCE, STALL_MS, streamBody } from './live-routes.ts'
+import { HEARTBEAT_MS, OPENS_AT_ONCE, OPENS_PER_SESSION, STALL_MS, streamBody } from './live-routes.ts'
 import { createDescribedApp } from './openapi.fixtures.ts'
 
 const ORG = '0198a000-0000-7000-8000-000000000001'
@@ -39,7 +39,7 @@ function setup(maxStreams = 100) {
         identity: { auth, setup: {} as never, providers: [], passkey: false, live: { hub } }
     }
 
-    return { auth, hub, feed, app: createApp(options), held: createDescribedApp(options) }
+    return { people, auth, hub, feed, app: createApp(options), held: createDescribedApp(options) }
 }
 
 /** The next piece of a stream as text, or null once it has ended. */
@@ -145,8 +145,8 @@ describe('GET /api/v1/events', () => {
         ])
     })
 
-    it('opens so many at once, and sends the rest away before asking who they are', async () => {
-        const { app, auth, hub } = setup(1000)
+    /** Sign-in that does not answer until told to. */
+    function slowSignIn(auth: ReturnType<typeof setup>['auth']) {
         const signedIn = auth.getSession.bind(auth)
         let answer = () => {}
         const slow = new Promise<void>((resolve) => (answer = resolve))
@@ -155,11 +155,22 @@ describe('GET /api/v1/events', () => {
 
             return signedIn(headers)
         })
-        const open = () => app.request(URL_, { headers: SIGNED_IN })
-        const under = Array.from({ length: OPENS_AT_ONCE }, open)
+
+        return { asked, answer }
+    }
+    const as = (cookie: string) => ({ headers: { cookie } })
+    const signedInAs = (id: string) => as(`__Host-grant_session=${id}`)
+
+    it('opens so many at once, and sends the rest away before asking who they are', async () => {
+        const { app, auth, hub, people } = setup(1000)
+        const ids = Array.from({ length: OPENS_AT_ONCE + 5 }, (_, i) => `p${i}`)
+        for (const id of ids) people.set(id, { id, active: ORG, roles: { [ORG]: 'member' } })
+        const { asked, answer } = slowSignIn(auth)
+        const open = (id: string) => app.request(URL_, signedInAs(id))
+        const under = ids.slice(0, OPENS_AT_ONCE).map(open)
         await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(OPENS_AT_ONCE))
 
-        const away = await Promise.all([open(), open(), open(), open(), open()])
+        const away = await Promise.all(ids.slice(OPENS_AT_ONCE).map(open))
 
         expect(asked).toHaveBeenCalledTimes(OPENS_AT_ONCE)
         expect(away.map((each) => [each.status, each.headers.get('retry-after')])).toEqual([
@@ -171,11 +182,67 @@ describe('GET /api/v1/events', () => {
         ])
         await expect(away[0]?.json()).resolves.toMatchObject({ code: 'events.unavailable' })
 
-        // Each gives its place up once it has its stream, or its refusal: one person holds ten.
+        // Each gives its place up once it has its stream, or its refusal.
         answer()
         const answered = await Promise.all(under)
-        expect(answered.filter((each) => each.status === 200)).toHaveLength(STREAMS_PER_PERSON)
-        expect((await open()).status).toBe(429)
+        expect(answered.filter((each) => each.status === 200)).toHaveLength(OPENS_AT_ONCE)
+        expect((await open(`p${OPENS_AT_ONCE}`)).status).toBe(200)
+        hub.close()
+    })
+
+    it('lets one sign-in have few opens under way, however it writes its cookie', async () => {
+        const { app, auth, hub, people } = setup()
+        people.set('bob', { id: 'bob', active: ORG, roles: { [ORG]: 'member' } })
+        const { asked, answer } = slowSignIn(auth)
+        const mine = Array.from({ length: OPENS_PER_SESSION }, () => app.request(URL_, signedInAs('ann')))
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(OPENS_PER_SESSION))
+
+        // The same session token, whatever stands around it or signs it.
+        const again = [
+            '__Host-grant_session=ann',
+            '__Host-grant_session=ann.another-signature',
+            '__Host-grant_session=an%6E.signed',
+            '__Host-grant_session="ann.signed"',
+            'lb=1; __Host-grant_session=ann; __Host-grant_session=junk',
+            // No cookie at all without its =, though it is the name and a letter more.
+            '__Host-grant_sessionX; __Host-grant_session=ann'
+        ]
+        for (const cookie of again) {
+            const refused = await app.request(URL_, as(cookie))
+            expect([cookie, refused.status]).toEqual([cookie, 503])
+        }
+        expect(asked).toHaveBeenCalledTimes(OPENS_PER_SESSION)
+
+        // Another's are counted apart, and these freed once answered.
+        const bob = app.request(URL_, signedInAs('bob'))
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(OPENS_PER_SESSION + 1))
+        answer()
+        for (const each of [...mine, bob]) expect((await each).status).toBe(200)
+        expect((await app.request(URL_, signedInAs('ann'))).status).toBe(200)
+        hub.close()
+    })
+
+    it('frees one place of a sign-in for each open that ends, not all of them', async () => {
+        const { app, auth, hub } = setup()
+        const signedIn = auth.getSession.bind(auth)
+        const answers: (() => void)[] = []
+        const asked = vi.spyOn(auth, 'getSession').mockImplementation(async (headers) => {
+            await new Promise<void>((resolve) => answers.push(resolve))
+
+            return signedIn(headers)
+        })
+        const open = () => app.request(URL_, signedInAs('ann'))
+        const mine = Array.from({ length: OPENS_PER_SESSION }, open)
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(OPENS_PER_SESSION))
+
+        answers[0]?.()
+        expect((await mine[0])?.status).toBe(200)
+        const next = open()
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(OPENS_PER_SESSION + 1))
+
+        expect((await open()).status).toBe(503)
+        for (const answer of answers) answer()
+        for (const each of [...mine, next]) expect((await each).status).toBe(200)
         hub.close()
     })
 
