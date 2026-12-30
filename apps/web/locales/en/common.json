@@ -125,6 +125,9 @@
         "workElsewhere": "You now work in {now}, chosen in another tab, so this page for {organization} stopped. Choose {organization} again on {link} to go on here.",
         "noOrganizationNow": "This session works in no organization now (signing in again starts one with none chosen), so this page for {organization} stopped. Choose {organization} on {link} to go on here.",
         "itsOrganization": "its organization",
+        "linkElsewhere": "This link is to a page of {organization}. You are working in {now}.",
+        "linkNotChosen": "This link is to a page of {organization}. Switch to it to see the page.",
+        "switchTo": "Switch to {organization}",
         "signInAgain": "sign in again",
         "organizationsPage": "the Organizations page"
     },

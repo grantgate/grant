@@ -14,21 +14,32 @@ import { useSignInError } from '../sign-in-errors.ts'
 import { ErrorNote, ProviderButtons } from '../ui.tsx'
 import { RUN_INTENTS, readRunIntent } from './run-intent.ts'
 
-const PAGES = /^\/(l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|account\/passkeys)$/
-// Of a query, only what Grant's own links to a run carry, by name and value: never whatever was written.
-const RUN = new RegExp(`^/projects/[A-Za-z0-9-]+/runs/[1-9]\\d{0,9}(\\?intent=(${RUN_INTENTS.join('|')}))?$`)
+// Of a query, only what Grant's own links carry, by name and value: never whatever was written.
+const ORG = 'org=[A-Za-z0-9_-]{1,64}'
+const INTENT = `intent=(${RUN_INTENTS.join('|')})`
+const query = (pair: string) => `\\?(${pair})(&(${pair}))*`
+const RETURNS = [
+    /^\/(l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|account\/passkeys)$/,
+    new RegExp(`^/projects/[A-Za-z0-9-]+/runs/[1-9]\\d{0,9}(${query(`${INTENT}|${ORG}`)})?$`),
+    // Releases only as a card links to them, with the organization.
+    new RegExp(`^/projects/[A-Za-z0-9-]+/releases(/[A-Za-z0-9-]+)?${query(ORG)}$`)
+]
 
 /**
- * Where to go after signing in: a chat link's own page, the passkeys page or a run (the address CI and the
- * cards are given), and nowhere else, as the address bar is anyone's to write.
+ * Where to go after signing in: a chat link's own page, the passkeys page, a run (the address CI is given) or
+ * a page a card links to, and nowhere else, as the address bar is anyone's to write.
  */
 export const returnPath = (next: unknown) =>
-    typeof next === 'string' && (PAGES.test(next) || RUN.test(next)) ? next : '/'
+    typeof next === 'string' && RETURNS.some((page) => page.test(next)) ? next : '/'
 
 /** Where to come back to from signing in, of the address a page was opened at. */
-export function returnFrom(pathname: string, search: { intent?: unknown }) {
+export function returnFrom(pathname: string, search: { intent?: unknown; org?: unknown }) {
     const intent = readRunIntent(search.intent)
-    const whole = intent ? returnPath(`${pathname}?intent=${intent}`) : '/'
+    const pairs = [
+        intent && `intent=${intent}`,
+        typeof search.org === 'string' && `org=${search.org}`
+    ].filter(Boolean)
+    const whole = pairs.length > 0 ? returnPath(`${pathname}?${pairs.join('&')}`) : '/'
 
     return whole === '/' ? returnPath(pathname) : whole
 }

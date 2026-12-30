@@ -71,6 +71,7 @@ const sampled = (event: PostedEvent, locale: Locale = 'en') => ({
     channel: { id: 'team', locale },
     type,
     baseUrl: BASE,
+    orgId: 'org-1',
     now: NOW
 })
 
@@ -87,7 +88,16 @@ function served(event: PostedEvent, locale: Locale, document: object = document_
     } as unknown as Parameters<typeof releaseCardInput>[0]['release']
     const channel = config.channels[0] ?? ({ id: 'team', locale } as ProjectConfig['channels'][number])
     const buttons = sampleButtons(document, type)
-    const options = { release, config, project, channel, baseUrl: BASE, now: NOW, revision: 1 }
+    const options = {
+        release,
+        config,
+        project,
+        channel,
+        baseUrl: BASE,
+        orgId: 'org-1',
+        now: NOW,
+        revision: 1
+    }
 
     if (event === 'release.ready' || event === 'release.failed') {
         return releaseCardInput({
@@ -414,6 +424,7 @@ describe('the sample a card is drawn from', () => {
                 project,
                 channel: { id: 'team', locale: 'en' } as ProjectConfig['channels'][number],
                 baseUrl: BASE,
+                orgId: 'org-1',
                 now: NOW,
                 revision: 1,
                 event: 'release.ready',

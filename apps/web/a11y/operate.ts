@@ -186,6 +186,12 @@ export const operateArea: Area = {
         // As the links of a card open it: the line a person lands on, and the form that goes with it.
         { name: 'run to approve', path: '/projects/shop/runs/7?intent=approve', ready: '.landed' },
         { name: 'run to reject', path: '/projects/shop/runs/7?intent=reject', ready: '.decide textarea' },
-        { name: 'run to cancel', path: '/projects/shop/runs/7?intent=cancel', ready: '.landed' }
+        { name: 'run to cancel', path: '/projects/shop/runs/7?intent=cancel', ready: '.landed' },
+        {
+            name: 'run of another organization',
+            path: '/projects/shop/runs/7?intent=approve&org=o-2',
+            state: { second: true },
+            ready: 'main .btn--main'
+        }
     ]
 }

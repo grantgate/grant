@@ -1396,6 +1396,11 @@ describe('signing in from a link', () => {
         '/projects/web/runs/7?token=abc',
         '/projects/web/runs/7#intent=approve',
         '/account/passkeys?intent=approve',
+        '/projects/web/runs/7?org=',
+        '/projects/web/runs/7?org=o-1&token=abc',
+        '/projects/web/releases/rel-1?org=o-1&intent=approve',
+        '/projects/web/releases/rel-1?org=//evil.example',
+        '/tokens?org=o-1',
         '/projects/web/runs/7/../../../tokens',
         '/projects/a/b/runs/7'
     ])('does not follow %s after signing in', async (next) => {

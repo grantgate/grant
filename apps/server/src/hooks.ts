@@ -14,7 +14,7 @@ import {
     type NormalizedEvent,
     type Notifier
 } from '@grantgate/connector-sdk'
-import { type Clock, releaseCardKey } from '@grantgate/core'
+import { type Clock, grantPage, releaseCardKey } from '@grantgate/core'
 import type { CardMessageStore, ConnectionStore, InboundConnection } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type ReadinessOptions, type ReadinessReads, readiness } from './chat-readiness.ts'
@@ -186,7 +186,6 @@ async function answerPress(
     }
 
     const { release, project, action, environment, outdated } = pressed
-    const base = baseUrl.replace(/\/+$/, '')
 
     if (outdated || !action) {
         const elsewhere =
@@ -197,7 +196,10 @@ async function answerPress(
 
         return only(elsewhere ? `${said} ${next}` : said, {
             label: 'Open the release',
-            url: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
+            url: grantPage(
+                { baseUrl, orgId: connection.orgId },
+                `/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
+            )
         })
     }
 
@@ -213,7 +215,7 @@ async function answerPress(
 
     return only(
         `To run “${action.label}” for ${release.tag}${where}, confirm it in Grant. Sign in with an account of this organization that may run it. The link works for 24 hours.`,
-        { label: 'Confirm in Grant', url: `${base}/l/${token}` }
+        { label: 'Confirm in Grant', url: `${baseUrl.replace(/\/+$/, '')}/l/${token}` }
     )
 }
 

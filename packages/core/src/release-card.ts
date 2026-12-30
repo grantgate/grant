@@ -457,6 +457,13 @@ export interface CardRecommendation {
     reason: string | null
 }
 
+/**
+ * A page of Grant as a card or a chat reply links to it. The address names the organization the page is in:
+ * who opens it may be working in another of theirs, where the same slug and number are another project's.
+ */
+export const grantPage = ({ baseUrl, orgId }: { baseUrl: string; orgId: string }, path: string) =>
+    `${baseUrl.replace(/\/+$/, '')}${path}?org=${encodeURIComponent(orgId)}`
+
 /** What the card of a release event is rendered with (08 §6). */
 export function releaseCardInput(options: {
     release: ReleaseRecord
@@ -468,6 +475,8 @@ export function releaseCardInput(options: {
     revision: number
     /** GRANT_BASE_URL, for "Open in Grant". */
     baseUrl: string
+    /** The organization of the project. */
+    orgId: string
     now: Date
     /** The release's runs that count (`listDeploymentRuns`). */
     deploymentRuns: readonly DeploymentRun[]
@@ -479,8 +488,6 @@ export function releaseCardInput(options: {
     const { release, config, project, event, channel, deploymentRuns } = options
     const releaseValue = cardReleaseNamespace(release, config, deploymentRuns)
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
-    const base = options.baseUrl.replace(/\/+$/, '')
-
     return {
         cardKey: releaseCardKey(release.id),
         rev: options.revision,
@@ -520,7 +527,10 @@ export function releaseCardInput(options: {
         status: event === 'release.failed' ? 'failed' : null,
         buttons: options.buttons ?? { auto: [] },
         urls: {
-            openInGrant: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`,
+            openInGrant: grantPage(
+                options,
+                `/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
+            ),
             ...(releaseValue.url && { releaseNotes: releaseValue.url }),
             ...(releaseValue.buildUrl && { buildLog: releaseValue.buildUrl })
         }

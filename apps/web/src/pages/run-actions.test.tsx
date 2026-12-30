@@ -9,6 +9,7 @@ import type { RunAnswer, RunBlocked, RunDetail } from '../api.ts'
 import { chooseLocale } from '../i18n.ts'
 import {
     button,
+    closePage,
     container,
     press,
     queries,
@@ -746,6 +747,246 @@ describe('a link that says what it is for', () => {
         await follow('intent=approve', { environment: null })
 
         expect(landed()?.textContent).toContain('คุณเปิดหน้านี้เพื่ออนุมัติ Run #7 (Deploy)')
+        await chooseLocale('en', false)
+    })
+})
+
+describe('a card’s link to another organization', () => {
+    /** Whether the switch is refused. */
+    let refusing = false
+    beforeEach(() => {
+        refusing = false
+        const rest = globalThis.fetch
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) => {
+                if (url !== '/api/v1/me/active-org') return rest(url, init)
+                if (refusing) {
+                    return new Response(JSON.stringify({ code: 'refused', detail: 'Not now.' }), {
+                        status: 409
+                    })
+                }
+                server.working = JSON.parse(String(init?.body)).organizationId
+
+                return new Response(JSON.stringify({ activeOrganizationId: server.working }))
+            })
+        )
+    })
+
+    const follow = async (address: string, framed = false) => {
+        const router = await render(address, framed)
+        await settle(container)
+
+        return router
+    }
+    const link = '/projects/web/runs/7?intent=approve&org=o-2'
+    /** Everything asked of the server about the project the address names. */
+    const askedOfProject = () => server.requests.filter(({ url }) => url.includes('/projects/web'))
+    const main = () => container.querySelector('main') as HTMLElement
+
+    it('offers the switch and asks for nothing of the address until it is pressed', async () => {
+        const router = await follow(link, true)
+
+        expect(main().textContent).toContain('This link is to a page of Beta. You are working in Acme.')
+        expect(button('Switch to Beta')).toBeDefined()
+        expect(api.reads).toBe(0)
+        expect(askedOfProject()).toEqual([])
+        expect(container.querySelector('.runhead, .landed')).toBeNull()
+        // Nor does the frame name a project of the organization worked in.
+        expect(container.querySelector('nav[aria-label="Project"]')).toBeNull()
+        expect(container.querySelector('.crumbs')?.textContent).toBe('Acme')
+        expect(server.working).toBe('o-1')
+        expect(router.state.location.search).toEqual({ intent: 'approve', org: 'o-2' })
+    })
+
+    it('goes on to what the link is for once the person switches', async () => {
+        const router = await follow(link, true)
+        await press('Switch to Beta')
+        await settle(container)
+
+        expect(server.working).toBe('o-2')
+        expect(container.querySelector('.landed')?.textContent).toContain('You opened this to approve Run #7')
+        expect(document.activeElement).toBe(container.querySelector('.landed'))
+        expect(container.querySelector('nav[aria-label="Project"]')).not.toBeNull()
+        expect(router.state.location.search).toEqual({ org: 'o-2' })
+        expect(api.sent).toEqual([])
+    })
+
+    it('opens the page at once where the organization is the one worked in', async () => {
+        const router = await follow('/projects/web/runs/7?org=o-1')
+
+        expect(container.querySelector('.runhead')).not.toBeNull()
+        expect(router.state.location.search).toEqual({ org: 'o-1' })
+        expect(button('Switch to Acme')).toBeUndefined()
+    })
+
+    /** Another tab chooses another organization, and this one hears of it. */
+    const switchElsewhere = async (organization: string) => {
+        server.working = organization
+        await act(async () => queries.invalidateQueries({ queryKey: ['me'] }))
+        await settle(container)
+    }
+    const offered = () => button('Switch to Beta') !== undefined && !container.querySelector('.runhead')
+
+    it('asks again on a reload, once another tab has switched, while a passkey is still to be added', async () => {
+        api.run = run({ approval: blockedFor({ code: 'auth.passkey_required', title: 'x' }) })
+        const router = await follow(link)
+        await press('Switch to Beta')
+        await settle(container)
+        expect(router.state.location.search).toEqual({ intent: 'approve', org: 'o-2' })
+        const address = router.state.location.href
+
+        server.working = 'o-1'
+        const reads = api.reads
+        await closePage()
+        await follow(address)
+
+        // Never the run of the same number in the organization now worked in.
+        expect(offered()).toBe(true)
+        expect(api.reads).toBe(reads)
+        api.run = run()
+        await press('Switch to Beta')
+        await settle(container)
+        expect(container.querySelector('.landed')?.textContent).toContain('You opened this to approve Run #7')
+    })
+
+    it('asks again on a reload after the intent is used up too', async () => {
+        const router = await follow(link)
+        await press('Switch to Beta')
+        await settle(container)
+        const address = router.state.location.href
+        expect(router.state.location.search).toEqual({ org: 'o-2' })
+
+        server.working = 'o-1'
+        const reads = api.reads
+        await closePage()
+        await follow(address)
+
+        expect(offered()).toBe(true)
+        expect(api.reads).toBe(reads)
+    })
+
+    it('keeps the menu and the crumbs of the page where another tab switches', async () => {
+        server.working = 'o-2'
+        await follow(link, true)
+        const crumbs = container.querySelector('.crumbs')?.textContent
+
+        await switchElsewhere('o-1')
+
+        expect(main().textContent).toContain('You now work in Acme')
+        expect(container.querySelector('.crumbs')?.textContent).toBe(crumbs)
+        expect(crumbs).toContain('Beta')
+        expect(container.querySelector('nav[aria-label="Project"]')).not.toBeNull()
+    })
+
+    /** A step in the history, or a link followed, with the pages drawn as they were. */
+    const move = async (step: () => void) => {
+        await act(async () => step())
+        await settle(container)
+    }
+    const landed = () => container.querySelector('.landed')?.textContent
+
+    it('offers the switch where the history goes back from a run of the organization now worked in', async () => {
+        server.working = 'o-2'
+        const router = await follow(link, true)
+        await move(() => router.history.push('/organizations'))
+        await switchElsewhere('o-1')
+        await move(() => router.history.push('/projects/web/runs/7'))
+        expect(container.querySelector('.runhead')).not.toBeNull()
+        const reads = api.reads
+
+        await move(() => router.history.go(-2))
+
+        expect(router.state.location.search).toEqual({ org: 'o-2' })
+        expect(offered()).toBe(true)
+        expect(api.reads).toBe(reads)
+        expect(container.querySelector('nav[aria-label="Project"]')).toBeNull()
+    })
+
+    it('takes no intent, from a page already open, before the person switches', async () => {
+        const router = await follow('/projects/web/runs/7', true)
+        const reads = api.reads
+
+        await move(() => router.history.push(link))
+
+        expect(offered()).toBe(true)
+        expect(landed()).toBeUndefined()
+        expect(api.reads).toBe(reads)
+        expect(router.state.location.search).toEqual({ intent: 'approve', org: 'o-2' })
+        await press('Switch to Beta')
+        await settle(container)
+        expect(landed()).toContain('You opened this to approve Run #7')
+    })
+
+    it('starts over for the run of another organization, and keeps what is typed until then', async () => {
+        const router = await follow('/projects/web/runs/7?org=o-1')
+        await press('Reject…')
+        await type(textarea(), 'Not this one')
+
+        await switchElsewhere('o-2')
+
+        // Another tab: the address is the same, and so is the page.
+        expect(textarea().value).toBe('Not this one')
+
+        await move(() => router.history.push('/projects/web/runs/7?intent=reject&org=o-2'))
+
+        expect(landed()).toContain('You opened this to reject Run #7')
+        expect(textarea().value).toBe('')
+    })
+
+    it.each([
+        ['the release’s tag', '.runhead__to a', '/projects/web/releases/rel-1'],
+        ['the menu’s Runs', 'nav[aria-label="Project"] a[href$="/runs"]', '/projects/web/runs']
+    ])('leaves the organization out of a link followed from the page: %s', async (_what, selector, to) => {
+        server.working = 'o-2'
+        const router = await follow(link, true)
+        await act(async () => container.querySelector<HTMLElement>(selector)?.click())
+        await settle(container)
+
+        expect(router.state.location.pathname).toBe(to)
+        expect(router.state.location.search).not.toHaveProperty('org')
+    })
+
+    it.each([
+        ['an organization they are no member of', 'o-2'],
+        ['an organization there is not', 'no-such-organization']
+    ])('shows, for %s, what an address no page answers to shows', async (_, org) => {
+        server.memberOf = ['o-1']
+        await follow(`/projects/web/runs/7?intent=approve&org=${org}`, true)
+
+        expect(main().textContent).toBe(
+            'This address does not existCheck it for a typing mistake, or go to the home page.'
+        )
+        expect(container.querySelector('.crumbs')?.textContent).toBe('AcmeNot found')
+        expect(container.querySelector('nav[aria-label="Project"]')).toBeNull()
+        expect(askedOfProject()).toEqual([])
+    })
+
+    it('offers it where no organization is chosen yet', async () => {
+        server.working = null
+        await follow(link)
+
+        expect(main().textContent).toContain('This link is to a page of Beta. Switch to it to see the page.')
+        await press('Switch to Beta')
+        await settle(container)
+        expect(container.querySelector('.landed')).not.toBeNull()
+    })
+
+    it('says why where the switch is refused, and stays', async () => {
+        refusing = true
+        await follow(link)
+        await press('Switch to Beta')
+
+        expect(main().textContent).toContain('Not now.')
+        expect(container.querySelector('.runhead')).toBeNull()
+        expect(api.reads).toBe(0)
+    })
+
+    it('offers it in Thai', async () => {
+        await chooseLocale('th', false)
+        await follow(link)
+
+        expect(button('สลับไปที่ Beta')).toBeDefined()
         await chooseLocale('en', false)
     })
 })

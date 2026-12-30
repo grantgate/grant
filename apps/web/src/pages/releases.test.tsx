@@ -413,6 +413,38 @@ describe('a release', () => {
         expect(container.textContent).not.toContain('Build log')
     })
 
+    // A card's link names the organization: the address keeps it, for a reload to ask for the same project.
+    it('keeps the organization of a card’s link through its filters', async () => {
+        server.releases = [releaseAt('v1.0.0')]
+        const router = await render('/projects/web/releases?org=o-1')
+        await choose(select('Status'), 'all')
+
+        expect(router.state.location.search).toEqual({ org: 'o-1', status: 'all' })
+    })
+
+    // The other organization's project may have the same slug, and another name.
+    it('takes the project’s name off the title where the history turns to another organization', async () => {
+        server.releases = [releaseAt('v1.0.0')]
+        server.published = published()
+        const router = await render('/projects/web/releases')
+        const heading = () => container.querySelector('h1')?.textContent
+        expect(heading()).toBe('Releases of Web')
+
+        await act(async () => router.history.push('/projects/web/releases?org=o-2'))
+        await settle()
+
+        expect(button('Switch to Beta')).toBeDefined()
+        expect(heading()).toBe('Releases')
+    })
+
+    it('keeps the organization where the address moves to the project’s slug', async () => {
+        server.releases = [releaseAt('v1.0.0')]
+        const router = await render('/projects/shop-old/releases/rel-v1.0.0?org=o-1')
+
+        expect(router.state.location.pathname).toBe('/projects/web/releases/rel-v1.0.0')
+        expect(router.state.location.search).toEqual({ org: 'o-1' })
+    })
+
     it('opens under the project’s slug now, from a link written before a rename', async () => {
         server.releases = [releaseAt('v1.0.0')]
         const router = await render('/projects/shop-old/releases/rel-v1.0.0')

@@ -42,7 +42,7 @@ const ROUTE = '/projects/$project/configure/cards'
 
 export function ProjectCards() {
     const { t } = useTranslation('build')
-    const { project, document: draft, issues, canEdit, edit } = useBuilder()
+    const { project, organization, document: draft, issues, canEdit, edit } = useBuilder()
     const search = useSearch({ from: ROUTE })
     const navigate = useNavigate({ from: ROUTE })
     const cards = itemsAt(draft, 'cards')
@@ -261,7 +261,14 @@ export function ProjectCards() {
                                     <CardBlocks
                                         key={keyOf(used)}
                                         card={used}
-                                        sampled={{ document: draft, project, event: shown, channel, type }}
+                                        sampled={{
+                                            document: draft,
+                                            project,
+                                            orgId: organization,
+                                            event: shown,
+                                            channel,
+                                            type
+                                        }}
                                     />
                                 )}
                             </div>
@@ -284,6 +291,7 @@ export function ProjectCards() {
                                 <CardPreview
                                     document={draft}
                                     project={project}
+                                    orgId={organization}
                                     event={shown}
                                     card={used}
                                     channel={channel}

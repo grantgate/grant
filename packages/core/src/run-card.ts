@@ -16,6 +16,7 @@ import type { ReleaseRecord, RunResult } from './ports.ts'
 import {
     type CardProject,
     cardReleaseNamespace,
+    grantPage,
     inEvent,
     projectNamespace,
     type RoutedChannels,
@@ -168,6 +169,8 @@ export interface RunCardFacts {
     deploymentRuns: readonly DeploymentRun[]
     /** GRANT_BASE_URL. */
     baseUrl: string
+    /** The organization of the project. */
+    orgId: string
     now: Date
     /** What a deploy result of the older release route said of this end of the run (.plan/15 PV-25). */
     reported?: ReportedWords
@@ -205,8 +208,8 @@ export function cardApprovals({ people, run }: Pick<RunCardFacts, 'people' | 'ru
     })
 }
 
-export const runReleasePage = ({ baseUrl, project, release }: RunCardFacts) =>
-    `${baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
+export const runReleasePage = (facts: RunCardFacts) =>
+    grantPage(facts, `/projects/${encodeURIComponent(facts.project.slug)}/releases/${facts.release.id}`)
 
 /** How many changes the release that the run had lists, those a card does not name included. */
 export const changesCountOf = ({ release, run, snapshot }: RunCardFacts) =>

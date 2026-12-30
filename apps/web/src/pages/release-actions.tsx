@@ -373,7 +373,13 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         if (behind || organization.stopped) return
         takenUp.current = true
         // Out of the address, so that going back or a reload does not open the form again.
-        void navigate({ to: '.', search: {}, replace: true, resetScroll: false })
+        const taken = { action: undefined, environment: undefined }
+        void navigate({
+            to: '.',
+            search: (before) => ({ ...before, ...taken }),
+            replace: true,
+            resetScroll: false
+        })
         const place = data.places.find(({ environment }) => environment?.id === asked.environment)
         const offer = place?.actions.find(({ id }) => id === asked.action)
         panel.current?.focus()
