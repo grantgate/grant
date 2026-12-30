@@ -50,6 +50,17 @@ It runs as the user `grant` (10001:10001), not as root, so a directory of the ho
 belong to 10001. Told to stop, it gives requests and jobs under way 20 seconds and ends within 30, so Docker
 is told to wait 35.
 
+## Behind a reverse proxy
+
+`GET /api/v1/events` tells a signed-in person what changes, in a response that stays open (server-sent
+events). A proxy in front of Grant has to pass each piece on as it comes and leave the connection open: no
+buffering or caching of that path, and a read timeout longer than 15 seconds, how often Grant sends something.
+Grant sends `X-Accel-Buffering: no`, which nginx follows by itself.
+
+One server process holds 2000 such connections at most (`GRANT_SSE_MAX_CONNECTIONS`), and one person 10. With
+Postgres, a replica hears what the others did through `LISTEN`, which a pooler in transaction mode (PgBouncer,
+for one) does not carry: connect Grant to Postgres directly, or through a pooler in session mode.
+
 ## A volume from an earlier build
 
 A build from a checkout ran as uid 1000 before Grant had a user of its own, and the server cannot open a

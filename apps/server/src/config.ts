@@ -43,6 +43,13 @@ const schema = z.object({
         .min(100, 'must be at least 100')
         .max(60_000, 'must be at most 60000')
         .default(1000),
+    // Open pages one process tells what changed, at most (09 §10).
+    GRANT_SSE_MAX_CONNECTIONS: z.coerce
+        .number({ error: 'must be a number' })
+        .int('must be a whole number')
+        .min(1, 'must be at least 1')
+        .max(100_000, 'must be at most 100000')
+        .default(2000),
     // Login providers (09 §16.2, 12 D-12.24). A provider is on when both its id and secret are set.
     GRANT_AUTH_GITHUB_CLIENT_ID: optional,
     GRANT_AUTH_GITHUB_CLIENT_SECRET: optional,

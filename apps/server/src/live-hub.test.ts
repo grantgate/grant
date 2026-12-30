@@ -8,6 +8,7 @@ import {
     type LiveHubOptions,
     type LiveStream,
     LOOK_LIMIT_MS,
+    LOOKS_AT_ONCE,
     RECHECK_MS,
     STREAMS_PER_PERSON,
     type Watcher
@@ -472,6 +473,137 @@ describe('a look that does not come back', () => {
         w.run('run2', 'running')
         w.feed.tell({ kind: 'run', runId: 'run2' })
         await expect(taken(ann)).resolves.toEqual([runEvent('run2', 'running')])
+    })
+})
+
+describe('many at once, on a slow database', () => {
+    /** Answers after `ms`, and counts how many answers were being waited for at most. */
+    function slow(ms: number) {
+        const at = { once: 0, most: 0, asked: 0 }
+        const answer = <T>(value: T) => {
+            at.asked++
+            at.most = Math.max(at.most, ++at.once)
+
+            return new Promise<T>((resolve) =>
+                setTimeout(() => {
+                    at.once--
+                    resolve(value)
+                }, ms)
+            )
+        }
+
+        return { at, answer }
+    }
+    const many = (count: number) => Array.from({ length: count }, (_, i) => `p${i}`)
+
+    it('checks a few at a time, and closes nobody for the wait in line', async () => {
+        const w = world()
+        const role = slow(LOOK_LIMIT_MS / 2)
+        w.auth.memberRole.mockImplementation(() => role.answer('member'))
+        const streams = many(20).map((id) => w.open(id))
+        w.run('run1', 'running')
+        w.feed.tell({ kind: 'run', runId: 'run1' })
+
+        // Five turns of four: well past the limit for the last, counted from when they were asked for.
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS * 2.5)
+
+        expect(role.at.asked).toBe(20)
+        expect(role.at.most).toBe(LOOKS_AT_ONCE)
+        expect(streams.filter((stream) => stream.ended)).toEqual([])
+        expect(w.log.error).not.toHaveBeenCalled()
+        await expect(taken(streams[19] as LiveStream)).resolves.toEqual([runEvent('run1', 'running')])
+    })
+
+    it('gives the place of a check that hangs to the next in line', async () => {
+        const w = world()
+        for (let i = 0; i < LOOKS_AT_ONCE; i++) w.auth.memberRole.mockImplementationOnce(never)
+        const hung = many(LOOKS_AT_ONCE).map((id) => w.open(id))
+        const next = w.open('next')
+        w.run('run1', 'running')
+        w.feed.tell({ kind: 'run', runId: 'run1' })
+        await expect(taken(next)).resolves.toEqual([])
+
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
+
+        expect(hung.map((stream) => stream.ended)).toEqual(hung.map(() => 'failed'))
+        await expect(taken(next)).resolves.toEqual([runEvent('run1', 'running')])
+        expect(next.ended).toBeUndefined()
+    })
+
+    it('reads the roles for a draft in the same turns, and tells nobody to read again for the wait', async () => {
+        const w = world()
+        for (const id of many(12)) w.signIn(id).projects.p1 = ['builder']
+        const streams = many(12).map((id) => w.open(id))
+        await settle()
+        const roles = slow(LOOK_LIMIT_MS / 2)
+        w.store.projectRolesOf.mockImplementation(() => roles.answer(['builder']))
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS * 1.5)
+
+        expect(roles.at.asked).toBe(12)
+        expect(roles.at.most).toBe(LOOKS_AT_ONCE)
+        const told = await Promise.all(streams.map(taken))
+        expect(told).toEqual(streams.map(() => [{ kind: 'draft', projectId: 'p1' }]))
+    })
+
+    it('asks nothing for who went while it waited in line', async () => {
+        const w = world()
+        for (const id of many(8)) w.signIn(id).projects.p1 = ['builder']
+        const streams = many(8).map((id) => w.open(id))
+        await settle()
+        const roles = slow(1000)
+        w.store.projectRolesOf.mockImplementation(() => roles.answer(['builder']))
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await settle()
+
+        for (const stream of streams) stream.close()
+        await vi.advanceTimersByTimeAsync(2000)
+
+        expect(roles.at.asked).toBe(LOOKS_AT_ONCE)
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('throws away an answer from before a change whose check still waits its turn', async () => {
+        const w = world()
+        const ann = w.signIn('ann')
+        ann.projects.p1 = ['builder']
+        const stream = w.open('ann')
+        await settle()
+        const roles = held<string[]>()
+        w.store.projectRolesOf.mockReturnValueOnce(roles.promise)
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await settle()
+        // Every other place is taken, and one more waits: the check of the change below waits behind it.
+        for (let i = 0; i < LOOKS_AT_ONCE; i++) w.auth.memberRole.mockImplementationOnce(never)
+        for (const id of many(LOOKS_AT_ONCE)) w.open(id)
+
+        ann.projects.p1 = ['viewer']
+        w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
+        roles.answer(['builder'])
+
+        await expect(taken(stream)).resolves.toEqual([])
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
+        await expect(taken(stream)).resolves.toEqual([])
+    })
+
+    it('keeps no more for a person being checked than a stream would hold', async () => {
+        const w = world()
+        const ann = w.open('ann')
+        await settle()
+        const role = held<string>()
+        w.auth.memberRole.mockReturnValueOnce(role.promise)
+        w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
+        for (let i = 0; i < 250; i++) {
+            w.run(`run${i}`, 'running')
+            w.feed.tell({ kind: 'run', runId: `run${i}` })
+        }
+
+        // Said while the check is still out: what piled up for them is given up, not kept until it answers.
+        await expect(taken(ann)).resolves.toEqual([{ kind: 'reset' }])
+        role.answer('member')
+        const after = await taken(ann)
+        expect(after?.length).toBeLessThan(60)
     })
 })
 

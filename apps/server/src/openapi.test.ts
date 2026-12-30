@@ -65,6 +65,8 @@ const identity: Everything = {
     links: { store: unused, tokens: unused },
     invitations: { tokens: unused, clock: unused },
     audit: { store: unused, clock: unused },
+    // It opens no stream here: an answer that does not end could not be held to its description.
+    live: { hub: { open: () => 'deaf', close: nothing } },
     tokens: {
         ports: unused,
         projects: unused,

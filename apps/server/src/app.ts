@@ -37,6 +37,8 @@ import {
     legacyReleaseSettingsRoutes
 } from './legacy-release-settings-routes.ts'
 import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
+import type { LiveHub } from './live-hub.ts'
+import { liveRoutes } from './live-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { memberRoutes } from './members.ts'
@@ -150,6 +152,8 @@ export interface AppOptions {
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth' | 'clientIp'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
         runWork?: Omit<RunWorkRouteOptions, 'auth' | 'signedIn' | 'callbacks' | 'clientIp'>
+        /** Telling open pages what changed (09 §10). */
+        live?: { hub: LiveHub }
         /** Reading the audit log (12 §19). */
         audit?: { store: AuditRouteOptions['store']; clock: Clock }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
@@ -486,6 +490,10 @@ export function createApp(options: AppOptions): Hono {
         }
 
         app.route('/api/v1/org/members', memberRoutes({ auth: identity.auth }))
+
+        if (identity.live) {
+            app.route('/api/v1/events', liveRoutes({ auth: identity.auth, ...identity.live }))
+        }
 
         if (identity.invitations) {
             const routes = { auth: identity.auth, baseUrl, clientIp, ...identity.invitations }

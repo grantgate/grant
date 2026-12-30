@@ -16,7 +16,8 @@ const state = vi.hoisted(() => ({
     app: undefined as unknown,
     auth: undefined as unknown,
     feed: undefined as unknown,
-    between: undefined as unknown
+    between: undefined as unknown,
+    serverClosing: undefined as (() => void) | undefined
 }))
 
 vi.mock('pino', async (original) => {
@@ -41,7 +42,11 @@ vi.mock('@grantgate/auth', async (original) => ({
     ...(await original<object>()),
     createAuth: (options: unknown) => {
         state.auth = options
-        return {}
+        // What an open stream asks of sign-in: u1 is signed in to o1, and owns it.
+        return {
+            peekSession: async () => ({ userId: 'u1', activeOrganizationId: 'o1' }),
+            memberRole: async () => 'owner'
+        }
     }
 }))
 vi.mock('@grantgate/core', async (original) => {
@@ -57,7 +62,14 @@ vi.mock('@grantgate/core', async (original) => {
         startSetup: () => state.startSetup()
     }
 })
-vi.mock('@hono/node-server', () => ({ serve: () => ({ close: (done: () => void) => done() }) }))
+vi.mock('@hono/node-server', () => ({
+    serve: () => ({
+        close: (done: () => void) => {
+            state.serverClosing?.()
+            done()
+        }
+    })
+}))
 vi.mock('./app.ts', () => ({
     createApp: (options: unknown) => {
         state.app = options
@@ -87,6 +99,7 @@ beforeEach(() => {
     state.openSqlite = () => store()
     state.startSetup = async () => ({ state: 'done' })
     state.app = undefined
+    state.serverClosing = undefined
     state.between = { tell: () => {}, listen: () => () => {}, hearing: () => false, close: async () => {} }
     exits = []
     stop = undefined
@@ -372,6 +385,50 @@ describe('what pages follow', () => {
             { kind: 'draft', revisionId: 'd1' },
             { kind: 'access', orgId: 'o1', userId: 'u1' }
         ])
+    })
+
+    it('reaches an open stream from a write, through what the server is composed of', async () => {
+        state.openSqlite = () =>
+            store({
+                discardDraft: async () => true,
+                getRevision: async () => ({ projectId: 'p1' }),
+                getProject: async () => ({ id: 'p1', orgId: 'o1' })
+            })
+        await start()
+        const app = state.app as AppOptions
+        const stream = app.identity?.live?.hub.open({
+            userId: 'u1',
+            orgId: 'o1',
+            orgRole: 'owner',
+            activeOrganizationId: 'o1',
+            headers: new Headers()
+        })
+        if (typeof stream !== 'object') throw new Error(`no stream: ${stream}`)
+
+        await app.identity?.projects?.store.discardDraft('d1', 1, new Date())
+
+        await expect(stream.next(2000)).resolves.toEqual([{ kind: 'draft', projectId: 'p1' }])
+        stream.close()
+    })
+
+    it('lets open pages go before it stops taking requests, so that none holds it up', async () => {
+        await start()
+        const stream = (state.app as AppOptions).identity?.live?.hub.open({
+            userId: 'u1',
+            orgId: 'o1',
+            orgRole: 'owner',
+            activeOrganizationId: 'o1',
+            headers: new Headers()
+        })
+        if (typeof stream !== 'object') throw new Error(`no stream: ${stream}`)
+        const atClose: unknown[] = []
+        state.serverClosing = () => atClose.push(stream.ended)
+        vi.mocked(process.exit).mockImplementation((code) => void exits.push(code) as never)
+
+        stop?.()
+
+        await vi.waitFor(() => expect(exits).toEqual([0]))
+        expect(atClose).toEqual(['stopping'])
     })
 
     it('on Postgres goes through its feed, which is closed before the database is', async () => {
