@@ -72,9 +72,8 @@ async function setup(
     executor = told(github.create(ctx).executors?.['github.workflow_dispatch'] as Executor)
 }
 
-/** What SafeFetch says of a call that got no answer, which this connector only passes on. */
-const OF_THE_TRANSPORT =
-    /^(Could not |The request |SafeFetch |(The provider|\S+) did not (answer|send)|\S+ answered with )/
+/** Only what a test, or the fake network of one, made itself comes without a name. */
+const UNNAMED = /^(Could not read|Could not connect to the provider|The provider did not answer in time)\.$/
 
 /** Whatever a call fails with is read in the reader's language, and says no more there than its English. */
 function told(inner: Executor): Executor {
@@ -87,7 +86,7 @@ function told(inner: Executor): Executor {
                 if (error instanceof ConnectorError) {
                     const { hint, words } = error.options
                     if (words) expect(untold({ message: error.message, hint, words })).toEqual([])
-                    else expect(error.message).toMatch(OF_THE_TRANSPORT)
+                    else expect(error.message).toMatch(UNNAMED)
                 }
                 throw error
             }

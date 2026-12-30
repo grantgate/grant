@@ -3,6 +3,7 @@
 // address, but cannot reach a private network either; SafeFetch still checks scheme, port, userinfo,
 // IP literals, metadata hostnames and every redirect itself.
 
+import { said } from '@grantgate/words'
 import { ConnectorError } from '../errors.ts'
 import { abortError, type Transport, type TransportResponse } from './safe-fetch.ts'
 
@@ -38,14 +39,17 @@ export function createFetchTransport(
             try {
                 new Request(request.url, init)
             } catch (error) {
+                const host = request.url.hostname
+                const { message, hint, words } = said('egress.not_sendable', {
+                    params: { host },
+                    message: `The request to ${host} is not valid: its method, headers or body cannot be sent.`,
+                    hint: 'Check the request’s method and body: a GET or HEAD request takes no body.'
+                })
+
                 throw new ConnectorError(
                     'invalid_request',
-                    `The request to ${request.url.hostname} is not valid: its method, headers or body cannot be sent.`,
-                    {
-                        retryable: false,
-                        sentToProvider: 'no',
-                        hint: 'Check the request’s method and body: a GET or HEAD request takes no body.'
-                    },
+                    message,
+                    { retryable: false, sentToProvider: 'no', hint, words },
                     error
                 )
             }
@@ -56,12 +60,19 @@ export function createFetchTransport(
                 response = await fetchImpl(request.url, init)
             } catch {
                 // fetch does not say whether the request left before it failed.
-                throw request.signal.aborted
-                    ? abortError(request.signal, request.url.hostname, 'unknown')
-                    : new ConnectorError('unavailable', `Could not reach ${request.url.hostname}.`, {
-                          retryable: true,
-                          sentToProvider: 'unknown'
-                      })
+                const host = request.url.hostname
+                if (request.signal.aborted) throw abortError(request.signal, host, 'unknown')
+
+                const { message, words } = said('egress.unreachable', {
+                    params: { host },
+                    message: `Could not reach ${host}.`
+                })
+
+                throw new ConnectorError('unavailable', message, {
+                    retryable: true,
+                    sentToProvider: 'unknown',
+                    words
+                })
             }
 
             // One reader for reading and cancelling: a stream locked to a reader can only be cancelled

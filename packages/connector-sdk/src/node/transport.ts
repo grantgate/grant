@@ -7,6 +7,7 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import type { LookupFunction } from 'node:net'
+import { said, type Words } from '@grantgate/words'
 import { formatAddress, parseAddress } from '../egress/ip.ts'
 import { normalizeHost } from '../egress/policy.ts'
 import {
@@ -28,8 +29,16 @@ export interface NodeTransportOptions {
     ca?: string
 }
 
-const failure = (code: 'unavailable' | 'timeout', message: string, connected: boolean) =>
-    new ConnectorError(code, message, { retryable: true, sentToProvider: connected ? 'unknown' : 'no' })
+const failure = (
+    code: 'unavailable' | 'timeout',
+    { message, words }: { message: string; words: Words },
+    connected: boolean
+) =>
+    new ConnectorError(code, message, {
+        retryable: true,
+        sentToProvider: connected ? 'unknown' : 'no',
+        words
+    })
 
 function toHeaders(message: IncomingMessage): Headers {
     const headers = new Headers()
@@ -73,10 +82,17 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                     throw error
                 }
 
-                throw new ConnectorError('unavailable', `Could not resolve ${hostname}.`, {
+                const { message, hint, words } = said('egress.unresolved', {
+                    params: { host: hostname },
+                    message: `Could not resolve ${hostname}.`,
+                    hint: 'Check the host name, and that Grant’s DNS can resolve it.'
+                })
+
+                throw new ConnectorError('unavailable', message, {
                     retryable: true,
                     sentToProvider: 'no',
-                    hint: 'Check the host name, and that Grant’s DNS can resolve it.'
+                    hint,
+                    words
                 })
             } finally {
                 signal.removeEventListener('abort', onAbort)
@@ -153,10 +169,16 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                         ...(options.ca && { ca: options.ca })
                     })
                 })
-                const connectTimer = setTimeout(
-                    () => fail(failure('timeout', `Could not connect to ${host} in time.`, false)),
-                    connectTimeoutMs
-                )
+                const connectTimer = setTimeout(() => {
+                    const message = `Could not connect to ${host} in time.`
+                    fail(
+                        failure(
+                            'timeout',
+                            said('egress.connect_timeout', { params: { host }, message }),
+                            false
+                        )
+                    )
+                }, connectTimeoutMs)
                 let headersTimer: ReturnType<typeof setTimeout> | undefined
                 const onAbort = () => fail(abortError(request.signal, host, connected ? 'unknown' : 'no'))
 
@@ -166,10 +188,12 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                     socket.once(https ? 'secureConnect' : 'connect', () => {
                         connected = true
                         clearTimeout(connectTimer)
-                        headersTimer = setTimeout(
-                            () => fail(failure('timeout', `${host} did not send a response in time.`, true)),
-                            headersTimeoutMs
-                        )
+                        headersTimer = setTimeout(() => {
+                            const message = `${host} did not send a response in time.`
+                            const named = said('egress.no_response', { params: { host }, message })
+
+                            fail(failure('timeout', named, true))
+                        }, headersTimeoutMs)
                     })
                 })
 
@@ -201,13 +225,13 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                 outgoing.on('error', (error: NodeJS.ErrnoException) => {
                     clearTimeout(connectTimer)
                     clearTimeout(headersTimer)
-                    fail(
-                        failure(
-                            'unavailable',
-                            `Could not reach ${host}${error.code ? ` (${error.code})` : ''}.`,
-                            connected
-                        )
-                    )
+                    const { code } = error
+                    const message = `Could not reach ${host}${code ? ` (${code})` : ''}.`
+                    const named = code
+                        ? said('egress.unreachable_code', { params: { host, code }, message })
+                        : said('egress.unreachable', { params: { host }, message })
+
+                    fail(failure('unavailable', named, connected))
                 })
 
                 outgoing.end(request.body)

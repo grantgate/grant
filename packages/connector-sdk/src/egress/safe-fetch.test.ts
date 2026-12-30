@@ -4,15 +4,18 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConnectorError } from '../errors.ts'
+import { told } from '../told.fixtures.ts'
 import { formatAddress } from './ip.ts'
 import { NO_PRIVATE_ACCESS, parseEgressAllowPrivate } from './policy.ts'
 import {
     abortError,
-    createSafeFetch,
+    createSafeFetch as create,
     type Transport,
     type TransportRequest,
     type TransportResponse
 } from './safe-fetch.ts'
+
+const createSafeFetch: typeof create = (options) => told(create(options))
 
 type Reply = {
     status?: number
@@ -433,7 +436,7 @@ describe('SafeFetch', () => {
         const lost = new ConnectorError(
             'unavailable',
             'Lost.',
-            { retryable: true, sentToProvider: 'no' },
+            { retryable: true, sentToProvider: 'no', words: { id: 'egress.invalid_url' } },
             cause
         )
         let hop = 0

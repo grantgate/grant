@@ -2,6 +2,7 @@
 // Crypto helpers for connectors, on Web Crypto only so they run on Node and Workers alike (.plan/11 §6).
 // The PEM normalizer wraps PKCS#1 in PKCS#8 itself, so users never have to run openssl (D-11.3).
 
+import { said, type Words } from '@grantgate/words'
 import { ConnectorError } from './errors.ts'
 import type { ConnectorCrypto } from './types.ts'
 
@@ -123,13 +124,32 @@ export function toPem(label: string, data: Uint8Array): string {
 
 const PEM = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/
 
-function unreadable(name: string, reason: string): ConnectorError {
-    return new ConnectorError('invalid_request', `${name} ${reason}`, {
+const PASTE = 'Paste the whole .pem file, from "-----BEGIN" to "-----END", as the provider gave it.'
+
+/** A key that cannot be read, said with the name of its secret and never with anything of its value. */
+function unreadable({
+    message,
+    hint,
+    words
+}: {
+    message: string
+    hint: string
+    words: Words
+}): ConnectorError {
+    return new ConnectorError('invalid_request', message, {
         retryable: false,
         sentToProvider: 'no',
-        hint: 'Paste the whole .pem file, from "-----BEGIN" to "-----END", as the provider gave it.'
+        hint,
+        words
     })
 }
+
+/** The secret's name, and what is wrong with it. */
+const bad = (
+    id: 'crypto.bad_json' | 'crypto.no_key_field' | 'crypto.not_pem' | 'crypto.encrypted' | 'crypto.damaged',
+    name: string,
+    reason: string
+) => unreadable(said(id, { params: { name }, message: `${name} ${reason}`, hint: PASTE }))
 
 /**
  * Accepts a PEM key (PKCS#1 or PKCS#8), the same with literal `\n` escapes, a service-account JSON with a
@@ -155,7 +175,7 @@ export function readPrivateKey(raw: string, name: string): { pem: string; client
             try {
                 parsed = JSON.parse(text)
             } catch {
-                throw unreadable(name, 'looks like JSON but is not valid JSON.')
+                throw bad('crypto.bad_json', name, 'looks like JSON but is not valid JSON.')
             }
 
             const { private_key: key, client_email: email } = parsed as {
@@ -168,7 +188,7 @@ export function readPrivateKey(raw: string, name: string): { pem: string; client
             }
 
             if (typeof key !== 'string') {
-                throw unreadable(name, 'is JSON without a "private_key" field.')
+                throw bad('crypto.no_key_field', name, 'is JSON without a "private_key" field.')
             }
 
             text = key.trim()
@@ -184,24 +204,27 @@ export function readPrivateKey(raw: string, name: string): { pem: string; client
         try {
             text = new TextDecoder('utf-8', { fatal: true }).decode(base64Decode(text)).trim()
         } catch {
-            throw unreadable(name, 'is not a PEM private key.')
+            throw bad('crypto.not_pem', name, 'is not a PEM private key.')
         }
     }
 
     const match = PEM.exec(text)
 
     if (!match) {
-        throw unreadable(name, 'is not a PEM private key.')
+        throw bad('crypto.not_pem', name, 'is not a PEM private key.')
     }
 
     const [, label, body = ''] = match
 
     if (label === 'ENCRYPTED PRIVATE KEY' || /Proc-Type:\s*4,ENCRYPTED/.test(body)) {
-        throw unreadable(name, 'is encrypted with a passphrase. Export it without a passphrase.')
+        throw bad('crypto.encrypted', name, 'is encrypted with a passphrase. Export it without a passphrase.')
     }
 
     if (label !== 'RSA PRIVATE KEY' && label !== 'PRIVATE KEY') {
-        throw unreadable(name, `is a "${label}", not a private key.`)
+        const params = { name, label: String(label) }
+        const message = `${name} is a "${label}", not a private key.`
+
+        throw unreadable(said('crypto.not_private_key', { params, message, hint: PASTE }))
     }
 
     let data: Uint8Array
@@ -209,11 +232,11 @@ export function readPrivateKey(raw: string, name: string): { pem: string; client
     try {
         data = base64Decode(body)
     } catch {
-        throw unreadable(name, 'has a damaged PEM body.')
+        throw bad('crypto.damaged', name, 'has a damaged PEM body.')
     }
 
     if (data[0] !== 0x30) {
-        throw unreadable(name, 'has a damaged PEM body.')
+        throw bad('crypto.damaged', name, 'has a damaged PEM body.')
     }
 
     return {
@@ -263,10 +286,16 @@ export async function signJwtRs256(
     try {
         key = await importSigningKey(pkcs8Pem)
     } catch {
-        throw new ConnectorError('auth_failed', 'The private key could not be loaded as an RSA key.', {
+        const { message, hint, words } = said('crypto.not_rsa', {
+            message: 'The private key could not be loaded as an RSA key.',
+            hint: 'Paste the private key again from the provider’s settings page.'
+        })
+
+        throw new ConnectorError('auth_failed', message, {
             retryable: false,
             sentToProvider: 'no',
-            hint: 'Paste the private key again from the provider’s settings page.'
+            hint,
+            words
         })
     }
 

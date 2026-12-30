@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseEgressAllowPrivate } from '../egress/policy.ts'
 import { createSafeFetch } from '../egress/safe-fetch.ts'
 import { ConnectorError } from '../errors.ts'
+import { told } from '../told.fixtures.ts'
 import type { SafeFetch } from '../types.ts'
 import { createNodeTransport, type NodeTransportOptions } from './transport.ts'
 
@@ -113,11 +114,13 @@ const privateAccess = parseEgressAllowPrivate('safe.test,other.test,rebind.test,
 const policy = { privateAccess, hostAllowlist: ['*.test'] }
 
 function safeFetch(options: NodeTransportOptions = {}): SafeFetch {
-    return createSafeFetch({
-        transport: createNodeTransport({ resolve, ...options }),
-        policy,
-        version: 'test'
-    })
+    return told(
+        createSafeFetch({
+            transport: createNodeTransport({ resolve, ...options }),
+            policy,
+            version: 'test'
+        })
+    )
 }
 
 async function failure(promise: Promise<unknown>) {

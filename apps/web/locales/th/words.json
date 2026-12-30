@@ -1027,5 +1027,146 @@
         "wait_then_look": {
             "hint": "รอให้พ้น rate limit แล้วหา Run ที่มีอยู่ใน GitHub เริ่ม Run ใหม่เมื่อไม่มีอะไรเริ่มเท่านั้น"
         }
+    },
+    "egress": {
+        "invalid_url": {
+            "message": "URL ใช้ไม่ได้"
+        },
+        "not_https": {
+            "message": "Grant ส่งคำขอแบบ https เท่านั้น ไม่รับ {protocol}"
+        },
+        "metadata_service": {
+            "message": "{host} เป็นบริการ metadata ของ cloud ซึ่ง Grant ไม่เรียกเด็ดขาด"
+        },
+        "needs_https": {
+            "message": "ต้องเรียก {host} ผ่าน https"
+        },
+        "allow_private": {
+            "hint": "ถ้า Grant ต้องเรียกบริการนี้ในเครือข่ายของคุณ ให้เพิ่มใน GRANT_EGRESS_ALLOW_PRIVATE (13 §7.3)"
+        },
+        "userinfo": {
+            "message": "ไม่รับ URL ที่มีชื่อผู้ใช้หรือรหัสผ่าน ให้ส่งข้อมูลรับรองเป็น header"
+        },
+        "not_allowlisted": {
+            "message": "{host} ไม่อยู่ใน host allowlist ของ Connection นี้"
+        },
+        "port": {
+            "message": "ไม่อนุญาต port {port}",
+            "hint": "ใช้ 443 หรือ 8443 หรือเพิ่ม host ใน host allowlist ของ Connection"
+        },
+        "metadata_address": {
+            "message": "{host} ชี้ไปที่ที่อยู่ metadata ของ cloud ({address}) ซึ่ง Grant ไม่เรียกเด็ดขาด"
+        },
+        "private_address": {
+            "message": "{host} ชี้ไปที่ private address ({address})"
+        },
+        "not_ip": {
+            "message": "{host} แปลงได้เป็นสิ่งที่ไม่ใช่ IP address"
+        },
+        "no_address": {
+            "message": "หา IP address ของ {host} ไม่พบ"
+        },
+        "body_type": {
+            "message": "SafeFetch ส่ง body ได้เฉพาะ string URLSearchParams หรือ byte"
+        },
+        "header": {
+            "message": "ส่งคำขอไม่ได้ เพราะ header มีชื่อหรือค่าที่ HTTP ไม่รับ",
+            "hint": "ตรวจว่า secret ของ Connection ไม่มีการขึ้นบรรทัดหรืออักขระควบคุม"
+        },
+        "limit": {
+            "message": "SafeFetch {name} ต้องเป็นจำนวนเต็มไม่น้อยกว่า {min}"
+        },
+        "no_answer": {
+            "message": "{host} ไม่ตอบในเวลา"
+        },
+        "no_answer_provider": {
+            "message": "ผู้ให้บริการไม่ตอบในเวลา"
+        },
+        "cancelled": {
+            "message": "คำขอถึง {host} ถูกยกเลิก"
+        },
+        "cancelled_provider": {
+            "message": "คำขอถึงผู้ให้บริการถูกยกเลิก"
+        },
+        "too_large": {
+            "message": "{host} ส่งข้อมูลมาเกิน {kb} KB"
+        },
+        "broke": {
+            "message": "การเชื่อมต่อกับ {host} ขาดระหว่างอ่านคำตอบ"
+        },
+        "bad_status": {
+            "message": "{host} ตอบ HTTP {status} ซึ่งไม่ใช่คำตอบที่ถูกต้อง"
+        },
+        "redirect_refused": {
+            "message": "{host} ส่งต่อคำขอไปที่อื่น ซึ่งคำขอนี้ไม่อนุญาต"
+        },
+        "too_many_redirects": {
+            "message": "{host} ส่งต่อคำขอเกิน {max} ครั้ง"
+        },
+        "invalid_redirect": {
+            "message": "{host} ส่งต่อคำขอไปยังที่อยู่ที่ใช้ไม่ได้"
+        },
+        "downgrade": {
+            "message": "{host} ส่งต่อคำขอจาก https ไป http ซึ่ง Grant ไม่ตาม"
+        },
+        "unexpected": {
+            "message": "คำขอถึง {host} ล้มเหลวโดยไม่คาดคิด"
+        },
+        "unexpected_provider": {
+            "message": "คำขอถึงผู้ให้บริการล้มเหลวโดยไม่คาดคิด"
+        },
+        "check_before_again": {
+            "hint": "ตรวจที่ผู้ให้บริการว่ามีอะไรเกิดขึ้นแล้วหรือยังก่อนลองอีกครั้ง ถ้าเกิดซ้ำ ให้ตรวจที่อยู่ในการตั้งค่าของ Connection และ proxy ระหว่าง Grant กับผู้ให้บริการ"
+        },
+        "unresolved": {
+            "message": "หาที่อยู่ของ {host} ไม่ได้",
+            "hint": "ตรวจชื่อ host และตรวจว่า DNS ของ Grant หาที่อยู่ได้"
+        },
+        "connect_timeout": {
+            "message": "เชื่อมต่อ {host} ไม่ได้ในเวลา"
+        },
+        "no_response": {
+            "message": "{host} ไม่ส่งคำตอบในเวลา"
+        },
+        "unreachable": {
+            "message": "ติดต่อ {host} ไม่ได้"
+        },
+        "unreachable_code": {
+            "message": "ติดต่อ {host} ไม่ได้ ({code})"
+        },
+        "not_sendable": {
+            "message": "คำขอถึง {host} ใช้ไม่ได้ เพราะส่ง method header หรือ body ไม่ได้",
+            "hint": "ตรวจ method และ body ของคำขอ คำขอแบบ GET หรือ HEAD ไม่มี body"
+        }
+    },
+    "crypto": {
+        "bad_json": {
+            "message": "{name} ดูเป็น JSON แต่ไม่ใช่ JSON ที่ถูกต้อง",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "no_key_field": {
+            "message": "{name} เป็น JSON ที่ไม่มี field \"private_key\"",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "not_pem": {
+            "message": "{name} ไม่ใช่ private key แบบ PEM",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "encrypted": {
+            "message": "{name} เข้ารหัสด้วย passphrase ให้ export ใหม่โดยไม่ใส่ passphrase",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "not_private_key": {
+            "message": "{name} เป็น \"{label}\" ไม่ใช่ private key",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "damaged": {
+            "message": "เนื้อหา PEM ของ {name} เสียหาย",
+            "hint": "วางไฟล์ .pem ทั้งไฟล์ตั้งแต่ \"-----BEGIN\" ถึง \"-----END\" ตามที่ผู้ให้บริการให้มา"
+        },
+        "not_rsa": {
+            "message": "โหลด private key เป็น RSA key ไม่ได้",
+            "hint": "วาง private key ใหม่จากหน้าการตั้งค่าของผู้ให้บริการ"
+        }
     }
 }
