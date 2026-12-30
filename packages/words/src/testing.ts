@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // For the tests of whoever says something: nothing may be told beside the English that the English does not.
 
-import { type Kind, SAYINGS, type Words } from './index.ts'
+import { type Field, type Kind, SAYINGS, type Words } from './index.ts'
 
 /** The parameters of a saying that its English does not hold, and an id that is not one. Empty is right. */
-export function untold(answer: { words?: Words | undefined } & Partial<Record<string, unknown>>): string[] {
+export function untold(answer: { words?: Words | undefined } & Partial<Record<Field, unknown>>): string[] {
     const { words } = answer
     if (!words) return ['no words']
 

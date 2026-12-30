@@ -4,13 +4,15 @@
 // write it, and a code this page does not know gets a sentence that is true of any.
 
 import { RUN_STATUSES } from '@grantgate/config-model'
+import type { ReactNode } from 'react'
 import type { RunDetail, RunEvent } from '../api.ts'
 import { i18n } from '../i18n.ts'
+import { inLine, kept } from '../said.tsx'
 import { runStatusWord } from '../status.tsx'
 import { providerOf } from './run-story.ts'
 import { nameOf, tailOf } from './run-who.tsx'
 
-export type Words = [what: string, more?: string]
+export type Words = [what: string, more?: ReactNode]
 
 /** A report from the run itself: by its token, or by the older release route. */
 const isReport = ({ actor }: RunEvent) => actor === 'run_token' || actor === 'system:legacy_shim'
@@ -62,7 +64,18 @@ export function eventText(
     const Provider = provider === 'GitHub' ? provider : t('runs.providerTitle')
     const byHand = run.executor === 'manual.checklist'
     const note = text(payload.note)
-    const error = (payload.error ?? {}) as { code?: unknown; message?: unknown; providerStatus?: unknown }
+    const error = (payload.error ?? {}) as {
+        code?: unknown
+        message?: unknown
+        words?: unknown
+        providerStatus?: unknown
+    }
+    // What the server wrote of a failure, in the page's language where it has it.
+    const why = (of: { words?: unknown }, field: 'message' | 'hint', english: unknown) => {
+        const written = text(english)
+
+        return written === undefined ? undefined : kept(of.words, field, written)
+    }
     // How the run got under way, as far as what was read says.
     const got = lost === null ? t('record.startedAt') : lost ? t('record.foundAt') : t('record.sentTo')
     const decided = run.approval?.decisions.find(
@@ -144,10 +157,14 @@ export function eventText(
                           status: String(status)
                       })
                     : undefined
-            const more = [message, answered, text(payload.hint)].filter(Boolean).join(' ')
+            const more = inLine(
+                why(payload, 'message', message),
+                answered,
+                why(payload, 'hint', payload.hint)
+            )
 
             // Written of a time-out as of an answer: it claims neither.
-            return [t('record.cannotTell'), more || undefined]
+            return [t('record.cannotTell'), more]
         }
         if (payload.during === 'callback') {
             const said = OUTCOMES[String(payload.reported) as keyof typeof OUTCOMES]
@@ -163,10 +180,11 @@ export function eventText(
                 })
             ]
         }
-        if (payload.during === 'correlation') return [t('record.couldNotLook'), message]
-        if (payload.during === 'status') return [t('record.couldNotAsk', { provider }), message]
+        const said = why(payload, 'message', message)
+        if (payload.during === 'correlation') return [t('record.couldNotLook'), said]
+        if (payload.during === 'status') return [t('record.couldNotAsk', { provider }), said]
 
-        return [t('record.wentWrong'), message]
+        return [t('record.wentWrong'), said]
     }
     if (type === 'note') return [t('record.noteAdded'), note]
     if (type === 'link') return [t('record.linkAdded')]
@@ -236,9 +254,9 @@ export function eventText(
                         ? t('record.wasNotSent')
                         : t('record.didNotStartEvent')
 
-        return [what, text(error.message)]
+        return [what, why(error, 'message', error.message)]
     }
-    if (toStatus === 'timed_out') return [t('record.stoppedWaitingRun'), text(error.message)]
+    if (toStatus === 'timed_out') return [t('record.stoppedWaitingRun'), why(error, 'message', error.message)]
     if (toStatus === 'succeeded' || toStatus === 'failed') {
         if (by)
             return [t('record.markedStatus', { who, status: runStatusWord(toStatus).toLowerCase() }), note]

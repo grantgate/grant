@@ -2,7 +2,7 @@
 // What the server says, drawn: see server-words.ts for which language it is in.
 
 import type { Words } from '@grantgate/words'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shownWords } from './server-words.ts'
 
@@ -41,6 +41,28 @@ export function sentenceThen(
             {rest && ` ${rest}`}
         </>
     )
+}
+
+/** A field of what the server wrote and kept, marked where it is English in a page of another language. */
+export function kept(words: unknown, field: 'message' | 'hint', english: string): ReactNode {
+    const said = shownWords(words as Words | undefined, field, english)
+
+    return said.lang ? <span lang={said.lang}>{said.text}</span> : said.text
+}
+
+/** Sentences one after another: one string where each of them is, and undefined where there is none. */
+export function inLine(...parts: ReactNode[]): ReactNode {
+    const shown = parts.filter(Boolean)
+    if (shown.length === 0) return undefined
+    if (shown.every((part) => typeof part === 'string')) return shown.join(' ')
+
+    return shown.map((part, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the sentences of one record do not move
+        <Fragment key={at}>
+            {at > 0 && ' '}
+            {part}
+        </Fragment>
+    ))
 }
 
 /** Why a rule speaks: its writer's words as they are, or what Grant says of the rule. */

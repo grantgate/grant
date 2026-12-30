@@ -617,7 +617,8 @@ describe('a connector that quotes a credential', () => {
             code: 'invalid_request',
             message: 'The provider call failed, and what was said of it is withheld: it quoted a credential.',
             providerStatus: 400,
-            hint: expect.stringContaining('before you request the run again')
+            hint: expect.stringContaining('before you request the run again'),
+            words: { id: 'failure.withheld' }
         })
         expect(logs.map((line) => line.message)).toContain(
             'A connector log line is withheld: it may quote a credential.'

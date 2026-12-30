@@ -9,6 +9,7 @@ import {
     type ExternalRef
 } from '@grantgate/connector-sdk'
 import { type DispatchAccepted, isPlainRefusal, isStorableText } from '@grantgate/core'
+import { said } from '@grantgate/words'
 
 /** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
 const MAX_DEPTH = 8
@@ -159,6 +160,14 @@ const WITHHELD = 'The provider call failed, and what was said of it is withheld:
 const WITHHELD_HINT =
     'Check at the provider whether anything started, and check the connection’s settings, before you request the run again.'
 
+/** The id of what Grant says in the connector's place: of its message, its advice, or both. */
+function withheldWords(message: boolean, hint: boolean) {
+    if (message && hint) return said('failure.withheld', { message: WITHHELD, hint: WITHHELD_HINT }).words
+    if (message) return said('failure.withheld_message', { message: WITHHELD }).words
+
+    return hint ? said('failure.withheld_hint', { hint: WITHHELD_HINT }).words : undefined
+}
+
 /** What a failed call is recorded as. */
 export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     // Nothing is read from anything else: dispatchRun takes it for possibly sent.
@@ -179,15 +188,21 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     if (code || message || advice) {
         const own = advice || hint === undefined
 
-        return new ConnectorError(code ? 'unknown' : error.code, message ? WITHHELD : error.message, {
-            sentToProvider,
-            retryable: again,
-            hint: own ? WITHHELD_HINT : hint,
-            // Grant's own hint here says to look first; the connector's says so where it did.
-            ...((own || error.options.hintLooksFirst) && { hintLooksFirst: true }),
-            ...(providerStatus !== undefined && { providerStatus }),
-            ...(retryAfterMs !== undefined && { retryAfterMs })
-        })
+        const inPlace = new ConnectorError(
+            code ? 'unknown' : error.code,
+            message ? WITHHELD : error.message,
+            {
+                sentToProvider,
+                retryable: again,
+                hint: own ? WITHHELD_HINT : hint,
+                // Grant's own hint here says to look first; the connector's says so where it did.
+                ...((own || error.options.hintLooksFirst) && { hintLooksFirst: true }),
+                ...(providerStatus !== undefined && { providerStatus }),
+                ...(retryAfterMs !== undefined && { retryAfterMs })
+            }
+        )
+
+        return Object.assign(inPlace, { words: withheldWords(Boolean(message), Boolean(own)) })
     }
 
     return again === retryable && sentToProvider === error.options.sentToProvider

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     CORRELATION_WINDOW_MS,
@@ -42,6 +43,13 @@ const target = (
     ...(correlate && { correlate: vi.fn(correlate) })
 })
 const run = () => runs.runs.get('r1')
+
+// Whatever is kept with an id says no more in another language than its English.
+afterEach(() => {
+    const ofEvents = runs.events.map(({ payload }) => (payload?.error ?? payload) as Record<string, unknown>)
+    const ofRuns = [...runs.runs.values()].map(({ result }) => result?.error)
+    for (const said of [...ofEvents, ...ofRuns]) if (said?.words) expect(untold(said as never)).toEqual([])
+})
 
 describe('dispatchRun', () => {
     it.each([
@@ -708,7 +716,8 @@ describe('dispatchRun', () => {
                 // The connector's hint may be about a refusal, so it gives way.
                 hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
                 hintLooksFirst: true,
-                providerStatus: status
+                providerStatus: status,
+                words: { id: 'failure.look_before_another' }
             })
 
             clock.advance(CORRELATION_WINDOW_MS)
@@ -779,12 +788,31 @@ describe('dispatchRun', () => {
                     message: 'unavailable happened',
                     hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
                     hintLooksFirst: true,
+                    words: { id: 'failure.look_before_another' },
                     ...status
                 }
             ])
             expect(run()?.executorState).not.toHaveProperty('unexpectedStatus')
         }
     )
+
+    it.each([
+        ['looks first nowhere', { hint: 'Try it again.' }],
+        ['is absent', {}]
+    ])('keeps the id of Grant’s withheld sentence when the hint beside it %s', async (_case, extra) => {
+        const words = { id: 'failure.withheld_message' }
+        const withheld = target(async () => {
+            throw Object.assign(failure('unavailable', 'unknown', extra), { words })
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: withheld, attempt: 1 })
+
+        expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
+            message: 'unavailable happened',
+            hint: expect.stringContaining('If nothing started, cancel this run.'),
+            words: { id: 'failure.withheld_message_look' }
+        })
+    })
 
     it('says to look first after a failure no connector classified, with none of its text', async () => {
         const thrown = target(async () => {
@@ -800,7 +828,8 @@ describe('dispatchRun', () => {
                 message: 'Sending the run met an unexpected error.',
                 errorName: 'TypeError',
                 hint: 'Check at the provider whether anything started before you run the action again. If nothing started, cancel this run.',
-                hintLooksFirst: true
+                hintLooksFirst: true,
+                words: { id: 'failure.send_unexpected' }
             }
         ])
         expect(JSON.stringify(runs.events)).not.toContain('abc123')

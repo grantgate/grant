@@ -809,6 +809,20 @@ describe('GET /api/v1/runs/{runId}', () => {
         })
     })
 
+    it('names what Grant wrote of a failure, unless reading it hides a part of the sentence', async () => {
+        const id = await waitingWithSecret()
+        const words = { id: 'failure.checklist_invalid', params: { action: 'ship', problem: 'no steps' } }
+        const failed = (message: string) =>
+            setRun(id, { result: JSON.stringify({ error: { code: 'x', message, words } }) })
+        const error = async () => ((await view(id)).run.result as { error: object }).error
+
+        failed('It has no steps.')
+        expect(await error()).toEqual({ code: 'x', message: 'It has no steps.', words })
+
+        failed(PASTED)
+        expect(await error()).toEqual({ code: 'x', message: HIDDEN })
+    })
+
     it('shows no inputs when nothing says which were secret, and logs why', async () => {
         const id = await waitingWithSecret()
         setRun(id, { inputs: JSON.stringify({ region: 'eu', key: 'never' }) })

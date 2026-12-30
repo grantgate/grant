@@ -1112,7 +1112,7 @@ export interface RunDetail extends RunRow {
         providerStatus?: string
         note?: string
         links?: Array<{ label?: string; url?: string }>
-        error?: { code?: string; message?: string; hint?: string; providerStatus?: Scalar }
+        error?: { code?: string; message?: string; hint?: string; words?: Words; providerStatus?: Scalar }
     } | null
     /** Of a run a person finishes: its steps, once it has started. */
     checklist?: {

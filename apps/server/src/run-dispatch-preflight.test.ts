@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Judging a queued run again before it is sent, on SQLite. Each condition is broken on its own.
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     answer,
@@ -72,8 +73,15 @@ async function queued(patch: Patch = {}, by = requester, body: object = {}) {
     return started.run?.id as string
 }
 
-const judge = (runId: string, override: Partial<Store> = {}) =>
-    preflightRunDispatch({ store: { ...store, ...override } }, scope, runId)
+const judge = async (runId: string, override: Partial<Store> = {}) => {
+    const verdict = await preflightRunDispatch({ store: { ...store, ...override } }, scope, runId)
+    if (verdict.kind !== 'refused') return verdict
+    // Whatever it refuses with is read by a person in their language, and says no more there.
+    expect(untold(verdict)).toEqual([])
+    const { words: _, ...refusal } = verdict
+
+    return refusal
+}
 /** The database's clock at `instant`, for a run that became due just then: its age is not what is tried. */
 const databaseAt = (instant: string | number): Partial<Store> => ({
     databaseTime: async () => new Date(instant),
@@ -334,6 +342,18 @@ describe('a run that has been due for a long time', () => {
         )
     const putOffTo = (instant: number) =>
         exec('UPDATE run SET executor_state = ?', JSON.stringify({ retryNotBeforeMs: instant }))
+
+    it('is refused with the id of why, and the time its sentence names', async () => {
+        const runId = await queued()
+        const due = await dueOf(runId)
+        const databaseTime = async () => new Date(due + SEND_WITHIN_MS + 1)
+
+        const verdict = await preflightRunDispatch({ store: { ...store, databaseTime } }, scope, runId)
+
+        expect(verdict).toMatchObject({
+            words: { id: 'failure.waited_too_long', params: { sinceAt: iso(due), minutes: 60 } }
+        })
+    })
 
     it.each([
         ['just under', -1, true],

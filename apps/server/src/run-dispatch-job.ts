@@ -31,6 +31,7 @@ import {
     startLocalRun
 } from '@grantgate/core'
 import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
 import { type LocalExecutorKind, MODULES, registryOf, runsLocally } from './connectors.ts'
 import { errorFields, logFields } from './error-text.ts'
@@ -95,27 +96,39 @@ async function whyNotToSend(claimedAt: Date, now: () => Promise<Date>, signal: A
         (at) => at.getTime() - claimedAt.getTime(),
         () => Number.NaN
     )
-    const unsent = (code: 'cancelled' | 'timeout' | 'unavailable', why: string) =>
-        new ConnectorError(code, why, {
-            retryable: true,
-            sentToProvider: 'no',
-            ...(code !== 'cancelled' && {
-                hint: 'Check how long Grant’s database and the provider take to answer, then request the run again.'
-            })
-        })
+    const unsent = (
+        code: 'cancelled' | 'timeout' | 'unavailable',
+        { message, hint, words }: { message: string; hint?: string; words: Words }
+    ) => {
+        const options = { retryable: true, sentToProvider: 'no' as const, ...(hint && { hint }) }
+
+        return Object.assign(new ConnectorError(code, message, options), { words })
+    }
+    const hint =
+        'Check how long Grant’s database and the provider take to answer, then request the run again.'
 
     // The signal is asked after the read, so that a stop during it is seen.
     if (signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError')
-        return unsent('cancelled', 'Grant stopped before it sent this run.')
+        return unsent(
+            'cancelled',
+            said('failure.stopped_unsent', { message: 'Grant stopped before it sent this run.' })
+        )
     if (signal.aborted || age >= JOB_TIMEOUT_MS)
         return unsent(
             'timeout',
-            'The time a job has ran out before this run could be sent, so nothing was sent.'
+            said('failure.job_timeout', {
+                message: 'The time a job has ran out before this run could be sent, so nothing was sent.',
+                hint
+            })
         )
     if (Number.isNaN(age))
         return unsent(
             'unavailable',
-            'The database did not say how long this run had waited to be sent, so nothing was sent.'
+            said('failure.wait_unread', {
+                message:
+                    'The database did not say how long this run had waited to be sent, so nothing was sent.',
+                hint
+            })
         )
     return undefined
 }
@@ -245,8 +258,10 @@ export function runDispatchHandler({
                         runId,
                         expectedVersion: run.version,
                         code: 'dispatch_not_judged',
-                        message:
-                            'Grant could not check this run for an hour, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                        ...said('failure.not_judged', {
+                            message:
+                                'Grant could not check this run for an hour, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                        })
                     }))
                 if (ended === 'done') return 'done'
                 // Until the retry it was put off to; past that, longer the longer it has waited.
@@ -316,8 +331,16 @@ export function runDispatchHandler({
             }
         }
 
-        const refusing = (verdict: Verdict) => (code: DispatchRefusal['code'], message: string) =>
-            end({ runId, expectedVersion: verdict.claim.expectedVersion, code, message })
+        const refusing =
+            (verdict: Verdict) =>
+            (code: DispatchRefusal['code'], { message, words }: { message: string; words?: Words }) =>
+                end({
+                    runId,
+                    expectedVersion: verdict.claim.expectedVersion,
+                    code,
+                    message,
+                    ...(words && { words })
+                })
 
         /** Nothing is sent for a checklist, so there is no executor to make, nor a claim or token to take. */
         async function startChecklist(verdict: Verdict): Promise<Step> {
@@ -327,14 +350,17 @@ export function runDispatchHandler({
             if (!read.ok)
                 return refuse(
                     'dispatch_checklist_invalid',
-                    `The checklist of the action \`${id}\` cannot be used, so this run was not started: ${read.problem}. Ask a project builder to fix it and publish, then start a new run.`
+                    said('failure.checklist_invalid', {
+                        params: { action: id, problem: read.problem },
+                        message: `The checklist of the action \`${id}\` cannot be used, so this run was not started: ${read.problem}. Ask a project builder to fix it and publish, then start a new run.`
+                    })
                 )
 
             const facts = await factsOf(verdict)
             unlessStopped()
             if (!facts) return 'again'
             const built = renderChecklist(facts, read.checklist)
-            if (!built.ok) return refuse('dispatch_template_failed', built.message)
+            if (!built.ok) return refuse('dispatch_template_failed', built)
 
             const outcome = await startLocalRun(
                 { runs: store, clock: { now: () => store.databaseTime() } },
@@ -367,14 +393,17 @@ export function runDispatchHandler({
             if (!executor)
                 return refuse(
                     'dispatch_executor_unavailable',
-                    `This Grant cannot run a \`${kind}\` action, so this run was not sent. Choose another executor for the action, or check its connection, publish, then start a new run.`
+                    said('failure.no_executor', {
+                        params: { kind },
+                        message: `This Grant cannot run a \`${kind}\` action, so this run was not sent. Choose another executor for the action, or check its connection, publish, then start a new run.`
+                    })
                 )
 
             const facts = await factsOf(verdict)
             unlessStopped()
             if (!facts) return 'again'
             const built = buildDispatchRequest(facts)
-            if (!built.ok) return refuse('dispatch_template_failed', built.message)
+            if (!built.ok) return refuse('dispatch_template_failed', built)
 
             const outcome = await dispatchRun(
                 {
@@ -462,8 +491,10 @@ export function runDispatchHandler({
                     runId,
                     expectedVersion: run.version,
                     code: 'dispatch_gave_up',
-                    message:
-                        'The job that sends this run failed repeatedly before it could, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                    ...said('failure.gave_up', {
+                        message:
+                            'The job that sends this run failed repeatedly before it could, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                    })
                 })
                 if (ended !== 'done') throw later(STORE_DOWN_WAIT_MS, 'the run could not be ended')
                 return

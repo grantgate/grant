@@ -46,6 +46,7 @@ import {
     type RunStore,
     type StoredRunDetail
 } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connectors.ts'
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
@@ -112,6 +113,7 @@ export interface DispatchRefusal {
     expectedVersion: number
     code: DispatchRefusalCode
     message: string
+    words?: Words
     /** The time the message names, as it is written there. */
     instant?: string
 }
@@ -152,32 +154,46 @@ function expiryOf(
     run: StoredRunDetail,
     dispatchAt: Date | null,
     now: Date
-): { message: string; instant: string } | undefined {
-    const limit = `longer than the ${SEND_WITHIN_MS / 60_000} minutes Grant keeps a run`
+): { sentence: Told; instant: string } | undefined {
+    const minutes = SEND_WITHIN_MS / 60_000
+    const limit = `longer than the ${minutes} minutes Grant keeps a run`
     const until = putOffUntil(run)
     if (until !== undefined && until - now.getTime() > LONGEST_PUT_OFF_MS) {
         const instant = new Date(until).toISOString()
-        return {
-            message: `The provider asked Grant to wait until ${instant} before trying this run again, which is ${limit}, so it was not sent. Request the run again after that time.`,
-            instant
-        }
+        const sentence = said('failure.put_off', {
+            params: { untilAt: instant, minutes },
+            message: `The provider asked Grant to wait until ${instant} before trying this run again, which is ${limit}, so it was not sent. Request the run again after that time.`
+        })
+
+        return { sentence, instant }
     }
     // Admission or the last approval made it due, and a retry put off since moves that. A run with no such
     // time stored is counted from when it was asked for, the earliest it can have been due.
     const due = Math.max((dispatchAt ?? run.createdAt).getTime(), until ?? 0)
     if (now.getTime() - due <= SEND_WITHIN_MS) return undefined
     const instant = new Date(due).toISOString()
-    return {
-        message: `This run has been waiting to be sent since ${instant}, ${limit}, so it was not sent. Request the run again if it is still wanted.`,
-        instant
-    }
+    const sentence = said('failure.waited_too_long', {
+        params: { sinceAt: instant, minutes },
+        message: `This run has been waiting to be sent since ${instant}, ${limit}, so it was not sent. Request the run again if it is still wanted.`
+    })
+
+    return { sentence, instant }
+}
+
+/** Why a run is not sent: the sentence, with its id. */
+interface Told {
+    message: string
+    words: Words
 }
 
 /** What is said of a run that was not sent because a value is over a size limit. */
 const notSent = (tooLarge: TooLarge) => {
-    const said = tooLargeSaid(tooLarge, 'So this run was not sent.')
+    const why = tooLargeSaid(tooLarge, 'So this run was not sent.')
+    const params = { field: tooLarge.field }
 
-    return tooLarge.advice ? `${said} Then start a new run.` : said
+    return tooLarge.advice
+        ? said('failure.too_large_release', { params, message: `${why} Then start a new run.` })
+        : said('failure.too_large_given', { params, message: why })
 }
 
 /** Whether the person who asked may still run the action: membership, `action.run` and the run list. */
@@ -208,18 +224,26 @@ async function judge(
     if (run?.orgId !== scope.orgId) return { kind: 'gone', status: 'missing' }
     if (run.status !== 'queued') return { kind: 'gone', status: run.status }
     if (run.dispatchUncertain) return { kind: 'gone', status: 'uncertain' }
-    const refuse = (code: DispatchRefusalCode, message: string, instant?: string): DispatchPreflight => ({
+    const refuse = (
+        code: DispatchRefusalCode,
+        { message, words }: Told,
+        instant?: string
+    ): DispatchPreflight => ({
         kind: 'refused',
         runId: run.id,
         expectedVersion: run.version,
         code,
         message,
+        words,
         ...(instant && { instant })
     })
     const projectGone = () =>
         refuse(
             'dispatch_project_unavailable',
-            `The project of this run is archived or no longer in this organization, so this run was not sent. If the project should be in use, restore it and start a new run.`
+            said('failure.project_unavailable', {
+                message:
+                    'The project of this run is archived or no longer in this organization, so this run was not sent. If the project should be in use, restore it and start a new run.'
+            })
         )
 
     const project = await store.getProject(run.projectId)
@@ -228,12 +252,15 @@ async function judge(
     if (!snapshot)
         return refuse(
             'dispatch_snapshot_unreadable',
-            'The settings this run was started with could not be read, so it was not sent. Start a new run. If that fails the same way, ask a Grant administrator to check the stored configuration revisions.'
+            said('failure.snapshot_unreadable', {
+                message:
+                    'The settings this run was started with could not be read, so it was not sent. Start a new run. If that fails the same way, ask a Grant administrator to check the stored configuration revisions.'
+            })
         )
     const { admission } = snapshot
     // Ahead of the checks against live state: a run this old is not sent, whatever has changed since.
     const expired = expiryOf(run, admission.dispatchAt, await store.databaseTime())
-    if (expired) return refuse('dispatch_expired', expired.message, expired.instant)
+    if (expired) return refuse('dispatch_expired', expired.sentence, expired.instant)
     const state = await store.getDispatchState(scope, {
         runId: run.id,
         projectId: project.id,
@@ -253,12 +280,12 @@ async function judge(
     // A refusal is final, so it must not rest on what has been replaced meanwhile.
     const refuseUnlessMoved = async (
         code: DispatchRefusalCode,
-        message: string,
+        sentence: Told,
         instant?: string
     ): Promise<DispatchPreflight> => {
         for (const current of stillCurrent)
             if (!(await current())) return { kind: 'retry', reason: 'changed' }
-        return refuse(code, message, instant)
+        return refuse(code, sentence, instant)
     }
     const published = policyId
         ? await store.getRevision(policyId, { orgId: scope.orgId, projectId: project.id, exactId: true })
@@ -271,20 +298,29 @@ async function judge(
     if (!policyId || !published || !policy)
         return refuseUnlessMoved(
             'dispatch_config_invalid',
-            `The published configuration could not be verified, so this run was not sent. Ask a project builder to publish the configuration again, then start a new run.`
+            said('failure.config_unverified', {
+                message:
+                    'The published configuration could not be verified, so this run was not sent. Ask a project builder to publish the configuration again, then start a new run.'
+            })
         )
 
     const action = policy.actions.find(({ id }) => id === admission.actionId)
     if (!action)
         return refuseUnlessMoved(
             'dispatch_action_removed',
-            `The action \`${admission.actionId}\` is no longer in the published configuration, so this run was not sent. Start a new run with an action the project still has.`
+            said('failure.action_removed', {
+                params: { action: admission.actionId },
+                message: `The action \`${admission.actionId}\` is no longer in the published configuration, so this run was not sent. Start a new run with an action the project still has.`
+            })
         )
     const environment = policy.environments.find(({ id }) => id === admission.environmentId) ?? null
     if (admission.environmentId !== null && !environment)
         return refuseUnlessMoved(
             'dispatch_environment_removed',
-            `The environment \`${admission.environmentId}\` is no longer in the published configuration, so this run was not sent. Start a new run for an environment the project still has.`
+            said('failure.environment_removed', {
+                params: { environment: String(admission.environmentId) },
+                message: `The environment \`${admission.environmentId}\` is no longer in the published configuration, so this run was not sent. Start a new run for an environment the project still has.`
+            })
         )
     // What a publish expires a waiting approval for.
     const changed =
@@ -294,12 +330,18 @@ async function judge(
     if (changed?.all || changed?.actions.includes(action.id))
         return refuseUnlessMoved(
             'dispatch_action_changed',
-            `The settings of the action \`${action.id}\` were changed and published after this run was started, so it was not sent. Review the action, then start a new run.`
+            said('failure.action_changed', {
+                params: { action: action.id },
+                message: `The settings of the action \`${action.id}\` were changed and published after this run was started, so it was not sent. Review the action, then start a new run.`
+            })
         )
     if (environment && changed?.environments.includes(environment.id))
         return refuseUnlessMoved(
             'dispatch_environment_changed',
-            `The protection or approval settings of the environment \`${environment.id}\` were changed and published after this run was started, so it was not sent. Start a new run.`
+            said('failure.environment_changed', {
+                params: { environment: environment.id },
+                message: `The protection or approval settings of the environment \`${environment.id}\` were changed and published after this run was started, so it was not sent. Start a new run.`
+            })
         )
 
     const release = await store.getRelease(scope, admission.releaseId)
@@ -310,17 +352,26 @@ async function judge(
     if (release?.projectId !== project.id)
         return refuseUnlessMoved(
             'dispatch_release_missing',
-            'The release of this run is no longer in the project, so it was not sent. Start a new run for a current release.'
+            said('failure.release_gone', {
+                message:
+                    'The release of this run is no longer in the project, so it was not sent. Start a new run for a current release.'
+            })
         )
     if (release.revision !== admission.releaseRevision)
         return refuseUnlessMoved(
             'dispatch_release_changed',
-            `The release was built or announced again after this run was started (revision ${admission.releaseRevision}, now ${release.revision}), so it was not sent. Check the release, then start a new run.`
+            said('failure.release_rebuilt', {
+                params: { before: admission.releaseRevision, now: release.revision },
+                message: `The release was built or announced again after this run was started (revision ${admission.releaseRevision}, now ${release.revision}), so it was not sent. Check the release, then start a new run.`
+            })
         )
     if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
         return refuseUnlessMoved(
             'dispatch_release_unavailable',
-            `The release is now ${release.status}, and the action \`${action.id}\` is not available for it, so this run was not sent. Start a new run for a release the action allows.`
+            said('failure.release_state', {
+                params: { status: release.status, action: action.id },
+                message: `The release is now ${release.status}, and the action \`${action.id}\` is not available for it, so this run was not sent. Start a new run for a release the action allows.`
+            })
         )
 
     const now = await store.databaseTime()
@@ -328,19 +379,32 @@ async function judge(
     if (calendar.kind === 'unavailable')
         return refuseUnlessMoved(
             'dispatch_calendar_unreadable',
-            `The calendar of the environment \`${environment?.id}\` could not be read, so this run was not sent. Ask a project builder to check its freeze windows and business hours, then start a new run.`
+            said('failure.calendar_unreadable', {
+                params: { environment: String(environment?.id) },
+                message: `The calendar of the environment \`${environment?.id}\` could not be read, so this run was not sent. Ask a project builder to check its freeze windows and business hours, then start a new run.`
+            })
         )
     const hold = calendarHold(calendar.state)
     if (hold)
         return hold.ends
             ? refuseUnlessMoved(
                   'dispatch_frozen',
-                  `The environment \`${environment?.id}\` is frozen until ${hold.ends.toISOString()} (${hold.freezeReason}), so this run was not sent. Start a new run after the freeze ends.`,
+                  said('failure.frozen', {
+                      params: {
+                          environment: String(environment?.id),
+                          untilAt: hold.ends.toISOString(),
+                          why: String(hold.freezeReason)
+                      },
+                      message: `The environment \`${environment?.id}\` is frozen until ${hold.ends.toISOString()} (${hold.freezeReason}), so this run was not sent. Start a new run after the freeze ends.`
+                  }),
                   hold.ends.toISOString()
               )
             : refuseUnlessMoved(
                   'dispatch_outside_business_hours',
-                  `It is outside the business hours of the environment \`${environment?.id}\`, so this run was not sent. Start a new run during its business hours.`
+                  said('failure.outside_hours', {
+                      params: { environment: String(environment?.id) },
+                      message: `It is outside the business hours of the environment \`${environment?.id}\`, so this run was not sent. Start a new run during its business hours.`
+                  })
               )
 
     // The run that is judged does not see itself.
@@ -363,10 +427,18 @@ async function judge(
             available.tooLarge
                 ? notSent(available.tooLarge)
                 : available.detail
-                  ? `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                  ? said('failure.condition_too_much', {
+                        message: `${available.detail} So this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                    })
                   : available.expressionError
-                    ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
-                    : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
+                    ? said('failure.condition_broken', {
+                          params: { action: action.id, code: available.expressionError },
+                          message: `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
+                      })
+                    : said('failure.condition_false', {
+                          params: { action: action.id },
+                          message: `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
+                      })
         )
     const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context, { work }), action.id)
     if (blockedByRules(effects)) {
@@ -387,10 +459,19 @@ async function judge(
             tooLarge
                 ? notSent(tooLarge)
                 : matched.length
-                  ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
+                  ? said('failure.rule_matched', {
+                        params: { action: action.id, rules: matched.map(({ ruleId }) => ruleId) },
+                        message: `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
+                    })
                   : failed
-                    ? `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
-                    : `${TOO_MUCH_TOGETHER} So a rule for the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                    ? said('failure.rule_broken', {
+                          params: { action: action.id, failed },
+                          message: `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
+                      })
+                    : said('failure.rules_too_much', {
+                          params: { action: action.id },
+                          message: `${TOO_MUCH_TOGETHER} So a rule for the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                      })
         )
     }
     const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar.state))
@@ -407,14 +488,23 @@ async function judge(
         return refuseUnlessMoved(
             'dispatch_approvals_required',
             known.required > admission.approvalsRequired
-                ? `This run now needs ${required} ${required === 1 ? 'approval' : 'approvals'} and was admitted with ${admission.approvalsRequired}, so it was not sent. Start a new run so that it can be approved.`
-                : `${TOO_MUCH_TOGETHER} So a rule that may ask for approval of the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                ? said('failure.approvals_raised', {
+                      params: { required, admitted: admission.approvalsRequired },
+                      message: `This run now needs ${required} ${required === 1 ? 'approval' : 'approvals'} and was admitted with ${admission.approvalsRequired}, so it was not sent. Start a new run so that it can be approved.`
+                  })
+                : said('failure.approval_rules_too_much', {
+                      params: { action: action.id },
+                      message: `${TOO_MUCH_TOGETHER} So a rule that may ask for approval of the action \`${action.id}\` could not be evaluated and this run was not sent. Ask a project builder to simplify them and publish, then start a new run.`
+                  })
         )
     }
     if (!(await requesterMayRun(store, scope, project.id, action, run.actorId, now)))
         return refuseUnlessMoved(
             'dispatch_requester_not_allowed',
-            `The person who asked for this run may no longer run the action \`${action.id}\`, so it was not sent. Ask someone who may to start a new run.`
+            said('failure.requester_not_allowed', {
+                params: { action: action.id },
+                message: `The person who asked for this run may no longer run the action \`${action.id}\`, so it was not sent. Ask someone who may to start a new run.`
+            })
         )
 
     const { kind, connection: connectionId } = action.executor
@@ -429,23 +519,35 @@ async function judge(
         if (!connection)
             return refuseUnlessMoved(
                 'dispatch_connection_missing',
-                `The connection of the action \`${action.id}\` no longer exists, so this run was not sent. Choose a connection for the action, publish, then start a new run.`
+                said('failure.connection_missing', {
+                    params: { action: action.id },
+                    message: `The connection of the action \`${action.id}\` no longer exists, so this run was not sent. Choose a connection for the action, publish, then start a new run.`
+                })
             )
         if (connection.status === 'disabled')
             return refuseUnlessMoved(
                 'dispatch_connection_disabled',
-                `The connection \`${connection.name}\` is turned off, so this run was not sent. Turn it on, then start a new run.`
+                said('failure.connection_off', {
+                    params: { name: connection.name },
+                    message: `The connection \`${connection.name}\` is turned off, so this run was not sent. Turn it on, then start a new run.`
+                })
             )
         if (!orgConnectionOf(connection.kind, registry).executorKinds?.includes(kind))
             return refuseUnlessMoved(
                 'dispatch_connection_unusable',
-                `The connection \`${connection.name}\` can no longer run \`${kind}\`, so this run was not sent. Choose another connection for the action, publish, then start a new run.`
+                said('failure.connection_unusable', {
+                    params: { name: connection.name, kind },
+                    message: `The connection \`${connection.name}\` can no longer run \`${kind}\`, so this run was not sent. Choose another connection for the action, publish, then start a new run.`
+                })
             )
     }
     if (!state.rerunAllowed)
         return refuseUnlessMoved(
             'dispatch_rerun_not_allowed',
-            `The rerun policy of the action \`${action.id}\` no longer allows this run: another run of this release revision and environment has succeeded or is still active. Check that run.`
+            said('failure.rerun_not_allowed', {
+                params: { action: action.id },
+                message: `The rerun policy of the action \`${action.id}\` no longer allows this run: another run of this release revision and environment has succeeded or is still active. Check that run.`
+            })
         )
 
     return {
