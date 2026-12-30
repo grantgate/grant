@@ -177,16 +177,44 @@ const linksView = (value: unknown) =>
         ? value.filter(isRecord).map(({ label, url }) => ({ label: scalar(label), url: scalar(url) }))
         : undefined
 
-/**
- * The id of what Grant said, and its parameters. Dropped where a sentence beside it is redacted as it is read:
- * the other language would say what the English no longer does.
- */
-function wordsView({ words, message, hint }: Record<string, unknown>) {
-    const hidden = [message, hint].some((each) => typeof each === 'string' && redactSecrets(each) !== each)
-    if (hidden || !isRecord(words) || typeof words.id !== 'string') return undefined
+/** The id of a sentence and its parameters, and nothing else a stored value may hold. */
+function idOf(words: unknown) {
+    if (!isRecord(words) || typeof words.id !== 'string') return undefined
     const params = isRecord(words.params) ? words.params : undefined
 
     return { id: words.id, ...(params && { params }) }
+}
+
+/** A sentence of a list: its id, or the English of somebody else's, which the string beside it says. */
+function partOf(part: unknown, whole: unknown) {
+    if (!isRecord(part) || typeof part.english !== 'string') return idOf(part)
+    const { english } = part
+    const told = typeof whole === 'string' && whole.includes(english) && redactSecrets(english) === english
+
+    return told ? { english } : undefined
+}
+
+/**
+ * The id of what Grant said, or what names the sentences a string joins. Dropped where a sentence beside it is
+ * redacted as it is read: the other language would say what the English no longer does.
+ */
+function wordsView({ words, message, hint }: Record<string, unknown>) {
+    const hidden = [message, hint].some((each) => typeof each === 'string' && redactSecrets(each) !== each)
+    if (hidden || !isRecord(words)) return undefined
+    if ('id' in words) return idOf(words)
+
+    const joined = Object.fromEntries(
+        (['message', 'hint'] as const).flatMap((field) => {
+            const list = words[field]
+            if (!Array.isArray(list)) return []
+            const parts = list.map((part) => partOf(part, { message, hint }[field]))
+
+            // With one of its sentences gone, a list would say less than the string does.
+            return parts.every(Boolean) ? [[field, parts]] : []
+        })
+    )
+
+    return Object.keys(joined).length ? joined : undefined
 }
 
 /** The fields of `source` named in `fields`, and no others. */

@@ -2,7 +2,7 @@
 // What the server says, in the language of the page. In English its own text is shown. In another language the
 // sentence its id names is, or else the server's English, marked as English.
 
-import { SAYINGS, type Saying, type Words } from '@grantgate/words'
+import { type Joined, type Quoted, SAYINGS, type Saying, type Words } from '@grantgate/words'
 import { IntlMessageFormat } from 'intl-messageformat'
 import { currentLocale, i18n } from './i18n.ts'
 import { timeText } from './pages/shown.ts'
@@ -13,6 +13,8 @@ export interface Shown {
     lang: 'en' | undefined
     /** What closes it where it is a title with more after it on the line: Thai has no full stop. */
     stop: '.' | ''
+    /** The sentences of `text`, where somebody else's English stands among this language's. */
+    parts?: Array<Pick<Shown, 'text' | 'lang'>>
 }
 
 /** A list as Thai writes it between names that are not Thai, which want a space on each side of "and". */
@@ -60,14 +62,37 @@ function translated(words: Words, field: string, locale: string): string | undef
     }
 }
 
+/** A sentence of a list: in this language by its id, or the English it quotes. */
+function partShown(
+    part: Words | Quoted,
+    field: string,
+    locale: string
+): Pick<Shown, 'text' | 'lang'> | undefined {
+    // Another server may send what this page cannot read.
+    const given = (part ?? {}) as Partial<Words & Quoted>
+    if (typeof given.english === 'string') return { text: given.english, lang: 'en' }
+    const text = given.id === undefined ? undefined : translated(given as Words, field, locale)
+
+    return text === undefined ? undefined : { text, lang: undefined }
+}
+
 /** A field of an answer as the page shows it: `english` is that field as the server sent it. */
-export function shownWords(words: Words | undefined, field: string, english: string): Shown {
+export function shownWords(words: Words | Joined | undefined, field: string, english: string): Shown {
     const locale = currentLocale()
     if (locale === 'en') return { text: english, lang: undefined, stop: '.' }
 
-    const text = words && translated(words, field, locale)
+    // A string that joins several sentences names each of them, and is said only where each can be, and
+    // something of it is in this language.
+    const list = words && ('id' in words ? [words] : words[field as keyof Joined])
+    const parts = Array.isArray(list) ? list.map((part) => partShown(part, field, locale)) : []
+    const whole =
+        parts.every((part) => part !== undefined) && parts.some((part) => !part.lang) ? parts : undefined
+    if (!whole) return { text: english, lang: 'en', stop: '.' }
 
-    return text === undefined ? { text: english, lang: 'en', stop: '.' } : { text, lang: undefined, stop: '' }
+    const text = whole.map((part) => part.text).join(' ')
+    const mixed = whole.some((part) => part.lang)
+
+    return { text, lang: undefined, stop: '', ...(mixed && { parts: whole }) }
 }
 
 /** A string that joins several sentences: in this language only where each of them is. */

@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 // Every saying of the registry has its Thai, with the same fields and parameters, and none is left over.
 
-import { SAYINGS, type Saying } from '@grantgate/words'
+import { type Joined, SAYINGS, type Saying } from '@grantgate/words'
 import { IntlMessageFormat } from 'intl-messageformat'
 import { afterEach, describe, expect, it } from 'vitest'
 import words from '../locales/th/words.json' with { type: 'json' }
@@ -46,6 +46,15 @@ describe('the Thai of what the server says', () => {
 
     it('has every id of the registry, and no other', () => {
         expect(Object.keys(said).sort()).toEqual(Object.keys(sayings).sort())
+    })
+
+    it('puts a space between Thai and Latin letters', () => {
+        const touching = /[ก-๛][A-Za-z]|[A-Za-z][ก-๛]/
+        const found = Object.entries(said).filter(([, fields]) =>
+            Object.values(fields).some((message) => touching.test(message))
+        )
+
+        expect(found.map(([id]) => id)).toEqual([])
     })
 
     it.each(Object.keys(sayings))('%s has its fields and names exactly its parameters', (id) => {
@@ -117,6 +126,44 @@ describe('what the server says, as a page shows it', () => {
             lang: 'en',
             stop: '.'
         })
+    })
+
+    it('says each sentence of a string that joins several', async () => {
+        await chooseLocale('th')
+        const joined = { message: [{ id: 'failure.status_unread_as' }, { id: 'failure.not_answered' }] }
+
+        expect(shownWords(joined, 'message', 'English')).toEqual({
+            text: 'Run นี้เลยเวลาที่กำหนดแล้ว และ Grant อ่านสถานะไม่ได้: ผู้ให้บริการไม่ตอบในเวลา',
+            lang: undefined,
+            stop: ''
+        })
+    })
+
+    it('keeps a sentence that is quoted in English among those it says', async () => {
+        await chooseLocale('th')
+        const joined = { message: [{ id: 'failure.search_failed_as' }, { english: 'The provider said no.' }] }
+
+        expect(shownWords(joined, 'message', 'English').parts).toEqual([
+            { text: 'การค้นหา Run ครั้งล่าสุดล้มเหลว:', lang: undefined },
+            { text: 'The provider said no.', lang: 'en' }
+        ])
+    })
+
+    // A newer server may join a sentence that this page does not know yet.
+    it.each([
+        ['one of its sentences is unknown', { message: [{ id: 'failure.not_answered' }, { id: 'new' }] }],
+        ['its field has none', { hint: [{ id: 'failure.check_run' }] }],
+        ['its list is empty', { message: [] }],
+        ['every one of them is quoted', { message: [{ english: 'English' }] }],
+        ['one is of another shape', { message: [{ id: 'failure.not_answered' }, { english: 7 }] }],
+        ['one is nothing', { message: [{ id: 'failure.not_answered' }, null] }],
+        ['its list is none', { message: 'failure.not_answered' }]
+    ])('is the English for a joined string where %s', async (_, joined) => {
+        await chooseLocale('th')
+
+        const shown = shownWords(joined as Joined, 'message', 'English')
+
+        expect(shown).toEqual({ text: 'English', lang: 'en', stop: '.' })
     })
 
     it('is the English for a choice the registry does not list, never the words for "other"', async () => {

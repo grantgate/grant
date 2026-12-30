@@ -689,6 +689,16 @@ describe('dispatchRun', () => {
             `The provider ${answer} (HTTP ${status}); Grant could not confirm whether it started a run. ` +
                 'Grant searched for the run and found none.'
         )
+        expect(run()?.result?.error?.words).toMatchObject({
+            message: [
+                {
+                    id: status === 307 ? 'failure.diagnostic_redirected' : 'failure.diagnostic_unexpected',
+                    params: { status }
+                },
+                { id: 'failure.searched_none' }
+            ],
+            hint: [{ id: 'failure.check_url_search' }]
+        })
     })
 
     it.each([408, 409, 425, 418])(
@@ -763,7 +773,8 @@ describe('dispatchRun', () => {
         await dispatchRun(ports, { runId: 'r1', target: answered, attempt: 1 })
 
         expect(runs.events.find(({ type }) => type === 'error')?.payload).toMatchObject({
-            hint: 'Look under Actions first. If nothing started, cancel this run.'
+            hint: 'Look under Actions first. If nothing started, cancel this run.',
+            words: { hint: [{ english: 'Look under Actions first.' }, { id: 'failure.cancel_if_not' }] }
         })
     })
 

@@ -5,7 +5,7 @@
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { said, type Words } from '@grantgate/words'
+import { type Joined, said, says, type Words } from '@grantgate/words'
 import { classOf } from './class-of.ts'
 import { isPlainRefusal } from './plain-refusal.ts'
 import type {
@@ -613,7 +613,7 @@ async function attachExternalRef(
 }
 
 /** What was said of a send that leaves the run held, with what frees it. */
-function saidOfDoubt(error: unknown): LookupError {
+function saidOfDoubt(error: unknown): Omit<LookupError, 'words'> & { words?: Words | Joined } {
     const { words, ...of } = lookupError(error)
     // What is no connector's failure is worded as a lookup's, which a send is not.
     if (!isFailure(error)) {
@@ -635,18 +635,22 @@ function saidOfDoubt(error: unknown): LookupError {
         return { ...of, ...look, hintLooksFirst: true }
     }
 
-    return { ...of, ...heldToo(words, of.message, `${of.hint} ${CANCEL_IF_NOT}`), hintLooksFirst: true }
+    return { ...of, ...heldToo(words, of.message, of.hint), hintLooksFirst: true }
 }
 
 /**
- * A hint with what frees the run added to it, and the id that then fits both. A saying that has a hint, and no
- * longer all of it, is dropped: its Thai would leave the addition out.
+ * A hint with what frees the run added to it, and what then names both: Grant's own saying has an id for the
+ * two together, and a connector's hint is quoted before Grant's addition.
  */
-function heldToo(words: Words | undefined, message: string, hint: string) {
-    if (words?.id === 'failure.withheld') return said('failure.withheld_held', { message, hint })
-    if (words?.id === 'failure.withheld_hint') return said('failure.withheld_hint_held', { hint })
+function heldToo(words: Words | undefined, message: string, theirs: string) {
+    const both = `${theirs} ${CANCEL_IF_NOT}`
+    if (words?.id === 'failure.withheld') return said('failure.withheld_held', { message, hint: both })
+    if (words?.id === 'failure.withheld_hint') return said('failure.withheld_hint_held', { hint: both })
 
-    return { hint, ...(words?.id === 'failure.withheld_message' && { words }) }
+    return joinedError(
+        [{ message, words }],
+        [{ hint: theirs }, said('failure.cancel_if_not', { hint: CANCEL_IF_NOT })]
+    )
 }
 
 async function markUncertain(
@@ -655,7 +659,7 @@ async function markUncertain(
     at: Date,
     executorState: Record<string, unknown>,
     reason: string,
-    said?: LookupError & { providerStatus?: number }
+    said?: ReturnType<typeof saidOfDoubt> & { providerStatus?: number }
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
@@ -725,18 +729,59 @@ export type ReconcileOutcome =
     | { kind: 'pending'; afterMs: number; nextAt: Date }
     | { kind: 'skipped'; status: string }
 
+/** A sentence of a run's error: with its id where it is Grant's own. */
+export interface Sentence {
+    message?: string | undefined
+    hint?: string | undefined
+    words?: Words | undefined
+}
+
+/**
+ * The sentences as one message and one hint, naming each: by its id, or as its English where it has none. A
+ * string with no id at all has no list, as its English says all there is.
+ */
+export function joinedError(messages: Sentence[], hints: Sentence[]) {
+    const named = (field: 'message' | 'hint', sentences: Sentence[]) => {
+        const parts = sentences.map((each) =>
+            says(each.words, field) ? (each.words as Words) : { english: each[field] as string }
+        )
+
+        return parts.some((part) => 'id' in part) ? parts : undefined
+    }
+    const message = named('message', messages)
+    const hint = named('hint', hints)
+
+    return {
+        message: messages.map((each) => each.message).join(' '),
+        hint: hints.map((each) => each.hint).join(' '),
+        ...((message || hint) && { words: { ...(message && { message }), ...(hint && { hint }) } })
+    }
+}
+
 /** What the answer to a dispatch gave away, when it was a status that neither accepts nor plainly refuses. */
-export function dispatchDiagnostic(run: RunDetail): string | undefined {
+export function dispatchDiagnostic(run: RunDetail) {
     const status = run.executorState?.unexpectedStatus
     if (!isUnexpectedDispatchStatus(status)) return undefined
 
-    const answer = isRedirectStatus(status)
-        ? 'redirected the dispatch'
-        : status < 400
-          ? 'sent an unexpected dispatch response'
-          : 'answered the dispatch with an error that does not rule out a run'
+    const params = { status }
+    const unconfirmed = `(HTTP ${status}); Grant could not confirm whether it started a run.`
+    if (isRedirectStatus(status)) {
+        return said('failure.diagnostic_redirected', {
+            params,
+            message: `The provider redirected the dispatch ${unconfirmed}`
+        })
+    }
+    if (status < 400) {
+        return said('failure.diagnostic_unexpected', {
+            params,
+            message: `The provider sent an unexpected dispatch response ${unconfirmed}`
+        })
+    }
 
-    return `The provider ${answer} (HTTP ${status}); Grant could not confirm whether it started a run.`
+    return said('failure.diagnostic_error', {
+        params,
+        message: `The provider answered the dispatch with an error that does not rule out a run ${unconfirmed}`
+    })
 }
 
 /** Whether a dispatch was answered with a 3xx, for which the address it was sent to is what to check. */
@@ -838,13 +883,30 @@ export async function reconcileUncertainDispatch(
                     error: {
                         // The code under which a result the workflow reports later is still taken.
                         code: 'correlation_timeout',
-                        // A diagnostic has said already what is not known.
-                        message: diagnostic
-                            ? `${diagnostic} Grant searched for the run and found none.`
-                            : 'Grant does not know whether the provider started a run: Grant searched for one and found none.',
-                        hint: wasMisaddressed(run)
-                            ? 'Check the configured API URL and look for the run at the provider before retrying.'
-                            : 'Check the provider for a run, and that the workflow’s run-name holds grant:<run id>. Run the action again only if nothing started.'
+                        ...joinedError(
+                            diagnostic
+                                ? [
+                                      diagnostic,
+                                      said('failure.searched_none', {
+                                          message: 'Grant searched for the run and found none.'
+                                      })
+                                  ]
+                                : [
+                                      said('failure.unknown_searched', {
+                                          message:
+                                              'Grant does not know whether the provider started a run: Grant searched for one and found none.'
+                                      })
+                                  ],
+                            [
+                                wasMisaddressed(run)
+                                    ? said('failure.check_url_search', {
+                                          hint: 'Check the configured API URL and look for the run at the provider before retrying.'
+                                      })
+                                    : said('failure.check_run_name', {
+                                          hint: 'Check the provider for a run, and that the workflow’s run-name holds grant:<run id>. Run the action again only if nothing started.'
+                                      })
+                            ]
+                        )
                     }
                 }
             },

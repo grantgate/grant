@@ -823,6 +823,44 @@ describe('GET /api/v1/runs/{runId}', () => {
         expect(await error()).toEqual({ code: 'x', message: HIDDEN })
     })
 
+    it('quotes a sentence of somebody else’s only as far as the string beside it says it', async () => {
+        const id = await waitingWithSecret()
+        const lead = { id: 'failure.search_failed_as' }
+        const read = async (message: string, english: string) => {
+            const words = { message: [lead, { english }] }
+            setRun(id, { result: JSON.stringify({ error: { code: 'x', message, words } }) })
+
+            return ((await view(id)).run.result as { error: object }).error
+        }
+
+        expect(await read('Failed: it said no.', 'it said no.')).toMatchObject({
+            words: { message: [lead, { english: 'it said no.' }] }
+        })
+        // A credential gets out through neither: the words go with the message, or the list does.
+        expect(await read(`Failed: ${PASTED}`, PASTED)).toEqual({ code: 'x', message: `Failed: ${HIDDEN}` })
+        expect(await read('Failed: it said no.', PASTED)).toEqual({
+            code: 'x',
+            message: 'Failed: it said no.'
+        })
+    })
+
+    it('names each sentence of a string that joins several, and nothing else kept beside them', async () => {
+        const id = await waitingWithSecret()
+        const first = { id: 'failure.status_unread_as' }
+        const kept = {
+            message: [{ ...first, note: PASTED }],
+            hint: [{ id: 'failure.check_run' }],
+            note: PASTED
+        }
+        const error = { code: 'x', message: 'It passed its limit.', hint: 'Look.', words: kept }
+        setRun(id, { result: JSON.stringify({ error }) })
+
+        expect(((await view(id)).run.result as { error: object }).error).toEqual({
+            ...error,
+            words: { message: [first], hint: [{ id: 'failure.check_run' }] }
+        })
+    })
+
     it('shows no inputs when nothing says which were secret, and logs why', async () => {
         const id = await waitingWithSecret()
         setRun(id, { inputs: JSON.stringify({ region: 'eu', key: 'never' }) })

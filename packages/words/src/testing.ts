@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // For the tests of whoever says something: nothing may be told beside the English that the English does not.
 
-import { type Field, type Kind, SAYINGS, type Words } from './index.ts'
+import { type Field, type Joined, type Kind, SAYINGS, type Words } from './index.ts'
 
 /** The parameters of a saying that its English does not hold, and an id that is not one. Empty is right. */
-export function untold(answer: { words?: Words | undefined } & Partial<Record<Field, unknown>>): string[] {
+export function untold(
+    answer: { words?: Words | Joined | undefined } & Partial<Record<Field, unknown>>
+): string[] {
     const { words } = answer
     if (!words) return ['no words']
+    if (!('id' in words)) {
+        return (['message', 'hint'] as const).flatMap((field) =>
+            (words[field] ?? []).flatMap((each) => {
+                if ('id' in each) return untold({ ...answer, words: each })
+                const whole = String(answer[field] ?? '')
+
+                return whole.includes(each.english) ? [] : [`not in the ${field}: ${each.english}`]
+            })
+        )
+    }
 
     const saying = Object.hasOwn(SAYINGS, words.id) ? SAYINGS[words.id as keyof typeof SAYINGS] : undefined
     if (!saying) return [`unknown id ${words.id}`]
