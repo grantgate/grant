@@ -48,12 +48,12 @@ const byLast = (left: DeploymentRun, right: DeploymentRun) =>
     right.number - left.number
 
 /**
- * What one environment has come to, from the runs there of one release. The run that happened last says
- * whether this build is what was last there. Where an action that can still be run there has, for this build,
- * a run there that did not succeed and none since, the environment is that run's: the success of another
- * action, such as a test, does not cover a deploy that failed. An action no longer configured, or no longer
- * there for this release in this environment, is judged by what happened last alone: nothing could run it
- * again, so it cannot hold the environment back for good.
+ * What one environment has come to, from the runs there of one release by the actions that deploy. The run
+ * that happened last says whether this build is what was last there. Where an action that can still be run
+ * there has, for this build, a run there that did not succeed and none since, the environment is that run's:
+ * the success of another action does not cover a deploy that failed. An action no longer configured, or no
+ * longer there for this release in this environment, is judged by what happened last alone: nothing could
+ * run it again, so it cannot hold the environment back for good.
  */
 function deploymentOf(runs: DeploymentRun[], revision: number, actions: ReadonlySet<string>): Deployment {
     runs.sort(byLast)
@@ -75,7 +75,9 @@ function deploymentOf(runs: DeploymentRun[], revision: number, actions: Readonly
 
 /**
  * The deployments of one release, in every environment of the configuration that judges. `runs` may hold
- * those of other releases, which are passed over.
+ * those of other releases, which are passed over, as are those of an action the configuration says deploys
+ * nothing. Of an action it no longer has, removed or renamed, nothing tells whether it deployed anything: a
+ * success of this build is passed over too, while its other runs count as any does, since doubt holds back.
  */
 export function deploymentsOf(
     config: ProjectConfig,
@@ -89,10 +91,15 @@ export function deploymentsOf(
                 coversActionTarget(action, release.releaseTypeId, environmentId) ? [action.id] : []
             )
         )
+    const quiet = new Set(config.actions.flatMap(({ id, deploys }) => (deploys === false ? [id] : [])))
+    const known = new Set(config.actions.map(({ id }) => id))
+    /** A success of this build that may have deployed nothing: it grants nothing and hides nothing. */
+    const unknown = (run: DeploymentRun) =>
+        !known.has(run.actionId) && run.status === 'succeeded' && run.releaseRevision === release.revision
     const places = new Map<string, DeploymentRun[]>()
 
     for (const run of runs) {
-        if (run.releaseId !== release.id) continue
+        if (run.releaseId !== release.id || quiet.has(run.actionId) || unknown(run)) continue
         const there = places.get(run.environmentId)
         if (there) there.push(run)
         else places.set(run.environmentId, [run])

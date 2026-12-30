@@ -271,6 +271,25 @@ describe('where and when an action is there', () => {
         expect(saved()?.availability).toMatchObject({ environments: ['dev', 'production'] })
     })
 
+    it('writes that an action deploys nothing only once that is said', async () => {
+        const words = 'Deploys to its environments'
+        await open()
+        expect(labelled(words).checked).toBe(true)
+
+        await tick(words)
+        expect(saved()?.deploys).toBe(false)
+        await tick(words)
+        expect(saved()).not.toHaveProperty('deploys')
+    })
+
+    it('does not ask whether an action with no environment deploys', async () => {
+        await open()
+
+        await tick('Development')
+
+        expect(fold('availability').textContent).not.toContain('Deploys to its environments')
+    })
+
     it('writes the statuses of releases it is offered on, ready being the one it starts with', async () => {
         await open()
         expect(labelled('Ready').checked).toBe(true)

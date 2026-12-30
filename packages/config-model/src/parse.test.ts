@@ -104,6 +104,15 @@ describe('parseConfig', () => {
         })
     })
 
+    // Left out it reads as true, and is written nowhere: a published document and its hash stay as they were.
+    it('writes into no action whether it deploys', () => {
+        const actions = (doc: Doc) => parseWith((each) => Object.assign(each, doc)).config?.actions ?? []
+        for (const each of actions({})) expect(each).not.toHaveProperty('deploys')
+
+        const [first] = clone(minimal).actions as object[]
+        expect(actions({ actions: [{ ...first, deploys: false }] })[0]?.deploys).toBe(false)
+    })
+
     it('gives environments that name no colour one by their place in the line', () => {
         const { config } = parseWith((doc) => {
             doc.environments = ['dev', 'staging', 'production', 'dr'].map((id) => ({ id, name: id }))

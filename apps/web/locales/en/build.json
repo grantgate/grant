@@ -213,6 +213,8 @@
             "lockByRelease": "With no environment, the lock is by the release.",
             "statuses": "Releases it is offered on",
             "chooseStatus": "Choose at least one status.",
+            "deploys": "Deploys to its environments",
+            "deploysHelp": "Untick it for an action that only tests or notifies: its runs do not count as reaching an environment.",
             "when": "Shown only when",
             "whenHelp": "An expression (CEL) that is true where the button shows. Empty: it always does."
         },
