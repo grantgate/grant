@@ -10,6 +10,7 @@ import { type ReactNode, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
 import { i18n } from '../i18n.ts'
+import { useLiveState } from '../live-state.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { Trail } from '../trail.tsx'
@@ -66,6 +67,8 @@ function RunPage({ project, number, organization }: PageProps) {
     })
     const onReturn = ({ state }: { state: { error: Error | null; errorUpdatedAt: number } }) =>
         !isWaiting(state)
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const read = useQuery({
         queryKey: ['run', org, project, number],
         queryFn: () => client.run(project, number),

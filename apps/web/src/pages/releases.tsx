@@ -19,6 +19,7 @@ import {
     type ReleaseView
 } from '../api.ts'
 import { i18n } from '../i18n.ts'
+import { useLiveState } from '../live-state.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { StatusStamp } from '../status.tsx'
@@ -306,6 +307,8 @@ function ReleaseList({
     })
     /** A return to the tab or to the network reads at once, but not inside a wait the server asked for. */
     const onReturn = ({ state }: { state: ListState }) => !isWaiting(state)
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const releases = useInfiniteQuery({
         queryKey: ['releases', org, project, filter],
         queryFn: ({ pageParam }) => client.releases(project, filter, pageParam),

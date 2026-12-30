@@ -16,6 +16,7 @@ import {
     type OverviewProject,
     type OverviewRun
 } from '../api.ts'
+import { useLiveState } from '../live-state.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -136,6 +137,8 @@ const when = (at: string, now: number) => (
 function Needs({ viewer, organization, client }: BlockProps) {
     const { t } = useTranslation('operate')
     const { id: org, stopped } = organization
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const query = useQuery({
         queryKey: ['overview', 'needs-you', org, viewer],
         queryFn: () => client.overviewNeedsYou(),
@@ -290,6 +293,8 @@ function Need({ item, now }: { item: OverviewNeed; now: number }) {
 function Running({ viewer, organization, client }: BlockProps) {
     const { t } = useTranslation('operate')
     const { id: org, stopped } = organization
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const query = useQuery({
         queryKey: ['overview', 'running', org, viewer],
         queryFn: () => client.overviewRunning(),
@@ -405,6 +410,8 @@ function Projects({ viewer, organization, client }: BlockProps) {
     const { t } = useTranslation('operate')
     const { t: common } = useTranslation()
     const { id: org, stopped } = organization
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const query = useInfiniteQuery({
         queryKey: ['overview', 'environments', org, viewer],
         queryFn: ({ pageParam }) => client.overviewEnvironments(pageParam),

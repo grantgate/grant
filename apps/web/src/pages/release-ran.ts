@@ -4,7 +4,8 @@
 
 import { COLOR_TOKENS, type ColorToken, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import type { ListedRelease, PublishedConfig } from '../api.ts'
-import { READ_EVERY, READ_WAITING } from './release-runs.tsx'
+import { isLive } from '../live-state.ts'
+import { READ_EVERY, READ_LIVE, READ_WAITING } from './release-runs.tsx'
 import { otherBuild } from './release-shape.ts'
 
 export interface Place {
@@ -64,10 +65,13 @@ export function listEvery(releases: ListedRelease[]) {
     const open = releases.filter(({ ran }) => ran.unfinished)
     if (open.length === 0) return false
 
+    const going = open.flatMap(({ ran }) => ran.runs).filter(({ status }) => !FINISHED.includes(status))
     // A run that is not among those shown leaves no more to go by than that it has not finished.
-    return open.some(({ ran }) =>
-        ran.runs.some(({ status }) => !FINISHED.includes(status) && !WAITS.includes(status))
-    )
-        ? READ_EVERY
-        : READ_WAITING
+    if (isLive()) {
+        const blocked = going.length > 0 && going.every(({ status }) => status === 'blocked')
+
+        return blocked ? READ_LIVE : READ_WAITING
+    }
+
+    return going.some(({ status }) => !WAITS.includes(status)) ? READ_EVERY : READ_WAITING
 }

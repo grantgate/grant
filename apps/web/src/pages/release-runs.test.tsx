@@ -5,6 +5,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ListedRun } from '../api.ts'
+import { setLiveState } from '../live-state.ts'
 import {
     alert,
     container,
@@ -190,6 +191,20 @@ describe('the runs of a release', () => {
             Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
             await act(async () => window.dispatchEvent(new Event('visibilitychange')))
         }
+
+        it('takes up its own pace once the stream does not come back soon', async () => {
+            setLiveState('live')
+            api.runs = runsAre([listed(7, 'running')])
+            await open()
+            await pass(5)
+            expect(api.reads).toHaveLength(1)
+
+            await act(async () => setLiveState('down'))
+            await pass(5)
+
+            expect(api.reads).toHaveLength(2)
+            await act(async () => setLiveState('off'))
+        })
 
         it('says how long ago each was asked for, as time passes', async () => {
             api.runs = runsAre([listed(7, 'succeeded', { createdAt: new Date().toISOString() })])
