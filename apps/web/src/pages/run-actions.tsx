@@ -38,7 +38,7 @@ export function recorded(sent: RunPress, step = i18n.getFixedT(null, 'operate')(
     return t(sent.checked ? 'runs.recordedTicked' : 'runs.recordedUnticked', { step })
 }
 
-const STEP_UP = 'auth.step_up_required'
+export const STEP_UP = 'auth.step_up_required'
 
 /**
  * Whether the person may cancel this run now. The answer has no word on it, so this is the server's rule by the
@@ -57,7 +57,7 @@ export function useCanCancel(run: RunDetail, project: string, organization: Pinn
     }
 }
 
-const cancellable = ({ status }: Pick<RunDetail, 'status'>) =>
+export const cancellable = ({ status }: Pick<RunDetail, 'status'>) =>
     (CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(status)
 
 /** Cancelling one's own request while it waits is taking it back. */
@@ -209,8 +209,11 @@ function approversText({ roles, named }: { roles: string[]; named: number }) {
 
 type DecideProps = { run: RunDetail; organization: PinnedOrganization }
 
-/** Approve or reject, while the run waits. It stays mounted, to say what came of a press. */
-export function Decide({ run, organization }: DecideProps) {
+/**
+ * Approve or reject, while the run waits. It stays mounted, to say what came of a press. `openReject`: the
+ * page was opened to reject, so the form that asks why is opened once it may be.
+ */
+export function Decide({ run, organization, openReject = false }: DecideProps & { openReject?: boolean }) {
     const { t } = useTranslation('operate')
     const press = usePress(run, organization)
     const [comment, setComment] = useState('')
@@ -233,6 +236,12 @@ export function Decide({ run, organization }: DecideProps) {
     const rejectBlocked = mine?.rejectBlocked
     const rejectStepUp = rejectBlocked?.code === STEP_UP
     const mayReject = mine?.canReject || rejectStepUp
+    const [toOpen, setToOpen] = useState(openReject)
+    if (toOpen && mine) {
+        if (mayReject && !decided) setRejecting(true)
+        // Without a passkey it may open later, once one is added; any other answer is the answer.
+        if (rejectBlocked?.code !== 'auth.passkey_required') setToOpen(false)
+    }
     const reasons = held ? stoppedWord() : blocked && !stepUp ? why(blocked) : undefined
     // Rejecting's own reason, where it is not the one said already.
     const alsoWhy =
@@ -372,10 +381,13 @@ type CancelProps = DecideProps & {
     roles: ProjectAccess | undefined
     /** Its send may still be on its way. */
     inFlight: boolean
+    /** Opened by the page's address: the line that says where the person is keeps the focus. */
+    arrived?: boolean
 }
 
 /** The press that cancels, asked for in the head. It stays mounted, to say what came of it. */
-export function Cancel({ run, organization, asked, open, onClose, roles, inFlight }: CancelProps) {
+export function Cancel(props: CancelProps) {
+    const { run, organization, asked, open, onClose, roles, inFlight, arrived } = props
     const { t } = useTranslation('operate')
     const press = usePress(run, organization, { onDone: onClose })
     const [comment, setComment] = useState('')
@@ -393,8 +405,8 @@ export function Cancel({ run, organization, asked, open, onClose, roles, inFligh
     }, [asked, isError, reset])
     const heading = useRef<HTMLHeadingElement>(null)
     useEffect(() => {
-        if (open) heading.current?.focus()
-    }, [open])
+        if (open && !arrived) heading.current?.focus()
+    }, [open, arrived])
     const withdraw = withdraws(run, organization.viewer)
     // Claimed to be sent, with no word of it: cancelling here does not stop it there.
     const unsure = run.dispatchUncertain

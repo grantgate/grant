@@ -63,6 +63,7 @@ import { Release, Releases, readReleaseSearch } from './releases.tsx'
 import { ProjectRule } from './rule.tsx'
 import { ProjectRules } from './rules.tsx'
 import { Run } from './run.tsx'
+import { readRunPageSearch } from './run-intent.ts'
 import { Runs, readRunSearch } from './runs.tsx'
 import { Tokens } from './tokens.tsx'
 import { ProjectVariables } from './variables.tsx'
@@ -1454,6 +1455,7 @@ export async function render(path: string, framed = false, prime?: (client: Quer
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project/runs/$number',
+                validateSearch: readRunPageSearch,
                 component: Run
             }),
             createRoute({

@@ -5,7 +5,7 @@
 import type { ExecutorKind } from '@grantgate/config-model'
 import { ArrowIcon, Note, OutIcon, ShieldIcon } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
-import { Link, Navigate, useParams } from '@tanstack/react-router'
+import { Link, Navigate, useParams, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { isRefused, type RunAnswer, type RunDetail, type RunEvent } from '../api.ts'
@@ -20,6 +20,8 @@ import { placesOf } from './release-ran.ts'
 import { isWaiting, pagedEvery, pollEvery, tryAgain, useNow } from './release-runs.tsx'
 import { ProjectNotes, Waiting } from './releases.tsx'
 import { Cancel, Decide, useCanCancel, withdraws } from './run-actions.tsx'
+import { Arrival } from './run-arrival.tsx'
+import { type RunIntent, readRunIntent } from './run-intent.ts'
 import { isOver } from './run-outcome.ts'
 import { RunRecord } from './run-record.tsx'
 import { providerOf, reportedAfter, type Station, sending, stationsOf, unanswered } from './run-story.ts'
@@ -60,6 +62,9 @@ type PageProps = { project: string; number: string; organization: PinnedOrganiza
 function RunPage({ project, number, organization }: PageProps) {
     const { t } = useTranslation('operate')
     const { id: org, client, stopped } = organization
+    const search = useSearch({ strict: false }) as { intent?: unknown }
+    // As the page was opened: it is taken out of the address once the person is brought there.
+    const [intent] = useState(() => readRunIntent(search.intent))
     // Only for the colour of the place: the page stands without it.
     const config = useQuery({
         queryKey: ['config', org, project],
@@ -86,7 +91,9 @@ function RunPage({ project, number, organization }: PageProps) {
 
     // The URL may hold the project's id: the page is at the project's slug, as its menu is.
     if (slug !== undefined && slug !== project) {
-        return <Navigate to="/projects/$project/runs/$number" params={{ project: slug, number }} replace />
+        const params = { project: slug, number }
+
+        return <Navigate to="/projects/$project/runs/$number" params={params} search={true} replace />
     }
 
     return (
@@ -122,6 +129,7 @@ function RunPage({ project, number, organization }: PageProps) {
             {read.data && (
                 <Shown
                     project={project}
+                    intent={intent}
                     answer={read.data}
                     readAt={read.dataUpdatedAt}
                     organization={organization}
@@ -138,6 +146,7 @@ function RunPage({ project, number, organization }: PageProps) {
 
 type ShownProps = {
     project: string
+    intent: RunIntent | undefined
     answer: RunAnswer
     readAt: number
     organization: PinnedOrganization
@@ -147,7 +156,8 @@ type ShownProps = {
     now: number
 }
 
-function Shown({ project, answer, readAt, organization, following, color, now }: ShownProps) {
+function Shown(props: ShownProps) {
+    const { project, intent, answer, readAt, organization, following, color, now } = props
     const { t } = useTranslation('operate')
     const { run, events } = answer
     const link = run.external?.url && isWebUrl(run.external.url) ? run.external.url : undefined
@@ -156,7 +166,10 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
     const reported = reportedAfter(run, events)
     const clock = clockOf(run, now, !!reported)
     const { can: canCancel, roles } = useCanCancel(run, project, organization)
-    const [cancelling, setCancelling] = useState(false)
+    // Opened by the address, or by a press: the form takes the focus for a press only.
+    const [cancelling, setCancelling] = useState<false | 'asked' | 'arrived'>(
+        intent === 'cancel' ? 'arrived' : false
+    )
     const cancelButton = useRef<HTMLButtonElement>(null)
     const keep = () => {
         setCancelling(false)
@@ -237,8 +250,8 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                                     ref={cancelButton}
                                     type="button"
                                     className="btn"
-                                    aria-expanded={cancelling}
-                                    onClick={() => setCancelling(!cancelling)}
+                                    aria-expanded={!!cancelling}
+                                    onClick={() => setCancelling(cancelling ? false : 'asked')}
                                 >
                                     {withdraws(run, organization.viewer)
                                         ? t('runs.withdrawRequest')
@@ -267,16 +280,20 @@ function Shown({ project, answer, readAt, organization, following, color, now }:
                     </div>
                 </div>
             </section>
+            {intent && (
+                <Arrival intent={intent} project={project} run={run} canCancel={canCancel} roles={roles} />
+            )}
             <Cancel
                 run={run}
                 organization={organization}
-                asked={cancelling}
-                open={cancelling && canCancel}
+                asked={!!cancelling}
+                open={!!cancelling && canCancel}
+                arrived={cancelling === 'arrived'}
                 onClose={keep}
                 roles={roles}
                 inFlight={sending(events, readAt)}
             />
-            <Decide run={run} organization={organization} />
+            <Decide run={run} organization={organization} openReject={intent === 'reject'} />
             <Work run={run} organization={organization} readAt={readAt} />
             <RunNotes run={run} events={events} readAt={readAt} link={link} sent={sent} reported={reported} />
             <div className="cols">

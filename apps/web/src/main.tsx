@@ -40,6 +40,7 @@ import { readReleasePress } from './pages/release-actions.tsx'
 import { CreateRelease } from './pages/release-create.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
 import { Run } from './pages/run.tsx'
+import { readRunPageSearch } from './pages/run-intent.ts'
 import { Runs, readRunSearch } from './pages/runs.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
@@ -219,6 +220,7 @@ const runsRoute = createRoute({
 const runRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project/runs/$number',
+    validateSearch: readRunPageSearch,
     component: Run
 })
 

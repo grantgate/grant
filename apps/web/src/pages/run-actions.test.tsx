@@ -114,7 +114,8 @@ beforeEach(() => {
                 return answer(...(api.answers.shift() ?? done))
             }
             if (url === '/api/v1/me') api.identity += 1
-            if (url !== '/api/v1/projects/web/runs/7') return rest(url, init)
+            // By the slug, or by the id the address may hold instead.
+            if (!/^\/api\/v1\/projects\/(web|p-1)\/runs\/7$/.test(url)) return rest(url, init)
             if (api.holds && api.sent.length > 0) return new Promise<Response>(() => {})
             api.reads += 1
             const body: RunAnswer = { run: api.run, events: api.events, olderEvents: false }
@@ -533,5 +534,218 @@ describe('running it again', () => {
         await open({ ...patch, approval: null })
 
         expect(again()).toBeUndefined()
+    })
+})
+
+describe('a link that says what it is for', () => {
+    const follow = async (query: string, patch: Partial<RunDetail> = {}) => {
+        api.run = run(patch)
+        const router = await render(`/projects/web/runs/7?${query}`)
+        await settle(container)
+
+        return router
+    }
+    const landed = () => container.querySelector('.landed')
+    const readAgain = async () => {
+        await act(async () => queries.invalidateQueries({ queryKey: ['run'] }))
+        await settle(container)
+    }
+    const own = { requester: { id: 'u-owner', name: 'Olive' } }
+
+    it('brings a person to approving, on a line that names the run, and sends nothing', async () => {
+        const router = await follow('intent=approve')
+
+        expect(landed()?.textContent).toBe(
+            'You opened this to approve Run #7 (Deploy to Production). Nothing is sent until you press a button below.'
+        )
+        // Not on a button: a key pressed on arrival must send nothing.
+        expect(document.activeElement).toBe(landed())
+        expect(enabled('Approve and run')).toBe(true)
+        expect(api.sent).toEqual([])
+        expect(router.state.location.search).toEqual({})
+        expect(router.state.location.pathname).toBe('/projects/web/runs/7')
+    })
+
+    it('opens the form that asks why, with the focus on the line and not in it', async () => {
+        const router = await follow('intent=reject')
+
+        expect(landed()?.textContent).toContain('You opened this to reject Run #7')
+        expect(textarea()).not.toBeNull()
+        expect(document.activeElement).toBe(landed())
+        expect(api.sent).toEqual([])
+        expect(router.state.location.search).toEqual({})
+        // Put away, it gives the focus back to the button that opens it, as one opened by hand does.
+        await press('Cancel')
+        expect(document.activeElement).toBe(button('Reject…'))
+    })
+
+    it('opens the form that cancels, with the focus on the line and not on its heading', async () => {
+        await follow('intent=cancel', own)
+
+        expect(landed()?.textContent).toContain('You opened this to cancel Run #7')
+        expect(container.querySelector('form[aria-labelledby="cancel"]')).not.toBeNull()
+        expect(document.activeElement).toBe(landed())
+        expect(api.sent).toEqual([])
+
+        // Asked for again by hand, the form takes the focus as ever.
+        await press('Keep it')
+        await press('Withdraw request…')
+        expect(document.activeElement?.id).toBe('cancel')
+    })
+
+    it('waits for the roles before it says whether another’s run may be cancelled', async () => {
+        server.projectPermissions = ['project.access.manage', 'run.cancel']
+        // What a screen reader is given as the focus lands, which a later change would not take back.
+        const heard: string[] = []
+        container.addEventListener('focusin', ({ target }) =>
+            heard.push((target as HTMLElement).textContent ?? '')
+        )
+        await follow('intent=cancel')
+
+        expect(heard[0]).toContain('Nothing is sent until you confirm below.')
+        expect(container.querySelector('form[aria-labelledby="cancel"]')).not.toBeNull()
+        expect(document.activeElement).toBe(landed())
+    })
+
+    it('does not say a person may not cancel where their roles could not be read', async () => {
+        server.accessProblem = { status: 500, body: { code: 'internal', detail: 'Broken.' }, times: 9 }
+        await follow('intent=cancel')
+
+        expect(landed()?.textContent).toBe('You opened this to cancel Run #7 (Deploy to Production).')
+    })
+
+    it('says who may cancel to someone who may not', async () => {
+        const router = await follow('intent=cancel')
+
+        expect(landed()?.textContent).toContain(
+            'Only whoever asked for it, a project admin, or an organization owner or admin can cancel it.'
+        )
+        expect(container.querySelector('form[aria-labelledby="cancel"]')).toBeNull()
+        expect(document.activeElement).toBe(landed())
+        expect(router.state.location.search).toEqual({})
+    })
+
+    it.each([
+        ['approve', 'succeeded', 'no longer waits for approval. Its status: Succeeded.'],
+        ['reject', 'queued', 'no longer waits for approval. Its status: Queued.'],
+        ['cancel', 'succeeded', 'can no longer be cancelled. Its status: Succeeded.']
+    ] as const)('says that it is too late to %s', async (intent, status, words) => {
+        await follow(`intent=${intent}`, { status, approval: approval({ mine: null }), ...own })
+
+        expect(landed()?.textContent).toBe(`Run #7 (Deploy to Production) ${words}`)
+        expect(document.activeElement).toBe(landed())
+        expect(container.querySelector('form')).toBeNull()
+    })
+
+    it('says why a person may not decide, and has the reason read with the line', async () => {
+        await follow('intent=approve', {
+            approval: blockedFor({ code: 'approval.self_approval', title: 'x' })
+        })
+
+        expect(landed()?.textContent).toContain('but you cannot approve it now.')
+        expect(landed()?.getAttribute('aria-describedby')).toBe('why')
+        expect(container.querySelector('#why')?.textContent).toContain('You asked for this run')
+        expect(api.sent).toEqual([])
+    })
+
+    it('has rejecting’s own reason read where approving is refused for another', async () => {
+        await follow('intent=reject', {
+            approval: blockedFor({ code: 'release.changed', title: 'Built again' }, false, {
+                code: 'approval.not_eligible',
+                title: 'x'
+            })
+        })
+
+        expect(landed()?.getAttribute('aria-describedby')).toBe('why-reject')
+        expect(container.querySelector('textarea')).toBeNull()
+    })
+
+    it('opens no form for a decision already made', async () => {
+        await follow('intent=reject', {
+            approval: blockedFor({ code: 'approval.duplicate', title: 'x', decision: 'approved' })
+        })
+
+        expect(landed()?.textContent).toBe(
+            'Your decision on Run #7 (Deploy to Production) is already recorded.'
+        )
+        expect(container.querySelector('textarea')).toBeNull()
+    })
+
+    it('keeps the address until a missing passkey is there, then brings the person on', async () => {
+        const none = { code: 'auth.passkey_required', title: 'x' }
+        const router = await follow('intent=reject', { approval: blockedFor(none) })
+
+        // A reload, as the page asks for after adding a passkey, must come back to this.
+        expect(router.state.location.search).toEqual({ intent: 'reject' })
+        expect(container.querySelector('textarea')).toBeNull()
+
+        const stale = { code: 'auth.step_up_required', title: 'x' }
+        api.run = run({ approval: blockedFor(stale) })
+        await readAgain()
+
+        expect(textarea()).not.toBeNull()
+        expect(router.state.location.search).toEqual({})
+    })
+
+    it('follows a run that is decided while the page is open, and leaves the focus', async () => {
+        await follow('intent=approve')
+        const line = landed()
+        api.run = run({ status: 'queued', approval: approval({ mine: null }) })
+        await readAgain()
+
+        expect(landed()).toBe(line)
+        expect(line?.textContent).toContain('no longer waits for approval. Its status: Queued.')
+        expect(document.activeElement).toBe(line)
+        expect(button('Approve and run')).toBeUndefined()
+    })
+
+    it('says so to someone who presses a moment after another has decided', async () => {
+        api.answers = [refused(409, 'run.invalid_transition', 'The run is queued already.')]
+        api.after = run({ status: 'queued', approval: approval({ mine: null }) })
+        await follow('intent=approve')
+        await press('Approve and run')
+
+        expect(container.querySelector('.decide [role="alert"]')?.textContent).toContain('queued already.')
+        expect(landed()?.textContent).toContain('no longer waits for approval')
+    })
+
+    it.each(['intent=delete', 'intent=APPROVE', 'intent=', 'other=approve'])('ignores %s', async (query) => {
+        await follow(query)
+
+        expect(landed()).toBeNull()
+        expect(container.querySelector('textarea')).toBeNull()
+        expect(document.activeElement).toBe(document.body)
+    })
+
+    it('takes its own word out of the address and leaves the rest', async () => {
+        const router = await follow('intent=approve&from=mail')
+
+        expect(landed()).not.toBeNull()
+        expect(router.state.location.search).toEqual({ from: 'mail' })
+    })
+
+    it('keeps the intent where the address is moved to the project’s slug', async () => {
+        const router = await render('/projects/p-1/runs/7?intent=approve')
+        await settle(container)
+
+        expect(router.state.location.pathname).toBe('/projects/web/runs/7')
+        expect(landed()?.textContent).toContain('You opened this to approve')
+        expect(router.state.location.search).toEqual({})
+    })
+
+    it('prints names as they are written, markup and all', async () => {
+        const label = '<img src=x onerror=alert(1)> {{ run }} {number}'
+        await follow('intent=approve', { action: { id: 'ship', label } })
+
+        expect(landed()?.textContent).toContain(`Run #7 (${label} to Production)`)
+        expect(landed()?.querySelector('img')).toBeNull()
+    })
+
+    it('says it in Thai', async () => {
+        await chooseLocale('th', false)
+        await follow('intent=approve', { environment: null })
+
+        expect(landed()?.textContent).toContain('คุณเปิดหน้านี้เพื่ออนุมัติ Run #7 (Deploy)')
+        await chooseLocale('en', false)
     })
 })

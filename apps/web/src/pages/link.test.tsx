@@ -1370,6 +1370,19 @@ describe('signing in from a link', () => {
         )
     })
 
+    it.each(['approve', 'reject', 'cancel'])(
+        'comes back to a run with what its link is for: %s',
+        async (intent) => {
+            const next = `/projects/web/runs/7?intent=${intent}`
+            await render(`/login?next=${encodeURIComponent(next)}`)
+            await press('Continue with Acme SSO')
+
+            expect(
+                server.requests.find((request) => request.url === '/api/auth/sign-in/social')?.body
+            ).toEqual(expect.objectContaining({ callbackURL: next }))
+        }
+    )
+
     // Only the pages Grant itself sends people to are returned to: the address bar is anyone's to write.
     it.each([
         'https://evil.example/l/a.b',
@@ -1378,6 +1391,11 @@ describe('signing in from a link', () => {
         '/l/a.b/../../x',
         '/l/',
         '/projects/web/runs/0',
+        '/projects/web/runs/7?intent=delete',
+        '/projects/web/runs/7?intent=approve&next=//evil.example',
+        '/projects/web/runs/7?token=abc',
+        '/projects/web/runs/7#intent=approve',
+        '/account/passkeys?intent=approve',
         '/projects/web/runs/7/../../../tokens',
         '/projects/a/b/runs/7'
     ])('does not follow %s after signing in', async (next) => {
