@@ -77,6 +77,7 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
 
             return { session, headers: sent }
         },
+        peekSession: async () => null,
         organizations: async (headers) => {
             endIfAsked(headers)
             return userOf(headers) ? (organizations() as never) : null
