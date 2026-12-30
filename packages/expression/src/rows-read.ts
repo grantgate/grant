@@ -14,6 +14,7 @@ import {
     METHODS,
     NOTHING,
     NULLABLE,
+    nullable,
     plain,
     type RowField,
     type RowKind,
@@ -80,9 +81,20 @@ const tokensOf = (source: string) =>
 
 const SHAPE: Refused = { refused: 'shape' }
 
-/** `release.version.patch` as one name, where the node is names all the way down. */
+/**
+ * `release.version.patch` as one name, where the node is names all the way down, with the environment of a
+ * deployment written as a name or in brackets.
+ */
 function nameOf(node: Node): string | undefined {
     if (node.op === 'id') return node.args as string
+    if (node.op === '[]') {
+        const [object, key] = node.args as [Node, Node]
+        const held = nameOf(object)
+
+        return held && /(^|^event\.)release\.deployments$/.test(held) && typeof key.args === 'string'
+            ? `${held}.${key.args}`
+            : undefined
+    }
     if (node.op !== '.') return undefined
 
     const [object, field] = node.args as [Node, string]
@@ -178,7 +190,7 @@ function comparisonOf(
     const value = writtenOut(right)
 
     if (value === null) {
-        if (!equality || !(kind === 'presence' || NULLABLE.has(plain(field)))) return SHAPE
+        if (!equality || !(kind === 'presence' || nullable(field))) return SHAPE
 
         return { field, op: op === 'is' ? 'empty' : 'not_empty' } as ConditionRow
     }

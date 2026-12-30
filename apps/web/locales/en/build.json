@@ -525,6 +525,7 @@
             "releaseType": "the release type",
             "source": "the source",
             "environment": "the environment",
+            "deployment": "the status in {place}",
             "unknown": "{field}"
         },
         "op": {
@@ -641,6 +642,13 @@
         "startFrom": "Start from",
         "startEmpty": "An empty rule",
         "startPatch": "A patch of 0: a release that opens a new minor or major",
+        "startAfter": "Not yet successful in {place}",
+        "countsThere": "Counts there: {actions}. One that only tests or notifies can be unticked under its Availability.",
+        "countsNothing": "Nothing counts there: no action deploys to {place}, so this rule would never let go.",
+        "holdIn": "Hold back in",
+        "holdOpen": "{place} itself stays open, so that a release can be run there first.",
+        "holdUnordered": "The order of the environments does not say which come after {place}. Choose those to hold back.",
+        "chooseHeld": "Choose at least one environment to hold back.",
         "create": "Create",
         "ruleTitle": "Rule",
         "noSuch": "No such rule",
@@ -964,7 +972,8 @@
             "environment": "environment",
             "environmentProtection": "environment protection",
             "eventType": "event",
-            "eventStatus": "status"
+            "eventStatus": "status",
+            "deployment": "status in {place}"
         },
         "when": "When",
         "howWrite": "How to write the condition",

@@ -404,6 +404,12 @@ export interface ReleaseView {
     changesCount: number
 }
 
+/** What `release.deployments` holds, by environment id: all null where this build has not been. */
+export type ReleaseDeployments = Record<
+    string,
+    { status: RunStatus | null; runNumber: number | null; finishedAt: string | null }
+>
+
 /** A release as a list shows it: with where it ran. */
 export interface ListedRelease extends ReleaseView {
     ran: {
@@ -1515,6 +1521,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 project: Project
                 events: ReleaseEventView[]
                 olderEvents: boolean
+                /** By the published configuration. */
+                deployments: ReleaseDeployments
             }>(`${API_BASE_PATH}/releases/${encodeURIComponent(id)}`),
         /** A release made by hand: created, or what is said of the one already there (200). */
         createRelease: (project: string, release: NewRelease) =>

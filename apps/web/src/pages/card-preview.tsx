@@ -209,7 +209,9 @@ function useReleases(
     })
     const release = useMemo(
         () =>
-            id && detail.data ? releaseFromApi(detail.data.release, detail.data.changes, type) : undefined,
+            id && detail.data
+                ? releaseFromApi(detail.data.release, detail.data.changes, type, detail.data.deployments)
+                : undefined,
         [id, detail.data, type]
     )
 

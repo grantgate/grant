@@ -178,6 +178,34 @@ describe('the rules that name an action', () => {
     })
 })
 
+// A waiting rule holds back what deploys there, which an outcome chosen for one action would not say.
+describe('a new rule made from an action’s page', () => {
+    const places = [
+        { id: 'staging', name: 'Staging' },
+        { id: 'production', name: 'Production' }
+    ]
+
+    it.each(['recommend', 'warn', 'disable', 'hide', 'requireApproval'])(
+        'is offered no start that waits for an environment, to %s',
+        async (outcome) => {
+            const both = {
+                availability: { releaseTypes: ['release'], environments: ['staging', 'production'] }
+            }
+            await open(document_({ environments: places, actions: [action('deploy', 'Deploy', both)] }))
+
+            await choose(outcome)
+            await click(
+                [...section().querySelectorAll('button')].find(
+                    (each) => each.textContent === 'Add a rule for this action'
+                )
+            )
+
+            expect(document.querySelector('dialog')?.textContent).toContain('Start from')
+            expect(document.querySelector('dialog')?.textContent).not.toContain('Not yet successful in')
+        }
+    )
+})
+
 describe('the rules that name an action in Thai', () => {
     afterEach(async () => {
         await chooseLocale('en', false)

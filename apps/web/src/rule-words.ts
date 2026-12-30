@@ -7,12 +7,14 @@ import {
     type CardEvent,
     RELEASE_STATUSES,
     type ReleaseSourceKind,
-    RUN_STATUSES
+    RUN_STATUSES,
+    type RunStatus
 } from '@grantgate/config-model'
 import type { BuiltInField } from '@grantgate/expression/rows'
 import {
     type ConditionRow,
     type ConditionRows,
+    deploymentPlace,
     plain,
     type RowField,
     type RowOp,
@@ -192,6 +194,17 @@ export const eventWord = (event: string, t?: TFunction<'build'>) => {
     return known ? words(t)(EVENT_WORDS[known]) : `“${event}”`
 }
 
+/** What `release.deployments.<environment>.status` can hold: of a run that was, or may have been, sent. */
+export const DEPLOYMENT_STATUSES: readonly RunStatus[] = [
+    'succeeded',
+    'failed',
+    'running',
+    'queued',
+    'timed_out',
+    'cancelled',
+    'dispatch_failed'
+]
+
 /** A status an event can have: of its run, else of its release. */
 export function statusWord(status: string) {
     const run = RUN_STATUSES.find((each) => each === status)
@@ -207,23 +220,26 @@ function rowWords(document: unknown, { field, op, value }: ConditionRow, t?: TFu
     // A route asks of the same things under `event`.
     const base = plain(field)
     const negated = op === 'is_not' || op === 'not_one_of'
-    const named =
-        base === 'release.type'
-            ? namesOf(document, 'releaseTypes', 'name')
-            : base === 'environment.id'
-              ? namesOf(document, 'environments', 'name')
-              : base === 'release.source'
-                ? (kind: string) => sourceWord(kind, t)
-                : field === 'event.type'
-                  ? (event: string) => {
-                        const word = eventWord(event, t)
+    const place = deploymentPlace(base)
+    const placeName = place === undefined ? undefined : namesOf(document, 'environments', 'name')(place)
+    const named = placeName
+        ? statusWord
+        : base === 'release.type'
+          ? namesOf(document, 'releaseTypes', 'name')
+          : base === 'environment.id'
+            ? namesOf(document, 'environments', 'name')
+            : base === 'release.source'
+              ? (kind: string) => sourceWord(kind, t)
+              : field === 'event.type'
+                ? (event: string) => {
+                      const word = eventWord(event, t)
 
-                        // What it is not is quoted: "the event is not “a run finished”".
-                        return negated && !word.startsWith('“') ? `“${word}”` : word
-                    }
-                  : field === 'event.status'
-                    ? statusWord
-                    : undefined
+                      // What it is not is quoted: "the event is not “a run finished”".
+                      return negated && !word.startsWith('“') ? `“${word}”` : word
+                  }
+                : field === 'event.status'
+                  ? statusWord
+                  : undefined
     const said = (each: number | string) =>
         typeof each === 'number' ? String(each) : (named?.(each) ?? `“${each}”`)
     const values = value === undefined ? [] : [value].flat().map(said)
@@ -241,11 +257,13 @@ function rowWords(document: unknown, { field, op, value }: ConditionRow, t?: TFu
             ? say('routes.field.event')
             : field === 'event.status'
               ? say('routes.field.status')
-              : projectLabel === undefined
-                ? fieldWord(base, t)
-                : builtIn || projectLabel === 'tag'
-                  ? say('rules.scope.releaseField', { label: projectLabel })
-                  : projectLabel
+              : placeName !== undefined
+                ? say('rules.field.deployment', { place: placeName })
+                : projectLabel === undefined
+                  ? fieldWord(base, t)
+                  : builtIn || projectLabel === 'tag'
+                    ? say('rules.scope.releaseField', { label: projectLabel })
+                    : projectLabel
 
     return say(ROW_KEYS[op], { field: fieldLabel, value: all })
 }

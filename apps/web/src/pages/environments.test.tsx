@@ -642,6 +642,24 @@ describe('removing one', () => {
         )
     })
 
+    // Removed, the id is never where a release has succeeded: what waits for it would wait for good.
+    it('lists a route that asks whether a release has succeeded there', async () => {
+        const route = (id: string, when: string) => ({ id, when, channels: [] })
+        await open(
+            withPlaces([staging, production], {
+                routing: [
+                    route('not', '!("staging" in release.succeededEnvironments)'),
+                    route('first', "event.release['succeededEnvironments'][0] == 'staging'"),
+                    route('longer', '"staging_eu" in release.succeededEnvironments'),
+                    route('text', 'release.tag == "staging"')
+                ]
+            })
+        )
+        await click(labelled('Remove Staging'))
+
+        expect(listed()).toEqual(['not', 'first'].map((id) => `The route ${id} names it in its condition.`))
+    })
+
     it('does not break on an object where a name belongs', async () => {
         const odd = { toString: 1 }
         await open(

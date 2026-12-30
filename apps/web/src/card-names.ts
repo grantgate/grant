@@ -7,7 +7,7 @@ import { isObject } from './draft-document.ts'
 /** Lists a text is made of by joining them. */
 const JOINED = ['recommendations', 'run.approvedBy', 'approval.approvers']
 /** `event` holds again what the others do, for routes; a card has no use of it beside them. */
-const LEFT_OUT = ['event', 'release.deployments']
+const LEFT_OUT = ['event']
 
 /** By namespace, in the order the card has them. */
 export function cardNames(context: Readonly<Record<string, unknown>>) {

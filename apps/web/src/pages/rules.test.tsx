@@ -17,6 +17,7 @@ import {
     sent,
     server,
     settle,
+    type,
     waitInAct
 } from './project-pages.fixtures.tsx'
 import { answer } from './rule.fixtures.tsx'
@@ -244,6 +245,88 @@ describe('the list of rules', () => {
 
         expect(page()).toContain('The rules in the draft are not a list the builder can show.')
         expect(page()).not.toContain('No rule yet')
+    })
+})
+
+describe('a rule started from “Not yet successful in …”', () => {
+    const places = [
+        { id: 'staging', name: 'Staging' },
+        { id: 'production', name: 'Production' }
+    ]
+    const both = {
+        ...actions[0],
+        availability: { releaseTypes: ['release'], environments: ['staging', 'production'] }
+    }
+    const smoke = { ...both, id: 'smoke', label: 'Smoke test', deploys: false }
+    const dialog = () => window.document.querySelector('dialog') as HTMLDialogElement
+    const box = (words: string) =>
+        [...dialog().querySelectorAll('label')]
+            .find((each) => each.textContent === words)
+            ?.querySelector('input') as HTMLInputElement | undefined
+    const click = async (words: string) => {
+        await act(async () => box(words)?.click())
+        await settle()
+    }
+    const started = async (environments: object[], start: string) => {
+        await open({ ...starter, environments, actions: [both, smoke], rules: [] })
+        await press(
+            [...window.document.querySelectorAll('button')].find((each) => each.textContent === 'New rule')
+        )
+        await type(dialog().querySelector('input') as HTMLInputElement, 'Staging first')
+        await click(start)
+    }
+    const gate = {
+        id: 'staging-first',
+        name: 'Staging first',
+        when: 'release.deployments.staging.status != "succeeded"',
+        appliesTo: { environments: ['production'] },
+        then: { disable: ['deploy'] },
+        reason: ''
+    }
+
+    it('holds back the environments after it, and says why it stays open itself', async () => {
+        await started(places, 'Not yet successful in Staging')
+
+        // Nothing comes after the last one.
+        expect(box('Not yet successful in Production')).toBeUndefined()
+        expect(box('Production')?.checked).toBe(true)
+        expect(box('Staging')).toBeUndefined()
+        expect(dialog().textContent).toContain('Staging itself stays open')
+        // What only tests or notifies does not count, and is not named.
+        expect(dialog().textContent).toContain('Counts there: Deploy. One that only tests')
+
+        await inDialog('Create')
+
+        expect(saved()).toEqual([gate])
+    })
+
+    it('says where nothing counts, as the rule would then never let go', async () => {
+        const only = { ...both, availability: { ...both.availability, environments: ['production'] } }
+        await open({ ...starter, environments: places, actions: [only], rules: [] })
+        await press(
+            [...window.document.querySelectorAll('button')].find((each) => each.textContent === 'New rule')
+        )
+        await click('Not yet successful in Staging')
+
+        expect(dialog().textContent).toContain('no action deploys to Staging')
+    })
+
+    it('leaves the choice to the person where the order does not say which comes first', async () => {
+        const tied = places.map((place) => ({ ...place, order: 1 }))
+        await started(tied, 'Not yet successful in Staging')
+
+        expect(box('Not yet successful in Production')).toBeDefined()
+        expect(box('Production')?.checked).toBe(false)
+        expect(dialog().textContent).toContain('does not say which come after Staging')
+
+        await inDialog('Create')
+        expect(dialog().textContent).toContain('Choose at least one environment to hold back.')
+        expect(sent('PUT', '/draft')).toEqual([])
+
+        await click('Production')
+        await inDialog('Create')
+
+        expect(saved()).toEqual([gate])
     })
 })
 
