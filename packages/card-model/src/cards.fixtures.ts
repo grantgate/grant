@@ -3,10 +3,12 @@
 // and values that try to inject markup or mentions.
 
 import type { RunStatus } from '@grantgate/config-model'
+import { decisionButtons } from './decision-buttons.ts'
 import type { CardInput } from './render.ts'
 import type { CardEvent, RenderedButton } from './types.ts'
 
 const GRANT = 'https://grant.example.com'
+const RUN_PAGE = `${GRANT}/projects/acme-web/runs/7?org=org-1`
 
 export const HOSTILE = `<!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ \`c\` <https://evil.example|click> ${String.fromCharCode(0x202e)}evil`
 
@@ -100,28 +102,20 @@ const base = (event: CardEvent, overrides: Partial<CardInput> = {}): CardInput =
     buttons: {
         auto:
             event === 'run.awaiting_approval'
-                ? [
-                      {
-                          label: 'Approve',
-                          style: 'primary',
-                          recommended: false,
-                          payload: { op: 'approve', runId: '0193d1f2-0000-7000-8000-0000000000u1', rev: 7 },
-                          url: null
-                      },
-                      {
-                          label: 'Reject',
-                          style: 'danger',
-                          recommended: false,
-                          payload: { op: 'reject', runId: '0193d1f2-0000-7000-8000-0000000000u1', rev: 7 },
-                          url: null
-                      }
-                  ]
+                ? decisionButtons({
+                      page: RUN_PAGE,
+                      locale: overrides.locale ?? 'en',
+                      actionId: 'deploy',
+                      environmentId: 'production',
+                      votes: 'both'
+                  }).auto
                 : event === 'release.ready' || event === 'run.finished'
                   ? BUTTONS.three
                   : []
     },
     urls: {
-        openInGrant: `${GRANT}/acme-web/releases/v1.4.2`,
+        openInGrant: event === 'run.awaiting_approval' ? RUN_PAGE : `${GRANT}/acme-web/releases/v1.4.2`,
+        ...(event === 'run.awaiting_approval' && { release: `${GRANT}/acme-web/releases/v1.4.2` }),
         releaseNotes: 'https://github.com/acme/web/releases/tag/v1.4.2',
         buildLog: 'https://github.com/acme/web/actions/runs/1',
         runLog: 'https://github.com/acme/web/actions/runs/9001'

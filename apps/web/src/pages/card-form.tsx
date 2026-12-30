@@ -46,6 +46,8 @@ export interface FormProps {
     status: unknown
     /** Whether the message is the one that asks for an approval. */
     asking: boolean
+    /** Whether the card has buttons to approve or reject. */
+    decides: boolean
     change: (path: Path, value: unknown, how?: 'typing' | 'choice') => void
 }
 
@@ -146,7 +148,7 @@ function boxed({ kind, block, at }: FormProps) {
 /** The boxes of one block, and what is wrong with it that no box of it shows. */
 export function BlockForm(props: FormProps) {
     const { t } = useTranslation('build')
-    const { block, kind, at, issues, status, asking } = props
+    const { block, kind, at, issues, status, asking, decides } = props
     const shown = boxed(props)
     // What a collapsible block holds says its own.
     const inner = kind === 'collapsible' ? `${at}.blocks` : undefined
@@ -164,7 +166,9 @@ export function BlockForm(props: FormProps) {
             {(TEXTS[kind as BlockKind] ?? []).map((of) => (
                 <Box key={of.field} {...props} of={of} held={block} />
             ))}
-            {asking && isHowToApprove(block) && <p className="help">{t('cards.approveLineGoes')}</p>}
+            {asking && isHowToApprove(block) && (
+                <p className="help">{t(decides ? 'cards.approveLineGoes' : 'cards.approveLineNoButtons')}</p>
+            )}
             {kind === 'facts' && <Facts {...props} />}
             {kind === 'list' && <Lines {...props} />}
             {kind === 'collapsible' && <Folded {...props} />}

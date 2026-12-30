@@ -160,7 +160,9 @@ async function answerPress(
     const { op, releaseId, actionId } = button
 
     if (op !== 'run' && op !== 'request') {
-        return only('Grant cannot approve, reject or cancel from chat yet.')
+        return only(
+            'Nothing is approved, rejected or cancelled from chat. Open the run in Grant: the buttons of a newer card lead there.'
+        )
     }
 
     if (!releaseId || !actionId) {

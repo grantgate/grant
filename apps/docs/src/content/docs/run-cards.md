@@ -37,8 +37,31 @@ channel when no route matches, and those the action's `notify` setting adds. The
 
 ## Approving
 
-Grant has no page or button for approving yet. The card of a waiting run names the REST route,
-`POST /api/v1/runs/{id}/approve` or `…/reject`. These routes take a signed-in session, not an API token.
+The card of a run that waits has two buttons, **Approve** and **Reject**. Nothing is decided in chat: each
+button is a link to the run's page. Whoever opens it signs in and decides there, under the page's checks: who
+may approve, their own request, a passkey, a freeze, the comment a rejection needs. Opening the link, or a
+chat fetching it for a preview, changes nothing, and the link gives nobody a right they do not have.
+
+- The buttons are there while the run waits and its deadline has not passed. They go when the card is updated
+  as the run is approved, rejected, cancelled or expires. An archived project's card has none. Once the release
+  has been built again, or the run's action or environment is gone from the published configuration, neither
+  **Approve** nor **Reject** is there, since the run's page takes no vote then; a listed **Cancel run** stays.
+  Where this would be the last approval while the action no longer takes the release, such as a superseded
+  one, only **Approve** is left off.
+- They are links, so a webhook channel and a connection that only posts have them too.
+- A card that Grant cannot edit, on a webhook channel, on a connection that only posts, or from a template
+  that posts a thread or a new message, keeps its buttons after the run has been decided. Pressing one then
+  opens a page that says the run no longer waits, and decides nothing.
+- In a card template of your own they come from the `actions` block: `items: auto` gives Approve and Reject,
+  and a listed `cancel` adds **Cancel run**.
+- A copy of this card made before it had buttons holds a line that names
+  `POST /api/v1/runs/{id}/approve`. Grant leaves that line off, and the `actions` block of the copy shows the
+  buttons. A copy without that block shows neither.
+- The card's **Open in Grant** and `run.url` open the run's page. Every link of a card names its organization
+  (`?org=`): who is working in another of theirs is asked to switch before anything is shown.
+
+The REST routes stay for scripts that have a signed-in session: `POST /api/v1/runs/{id}/approve` or
+`…/reject`. They do not take an API token.
 
 ## What is not posted
 

@@ -1056,19 +1056,43 @@ describe('the blocks of a card of one’s own', () => {
 
     it('say what becomes of the line on how to approve, on the card that asks', async () => {
         const how = { type: 'context', text: howToApprove('th') }
-        await open(own([how], 'run.awaiting_approval'), '?event=run.awaiting_approval')
+        await open(
+            own([how, { type: 'actions', items: 'auto' }], 'run.awaiting_approval'),
+            '?event=run.awaiting_approval'
+        )
 
-        expect(shown().textContent).toContain('Grant takes this line off')
+        expect(shown().textContent).toContain('the card has buttons to approve and reject in its place')
 
         await type(box('Small print'), `${how.text}!`)
 
-        expect(shown().textContent).not.toContain('Grant takes this line off')
+        expect(shown().textContent).not.toContain('Grant leaves this line off')
+    })
+
+    it.each([
+        ['no block of buttons', []],
+        ['buttons to cancel only', [{ type: 'actions', items: [{ op: 'cancel' }] }]]
+    ])('say that the buttons have to be added, on a card with %s', async (_has, blocks) => {
+        const how = { type: 'context', text: howToApprove('en') }
+        await open(own([how, ...blocks], 'run.awaiting_approval'), '?event=run.awaiting_approval')
+
+        expect(shown().textContent).toContain('add a Buttons block for them')
+        expect(shown().textContent).not.toContain('in its place')
+    })
+
+    it('show the card that asks with the buttons it will have, and say where they lead', async () => {
+        await open(
+            own([{ type: 'actions', items: 'auto' }], 'run.awaiting_approval'),
+            '?event=run.awaiting_approval'
+        )
+
+        expect(main().textContent).toContain('Approve and Reject open the run’s page in Grant')
+        expect(main().textContent).not.toContain('The buttons are an example')
     })
 
     it('say nothing of that on another message, which keeps the line', async () => {
         await open(own([{ type: 'context', text: howToApprove('en') }]))
 
-        expect(shown().textContent).not.toContain('Grant takes this line off')
+        expect(shown().textContent).not.toContain('Grant leaves this line off')
     })
 
     it('tell two links of one’s own apart by their groups', async () => {

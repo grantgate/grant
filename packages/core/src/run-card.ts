@@ -211,6 +211,9 @@ export function cardApprovals({ people, run }: Pick<RunCardFacts, 'people' | 'ru
 export const runReleasePage = (facts: RunCardFacts) =>
     grantPage(facts, `/projects/${encodeURIComponent(facts.project.slug)}/releases/${facts.release.id}`)
 
+export const runPage = (facts: RunCardFacts) =>
+    grantPage(facts, `/projects/${encodeURIComponent(facts.project.slug)}/runs/${facts.run.number}`)
+
 /** How many changes the release that the run had lists, those a card does not name included. */
 export const changesCountOf = ({ release, run, snapshot }: RunCardFacts) =>
     release.revision === run.releaseRevision ? release.changesCount : (snapshot?.changesCount ?? 0)
@@ -368,8 +371,7 @@ export function runScope(facts: RunCardFacts, announced = false) {
         run: {
             id: run.id,
             number: BigInt(run.number),
-            // There is no page for a run yet.
-            url: runReleasePage(facts),
+            url: runPage(facts),
             status: placement.status,
             attempt: null,
             reason: run.reason === null || announced ? run.reason : cardText(run.reason),

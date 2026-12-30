@@ -118,7 +118,14 @@ export interface CardInput {
         auto?: RenderedButton[]
         resolve?: (item: ActionItem) => RenderedButton | undefined
     }
-    urls: { openInGrant: string; releaseNotes?: string; buildLog?: string; runLog?: string }
+    urls: {
+        openInGrant: string
+        /** Where what a card leaves out of its release is read, when `openInGrant` is a run's page. */
+        release?: string
+        releaseNotes?: string
+        buildLog?: string
+        runLog?: string
+    }
 }
 
 const HTTPS = /^https:\/\/[^\s<>"]+$/i
@@ -537,7 +544,7 @@ function renderFacts(
             label: more,
             value: more,
             mono: false,
-            href: state.input.urls.openInGrant
+            href: releasePage(state.input)
         })
     }
 
@@ -620,6 +627,9 @@ function linkItems(
     return out.slice(0, CARD_LIMITS.links)
 }
 
+/** Where the release is read: what a card has no room for is of its release. */
+const releasePage = ({ urls }: CardInput) => urls.release ?? urls.openInGrant
+
 /** At most 5 interactive buttons per card; the rest go behind "More actions" (D-08.12, 08 §12.4). */
 function limitButtons(buttons: RenderedButton[], state: State, room: number): RenderedButton[] {
     const labelled = buttons.map((button) => {
@@ -673,7 +683,7 @@ function limitButtons(buttons: RenderedButton[], state: State, room: number): Re
             style: 'default',
             recommended: false,
             payload: null,
-            url: state.input.urls.openInGrant
+            url: releasePage(state.input)
         }
     ]
 }
@@ -822,7 +832,7 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
         event: template.event,
         rev: input.rev,
         locale: state.locale,
-        grantUrl: input.urls.openInGrant,
+        grantUrl: releasePage(input),
         blocks,
         fallbackText: [
             header ? [header.title, header.subtitle].filter(Boolean).join(' · ') : eventName,

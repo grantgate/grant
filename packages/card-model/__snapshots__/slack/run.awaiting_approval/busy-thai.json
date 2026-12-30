@@ -57,7 +57,7 @@
               "emoji": false
             },
             "action_id": "grant:link:0",
-            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+            "url": "https://grant.example.com/projects/acme-web/runs/7?org=org-1"
           }
         ]
       }

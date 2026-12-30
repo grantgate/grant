@@ -21,6 +21,8 @@ interface Catalog {
     }
     /** As the approvals list says each decision. */
     decisions: Record<'approved' | 'rejected', string>
+    /** The buttons of the card that asks, each a link to the run's page. */
+    decide: Record<'approve' | 'reject' | 'cancel', string>
     /** Stands for someone who decided and whose name Grant no longer has. */
     unknownPerson: string
     more: (count: number) => string
@@ -37,7 +39,7 @@ interface Catalog {
     /** The builder-visible text of the default cards (08 §7, §15); no `{{`, no markdown-lite markers. */
     defaults: {
         approvalNeeded: string
-        /** How a waiting run is approved or rejected today: the routes' paths follow it. */
+        /** Of the line the approval card had before it had buttons, to know it on a saved copy. */
         howToApprove: string
         /** On news of a run whose release has been built again: the build it was follows. */
         earlierBuild: string
@@ -103,6 +105,7 @@ const CATALOGS: Record<Locale, Catalog> = {
                 'The release failed while it waited, so nothing was run. Run the action again once the release is ready.'
         },
         decisions: { approved: 'approved', rejected: 'rejected' },
+        decide: { approve: 'Approve', reject: 'Reject', cancel: 'Cancel run' },
         unknownPerson: 'Unknown user',
         more: (count) => `… and ${count} more`,
         moreActions: 'More actions',
@@ -170,6 +173,7 @@ const CATALOGS: Record<Locale, Catalog> = {
             release_failed: 'Release ล้มเหลวระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเมื่อ release พร้อมแล้ว'
         },
         decisions: { approved: 'อนุมัติ', rejected: 'ปฏิเสธ' },
+        decide: { approve: 'อนุมัติ', reject: 'ปฏิเสธ', cancel: 'ยกเลิก Run' },
         unknownPerson: 'ไม่ทราบชื่อผู้ใช้',
         more: (count) => `… และอีก ${count} รายการ`,
         moreActions: 'การทำงานอื่น',

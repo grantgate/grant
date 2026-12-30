@@ -9,6 +9,7 @@ import {
     buttonLabels,
     type CardInput,
     type CardTemplate,
+    decisionButtons,
     defaultCards,
     defaultRunTitle,
     isHowToApprove,
@@ -468,7 +469,9 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
                 ...((field.type === 'image_ref' || field.type === 'json') && { mono: true })
             }
         })
-    const openInGrant = `${sampled.baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(sampled.project)}/releases/${release.id}?org=${encodeURIComponent(sampled.orgId)}`
+    const inProject = `${sampled.baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(sampled.project)}`
+    const organization = `?org=${encodeURIComponent(sampled.orgId)}`
+    const releasePage = `${inProject}/releases/${release.id}${organization}`
     const shared = {
         cardKey: `release:${release.id}`,
         rev: 1,
@@ -479,7 +482,7 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
         releaseFields
     }
     const urls = {
-        openInGrant,
+        openInGrant: releasePage,
         ...(release.url && { releaseNotes: release.url }),
         ...(release.buildUrl && { buildLog: release.buildUrl })
     }
@@ -562,10 +565,11 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
         style: textOf(action?.style) || 'default',
         executorKind: textOf(member(member(action, 'executor'), 'kind')) || null
     }
+    const runPage = `${inProject}/runs/7${organization}`
     const run = {
         id: 'sample-run',
         number: 7n,
-        url: openInGrant,
+        url: runPage,
         status,
         attempt: null,
         reason: 'Hotfix for sign-in',
@@ -652,9 +656,31 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
             }))
         },
         status,
-        // The next steps, on the card of a run that ended while the release is ready.
-        buttons: finished && release.status === 'ready' ? offered : { auto: [] },
-        urls: { ...urls, ...(externalUrl && { runLog: externalUrl }) }
+        // Links that decide on the card that asks; the next steps on the card of a run that ended while the
+        // release is ready.
+        buttons: waiting
+            ? decisionButtons({
+                  page: runPage,
+                  locale,
+                  actionId: actionValue.id,
+                  environmentId: environmentValue?.id ?? null,
+                  // As the server judges it, of the last approval, which the sample's card waits for.
+                  votes:
+                      !action ||
+                      (availability(action, 'releaseStatuses') ?? ['ready']).includes(release.status)
+                          ? 'both'
+                          : 'reject'
+              })
+            : finished && release.status === 'ready'
+              ? offered
+              : { auto: [] },
+        urls: {
+            ...urls,
+            // The card that asks is the run's own; the others are the release's.
+            openInGrant: waiting ? runPage : releasePage,
+            release: releasePage,
+            ...(externalUrl && { runLog: externalUrl })
+        }
     }
 }
 
@@ -742,8 +768,9 @@ export function sampleTemplate({
     ).some((issue) => ['CARD-100', 'CARD-101', 'CARD-103'].includes(issue.code))
 
     if (unshaped || !template.blocks.every(isObject)) return undefined
-    // A release's card keeps every block; a run's says how to approve only while the run can be.
-    if (!event.startsWith('run.') || event === 'run.awaiting_approval') return template
+    // As on the server: the line a card had on how to approve is left off the card of a run, whose buttons
+    // stand for it.
+    if (!event.startsWith('run.')) return template
 
     return { ...template, blocks: template.blocks.filter((block) => !isHowToApprove(block)) }
 }

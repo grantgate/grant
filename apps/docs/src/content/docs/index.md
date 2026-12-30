@@ -465,7 +465,7 @@ condition cannot fail.
 
 ## What isn't wired in yet
 
-Approving from chat: the card of a run that waits names the REST routes. A page for a single run in the
-dashboard; stopping a run at its provider; break-glass; and a project role management page.
+Deciding inside chat: a card's Approve and Reject open the run's page in the dashboard. Stopping a run at its
+provider; break-glass; and a project role management page.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

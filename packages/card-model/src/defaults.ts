@@ -18,7 +18,10 @@ const card = (
     blocks
 })
 
-/** The approval card's line on how to answer it: a run card job leaves it out once the run no longer waits. */
+/**
+ * The line the approval card had on how to answer it, before it had buttons. A saved copy of that card may
+ * still hold it: it is left off every card drawn, where the buttons stand in its place.
+ */
 export const howToApprove = (locale: Locale) =>
     `${strings(locale).defaults.howToApprove}: POST /api/v1/runs/{{ run.id }}/approve · …/reject`
 
@@ -86,10 +89,6 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
                 ]
             },
             { type: 'list', title: t.decisions, source: 'approvals', maxItems: 5 },
-            {
-                type: 'context',
-                text: howToApprove(locale)
-            },
             { type: 'actions', items: 'auto' },
             { type: 'links', items: ['open_in_grant'] }
         ]),
