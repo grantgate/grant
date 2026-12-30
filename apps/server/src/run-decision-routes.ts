@@ -396,7 +396,7 @@ export function runDecisionRoutes({
                         noun === 'cancellation'
                             ? 'Meanwhile someone else can cancel it: a project admin, an organization owner or admin, or whoever asked for the run if that was not you.'
                             : 'Meanwhile another approver can decide on the run, and its lock is also freed when the approval deadline passes.'
-                    return problem(c, unusableId(meanwhile))
+                    return problem(c, unusableId(undefined, meanwhile))
                 }
                 // run.busy rolled back completely. Anything else may have been written.
                 if ((error as { code?: unknown }).code !== 'run.busy')

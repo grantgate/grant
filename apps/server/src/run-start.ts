@@ -48,6 +48,7 @@ import type {
     RunStore
 } from '@grantgate/db'
 import { RunIdUnusableError, runJobKey, usableAccountId } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -63,7 +64,6 @@ import { type RunAuditEvent, runAuditEvent } from './run-audit.ts'
 import {
     accessOnceSent,
     calendarHold,
-    calendarUnreadable,
     clockSkewAnswer,
     confirmationOf,
     freezeRefusal,
@@ -71,6 +71,7 @@ import {
     inRunList,
     liveRoles,
     mayCancel,
+    NEEDS_ACTION_RUN,
     projectRolesOf,
     recheckAccess,
     runView,
@@ -121,6 +122,15 @@ const bodySchema = z.strictObject({
         .optional()
 })
 
+const UNVERIFIED = said('run.snapshot_unavailable.configuration', {
+    title: 'Could not verify the published configuration',
+    detail: 'Try again with the same idempotency key and request body.'
+})
+const INTEGRITY = said('run.invalid_config.integrity', {
+    title: 'Published configuration integrity could not be verified',
+    detail: 'Ask a Grant administrator to check the stored revision before running this action.'
+})
+
 const UNDO_MS = 5000
 const MIN_REASON = 10
 /** Room for what redaction adds to a reason of 1,000 characters, so that nothing is cut. */
@@ -141,6 +151,13 @@ const keyUsed: Problem = {
     title: 'Idempotency key already used',
     detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
 }
+
+/** A rule's reason as a refusal carries it, with the id where the words are Grant's. */
+const ruleSaid = ({ ruleId, reason, words }: { ruleId: string; reason: string; words?: Words }) => ({
+    ruleId,
+    reason,
+    ...(words && { words })
+})
 
 function replay(c: Context, existing: RunRow, expected: string | null | undefined, hash: string) {
     return expected === hash ? c.json({ run: runView(existing) }) : problem(c, keyUsed)
@@ -167,16 +184,20 @@ async function writeUnlessBusy(write: () => ReturnType<RunStore['createRun']>, s
 const sessionChanged: Problem = {
     status: 409,
     code: 'auth.session_changed',
-    title: 'The current session changed',
-    detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
+    ...said('auth.session_changed.start', {
+        title: 'The current session changed',
+        detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
+    })
 }
 
 const stale = (c: Context) =>
     problem(c, {
         status: 409,
         code: 'run.stale_revision',
-        title: 'Release or configuration changed',
-        detail: 'Reload the release and its published configuration before starting a run.'
+        ...said('run.stale_revision.start', {
+            title: 'Release or configuration changed',
+            detail: 'Reload the release and its published configuration before starting a run.'
+        })
     })
 
 export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent }: RunStartOptions) {
@@ -211,8 +232,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         {
                             status: 503,
                             code: 'run.snapshot_unavailable',
-                            title: 'Could not check your access again',
-                            detail: 'This attempt created no run. Send the same request with the same idempotency key again: it returns the run if there is one.'
+                            ...said('run.snapshot_unavailable.access', {
+                                title: 'Could not check your access again',
+                                detail: 'This attempt created no run. Send the same request with the same idempotency key again: it returns the run if there is one.'
+                            })
                         },
                         { 'retry-after': '1' }
                     )
@@ -234,8 +257,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     {
                         status: 429,
                         code: 'rate_limited',
-                        title: 'Too many run requests',
-                        detail: 'You can send up to 30 run requests per minute. Wait a minute, then retry with the same idempotency key.'
+                        ...said('rate_limited.run_requests', {
+                            title: 'Too many run requests',
+                            detail: 'You can send up to 30 run requests per minute. Wait a minute, then retry with the same idempotency key.'
+                        })
                     },
                     { 'retry-after': '60' }
                 )
@@ -275,9 +300,11 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 problem(c, {
                     status: 503,
                     code: 'run.replay_unavailable',
-                    title: 'Could not check the existing run',
-                    detail: 'Try again with the same idempotency key and request body.',
-                    hint: 'If this persists, sign in again and reopen the original release before retrying.'
+                    ...said('run.replay_unavailable.existing', {
+                        title: 'Could not check the existing run',
+                        detail: 'Try again with the same idempotency key and request body.',
+                        hint: 'If this persists, sign in again and reopen the original release before retrying.'
+                    })
                 })
             let repeated: Awaited<ReturnType<RunStore['findRunRequest']>>
             try {
@@ -299,16 +326,20 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return problem(c, {
                     status: 503,
                     code: 'run.snapshot_unavailable',
-                    title: 'Could not load the release and project',
-                    detail: 'Try again with the same idempotency key and request body.'
+                    ...said('run.snapshot_unavailable.release', {
+                        title: 'Could not load the release and project',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
                 })
             }
             if (!release || !project || project.orgId !== scope.orgId)
                 return problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Release not found',
-                    detail: 'Choose a release in your current organization.'
+                    ...said('not_found.release_to_run', {
+                        title: 'Release not found',
+                        detail: 'Choose a release in your current organization.'
+                    })
                 })
             const readRequester = async () => {
                 try {
@@ -336,18 +367,16 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         response: problem(c, {
                             status: 503,
                             code: 'run.access_unavailable',
-                            title: 'Could not check project access',
-                            detail: 'Try again with the same idempotency key and request body.'
+                            ...said('run.access_unavailable.check', {
+                                title: 'Could not check project access',
+                                detail: 'Try again with the same idempotency key and request body.'
+                            })
                         })
                     }
                 }
                 return {
                     ok: false as const,
-                    response: forbidden(
-                        c,
-                        'action.run',
-                        'Ask a project admin for a role that can run actions in this project.'
-                    )
+                    response: forbidden(c, 'action.run', NEEDS_ACTION_RUN.detail, NEEDS_ACTION_RUN.words)
                 }
             }
             const requester = await readRequester()
@@ -435,7 +464,8 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             response: forbidden(
                                 c,
                                 'action.run',
-                                'Ask a project admin for a role that can run actions in this project.'
+                                NEEDS_ACTION_RUN.detail,
+                                NEEDS_ACTION_RUN.words
                             )
                         }
                     const expiry: EvaluatedReplayExpiry = {
@@ -487,8 +517,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return problem(c, {
                         status: 503,
                         code: 'run.replay_unavailable',
-                        title: 'Could not refresh the pending approval',
-                        detail: 'Retry the same request. If the approval remains pending, check that the approval sweep is running.'
+                        ...said('run.replay_unavailable.approval', {
+                            title: 'Could not refresh the pending approval',
+                            detail: 'Retry the same request. If the approval remains pending, check that the approval sweep is running.'
+                        })
                     })
                 } catch {
                     log?.error('authorized run replay read failed')
@@ -514,8 +546,11 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return refuse({
                     status: 409,
                     code: 'project.archived',
-                    title: 'Project archived',
-                    detail: `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+                    ...said('project.archived.run', {
+                        params: { slug: project.slug },
+                        title: 'Project archived',
+                        detail: `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+                    })
                 })
             }
             if (release.revision !== request.releaseRevision) return refuseUnlessReplayed(() => stale(c))
@@ -528,8 +563,7 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 503,
                         code: 'run.snapshot_unavailable',
-                        title: 'Could not verify the published configuration',
-                        detail: 'Try again with the same idempotency key and request body.'
+                        ...UNVERIFIED
                     })
                 }
                 if (latest?.orgId !== scope.orgId || latest.publishedRevisionId !== request.rev)
@@ -547,17 +581,16 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return 'unavailable'
                 }
             }
-            const invalidRevision = async (title: string, detail: string) => {
+            const invalidRevision = async (answer: { title: string; detail: string; words: Words }) => {
                 const pointer = await publishedPointerState()
                 if (pointer === 'stale') return refuseUnlessReplayed(() => stale(c))
                 if (pointer === 'unavailable')
                     return refuse({
                         status: 503,
                         code: 'run.snapshot_unavailable',
-                        title: 'Could not verify the published configuration',
-                        detail: 'Try again with the same idempotency key and request body.'
+                        ...UNVERIFIED
                     })
-                return refuse({ status: 409, code: 'run.invalid_config', title, detail })
+                return refuse({ status: 409, code: 'run.invalid_config', ...answer })
             }
             let scopedRevision: Awaited<ReturnType<ConfigStore['getRevision']>>
             try {
@@ -568,8 +601,7 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return refuse({
                     status: 503,
                     code: 'run.snapshot_unavailable',
-                    title: 'Could not verify the published configuration',
-                    detail: 'Try again with the same idempotency key and request body.'
+                    ...UNVERIFIED
                 })
             }
             if (
@@ -578,29 +610,34 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 scopedRevision.projectId !== project.id
             )
                 return invalidRevision(
-                    'Published revision does not match this project',
-                    'Ask a Grant administrator to check the published revision and its project ownership.'
+                    said('run.invalid_config.ownership', {
+                        title: 'Published revision does not match this project',
+                        detail: 'Ask a Grant administrator to check the published revision and its project ownership.'
+                    })
                 )
             if (scopedRevision.status !== 'published')
                 return invalidRevision(
-                    'The current revision is not published',
-                    'Ask a Grant administrator to check the project’s published revision before retrying.'
+                    said('run.invalid_config.not_published', {
+                        title: 'The current revision is not published',
+                        detail: 'Ask a Grant administrator to check the project’s published revision before retrying.'
+                    })
                 )
             const { config } = parseConfig(scopedRevision.document)
             if (!config)
                 return refuse({
                     status: 409,
                     code: 'run.invalid_config',
-                    title: 'Published configuration is invalid',
-                    detail: 'Ask a project builder to fix and publish the configuration before running an action.'
+                    ...said('run.invalid_config.published', {
+                        title: 'Published configuration is invalid',
+                        detail: 'Ask a project builder to fix and publish the configuration before running an action.'
+                    })
                 })
             const configDocumentHash = scopedRevision.documentHash
             if (!configDocumentHash || !matchesRevisionHash(scopedRevision))
                 return refuse({
                     status: 409,
                     code: 'run.invalid_config',
-                    title: 'Published configuration integrity could not be verified',
-                    detail: 'Ask a Grant administrator to check the stored revision before running this action.'
+                    ...INTEGRITY
                 })
             const action = config.actions.find((item) => item.id === request.actionId)
             const environment = config.environments.find((env) => env.id === request.environmentId) ?? null
@@ -608,8 +645,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return refuse({
                     status: 404,
                     code: 'not_found',
-                    title: 'Action or environment not found',
-                    detail: 'Choose an action and environment from the current published configuration.'
+                    ...said('not_found.action_or_environment', {
+                        title: 'Action or environment not found',
+                        detail: 'Choose an action and environment from the current published configuration.'
+                    })
                 })
             if (!inRunList(action, roles, current.verifiedEmail)) {
                 const allow = action.guards.run
@@ -617,8 +656,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return refuse({
                     status: 403,
                     code: 'run.not_in_run_list',
-                    title: 'Not on the action’s run list',
-                    detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.',
+                    ...said('run.not_in_run_list', {
+                        title: 'Not on the action’s run list',
+                        detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.'
+                    }),
                     // Nobody is on such a list, whatever their role or email: the confirm page says so.
                     ...(namesTeamsOnly(allow) && { teamsOnly: true })
                 })
@@ -644,8 +685,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         {
                             status: 503,
                             code: 'run.snapshot_unavailable',
-                            title: 'Could not finish judging this run',
-                            detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                            ...said('run.snapshot_unavailable.judging', {
+                                title: 'Could not finish judging this run',
+                                detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                            })
                         },
                         { 'retry-after': '1' }
                     )
@@ -661,8 +704,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 return refuse({
                     status: 503,
                     code: 'run.snapshot_unavailable',
-                    title: 'Could not read the runs of the release',
-                    detail: 'Try again with the same idempotency key and request body.'
+                    ...said('run.snapshot_unavailable.runs_read', {
+                        title: 'Could not read the runs of the release',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
                 })
             }
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
@@ -685,18 +730,23 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 503,
                         code: 'run.snapshot_unavailable',
-                        title: 'Could not read the database time',
-                        detail: 'Try again with the same idempotency key and request body.'
+                        ...said('run.snapshot_unavailable.clock', {
+                            title: 'Could not read the database time',
+                            detail: 'Try again with the same idempotency key and request body.'
+                        })
                     })
                 }
                 const calendar = calendarAt(environment, storeTime, config.project.timezone)
                 // visibleWhen and rules would have no facts to read, so this comes before them.
                 if (calendar.kind === 'unavailable')
-                    return refuse(
-                        calendarUnreadable(
-                            'Ask a Grant administrator to check the calendar of the environment, then try again.'
-                        )
-                    )
+                    return refuse({
+                        status: 409,
+                        code: 'run.policy_unavailable',
+                        ...said('run.policy_unavailable.ask', {
+                            title: 'Calendar policy could not be evaluated',
+                            detail: 'Ask a Grant administrator to check the calendar of the environment, then try again.'
+                        })
+                    })
                 const now = clock.now()
                 const context = runRuleContext({
                     release,
@@ -729,11 +779,20 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 409,
                         code: 'run.rule_blocked',
-                        title: 'A project rule blocks this action',
-                        detail: tooLarge
-                            ? tooLargeSaid(tooLarge)
-                            : 'Choose another action, or ask a project builder to review the matching rules.',
-                        reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
+                        ...(tooLarge
+                            ? said(
+                                  `run.rule_blocked.${tooLarge.advice ? 'too_large_release' : 'too_large_given'}`,
+                                  {
+                                      params: { field: tooLarge.field },
+                                      title: 'A project rule blocks this action',
+                                      detail: tooLargeSaid(tooLarge)
+                                  }
+                              )
+                            : said('run.rule_blocked.ask', {
+                                  title: 'A project rule blocks this action',
+                                  detail: 'Choose another action, or ask a project builder to review the matching rules.'
+                              })),
+                        reasons: effects.reasons.map(ruleSaid)
                     })
                 // Policies come before approvals, confirmation and step-up (12 §13.2), so that nobody
                 // answers those for nothing.
@@ -743,8 +802,14 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         freezeRefusal(
                             hold,
                             hold.ends
-                                ? 'Start the run again after the freeze ends. Grant cannot override a freeze yet.'
-                                : 'Start the run again during the business hours of the environment. Grant cannot override them yet.'
+                                ? said('run.freeze_active.start_frozen', {
+                                      title: hold.title,
+                                      detail: 'Start the run again after the freeze ends. Grant cannot override a freeze yet.'
+                                  })
+                                : said('run.freeze_active.start_outside_hours', {
+                                      title: hold.title,
+                                      detail: 'Start the run again during the business hours of the environment. Grant cannot override them yet.'
+                                  })
                         )
                     )
                 const protectedEnvironment = environment?.protected === true
@@ -773,7 +838,7 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         ...(effects.visibility === 'warned' && {
                             warnings: effects.reasons
                                 .filter(({ outcomes }) => outcomes.warn.includes(action.id))
-                                .map(({ ruleId, reason }) => ({ ruleId, reason }))
+                                .map(ruleSaid)
                         })
                     })
                 }
@@ -794,8 +859,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                                 {
                                     status: 503,
                                     code: 'run.snapshot_unavailable',
-                                    title: 'Could not check your passkey',
-                                    detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                                    ...said('run.snapshot_unavailable.passkey', {
+                                        title: 'Could not check your passkey',
+                                        detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                                    })
                                 },
                                 { 'retry-after': '1' }
                             )
@@ -806,8 +873,11 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 422,
                         code: 'validation.failed',
-                        title: 'A reason is required',
-                        detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
+                        ...said('validation.failed.reason', {
+                            params: { min: MIN_REASON },
+                            title: 'A reason is required',
+                            detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
+                        })
                     })
                 }
                 const given = {
@@ -837,10 +907,15 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 422,
                         code: 'validation.failed',
-                        title: 'Invalid run inputs',
-                        detail: inputs.untold
-                            ? 'Whether a listed input is shown cannot be told for this run. Each one says why.'
-                            : 'Correct the listed inputs and retry.',
+                        ...(inputs.untold
+                            ? said('validation.failed.inputs_untold', {
+                                  title: 'Invalid run inputs',
+                                  detail: 'Whether a listed input is shown cannot be told for this run. Each one says why.'
+                              })
+                            : said('validation.failed.inputs', {
+                                  title: 'Invalid run inputs',
+                                  detail: 'Correct the listed inputs and retry.'
+                              })),
                         errors: inputs.issues
                     })
 
@@ -875,10 +950,7 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                                 !parseConfig(currentRevision.document).config ||
                                 !matchesRevisionHash(currentRevision)
                             )
-                                return invalidRevision(
-                                    'Published configuration integrity could not be verified',
-                                    'Ask a Grant administrator to check the stored revision before running this action.'
-                                )
+                                return invalidRevision(INTEGRITY)
                             const currentRelease = await store.getReleaseSummary(scope, release.id)
                             if (currentRelease?.rowVersion !== release.rowVersion)
                                 return refuseUnlessReplayed(() => stale(c))
@@ -888,8 +960,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             return refuse({
                                 status: 503,
                                 code: 'run.snapshot_unavailable',
-                                title: 'Could not recheck the release and configuration',
-                                detail: 'Try again with the same idempotency key and request body.'
+                                ...said('run.snapshot_unavailable.recheck', {
+                                    title: 'Could not recheck the release and configuration',
+                                    detail: 'Try again with the same idempotency key and request body.'
+                                })
                             })
                         }
                         continue
@@ -898,8 +972,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         return refuse({
                             status: 503,
                             code: 'run.approvers_unavailable',
-                            title: 'Could not check eligible approvers',
-                            detail: 'Try again with the same idempotency key and request body.'
+                            ...said('run.approvers_unavailable', {
+                                title: 'Could not check eligible approvers',
+                                detail: 'Try again with the same idempotency key and request body.'
+                            })
                         })
                     let eligible = 0
                     let expiredBinding = false
@@ -926,8 +1002,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         return refuse({
                             status: 409,
                             code: 'run.no_eligible_approver',
-                            title: 'Not enough eligible approvers',
-                            detail: 'Ask a project admin to allow enough eligible members by role or verified email, then try again. Teams are not supported for approvals yet.'
+                            ...said('run.no_eligible_approver', {
+                                title: 'Not enough eligible approvers',
+                                detail: 'Ask a project admin to allow enough eligible members by role or verified email, then try again. Teams are not supported for approvals yet.'
+                            })
                         })
                     }
                 }
@@ -1017,15 +1095,20 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         log?.error('cannot start a run: an account id is not as Grant writes ids')
                         return problem(
                             c,
-                            unusableId('Until then, someone else who may run this action can start the run.')
+                            unusableId(
+                                'run.unusable_id.start',
+                                'Until then, someone else who may run this action can start the run.'
+                            )
                         )
                     }
                     log?.error('could not confirm run admission write outcome')
                     return problem(c, {
                         status: 503,
                         code: 'run.write_unconfirmed',
-                        title: 'Could not confirm the run request',
-                        detail: 'The run may already exist. Try again with the same idempotency key and request body.'
+                        ...said('run.write_unconfirmed', {
+                            title: 'Could not confirm the run request',
+                            detail: 'The run may already exist. Try again with the same idempotency key and request body.'
+                        })
                     })
                 }
 
@@ -1069,8 +1152,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             {
                                 status: 503,
                                 code: 'run.snapshot_unavailable',
-                                title: 'The release’s runs kept changing',
-                                detail: 'This attempt created no run: runs of this release started or ended while it was judged. Wait a moment, then send the same request with the same idempotency key again.'
+                                ...said('run.snapshot_unavailable.runs_changing', {
+                                    title: 'The release’s runs kept changing',
+                                    detail: 'This attempt created no run: runs of this release started or ended while it was judged. Wait a moment, then send the same request with the same idempotency key again.'
+                                })
                             },
                             { 'retry-after': '1' }
                         )
@@ -1080,8 +1165,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 503,
                         code: 'run.snapshot_unavailable',
-                        title: 'The published configuration is busy',
-                        detail: 'Try again with the same idempotency key and request body.'
+                        ...said('run.snapshot_unavailable.busy', {
+                            title: 'The published configuration is busy',
+                            detail: 'Try again with the same idempotency key and request body.'
+                        })
                     })
                 // The write waits only briefly for a lock, another writer of this project's runs included.
                 if (created.reason === 'access_busy')
@@ -1091,8 +1178,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             {
                                 status: 503,
                                 code: 'run.access_unavailable',
-                                title: 'Could not save the run just now',
-                                detail: 'This attempt created no run, because the project, your account or the database was busy. Wait a moment, then send the same request with the same idempotency key again.'
+                                ...said('run.access_unavailable.save', {
+                                    title: 'Could not save the run just now',
+                                    detail: 'This attempt created no run, because the project, your account or the database was busy. Wait a moment, then send the same request with the same idempotency key again.'
+                                })
                             },
                             { 'retry-after': '1' }
                         )
@@ -1101,8 +1190,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 403,
                         code: 'run.access_changed',
-                        title: 'Project access changed',
-                        detail: 'Reload the release and check your project roles and verified email before trying again.'
+                        ...said('run.access_changed', {
+                            title: 'Project access changed',
+                            detail: 'Reload the release and check your project roles and verified email before trying again.'
+                        })
                     })
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
                 if (created.reason === 'outside_window') {
@@ -1115,8 +1206,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             {
                                 status: 503,
                                 code: 'run.outside_window',
-                                title: 'The run request window changed',
-                                detail: 'No run was created, because it could not be saved while its calendar check still held. Try again with the same idempotency key and request body.'
+                                ...said('run.outside_window', {
+                                    title: 'The run request window changed',
+                                    detail: 'No run was created, because it could not be saved while its calendar check still held. Try again with the same idempotency key and request body.'
+                                })
                             },
                             { 'retry-after': '1' }
                         )

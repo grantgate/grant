@@ -275,6 +275,62 @@ describe('what the server says, in a Thai page', () => {
     })
 })
 
+describe('a refused press, in a Thai page', () => {
+    afterEach(() => chooseLocale('en', false))
+
+    const field = {
+        key: 'note',
+        label: 'Note',
+        type: 'text' as const,
+        help: '',
+        required: false,
+        conditional: false,
+        supported: true,
+        default: null,
+        options: []
+    }
+    const thaiForm = async () => {
+        api.actions = offered([place(production, offer('ship', 'Ship', { inputs: [field] }))])
+        await open()
+        await press('Ship')
+        await act(async () => void (await chooseLocale('th', false)))
+    }
+    const english = () => [...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)
+
+    it('says the refusal and what is wrong with each value by their ids', async () => {
+        api.posts = [
+            problem(422, 'validation.failed', 'Invalid run inputs', 'Correct the listed inputs and retry.', {
+                words: { id: 'validation.failed.inputs' },
+                errors: [
+                    {
+                        pointer: '/inputs/note',
+                        code: 'invalid_input',
+                        message: 'Enter between 3 and 9 characters.',
+                        words: { id: 'input.length', params: { min: 3, max: 9 } }
+                    },
+                    { pointer: '/inputs/gone', code: 'invalid_input', message: 'A newer complaint.' }
+                ]
+            })
+        ]
+        await thaiForm()
+
+        await press('รัน Ship')
+
+        expect(alerts().join()).toContain('ค่าที่กรอกยังไม่ถูกต้อง แก้ช่องที่ระบุไว้ แล้วลองใหม่')
+        expect(container.textContent).toContain('กรอก 3 ถึง 9 ตัวอักษร')
+        expect(english()).toEqual(['A newer complaint.'])
+    })
+
+    it('marks a refusal it has no Thai for as English', async () => {
+        api.posts = [problem(409, 'run.newer', 'Newer refusal', 'A newer server said this.')]
+        await thaiForm()
+
+        await press('รัน Ship')
+
+        expect(english()).toEqual(['Newer refusal. A newer server said this.'])
+    })
+})
+
 describe('the places of a release', () => {
     const at = (id: string, order: number): NonNullable<ActionPlace['environment']> => ({
         id,

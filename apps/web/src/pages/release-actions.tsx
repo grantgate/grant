@@ -21,7 +21,7 @@ import {
 } from '../api.ts'
 import { type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { Titled } from '../said.tsx'
-import { shownSentences, titled } from '../server-words.ts'
+import { shownSentences, titleAndDetail } from '../server-words.ts'
 import { StatusStamp } from '../status.tsx'
 import { Trail } from '../trail.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -408,7 +408,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         const current = data as NonNullable<typeof data>
         // Not listed where the list does not have everything: it may only have been left out.
         const untold = !offer && !place.blocked && current.incomplete !== null
-        const gone = place.blocked && titled(place.blocked)
+        const gone = place.blocked && titleAndDetail(place.blocked)
         const changed =
             !started &&
             (current.releaseRevision !== then.releaseRevision ||

@@ -83,7 +83,7 @@ export function shownSentences(words: Words[] | undefined, english: string): Omi
 }
 
 /** A title and what follows it as one string, for where only a string goes. */
-export function titled(said: { title: string; detail: string; words?: Words | undefined }) {
+export function titleAndDetail(said: { title: string; detail: string; words?: Words | undefined }) {
     const title = shownWords(said.words, 'title', said.title)
     const detail = shownWords(said.words, 'detail', said.detail)
 

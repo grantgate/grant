@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+
 import type { Action } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { validateRunInputs } from './run-inputs.ts'
 
@@ -160,7 +162,14 @@ describe('run inputs', () => {
             expect(judged([input], values)).toEqual({
                 ok: false,
                 untold: true,
-                issues: [{ pointer: '/inputs/note', code: 'invalid_input', message: words }]
+                issues: [
+                    {
+                        pointer: '/inputs/note',
+                        code: 'invalid_input',
+                        message: words,
+                        words: { id: 'input.too_large_release', params: { field: 'release.fields.payload' } }
+                    }
+                ]
             })
         })
 
@@ -224,5 +233,34 @@ describe('run inputs', () => {
                 null
             ).ok
         ).toBe(false)
+    })
+})
+
+describe('the words beside what is wrong with a value', () => {
+    it.each<[Partial<Input> & { type: Input['type'] }, unknown, string]>([
+        [{ type: 'text' }, 7, 'input.text'],
+        [{ type: 'text', validation: { minLength: 3 } }, 'a', 'input.length'],
+        [{ type: 'text', validation: { pattern: 'v.*' } }, 'x', 'input.pattern'],
+        [{ type: 'number' }, 'x', 'input.number'],
+        [{ type: 'number', validation: { min: 2 } }, 1, 'input.min'],
+        [{ type: 'number', validation: { max: 2 } }, 3, 'input.max'],
+        [{ type: 'number', validation: { step: 5 } }, 3, 'input.step'],
+        [{ type: 'boolean' }, 'yes', 'input.boolean'],
+        [{ type: 'select', options: { static: [{ value: 'a', label: 'A' }] } }, 'b', 'input.option'],
+        [
+            { type: 'multiselect', options: { static: [{ value: 'a', label: 'A' }] } },
+            'a',
+            'input.option_count'
+        ],
+        [{ type: 'datetime' }, 'soon', 'input.timestamp'],
+        [{ type: 'datetime', validation: { after: '1h' } }, '2000-01-01T00:00:00Z', 'input.after'],
+        [{ type: 'text', required: true }, ' ', 'input.required']
+    ])('names what is said of %o given %o, with nothing the English does not hold', (input, value, id) => {
+        const { type, ...rest } = input
+        const judged = validateRunInputs([field(type, { key: 'it', ...rest })], { it: value }, context)
+
+        const issue = judged.ok ? undefined : judged.issues[0]
+        expect(issue?.words?.id).toBe(id)
+        expect(untold({ ...issue })).toEqual([])
     })
 })

@@ -211,7 +211,9 @@ function judgeCalendar(
                 ? 'The run expires before the freeze ends. Reject it to release its lock now; if it is still needed, start a new run after the freeze ends.'
                 : `Approve the run again after the freeze ends, ${byDeadline(deadline)}.`
     }
-    return { refusal: freezeRefusal(hold, `This approval was not recorded. ${next}`) }
+    return {
+        refusal: freezeRefusal(hold, { title: hold.title, detail: `This approval was not recorded. ${next}` })
+    }
 }
 
 /** The run, only while it and its project belong to the organization. */

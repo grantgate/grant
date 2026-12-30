@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
-import { errorHint, errorWord } from './error-text.ts'
+import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
 import { HelpButton } from './help-button.tsx'
 import type { HelpTopic } from './help-topics.ts'
 import { signInWithPasskey } from './passkey.ts'
@@ -144,7 +144,7 @@ export function ConfirmWithPasskey({ userId, begin, disabled }: Confirmation) {
                 {t('confirm.button')}
             </Button>
             {failed && (
-                <p role="alert">
+                <p role="alert" lang={'key' in failed ? undefined : errorLang(failed.error)}>
                     {'key' in failed ? t(failed.key) : (errorWord(failed.error) ?? String(failed.error))}
                 </p>
             )}
@@ -170,12 +170,27 @@ export function ErrorNote({
     }
 
     const { code } = error as Partial<ApiError> & { message?: string }
-    const title = errorWord(error) ?? t('unexpected')
+    const word = errorWord(error)
+    const lang = errorLang(error)
     const beside = errorHint(error)
+    // What the dashboard says before the server's words, which may be in another language than its own.
+    const { lead } = error as { lead?: string }
+    const said = lang ? <span lang={lang}>{word}</span> : (word ?? t('unexpected'))
 
     return (
-        <Note tone="error" title={title}>
-            {beside && <p>{beside}</p>}
+        <Note
+            tone="error"
+            title={
+                lead ? (
+                    <>
+                        {lead} {said}
+                    </>
+                ) : (
+                    said
+                )
+            }
+        >
+            {beside && <p lang={errorHintLang(error)}>{beside}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
             {code === 'auth.passkey_required' && (

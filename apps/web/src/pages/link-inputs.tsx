@@ -3,10 +3,12 @@
 // what a control holds into the type the field takes. An empty control sends nothing.
 
 import { rfc3339 } from '@grantgate/config-model'
+import type { Words } from '@grantgate/words'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LinkInput, RunInputs } from '../api.ts'
 import { i18n } from '../i18n.ts'
+import { IssueMessage } from '../said.tsx'
 
 /** What the controls hold, by field key. */
 export type Filled = Record<string, string | string[]>
@@ -14,6 +16,9 @@ export type Filled = Record<string, string | string[]>
 export interface InputIssue {
     pointer: string
     message: string
+    /** There where the server wrote the issue, and not this page. */
+    code?: string
+    words?: Words
 }
 
 /**
@@ -148,7 +153,7 @@ export function InputFields({
                 {field.conditional && <p>{t('press.leaveEmpty')}</p>}
                 {wrong.map((issue) => (
                     <p key={issue.message} className="text-fail">
-                        {issue.message}
+                        <IssueMessage issue={issue} />
                     </p>
                 ))}
             </div>
