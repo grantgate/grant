@@ -17,6 +17,8 @@ import {
 } from '@grantgate/config-model'
 import { parseVersion, type RunApprovalDecision, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite, type RunCompletion } from '@grantgate/db'
+import type { Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { expect } from 'vitest'
 import type { AppOptions } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
@@ -202,14 +204,28 @@ export async function publishDraft(id: string, config: ProjectConfig) {
     rev = id
 }
 
+/** Refusals that stay in English, each with its reason. */
+const WITHOUT_WORDS = [
+    // Before anyone is known to read it.
+    'auth.unauthenticated',
+    // What every route of an organization answers, not only these: another site, or no membership.
+    'auth.forbidden',
+    'auth.no_organization',
+    // Says why in the server's own words.
+    'auth.passkey_unavailable',
+    // Only of a request that no page sends.
+    'validation.failed',
+    'request.too_large'
+]
+
 export const post = (
     app: ReturnType<typeof createApp>,
     user: string | undefined,
     path: string,
     body: unknown,
     headers: Record<string, string> = {}
-) =>
-    app.request(`${BASE}/api/v1/runs${path}`, {
+) => {
+    const answered = app.request(`${BASE}/api/v1/runs${path}`, {
         method: 'POST',
         headers: {
             origin: BASE,
@@ -221,6 +237,18 @@ export const post = (
         // Node asks for it with a body that is a stream.
         ...(body instanceof ReadableStream && { duplex: 'half' })
     } as RequestInit)
+
+    // A refusal to approve, reject or cancel is read by a person in their language, and says no more there.
+    return Promise.resolve(answered).then(async (response) => {
+        if (/\/(approve|reject|cancel)$/.test(path) && !response.ok) {
+            const problem = (await response.clone().json()) as { code: string; words?: Words }
+            if (problem.words) expect(untold(problem)).toEqual([])
+            else expect(WITHOUT_WORDS).toContain(problem.code)
+        }
+
+        return response
+    })
+}
 
 export const answer = async (response: Response | Promise<Response>) => {
     const read = await response

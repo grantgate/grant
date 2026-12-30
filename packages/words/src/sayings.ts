@@ -7,8 +7,37 @@ import type { Saying } from './index.ts'
 
 const titled = ['title', 'detail'] as const
 const hinted = ['title', 'detail', 'hint'] as const
+const title = ['title'] as const
 const reason = ['reason'] as const
 const message = ['message'] as const
+
+/** What was sent about a run. */
+const nouns = ['approval', 'rejection', 'cancellation'] as const
+/** Where a run stands for someone who came to decide on it: `start_again` is any end but success. */
+const decideSteps = [
+    'created',
+    'awaiting_approval',
+    'blocked',
+    'queued',
+    'running',
+    'succeeded',
+    'dispatch_failed',
+    'timed_out',
+    'checklist',
+    'by_hand',
+    'start_again'
+] as const
+/** And for someone who came to cancel it. */
+const cancelSteps = [
+    'created',
+    'confirm',
+    'running',
+    'ended',
+    'dispatch_failed',
+    'timed_out',
+    'checklist',
+    'by_hand'
+] as const
 
 export const SAYINGS = {
     // Why a button cannot be pressed.
@@ -80,6 +109,46 @@ export const SAYINGS = {
     'auth.clock_skew': { fields: titled, params: {} },
     'project.archived.run': { fields: titled, params: { slug: 'string' } },
     'validation.failed.reason': { fields: titled, params: { min: 'number' } },
+    // Why a run was not approved, rejected or cancelled, and what stops a button for either.
+    'not_found.run': { fields: titled, params: {} },
+    'auth.session_changed.decision': { fields: titled, params: {} },
+    'auth.session_changed.cancellation': { fields: titled, params: {} },
+    'auth.step_up_required.decision': { fields: titled, params: { minutes: 'number' } },
+    'auth.step_up_required.start': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.decision': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.start': { fields: titled, params: { minutes: 'number' } },
+    'auth.forbidden.approve': { fields: titled, params: {} },
+    'auth.forbidden.cancel': { fields: titled, params: {} },
+    'run.invalid_transition.decide': { fields: titled, params: { step: decideSteps } },
+    'run.invalid_transition.cancel': { fields: titled, params: { step: cancelSteps } },
+    'run.invalid_transition.sending': { fields: titled, params: { afterAt: 'time' } },
+    'run.invalid_config.decision': { fields: titled, params: {} },
+    'project.archived.decision': { fields: titled, params: {} },
+    'run.stale_revision.decision': { fields: titled, params: {} },
+    'run.unavailable.decision': { fields: titled, params: { status: 'string', deadlineAt: 'time' } },
+    'run.policy_unavailable.decision': { fields: titled, params: {} },
+    'run.freeze_active.decide_outside_hours': { fields: titled, params: { deadlineAt: 'time' } },
+    'run.freeze_active.decide_expires_first': { fields: titled, params: {} },
+    'run.freeze_active.decide_after': { fields: titled, params: { deadlineAt: 'time' } },
+    'approval.expired': { fields: titled, params: {} },
+    'approval.self_approval.approve': { fields: titled, params: {} },
+    'approval.self_approval.reject': { fields: titled, params: {} },
+    'approval.not_eligible': { fields: titled, params: {} },
+    'approval.duplicate.approved': { fields: titled, params: {} },
+    'approval.duplicate.rejected': { fields: titled, params: {} },
+    'approval.duplicate.moved_approved': { fields: titled, params: {} },
+    'approval.duplicate.moved_rejected': { fields: titled, params: {} },
+    'run.rerun_not_allowed.decision': { fields: titled, params: {} },
+    'run.decision_recorded': { fields: titled, params: { noun: nouns } },
+    'run.decision_unconfirmed': { fields: titled, params: { noun: nouns } },
+    'run.snapshot_unavailable.decision': { fields: titled, params: { noun: nouns } },
+    'run.snapshot_unavailable.mine': { fields: title, params: {} },
+    'run.busy.decision': { fields: titled, params: { noun: ['approval', 'rejection'] } },
+    'run.busy.cancel': { fields: titled, params: {} },
+    'run.busy.mine': { fields: title, params: {} },
+    'run.unusable_id.decision': { fields: titled, params: {} },
+    'run.unusable_id.cancel': { fields: titled, params: {} },
+    'rate_limited.run_decisions': { fields: titled, params: {} },
     // What is wrong with a value a run was to take.
     'input.text': { fields: message, params: {} },
     'input.length': { fields: message, params: { min: 'number', max: 'number' } },

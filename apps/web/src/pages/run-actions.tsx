@@ -13,6 +13,7 @@ import { i18n } from '../i18n.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { type ProjectAccess, useProjectPermissions } from '../project-access.ts'
 import { AccessNote } from '../project-access-note.tsx'
+import { sentenceThen } from '../said.tsx'
 import { runStatusWord } from '../status.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
 import { providerOf } from './run-story.ts'
@@ -162,7 +163,8 @@ export function Outcome(props: RefusalProps) {
 }
 
 /** Why the reader cannot decide, in the page's words where the API's title is not a sentence for them. */
-function why({ code, title, decision, freezeReason, freezeEndsAt }: RunBlocked): ReactNode {
+function why(blocked: RunBlocked): ReactNode {
+    const { code, decision, freezeReason, freezeEndsAt } = blocked
     const t = i18n.getFixedT(null, 'operate')
 
     if (code === 'approval.duplicate')
@@ -180,13 +182,13 @@ function why({ code, title, decision, freezeReason, freezeEndsAt }: RunBlocked):
                 {t('runs.readAgainAfterPasskey')}
             </>
         )
-    const more = [
+
+    return sentenceThen(
+        blocked,
         // A freeze's reason is as its writer put it.
         freezeReason?.replace(/([^.!?…])$/, '$1.'),
         freezeEndsAt && t('runs.endsAt', { time: timeText(freezeEndsAt) })
-    ]
-
-    return [`${title}.`, ...more].filter(Boolean).join(' ')
+    )
 }
 
 /** Who the configuration lets approve: roles, and how many people it names, never who. */

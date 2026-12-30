@@ -6,6 +6,7 @@
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunAnswer, RunBlocked, RunDetail } from '../api.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     button,
     container,
@@ -225,6 +226,20 @@ describe('deciding on a run that waits', () => {
         expect(button('Reject…')?.disabled).toBe(true)
         const id = button('Reject…')?.getAttribute('aria-describedby')
         expect(container.querySelector(`#${id}`)?.textContent).toContain('you have none yet')
+    })
+
+    it('says in a Thai page why it cannot be approved, and marks English where there is no Thai', async () => {
+        const words = { id: 'run.freeze_active.decide_after' }
+        await open({ approval: blockedFor({ ...freeze, words }, false, { code: 'x', title: 'No words' }) })
+        await act(async () => void (await chooseLocale('th', false)))
+        const why = () => container.querySelector('#why')
+
+        expect(why()?.textContent).toBe('อยู่ในช่วง Freeze Sale week.')
+        expect(why()?.querySelector('[lang]')).toBeNull()
+        const other = container.querySelector('#why-reject [lang="en"]')
+        expect(other?.textContent).toBe('No words.')
+
+        await act(() => chooseLocale('en', false))
     })
 
     it('offers nothing more to who has decided', async () => {

@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import type { RunDetail, RunPress } from '../api.ts'
 import { i18n } from '../i18n.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
+import { sentenceThen } from '../said.tsx'
 import { Outcome, Refusal, recorded, stoppedWord, usePress } from './run-actions.tsx'
 import { Named } from './run-who.tsx'
 import { timeText } from './shown.ts'
@@ -45,7 +46,7 @@ function whyNot(run: RunDetail, { canFinish, blocked }: NonNullable<Checklist['m
         ? t('runs.stillFailed')
         : blocked.code === 'auth.forbidden' && t('runs.adminFailed')
 
-    return [`${blocked.title}.`, who, rest].filter(Boolean).join(' ')
+    return sentenceThen(blocked, who, rest)
 }
 
 type StepProps = {

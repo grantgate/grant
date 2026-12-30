@@ -7,7 +7,8 @@ import { isRunApproverEligible } from '@grantgate/auth'
 import type { ProjectConfig } from '@grantgate/config-model'
 import { redactSecrets } from '@grantgate/core'
 import type { GuardedCallbackResultStore, ProjectRoleStore, ViewedRun } from '@grantgate/db'
-import { type OrgAccess, type OrgAuth, stepUpRefusal } from './org-access.ts'
+import { said } from '@grantgate/words'
+import { type OrgAccess, type OrgAuth, stepUpRefusal, wordedStepUp } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { evaluateRunDecision, STEP_UP_DECISION } from './run-decision.ts'
 import type { admittedConfigs } from './run-view.ts'
@@ -30,11 +31,14 @@ type EligibilityReads = Pick<GuardedCallbackResultStore, 'databaseTime'> &
 export const ATTEMPTS = 3
 
 /** Why nothing is offered of a run that moved at every one of those looks. */
-export const KEPT_CHANGING = { code: 'run.busy', title: 'The run kept changing while it was read' }
+export const KEPT_CHANGING = {
+    code: 'run.busy',
+    ...said('run.busy.mine', { title: 'The run kept changing while it was read' })
+}
 /** Why nothing is offered where the reads to judge by failed. */
 export const NOT_JUDGED = {
     code: 'run.snapshot_unavailable',
-    title: 'Grant could not check what you may do with this run'
+    ...said('run.snapshot_unavailable.mine', { title: 'Grant could not check what you may do with this run' })
 }
 
 /** What the reads of one look at a run found of it and of what is published. One of each: nothing moved. */
@@ -100,7 +104,7 @@ function readOnce(store: DecisionPorts['store'], seen: Seen): DecisionPorts['sto
 }
 
 /** What else a refusal knows that a reader can use. */
-const FACTS = ['permission', 'reason', 'freezeReason', 'freezeEndsAt']
+const FACTS = ['words', 'permission', 'reason', 'freezeReason', 'freezeEndsAt']
 
 /** Why a vote is refused, without what a refused POST says of the vote it did not record. */
 const blockedBy = (problem: Problem) => ({
@@ -129,7 +133,8 @@ async function refusalOf(
         // As a POST would answer it, with nothing refused: this is a read.
         if (judged.problem.code !== 'auth.step_up_required') return blockedBy(judged.problem)
         const { id } = access.session.user
-        return blockedBy(await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false))
+        const refusal = await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false)
+        return blockedBy(wordedStepUp(refusal, 'decision'))
     }
     return { code: 'approval.duplicate', title: 'You have already decided', decision: judged.decision }
 }

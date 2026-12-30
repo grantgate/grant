@@ -39,18 +39,12 @@ import type {
     RunStore,
     StoredRunDetail
 } from '@grantgate/db'
-import { type OrgAccess, stepUpRequired } from './org-access.ts'
+import { said, type Words } from '@grantgate/words'
+import { type OrgAccess, stepUpRequired, wordedStepUp } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { revisionConfig } from './revision-hash.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import {
-    calendarHold,
-    calendarUnreadable,
-    freezeRefusal,
-    mayCancel,
-    runView,
-    timeWindowOf
-} from './run-shared.ts'
+import { calendarHold, freezeRefusal, mayCancel, runView, timeWindowOf } from './run-shared.ts'
 
 /** What an evaluation reads. Writing the decision is left to the route. */
 export type RunDecisionReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
@@ -80,25 +74,34 @@ export type RunDecisionEvaluation =
     | (Ready & { status: 'queued'; completion: Completion })
 
 const refused = (problem: Problem) => ({ kind: 'refused' as const, problem })
-const refusal = (status: 403 | 404 | 409 | 423, code: string, title: string, detail: string): Problem => ({
+
+/** A refusal that a person reads: what said() made of it, under its status and code. */
+const refusedAs = (status: 403 | 404 | 409 | 423, code: string, answer: Sentences): Problem => ({
     status,
     code,
-    title,
-    detail
+    ...answer
 })
+type Sentences = { title: string; detail: string; words: Words }
 
-export const runNotFound = refusal(404, 'not_found', 'Run not found', 'Choose a run in your organization.')
+export const runNotFound = refusedAs(
+    404,
+    'not_found',
+    said('not_found.run', { title: 'Run not found', detail: 'Choose a run in your organization.' })
+)
 /** What a decision refused for want of step-up is called, and what to do once confirmed. */
 export const STEP_UP_DECISION = ['This decision', 'send your decision again'] as const
 const changedSession = (sent: 'decision' | 'cancellation') =>
-    refusal(
+    refusedAs(
         409,
         'auth.session_changed',
-        'The current session changed',
-        `Check that you are signed in with the right account and organization, then send your ${sent} again.`
+        said(`auth.session_changed.${sent}`, {
+            title: 'The current session changed',
+            detail: `Check that you are signed in with the right account and organization, then send your ${sent} again.`
+        })
     )
 export const sessionChanged = changedSession('decision')
 export const cancellationSessionChanged = changedSession('cancellation')
+
 const undecidable = 'so it can no longer be approved or rejected here.'
 const startAgain = 'If it is still needed, start a new run.'
 /** What someone can do about a run by its status (10 §12). Never invites a second run beside a live one. */
@@ -132,57 +135,99 @@ async function finishedByHand(store: ModeReads, orgId: string, runId: string): P
     return !!snapshot && resultModeOf(snapshot.action) === 'manual'
 }
 
+/** The ways a run can stand, as `run.invalid_transition.decide` words what comes next. */
+const STEPS = {
+    created: 'created',
+    awaiting_approval: 'awaiting_approval',
+    blocked: 'blocked',
+    queued: 'queued',
+    running: 'running',
+    succeeded: 'succeeded',
+    rejected: 'start_again',
+    expired: 'start_again',
+    cancelled: 'start_again',
+    failed: 'start_again',
+    dispatch_failed: 'dispatch_failed',
+    timed_out: 'timed_out'
+} as const satisfies Record<RunStatus, string>
+
 /** `nextStep`, for this run. */
-export async function nextStepOf(store: ModeReads, orgId: string, run: StoredRunDetail): Promise<string> {
-    if (workedOn(run))
-        return `It is a checklist being worked through, ${undecidable} If it must not go on, ${mayEndChecklist}.`
-    if (run.status === 'running' && (await finishedByHand(store, orgId, run.id)))
-        return `A person finishes this run, ${undecidable} If it must not go on, ${endedByHand}`
-    return nextStep[run.status]
+export async function nextStepOf(store: ModeReads, orgId: string, run: StoredRunDetail) {
+    if (workedOn(run)) {
+        const text = `It is a checklist being worked through, ${undecidable} If it must not go on, ${mayEndChecklist}.`
+
+        return { step: 'checklist' as const, text }
+    }
+    if (run.status === 'running' && (await finishedByHand(store, orgId, run.id))) {
+        const text = `A person finishes this run, ${undecidable} If it must not go on, ${endedByHand}`
+
+        return { step: 'by_hand' as const, text }
+    }
+
+    return { step: STEPS[run.status], text: nextStep[run.status] }
 }
-export const notWaiting = async (
-    store: ModeReads,
-    orgId: string,
-    run: StoredRunDetail
-): Promise<Problem> => ({
-    ...refusal(
-        409,
-        'run.invalid_transition',
-        'Run is not waiting for approval',
-        `The run is ${run.status}. ${await nextStepOf(store, orgId, run)}`
-    ),
-    run: runView(run)
-})
+export const notWaiting = async (store: ModeReads, orgId: string, run: StoredRunDetail): Promise<Problem> => {
+    const { step, text } = await nextStepOf(store, orgId, run)
+
+    return {
+        ...refusedAs(
+            409,
+            'run.invalid_transition',
+            said('run.invalid_transition.decide', {
+                params: { step },
+                title: 'Run is not waiting for approval',
+                detail: `The run is ${run.status}. ${text}`
+            })
+        ),
+        run: runView(run)
+    }
+}
 const needsPermission: Problem = {
-    ...refusal(403, 'auth.forbidden', 'Needs run.approve', 'Ask a project admin for an approver role.'),
+    ...refusedAs(
+        403,
+        'auth.forbidden',
+        said('auth.forbidden.approve', {
+            title: 'Needs run.approve',
+            detail: 'Ask a project admin for an approver role.'
+        })
+    ),
     permission: 'run.approve'
 }
-const invalidConfig = refusal(
+const invalidConfig = refusedAs(
     409,
     'run.invalid_config',
-    'Run configuration could not be verified',
-    'Ask a Grant administrator to check the stored run and its configuration revisions.'
+    said('run.invalid_config.decision', {
+        title: 'Run configuration could not be verified',
+        detail: 'Ask a Grant administrator to check the stored run and its configuration revisions.'
+    })
 )
-const projectArchived = refusal(
+const projectArchived = refusedAs(
     409,
     'project.archived',
-    'Project archived',
-    'This run cannot be approved while its project is archived. Reject or cancel it, or restore the project.'
+    said('project.archived.decision', {
+        title: 'Project archived',
+        detail: 'This run cannot be approved while its project is archived. Reject or cancel it, or restore the project.'
+    })
 )
-const revisionChanged = refusal(
+const revisionChanged = refusedAs(
     409,
     'run.stale_revision',
-    'Release or configuration changed',
-    `This run can no longer be decided on. If it still holds the lock, ${mayCancel}. Then start a new run for the current release.`
+    said('run.stale_revision.decision', {
+        title: 'Release or configuration changed',
+        detail: `This run can no longer be decided on. If it still holds the lock, ${mayCancel}. Then start a new run for the current release.`
+    })
 )
 
 const byDeadline = (deadline: Date) => `before its approval deadline at ${deadline.toISOString()}`
 const releaseUnavailable = (status: ReleaseStatus, deadline: Date): Problem => ({
-    ...refusal(
+    ...refusedAs(
         409,
         'run.unavailable',
-        'Action unavailable',
-        `This approval was not recorded, because the action is not available while the release is ${status}. Approve the run again if that changes ${byDeadline(deadline)}, or reject it to release its lock.`
+        said('run.unavailable.decision', {
+            params: { status, deadlineAt: deadline.toISOString() },
+            title: 'Action unavailable',
+            detail: `This approval was not recorded, because the action is not available while the release is ${status}. Approve the run again if that changes ${byDeadline(deadline)}, or reject it to release its lock.`
+        })
     ),
     reason: 'AVAILABILITY'
 })
@@ -194,26 +239,48 @@ function judgeCalendar(
     deadline: Date
 ) {
     const calendar = calendarAt(environment, now, timezone)
-    if (calendar.kind === 'unavailable')
+    if (calendar.kind === 'unavailable') {
         return {
-            refusal: calendarUnreadable(
-                'This approval was not recorded. Ask a Grant administrator to check the calendar of the environment.'
+            refusal: refusedAs(
+                409,
+                'run.policy_unavailable',
+                said('run.policy_unavailable.decision', {
+                    title: 'Calendar policy could not be evaluated',
+                    detail: 'This approval was not recorded. Ask a Grant administrator to check the calendar of the environment.'
+                })
             )
         }
+    }
     // require_approval asks for an approval, which a reached quorum already has.
     const hold = calendarHold(calendar.state)
     if (!hold) return { timeWindow: timeWindowOf(calendar.state) }
-    let next = `Approve the run again if the business hours of the environment open ${byDeadline(deadline)}, or reject it to release its lock.`
-    if (hold.ends) {
-        // A deadline no later than the end leaves no time to approve after it.
-        next =
-            deadline <= hold.ends
-                ? 'The run expires before the freeze ends. Reject it to release its lock now; if it is still needed, start a new run after the freeze ends.'
-                : `Approve the run again after the freeze ends, ${byDeadline(deadline)}.`
+
+    return { refusal: freezeRefusal(hold, heldDecision(hold, deadline)) }
+}
+
+/** What an approval is told that a freeze or closed business hours keep from queuing the run. */
+function heldDecision({ title, ends }: NonNullable<ReturnType<typeof calendarHold>>, deadline: Date) {
+    const params = { deadlineAt: deadline.toISOString() }
+    if (!ends) {
+        return said('run.freeze_active.decide_outside_hours', {
+            params,
+            title,
+            detail: `This approval was not recorded. Approve the run again if the business hours of the environment open ${byDeadline(deadline)}, or reject it to release its lock.`
+        })
     }
-    return {
-        refusal: freezeRefusal(hold, { title: hold.title, detail: `This approval was not recorded. ${next}` })
+    // A deadline no later than the end leaves no time to approve after it.
+    if (deadline <= ends) {
+        return said('run.freeze_active.decide_expires_first', {
+            title,
+            detail: 'This approval was not recorded. The run expires before the freeze ends. Reject it to release its lock now; if it is still needed, start a new run after the freeze ends.'
+        })
     }
+
+    return said('run.freeze_active.decide_after', {
+        params,
+        title,
+        detail: `This approval was not recorded. Approve the run again after the freeze ends, ${byDeadline(deadline)}.`
+    })
 }
 
 /** The run, only while it and its project belong to the organization. */
@@ -257,6 +324,22 @@ export interface RunDecisionVote {
     /** Null, or trimmed and within prepareVote's limits (packages/db/src/run-decision.ts): the store reports
      * an invalid comment as stale evidence, which reading again cannot repair. */
     comment: string | null
+}
+
+/** Why nobody decides on a run of their own. */
+function ownRun(decision: RunApprovalDecision) {
+    const title = 'You cannot decide on your own run'
+    if (decision === 'rejected') {
+        return said('approval.self_approval.reject', {
+            title,
+            detail: 'To stop this run, cancel it, or ask another eligible approver to reject it.'
+        })
+    }
+
+    return said('approval.self_approval.approve', {
+        title,
+        detail: 'Ask another eligible approver to approve or reject it.'
+    })
 }
 
 /**
@@ -347,25 +430,27 @@ export async function evaluateRunDecision(
     if (outcome.kind === 'already_approved') return { kind: 'decided', decision: 'approved' }
     if (outcome.kind === 'expired')
         return refuseUnlessMoved(
-            refusal(409, 'approval.expired', 'Approval deadline passed', 'Start a new run to ask again.')
+            refusedAs(
+                409,
+                'approval.expired',
+                said('approval.expired', {
+                    title: 'Approval deadline passed',
+                    detail: 'Start a new run to ask again.'
+                })
+            )
         )
     // Only the requester rule depends on who asked: eligible for anyone else's run means self-approval.
     if (outcome.kind === 'ineligible')
         return refuseUnlessMoved(
             mayApprove(userId, '')
-                ? refusal(
-                      403,
-                      'approval.self_approval',
-                      'You cannot decide on your own run',
-                      decision === 'rejected'
-                          ? 'To stop this run, cancel it, or ask another eligible approver to reject it.'
-                          : 'Ask another eligible approver to approve or reject it.'
-                  )
-                : refusal(
+                ? refusedAs(403, 'approval.self_approval', ownRun(decision))
+                : refusedAs(
                       403,
                       'approval.not_eligible',
-                      'Not an approver of this run',
-                      'Ask a project admin to allow your role or verified email, or ask another approver.'
+                      said('approval.not_eligible', {
+                          title: 'Not an approver of this run',
+                          detail: 'Ask a project admin to allow your role or verified email, or ask another approver.'
+                      })
                   )
         )
     if (outcome.kind !== 'record')
@@ -392,7 +477,7 @@ export async function evaluateRunDecision(
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(sessionChanged)
     const stepUpUntil = needsStepUp(action, environment) ? (sessionValidUntil(session, true) as number) : null
     if (stepUpUntil !== null && !(isFresh(session, clock.now()) && now.getTime() < stepUpUntil))
-        return refuseUnlessMoved(stepUpRequired(...STEP_UP_DECISION))
+        return refuseUnlessMoved(wordedStepUp(stepUpRequired(...STEP_UP_DECISION), 'decision'))
 
     const evidence: EvaluatedVote = {
         voteId: ids.next(),
@@ -450,11 +535,13 @@ export type RunCancellationEvaluation =
     | { kind: 'ready'; evidence: EvaluatedCancellation }
 
 const needsCancel: Problem = {
-    ...refusal(
+    ...refusedAs(
         403,
         'auth.forbidden',
-        'Needs run.cancel',
-        'Only the person who asked for this run, a project admin or an organization owner or admin can cancel it.'
+        said('auth.forbidden.cancel', {
+            title: 'Needs run.cancel',
+            detail: 'Only the person who asked for this run, a project admin or an organization owner or admin can cancel it.'
+        })
     ),
     permission: 'run.cancel'
 }
@@ -478,6 +565,22 @@ const cancelStep: Record<RunStatus, string> = {
         'Grant could not start it or lost track of it, so there is nothing to cancel here. Check your CI or provider.',
     timed_out: 'It may still be running or have succeeded. Check your CI or provider.'
 }
+
+/** The step of `cancelStep` that says the same, as `run.invalid_transition.cancel` words it. */
+const CANCEL_STEPS = {
+    created: 'created',
+    awaiting_approval: 'confirm',
+    blocked: 'confirm',
+    queued: 'confirm',
+    running: 'running',
+    succeeded: 'ended',
+    rejected: 'ended',
+    expired: 'ended',
+    cancelled: 'ended',
+    failed: 'ended',
+    dispatch_failed: 'dispatch_failed',
+    timed_out: 'timed_out'
+} as const satisfies Record<RunStatus, string>
 
 /** When the run was claimed to be sent; where that cannot be read, when it was last written. */
 function claimedAt({ executorState, updatedAt }: StoredRunDetail): number {
@@ -514,28 +617,38 @@ export async function evaluateRunCancellation(
     if (!requester && !orgWide && !roles.length) return refused(needsCancel)
     if (run.status === 'cancelled') return { kind: 'cancelled', run }
     const cancellable = (CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(run.status)
-    const notNow = (step: string) =>
-        refused({
-            ...refusal(
-                409,
-                'run.invalid_transition',
-                'Run cannot be cancelled',
-                `The run is ${run.status}. ${step}`
-            ),
-            run: runView(run)
-        })
+    const told = `The run is ${run.status}.`
+    const refuseNow = (answer: Sentences) =>
+        refused({ ...refusedAs(409, 'run.invalid_transition', answer), run: runView(run) })
+    const notNow = (step: (typeof CANCEL_STEPS)[RunStatus] | 'checklist' | 'by_hand', text: string) =>
+        refuseNow(
+            said('run.invalid_transition.cancel', {
+                params: { step },
+                title: 'Run cannot be cancelled',
+                detail: `${told} ${text}`
+            })
+        )
     if (workedOn(run))
         return notNow(
+            'checklist',
             `It is a checklist being worked through, so there is nothing to cancel: ${mayEndChecklist}, or it ends at its time limit.`
         )
     if (run.status === 'running' && (await finishedByHand(store, orgId, run.id)))
-        return notNow(`A person finishes this run, so there is nothing to cancel: ${endedByHand}`)
-    if (!cancellable || (run.dispatchUncertain && !mayStillBeRunning)) return notNow(cancelStep[run.status])
+        return notNow('by_hand', `A person finishes this run, so there is nothing to cancel: ${endedByHand}`)
+    if (!cancellable || (run.dispatchUncertain && !mayStillBeRunning))
+        return notNow(CANCEL_STEPS[run.status], cancelStep[run.status])
     const over = claimedAt(run) + IN_FLIGHT_GRACE_MS
-    if (run.dispatchUncertain && now.getTime() < over)
-        return notNow(
-            `Grant may still be sending it. Send the cancellation again after ${new Date(over).toISOString()}.`
+    if (run.dispatchUncertain && now.getTime() < over) {
+        const afterAt = new Date(over).toISOString()
+
+        return refuseNow(
+            said('run.invalid_transition.sending', {
+                params: { afterAt },
+                title: 'Run cannot be cancelled',
+                detail: `${told} Grant may still be sending it. Send the cancellation again after ${afterAt}.`
+            })
         )
+    }
 
     const validUntil = sessionValidUntil(session, false)
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(cancellationSessionChanged)
