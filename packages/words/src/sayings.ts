@@ -53,6 +53,8 @@ const cancelSteps = [
     'by_hand'
 ] as const
 
+const githubOperations = ['installation', 'token', 'start', 'branch', 'run', 'cancel', 'search'] as const
+
 export const SAYINGS = {
     // Why a button cannot be pressed.
     'auth.forbidden.action_run': { fields: titled, params: {} },
@@ -295,5 +297,62 @@ export const SAYINGS = {
     'provider.unavailable': { fields: hint, params: {} },
     'provider.response_too_large': { fields: hint, params: {} },
     'provider.unknown': { fields: hint, params: {} },
-    'provider.wait_rate_limit': { fields: hint, params: {} }
+    'provider.wait_rate_limit': { fields: hint, params: {} },
+    // What the GitHub connector says of a call for a run.
+    'github.no_client_id': { fields: advised, params: {} },
+    'github.not_https': { fields: message, params: { name: 'string' } },
+    'github.failed': {
+        fields: message,
+        params: { of: githubOperations, name: 'string', repo: 'string', status: 'number' }
+    },
+    'github.unusable': {
+        fields: message,
+        params: { of: githubOperations, name: 'string', repo: 'string', answer: ['not_json', 'incomplete'] }
+    },
+    'github.check_api_url': { fields: hint, params: {} },
+    'github.check_run_and_url': { fields: hint, params: {} },
+    'github.app_refused': { fields: advised, params: {} },
+    'github.not_installed': { fields: advised, params: { repo: 'string' } },
+    'github.may_not_use': { fields: advised, params: { scope: 'string', repo: 'string' } },
+    'github.stale': { fields: hint, params: {} },
+    'github.incomplete': { fields: message, params: {} },
+    'github.string_inputs': { fields: message, params: {} },
+    'github.in_mapping': { fields: message, params: {} },
+    'github.no_grant_context': { fields: message, params: {} },
+    'github.too_many_inputs': { fields: message, params: { max: 'number', count: 'number' } },
+    'github.inputs_too_large': { fields: message, params: { kb: 'number' } },
+    'github.redirected': { fields: message, params: {} },
+    'github.unexpected_response': { fields: message, params: {} },
+    'github.compat_unread': { fields: advised, params: {} },
+    'github.no_repo_on_run': { fields: message, params: {} },
+    'github.no_workflow': { fields: advised, params: { workflow: 'string', repo: 'string', ref: 'string' } },
+    'github.may_not_run': { fields: advised, params: { repo: 'string' } },
+    'github.value_not_allowed': { fields: advised, params: { workflow: 'string', name: 'string' } },
+    'github.value_not_allowed_some': { fields: advised, params: { workflow: 'string' } },
+    'github.too_many_declared': { fields: advised, params: { workflow: 'string' } },
+    'github.cannot_parse': { fields: advised, params: { workflow: 'string', repo: 'string', ref: 'string' } },
+    'github.disabled': { fields: advised, params: { workflow: 'string', repo: 'string' } },
+    'github.no_trigger': { fields: advised, params: { workflow: 'string' } },
+    'github.no_default_branch': { fields: advised, params: { ref: 'string', repo: 'string' } },
+    'github.no_ref': { fields: advised, params: { ref: 'string', repo: 'string' } },
+    'github.undeclared': {
+        fields: advised,
+        params: { workflow: 'string', listed: ['none', 'all', 'more'], names: 'list', context: ['yes', 'no'] }
+    },
+    'github.empty_value': { fields: advised, params: { workflow: 'string', name: 'string' } },
+    'github.value_refused': { fields: advised, params: { workflow: 'string', name: 'string' } },
+    'github.input_missing': { fields: advised, params: { workflow: 'string' } },
+    'github.input_missing_named': { fields: advised, params: { workflow: 'string', name: 'string' } },
+    'github.refused': { fields: advised, params: { workflow: 'string', repo: 'string', ref: 'string' } },
+    'github.token_refused': { fields: message, params: {} },
+    'github.token_retry': { fields: hint, params: {} },
+    'github.token_check': { fields: hint, params: {} },
+    'github.cannot_correlate': { fields: advised, params: {} },
+    'github.prepare_failed': { fields: advised, params: {} },
+    'github.already_finished': { fields: advised, params: { id: 'string' } },
+    'github.see_run_state': { fields: hint, params: {} },
+    'github.no_context_to_search': { fields: advised, params: {} },
+    'github.unmarked_run': { fields: advised, params: { workflow: 'string' } },
+    'github.capped': { fields: advised, params: { count: 'number', workflow: 'string' } },
+    'github.wait_then_look': { fields: hint, params: {} }
 } as const satisfies Record<string, Saying>

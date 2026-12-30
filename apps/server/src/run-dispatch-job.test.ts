@@ -98,6 +98,25 @@ describe.each(PROVIDERS)('a queued run sent to %s', (provider) => {
     })
 })
 
+// Said only of a send like this, through core: the page reads it beside Grant's advice.
+describe('a dispatch GitHub redirects', () => {
+    it('is held with an error that keeps what the redirect is called', async () => {
+        const runId = await queuedFor('github')
+        github.failNext('dispatch', { status: 307, headers: { location: 'https://elsewhere.acme.example' } })
+
+        await deliver()
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect((await eventsOf(runId)).find(([type]) => type === 'error')?.[1]).toMatchObject({
+            message: expect.stringContaining('GitHub redirected the dispatch request.'),
+            words: {
+                message: [{ id: 'github.redirected' }],
+                hint: [{ id: 'failure.look_before_another' }]
+            }
+        })
+    })
+})
+
 describe('a provider that asks to wait', () => {
     const limited = () => github.failNext('dispatch', { status: 429, headers: { 'retry-after': '30' } })
 

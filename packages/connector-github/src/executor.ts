@@ -13,19 +13,24 @@ import {
     type Executor,
     type ExecutorValidationInput,
     type ExternalRef,
+    type Joined,
+    joined,
     type Logger,
     MASK,
     MAX_PROVIDER_MESSAGE,
     RUN_TOKEN_LENGTH,
     type StatusReport,
+    said,
     textAround,
-    type ValidationIssue
+    type ValidationIssue,
+    type Words
 } from '@grantgate/connector-sdk'
 import {
     GitHubClient,
     githubError,
     INCOMPLETE,
     jsonOf,
+    type Operation,
     type Permissions,
     PUBLIC_API,
     splitRepo,
@@ -77,20 +82,29 @@ export interface WorkflowDispatchConfig {
     includeGrantContext: boolean
 }
 
+/** A sentence and its advice as Grant writes them, with what names both. */
+interface Told {
+    message: string
+    hint?: string
+    words?: Words | Joined
+}
+
 /** A search that cannot answer. Searching again would not change that. Its hint says to look first. */
-const inconclusive = (message: string, hint: string) =>
+const inconclusive = ({ message, hint, words }: Told) =>
     new ConnectorError('unknown', message, {
         retryable: false,
         sentToProvider: 'yes',
-        hint,
-        hintLooksFirst: true
+        hintLooksFirst: true,
+        ...(hint && { hint }),
+        ...(words && { words })
     })
 
-const notSent = (message: string, hint?: string) =>
+const notSent = ({ message, hint, words }: Parameters<typeof inconclusive>[0]) =>
     new ConnectorError('invalid_request', message, {
         retryable: false,
         sentToProvider: 'no',
-        ...(hint && { hint })
+        ...(hint && { hint }),
+        ...(words && { words })
     })
 
 /**
@@ -245,7 +259,10 @@ function requireConfig(raw: unknown): WorkflowDispatchConfig {
     const [first] = issues
 
     if (first) {
-        throw notSent(`The action's GitHub settings are incomplete: ${first.message}`)
+        const lead = said('github.incomplete', { message: "The action's GitHub settings are incomplete:" })
+        const { message, words } = joined([lead, { message: first.message }], [])
+
+        throw notSent({ message, ...(words && { words }) })
     }
 
     return config as WorkflowDispatchConfig
@@ -253,7 +270,11 @@ function requireConfig(raw: unknown): WorkflowDispatchConfig {
 
 function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): Record<string, string> {
     if (request.mapping.kind !== 'inputs' && request.mapping.kind !== 'none') {
-        throw notSent('A GitHub workflow takes string inputs, not a JSON body.')
+        throw notSent(
+            said('github.string_inputs', {
+                message: 'A GitHub workflow takes string inputs, not a JSON body.'
+            })
+        )
     }
 
     const inputs = request.mapping.kind === 'inputs' ? { ...request.mapping.values } : {}
@@ -261,25 +282,37 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
     const [problem] = inputNameProblems(Object.keys(inputs))
 
     if (problem) {
-        throw notSent(`${problem.message} (in the action's input mapping)`)
+        const where = said('github.in_mapping', { message: "(in the action's input mapping)" })
+        const { message, words } = joined([{ message: problem.message }, where], [])
+
+        throw notSent({ message, ...(words && { words }) })
     }
 
     if (config.includeGrantContext) {
         if (!request.grantContext) {
-            throw notSent('This action sends grant_context, but the run has none.')
+            throw notSent(
+                said('github.no_grant_context', {
+                    message: 'This action sends grant_context, but the run has none.'
+                })
+            )
         }
 
         inputs[GRANT_CONTEXT_INPUT] = JSON.stringify(request.grantContext)
     }
 
-    if (Object.keys(inputs).length > MAX_INPUTS) {
-        throw notSent(
-            `GitHub accepts at most ${MAX_INPUTS} inputs; this run has ${Object.keys(inputs).length}.`
-        )
+    const count = Object.keys(inputs).length
+
+    if (count > MAX_INPUTS) {
+        const message = `GitHub accepts at most ${MAX_INPUTS} inputs; this run has ${count}.`
+
+        throw notSent(said('github.too_many_inputs', { params: { max: MAX_INPUTS, count }, message }))
     }
 
     if (inputBytes(inputs) > MAX_INPUT_BYTES) {
-        throw notSent(`The inputs add up to more than ${MAX_INPUT_BYTES / 1024} KB.`)
+        const kb = MAX_INPUT_BYTES / 1024
+        const message = `The inputs add up to more than ${kb} KB.`
+
+        throw notSent(said('github.inputs_too_large', { params: { kb }, message }))
     }
 
     return inputs
@@ -332,22 +365,30 @@ async function dispatchError(
     /** The action names no ref: `config.ref` is the default branch, read from the repository. */
     defaulted: boolean
 ): Promise<ConnectorError> {
-    const operation = `Starting ${config.workflow} in ${config.repo}`
+    const { workflow, repo, ref } = config
+    const operation = startOf(config)
     const error = await githubError(response, operation, { now })
-    const said = error.options.providerMessage ?? ''
-    const refine = (message: string, hint: string) => error.amended({ hint }, message)
+    const reported = error.options.providerMessage ?? ''
+    const refine = ({ message, hint, words }: { message: string; hint: string; words: Words }) =>
+        error.amended({ hint, words }, message)
     const sent = (name: string) => Object.hasOwn(inputs, name)
 
     switch (error.code) {
         case 'not_found':
             return refine(
-                `GitHub found no workflow ${config.workflow} in ${config.repo} on ${config.ref}.`,
-                `Check the file name, that it exists on ${config.ref}, and that the App installation includes ${config.repo}.`
+                said('github.no_workflow', {
+                    params: { workflow, repo, ref },
+                    message: `GitHub found no workflow ${workflow} in ${repo} on ${ref}.`,
+                    hint: `Check the file name, that it exists on ${ref}, and that the App installation includes ${repo}.`
+                })
             )
         case 'permission_denied':
             return refine(
-                `The GitHub App may not run workflows in ${config.repo}.`,
-                'Give the App the Actions: Read and write permission, then accept it on the installation.'
+                said('github.may_not_run', {
+                    params: { repo },
+                    message: `The GitHub App may not run workflows in ${repo}.`,
+                    hint: 'Give the App the Actions: Read and write permission, then accept it on the installation.'
+                })
             )
         case 'auth_failed':
             return tokenRefused(error)
@@ -357,96 +398,146 @@ async function dispatchError(
             if (!DISPATCH_REFUSALS.has(response.status)) return error
 
             // First: the value it quotes could read as any of the refusals below.
-            if (said.startsWith("Provided value '")) {
-                const name = NOT_ALLOWED.exec(said)?.[1]
+            if (reported.startsWith("Provided value '")) {
+                const name = NOT_ALLOWED.exec(reported)?.[1]
+                const hint =
+                    'Check the input’s type and options under on.workflow_dispatch.inputs, and map a value it allows.'
 
                 return refine(
                     name !== undefined && sent(name)
-                        ? `${config.workflow} does not allow the value Grant sends for input ${name}.`
-                        : `${config.workflow} does not allow the value of one of its inputs.`,
-                    'Check the input’s type and options under on.workflow_dispatch.inputs, and map a value it allows.'
+                        ? said('github.value_not_allowed', {
+                              params: { workflow, name },
+                              message: `${workflow} does not allow the value Grant sends for input ${name}.`,
+                              hint
+                          })
+                        : said('github.value_not_allowed_some', {
+                              params: { workflow },
+                              message: `${workflow} does not allow the value of one of its inputs.`,
+                              hint
+                          })
                 )
             }
 
-            if (/you may only define up to \d+ `?inputs/i.test(said)) {
+            if (/you may only define up to \d+ `?inputs/i.test(reported)) {
                 return refine(
-                    `GitHub refused ${config.workflow}: too many workflow_dispatch inputs.`,
-                    'Declare and send fewer inputs, combining some into one JSON input. Older GitHub Enterprise Server versions allow only 10.'
+                    said('github.too_many_declared', {
+                        params: { workflow },
+                        message: `GitHub refused ${workflow}: too many workflow_dispatch inputs.`,
+                        hint: 'Declare and send fewer inputs, combining some into one JSON input. Older GitHub Enterprise Server versions allow only 10.'
+                    })
                 )
             }
 
-            if (/failed to parse workflow/i.test(said)) {
+            if (/failed to parse workflow/i.test(reported)) {
                 return refine(
-                    `GitHub cannot read ${config.workflow} on ${config.ref}: the workflow file has an error.`,
-                    `Open the file in ${config.repo} on ${config.ref} in GitHub, correct the error it shows, and run again.`
+                    said('github.cannot_parse', {
+                        params: { workflow, repo, ref },
+                        message: `GitHub cannot read ${workflow} on ${ref}: the workflow file has an error.`,
+                        hint: `Open the file in ${repo} on ${ref} in GitHub, correct the error it shows, and run again.`
+                    })
                 )
             }
 
-            if (/on a disabled workflow/i.test(said)) {
+            if (/on a disabled workflow/i.test(reported)) {
                 return refine(
-                    `${config.workflow} is disabled in ${config.repo}.`,
-                    'Enable it in GitHub: under Actions, choose the workflow and select Enable workflow.'
+                    said('github.disabled', {
+                        params: { workflow, repo },
+                        message: `${workflow} is disabled in ${repo}.`,
+                        hint: 'Enable it in GitHub: under Actions, choose the workflow and select Enable workflow.'
+                    })
                 )
             }
 
-            if (/does not have 'workflow_dispatch' trigger/i.test(said)) {
+            if (/does not have 'workflow_dispatch' trigger/i.test(reported)) {
                 return refine(
-                    `${config.workflow} cannot be started from Grant.`,
-                    'Add `on: workflow_dispatch` to the workflow.'
+                    said('github.no_trigger', {
+                        params: { workflow },
+                        message: `${workflow} cannot be started from Grant.`,
+                        hint: 'Add `on: workflow_dispatch` to the workflow.'
+                    })
                 )
             }
 
-            if (/^No ref found for:/i.test(said)) {
+            if (/^No ref found for:/i.test(reported)) {
                 if (defaulted) {
                     return refine(
-                        `GitHub names ${config.ref} as the default branch of ${config.repo}, but found no such branch.`,
-                        `Check in GitHub that ${config.repo} has a commit on its default branch, then run again.`
+                        said('github.no_default_branch', {
+                            params: { ref, repo },
+                            message: `GitHub names ${ref} as the default branch of ${repo}, but found no such branch.`,
+                            hint: `Check in GitHub that ${repo} has a commit on its default branch, then run again.`
+                        })
                     )
                 }
 
                 return refine(
-                    `GitHub found no branch or tag ${config.ref} in ${config.repo}.`,
-                    `Set the action’s ref to a branch or tag that exists in ${config.repo}.`
+                    said('github.no_ref', {
+                        params: { ref, repo },
+                        message: `GitHub found no branch or tag ${ref} in ${repo}.`,
+                        hint: `Set the action’s ref to a branch or tag that exists in ${repo}.`
+                    })
                 )
             }
 
-            if (/unexpected inputs/i.test(said)) {
-                const listed = new Set([...said.matchAll(/"([^"]*)"/g)].map((match) => match[1]))
-                const names = Object.keys(inputs).filter((name) => listed.has(name))
-                const others = said.length >= MAX_PROVIDER_MESSAGE ? ', and there may be others' : ''
+            if (/unexpected inputs/i.test(reported)) {
+                const quoted = new Set([...reported.matchAll(/"([^"]*)"/g)].map((match) => match[1]))
+                const names = Object.keys(inputs).filter((name) => quoted.has(name))
+                const cut = reported.length >= MAX_PROVIDER_MESSAGE
+                const listed = names.length === 0 ? 'none' : cut ? 'more' : 'all'
+                const others = cut ? ', and there may be others' : ''
+                const which = names.length > 0 ? ` Not declared: ${names.join(', ')}${others}.` : ''
+                const context = config.includeGrantContext ? 'yes' : 'no'
 
                 return refine(
-                    `${config.workflow} does not declare every input Grant sends.${names.length > 0 ? ` Not declared: ${names.join(', ')}${others}.` : ''}`,
-                    `Declare every input the action sends${config.includeGrantContext ? ', grant_context too,' : ''} under on.workflow_dispatch.inputs.`
+                    said('github.undeclared', {
+                        params: { workflow, listed, names, context },
+                        message: `${workflow} does not declare every input Grant sends.${which}`,
+                        hint: `Declare every input the action sends${context === 'yes' ? ', grant_context too,' : ''} under on.workflow_dispatch.inputs.`
+                    })
                 )
             }
 
-            if (/required input/i.test(said)) {
-                const name = MISSING.exec(said)?.[1]
+            if (/required input/i.test(reported)) {
+                const name = MISSING.exec(reported)?.[1]
 
                 if (name !== undefined && sent(name)) {
-                    return inputs[name] === ''
-                        ? refine(
-                              `${config.workflow} needs a value for the input ${name}, and the action sends it empty.`,
-                              'Map it in the action to something that always has a value.'
-                          )
-                        : refine(
-                              `GitHub did not accept the value Grant sends for input ${name} of ${config.workflow}.`,
-                              'Check that input under on.workflow_dispatch.inputs and what the action maps to it.'
-                          )
+                    return refine(
+                        inputs[name] === ''
+                            ? said('github.empty_value', {
+                                  params: { workflow, name },
+                                  message: `${workflow} needs a value for the input ${name}, and the action sends it empty.`,
+                                  hint: 'Map it in the action to something that always has a value.'
+                              })
+                            : said('github.value_refused', {
+                                  params: { workflow, name },
+                                  message: `GitHub did not accept the value Grant sends for input ${name} of ${workflow}.`,
+                                  hint: 'Check that input under on.workflow_dispatch.inputs and what the action maps to it.'
+                              })
+                    )
                 }
+
+                const hint = 'Map that input in the action.'
 
                 return refine(
                     name === undefined
-                        ? `${config.workflow} needs an input the action does not send.`
-                        : `${config.workflow} needs the input ${name}, which the action does not send.`,
-                    'Map that input in the action.'
+                        ? said('github.input_missing', {
+                              params: { workflow },
+                              message: `${workflow} needs an input the action does not send.`,
+                              hint
+                          })
+                        : said('github.input_missing_named', {
+                              params: { workflow, name },
+                              message: `${workflow} needs the input ${name}, which the action does not send.`,
+                              hint
+                          })
                 )
             }
 
             return refine(
-                `GitHub refused to start ${config.workflow}.`,
-                `Open ${config.workflow} in ${config.repo} on GitHub and try to start it there on ${config.ref}: GitHub shows its own reason.`
+                said('github.refused', {
+                    params: { workflow, repo, ref },
+                    message: `GitHub refused to start ${workflow}.`,
+                    hint: `Open ${workflow} in ${repo} on GitHub and try to start it there on ${ref}: GitHub shows its own reason.`
+                })
             )
         }
         default:
@@ -460,20 +551,39 @@ async function dispatchError(
  */
 const tokenRefused = (
     error: ConnectorError,
-    hint = 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
-) => error.amended({ retryable: true, sentToProvider: 'no', hint }, 'GitHub refused the installation token.')
+    advice: { hint: string; words: Words } = said('github.token_retry', {
+        hint: 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
+    })
+) => {
+    const refused = said('github.token_refused', { message: 'GitHub refused the installation token.' })
+    const { message, hint, words } = joined([refused], [advice])
+
+    return error.amended({ retryable: true, sentToProvider: 'no', hint, ...(words && { words }) }, message)
+}
 
 /**
  * For a read: no attempt is promised. The last lookup for a run is followed by none, and its hint is shown
  * with the run's failure, where "the next attempt" would read as another dispatch.
  */
-const READ_TOKEN_REFUSED = 'If it happens again, check the App installation and its permissions.'
+const READ_TOKEN_REFUSED = said('github.token_check', {
+    hint: 'If it happens again, check the App installation and its permissions.'
+})
 
 const cannotCorrelate = () =>
     notSent(
-        'This GitHub does not say which run a dispatch started, so Grant finds the run by the grant:<run id> marker in its run-name, which needs grant_context.',
-        'Turn includeGrantContext on, declare grant_context in the workflow and put grant:<run id> in its run-name; or use the fire_and_forget result mode.'
+        said('github.cannot_correlate', {
+            message:
+                'This GitHub does not say which run a dispatch started, so Grant finds the run by the grant:<run id> marker in its run-name, which needs grant_context.',
+            hint: 'Turn includeGrantContext on, declare grant_context in the workflow and put grant:<run id> in its run-name; or use the fire_and_forget result mode.'
+        })
     )
+
+const startOf = ({ workflow, repo }: WorkflowDispatchConfig): Operation => ({
+    text: `Starting ${workflow} in ${repo}`,
+    of: 'start',
+    name: workflow,
+    repo
+})
 
 /** Errors before the dispatch request leave Grant: whatever they say, GitHub never saw the dispatch. */
 async function beforeDispatch<T>(log: Logger, step: () => Promise<T>): Promise<T> {
@@ -488,14 +598,15 @@ async function beforeDispatch<T>(log: Logger, step: () => Promise<T>): Promise<T
         // answers is a ConnectorError by now). It also happened before the dispatch left, so it must not
         // look like a dispatch that may have started.
         log.warn('Preparing a GitHub request failed unexpectedly', { errorName: classNameOf(error) })
+        const { message, hint, words } = said('github.prepare_failed', {
+            message: 'Preparing the GitHub request failed.',
+            hint: 'Check Grant’s server log, and that its database is up.'
+        })
+
         throw new ConnectorError(
             'unknown',
-            'Preparing the GitHub request failed.',
-            {
-                retryable: true,
-                sentToProvider: 'no',
-                hint: 'Check Grant’s server log, and that its database is up.'
-            },
+            message,
+            { retryable: true, sentToProvider: 'no', hint, words },
             error
         )
     }
@@ -505,7 +616,11 @@ const repoOf = (ref: ExternalRef, state: Record<string, unknown> | undefined) =>
     const repo = ref.data?.repo ?? state?.repo
 
     if (typeof repo !== 'string' || !splitRepo(repo)) {
-        throw notSent('The run does not say which GitHub repository it ran in.')
+        throw notSent(
+            said('github.no_repo_on_run', {
+                message: 'The run does not say which GitHub repository it ran in.'
+            })
+        )
     }
 
     return repo
@@ -536,14 +651,18 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
     }
 
     /** What GitHub's refusal of a call made with an installation token means. */
-    async function refusal(response: Response, operation: string, tokenHint?: string) {
+    async function refusal(
+        response: Response,
+        operation: Operation,
+        tokenHint?: { hint: string; words: Words }
+    ) {
         const error = await githubError(response, operation, { now: ctx.clock.now() })
 
         return error.code === 'auth_failed' ? tokenRefused(error, tokenHint) : error
     }
 
     async function defaultBranch(repo: string): Promise<string> {
-        const operation = `Reading the default branch of ${repo}`
+        const operation: Operation = { text: `Reading the default branch of ${repo}`, of: 'branch', repo }
         const response = await withToken(repo, DESCRIBE, (token) =>
             github().request(`/repos/${repo}`, { operation: 'repository', token })
         )
@@ -568,14 +687,24 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const token = await beforeDispatch(ctx.log, () => github().installationToken(config.repo, WRITE))
             const ref = config.ref ?? (await beforeDispatch(ctx.log, () => defaultBranch(config.repo)))
             const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status)
-            const redirected = (status: number) =>
-                new ConnectorError(
-                    'unknown',
-                    isRedirect(status)
-                        ? 'GitHub redirected the dispatch request. Check the configured API URL and look for the run before retrying.'
-                        : 'GitHub sent an unexpected dispatch response. Check the provider for the run before retrying.',
-                    { retryable: false, sentToProvider: 'unknown', providerStatus: status }
-                )
+            const redirected = (status: number) => {
+                const { message, words } = isRedirect(status)
+                    ? said('github.redirected', {
+                          message:
+                              'GitHub redirected the dispatch request. Check the configured API URL and look for the run before retrying.'
+                      })
+                    : said('github.unexpected_response', {
+                          message:
+                              'GitHub sent an unexpected dispatch response. Check the provider for the run before retrying.'
+                      })
+
+                return new ConnectorError('unknown', message, {
+                    retryable: false,
+                    sentToProvider: 'unknown',
+                    providerStatus: status,
+                    words
+                })
+            }
             const send = async (runDetails: boolean) => {
                 try {
                     const { path, body } = dispatchCall(config, ref, inputs, runDetails)
@@ -603,15 +732,17 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             try {
                 runDetails = await github().acceptsRunDetails()
             } catch {
-                throw new ConnectorError(
-                    'unavailable',
-                    'Grant could not read GitHub dispatch compatibility settings.',
-                    {
-                        retryable: true,
-                        sentToProvider: 'no',
-                        hint: 'Check the connector cache and retry when it is available.'
-                    }
-                )
+                const { message, hint, words } = said('github.compat_unread', {
+                    message: 'Grant could not read GitHub dispatch compatibility settings.',
+                    hint: 'Check the connector cache and retry when it is available.'
+                })
+
+                throw new ConnectorError('unavailable', message, {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    hint,
+                    words
+                })
             }
 
             if (!runDetails && marker) {
@@ -637,13 +768,15 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             if (response.status === 200) {
                 const body = await jsonOf<{ workflow_run_id?: number; html_url?: string }>(
                     response,
-                    `Starting ${config.workflow} in ${config.repo}`,
+                    startOf(config),
                     // Any object: GitHub accepted the dispatch, and without a run id the run is looked for.
                     () => true,
                     {
                         // A run may have started: it is looked for, never dispatched again.
                         sentToProvider: 'unknown',
-                        hint: 'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+                        hint: said('github.check_run_and_url', {
+                            hint: 'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+                        })
                     }
                 )
 
@@ -733,14 +866,16 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 })
             )
 
+            const operation: Operation = { text: `Reading GitHub run ${ref.id}`, of: 'run', name: ref.id }
+
             if (!response.ok) {
-                throw await refusal(response, `Reading GitHub run ${ref.id}`, READ_TOKEN_REFUSED)
+                throw await refusal(response, operation, READ_TOKEN_REFUSED)
             }
 
             return mapWorkflowRun(
                 await jsonOf<WorkflowRunJson>(
                     response,
-                    `Reading GitHub run ${ref.id}`,
+                    operation,
                     // Without a conclusion a completed run would read as failed, which is final.
                     (run) =>
                         run.status === 'completed'
@@ -761,18 +896,29 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                const error = await refusal(response, `Cancelling GitHub run ${ref.id}`)
+                const error = await refusal(response, {
+                    text: `Cancelling GitHub run ${ref.id}`,
+                    of: 'cancel',
+                    name: ref.id
+                })
 
                 if (error.code !== 'conflict') throw error
 
-                throw /that is completed/i.test(error.options.providerMessage ?? '')
-                    ? error.amended(
-                          { hint: 'Nothing needs cancelling: open the run in GitHub to see how it ended.' },
-                          `GitHub did not cancel run ${ref.id}: it has already finished.`
-                      )
-                    : error.amended({
-                          hint: 'Open the run in GitHub to see its state: it may have finished just now.'
-                      })
+                if (/that is completed/i.test(error.options.providerMessage ?? '')) {
+                    const { message, hint, words } = said('github.already_finished', {
+                        params: { id: ref.id },
+                        message: `GitHub did not cancel run ${ref.id}: it has already finished.`,
+                        hint: 'Nothing needs cancelling: open the run in GitHub to see how it ended.'
+                    })
+
+                    throw error.amended({ hint, words }, message)
+                }
+
+                throw error.amended(
+                    said('github.see_run_state', {
+                        hint: 'Open the run in GitHub to see its state: it may have finished just now.'
+                    })
+                )
             }
         },
 
@@ -783,8 +929,11 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             // is none.
             if (!config.includeGrantContext) {
                 throw inconclusive(
-                    'This action sends no grant_context, so its runs carry no grant:<run id> marker, and finding none cannot show that none was started.',
-                    'Check the repository’s Actions for the run before running the action again. Turn includeGrantContext on, declare grant_context and put grant:<run id> in the run-name, so that Grant can find later ones.'
+                    said('github.no_context_to_search', {
+                        message:
+                            'This action sends no grant_context, so its runs carry no grant:<run id> marker, and finding none cannot show that none was started.',
+                        hint: 'Check the repository’s Actions for the run before running the action again. Turn includeGrantContext on, declare grant_context and put grant:<run id> in the run-name, so that Grant can find later ones.'
+                    })
                 )
             }
             // A minute of slack for clock drift between Grant and GitHub.
@@ -794,7 +943,11 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const marker = new RegExp(`(^|[^0-9a-z-])grant:${id}(?![0-9a-z-])`, 'i')
 
             try {
-                const operation = `Looking for the run of ${config.workflow}`
+                const operation: Operation = {
+                    text: `Looking for the run of ${config.workflow}`,
+                    of: 'search',
+                    name: config.workflow
+                }
                 // Entries that could not be read: one of them may have been the run.
                 let unread = false
                 // Pages beyond the last one read: the run may be on one of them.
@@ -851,14 +1004,22 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 // Finding nothing says that nothing started only where the run would have been found.
                 if (unmarked) {
                     throw inconclusive(
-                        `A run of ${config.workflow} created around this dispatch carries no grant:<run id> marker at all, and it may be this one: Grant cannot tell whether one was started.`,
-                        'Check the repository’s Actions for the run before running the action again. Put grant:<run id> in the workflow’s run-name, so that Grant can find later ones.'
+                        said('github.unmarked_run', {
+                            params: { workflow: config.workflow },
+                            message: `A run of ${config.workflow} created around this dispatch carries no grant:<run id> marker at all, and it may be this one: Grant cannot tell whether one was started.`,
+                            hint: 'Check the repository’s Actions for the run before running the action again. Put grant:<run id> in the workflow’s run-name, so that Grant can find later ones.'
+                        })
                     )
                 }
                 if (capped) {
+                    const count = CORRELATION_PAGES * CORRELATION_PAGE_SIZE
+
                     throw inconclusive(
-                        `Grant read ${CORRELATION_PAGES * CORRELATION_PAGE_SIZE} runs of ${config.workflow} without finding this one, and there may be more: it cannot tell whether one was started.`,
-                        'Check the repository’s Actions for the run before running the action again.'
+                        said('github.capped', {
+                            params: { count, workflow: config.workflow },
+                            message: `Grant read ${count} runs of ${config.workflow} without finding this one, and there may be more: it cannot tell whether one was started.`,
+                            hint: 'Check the repository’s Actions for the run before running the action again.'
+                        })
                     )
                 }
                 if (unread) {
@@ -869,7 +1030,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'rate_limited') {
                     throw error.amended({
-                        hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.',
+                        ...said('github.wait_then_look', {
+                            hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.'
+                        }),
                         hintLooksFirst: true
                     })
                 }

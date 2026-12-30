@@ -14,7 +14,8 @@ import {
     type FakeFailure,
     type FakeGitHub,
     fakeGitHub,
-    type TestContext
+    type TestContext,
+    untold
 } from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { github } from './index.ts'
@@ -68,7 +69,38 @@ async function setup(
             WEBHOOK_SECRET: 'whsec'
         }
     })
-    executor = github.create(ctx).executors?.['github.workflow_dispatch'] as Executor
+    executor = told(github.create(ctx).executors?.['github.workflow_dispatch'] as Executor)
+}
+
+/** What SafeFetch says of a call that got no answer, which this connector only passes on. */
+const OF_THE_TRANSPORT =
+    /^(Could not |The request |SafeFetch |(The provider|\S+) did not (answer|send)|\S+ answered with )/
+
+/** Whatever a call fails with is read in the reader's language, and says no more there than its English. */
+function told(inner: Executor): Executor {
+    const checked =
+        <A extends unknown[], R>(call: ((...args: A) => Promise<R>) | undefined) =>
+        async (...args: A): Promise<R> => {
+            try {
+                return await (call as (...args: A) => Promise<R>)(...args)
+            } catch (error) {
+                if (error instanceof ConnectorError) {
+                    const { hint, words } = error.options
+                    if (words) expect(untold({ message: error.message, hint, words })).toEqual([])
+                    else expect(error.message).toMatch(OF_THE_TRANSPORT)
+                }
+                throw error
+            }
+        }
+
+    return {
+        ...inner,
+        dispatch: checked(inner.dispatch),
+        preview: checked(inner.preview),
+        status: checked(inner.status),
+        cancel: checked(inner.cancel),
+        correlate: checked(inner.correlate)
+    }
 }
 
 function request(config: Record<string, unknown> = {}, values: Record<string, string> = {}): DispatchRequest {
@@ -877,7 +909,12 @@ describe('dispatch errors', () => {
 
         ctx.secrets.get = () =>
             Promise.reject(
-                new ConnectorError('unavailable', 'No.', { retryable: true, sentToProvider: 'yes' }, cause)
+                new ConnectorError(
+                    'unavailable',
+                    'Could not read.',
+                    { retryable: true, sentToProvider: 'yes' },
+                    cause
+                )
             )
         const error = (await dispatchError(executor.dispatch(request()))) as unknown as ConnectorError
 
