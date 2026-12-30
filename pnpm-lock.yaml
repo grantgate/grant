@@ -265,6 +265,9 @@ importers:
       '@grantgate/templates':
         specifier: workspace:*
         version: link:../../templates
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../../packages/words
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -491,6 +494,9 @@ importers:
       '@grantgate/expression':
         specifier: workspace:*
         version: link:../expression
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../words
     devDependencies:
       fast-check:
         specifier: 4.11.0
@@ -588,6 +594,8 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+
+  packages/words: {}
 
   templates: {}
 

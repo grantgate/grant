@@ -40,8 +40,8 @@ apps/server     Hono on Node: REST API, jobs, serves the built dashboard (compos
 apps/web        React 19 + Vite SPA (TanStack Router/Query, Tailwind v4)
 apps/worker     Cloudflare Workers edition (Phase 6), type-checked only for now
 apps/docs       Starlight documentation site (EN, TH)
-packages/       @grantgate/* libraries: config-model, expression, card-model, core, db, auth,
-                ui, connector-sdk, connector-<name>, sdk, cli
+packages/       @grantgate/* libraries: config-model, expression, card-model, words, core, db,
+                auth, ui, connector-sdk, connector-<name>, sdk, cli
 actions/        grant-action for GitHub Actions, not built yet
 deploy/         Dockerfile, compose.yaml; no Helm chart yet
 templates/      built-in project templates · examples/ anonymized example projects
@@ -51,7 +51,7 @@ templates/      built-in project templates · examples/ anonymized example proje
 
 These are enforced by dependency-cruiser and Biome. Do not work around them.
 
-- `config-model`, `expression` and `card-model` are pure: no `node:*`, no database, no network. They run
+- `config-model`, `expression`, `card-model` and `words` are pure: no `node:*`, no database, no network. They run
   in the browser, Node and Workers.
 - `core` reaches the database, auth and connectors only through port interfaces in
   `packages/core/src/ports.ts`. Adapters are wired together in `apps/*`.
@@ -72,6 +72,8 @@ These are enforced by dependency-cruiser and Biome. Do not work around them.
 - Use the canonical names (run statuses, roles, permissions, executor kinds, env vars) exported from
   `@grantgate/config-model` and `@grantgate/auth`. Do not invent new spellings.
 - Errors shown to users say what is wrong and how to fix it. Never fail silently.
+- A sentence the server says to a person is written inside `said()` of `@grantgate/words`, with an id from
+  its registry and the values it names, so that a page can say it in another language.
 
 ## Testing
 

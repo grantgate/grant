@@ -14,15 +14,16 @@ module.exports = {
     forbidden: [
         {
             name: 'pure-packages-no-node',
-            comment: 'config-model, expression and card-model must also run in the browser and on Workers.',
+            comment:
+                'config-model, expression, card-model and words must also run in the browser and on Workers.',
             severity: 'error',
-            from: { path: '^packages/(config-model|expression|card-model)/(src|dist)/' },
+            from: { path: '^packages/(config-model|expression|card-model|words)/(src|dist)/' },
             to: { dependencyTypes: ['core'] }
         },
         {
             name: 'pure-packages-no-adapters',
             severity: 'error',
-            from: { path: '^packages/(config-model|expression|card-model)/(src|dist)/' },
+            from: { path: '^packages/(config-model|expression|card-model|words)/(src|dist)/' },
             to: { path: pkg('core|db|auth|ui|sdk|cli|connector-[^/]+') }
         },
         {

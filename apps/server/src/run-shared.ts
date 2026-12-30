@@ -3,8 +3,9 @@
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import { type Action, confirmationAsked, type Environment, type ProjectRole } from '@grantgate/config-model'
-import { type CalendarState, type TooLarge, tooLargeSaid } from '@grantgate/core'
+import { type CalendarState, type TOO_MUCH_TOGETHER, type TooLarge, tooLargeSaid } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
@@ -38,31 +39,46 @@ export const hasCalendarPolicy = (environment: Pick<Environment, 'policies'> | n
  * Why an action is unavailable for a release, and what to do about it. `inDraft`: the reader is writing the
  * configuration that was judged, which they have not published.
  */
-export function unavailableDetail(
+export function unavailable(
     {
         expressionError,
         detail,
         tooLarge
     }: {
         expressionError?: string
-        detail?: string
+        detail?: typeof TOO_MUCH_TOGETHER
         tooLarge?: TooLarge
     },
     inDraft = false
 ) {
+    const title = 'Action unavailable'
     // A condition that could not be judged is for a builder to correct: nothing the person who pressed can
     // refresh or choose would change it.
-    if (tooLarge) return tooLargeSaid(tooLarge)
-    if (detail)
-        return `${detail} ${inDraft ? 'Simplify them in the draft.' : 'Ask a project builder to simplify them.'}`
+    if (tooLarge) {
+        return said(`run.unavailable.${tooLarge.advice ? 'too_large_release' : 'too_large_given'}`, {
+            params: { field: tooLarge.field },
+            title,
+            detail: tooLargeSaid(tooLarge)
+        })
+    }
+    if (detail) {
+        return said(inDraft ? 'run.unavailable.too_much_draft' : 'run.unavailable.too_much', {
+            title,
+            detail: `${detail} ${inDraft ? 'Simplify them in the draft.' : 'Ask a project builder to simplify them.'}`
+        })
+    }
     if (expressionError) {
-        const correct = inDraft
-            ? 'Correct it in the draft.'
-            : 'A project builder has to correct it and publish.'
-        return `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${expressionError}). ${correct}`
+        return said(inDraft ? 'run.unavailable.broken_draft' : 'run.unavailable.broken', {
+            params: { code: expressionError },
+            title,
+            detail: `The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (${expressionError}). ${inDraft ? 'Correct it in the draft.' : 'A project builder has to correct it and publish.'}`
+        })
     }
 
-    return 'Refresh the release, or choose an action available for its current status and environment.'
+    return said('run.unavailable.state', {
+        title,
+        detail: 'Refresh the release, or choose an action available for its current status and environment.'
+    })
 }
 
 const asciiJsonString = (value: string) =>

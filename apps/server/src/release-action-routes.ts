@@ -14,6 +14,7 @@ import {
     namesTeamsOnly,
     type ReleaseRecord,
     type RunHistoryRepository,
+    type TooLarge,
     tooLargeSaid
 } from '@grantgate/core'
 import type {
@@ -27,6 +28,7 @@ import type {
     RunReadStore,
     RunStore
 } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { describe } from './api-docs.ts'
 import { tooManyChecks } from './check-limit.ts'
@@ -61,8 +63,18 @@ export interface ReleaseActionOptions {
 export const ACTION_READS_PER_MINUTE = 30
 
 /** Said in place of an action that only a builder is told about: it names none, and counts none. */
-const UNEVALUATED =
-    'An action is not shown because its condition could not be evaluated. A project builder can correct it.'
+const UNEVALUATED = said('incomplete.unevaluated', {
+    message:
+        'An action is not shown because its condition could not be evaluated. A project builder can correct it.'
+})
+
+/** The same where it is a value of the release that is too large to read, which the release can be sent without. */
+function unshownFor(tooLarge: TooLarge) {
+    return said(`incomplete.${tooLarge.advice ? 'too_large_release' : 'too_large_given'}`, {
+        params: { field: tooLarge.field },
+        message: tooLargeSaid(tooLarge, 'An action is not shown.')
+    })
+}
 
 type Action = ProjectConfig['actions'][number]
 
@@ -91,8 +103,10 @@ function refusedPerson(action: Action, person: Person): NonNullable<Offer['block
     if (!person.mayRun) {
         return {
             code: 'auth.forbidden',
-            title: 'Needs action.run',
-            detail: 'Ask a project admin for a role that can run actions in this project.',
+            ...said('auth.forbidden.action_run', {
+                title: 'Needs action.run',
+                detail: 'Ask a project admin for a role that can run actions in this project.'
+            }),
             permission: 'action.run'
         }
     }
@@ -100,8 +114,10 @@ function refusedPerson(action: Action, person: Person): NonNullable<Offer['block
 
     return {
         code: 'run.not_in_run_list',
-        title: 'Not on the action’s run list',
-        detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.',
+        ...said('run.not_in_run_list', {
+            title: 'Not on the action’s run list',
+            detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.'
+        }),
         ...(namesTeamsOnly(action.guards.run) && { teamsOnly: true as const })
     }
 }
@@ -109,17 +125,25 @@ function refusedPerson(action: Action, person: Person): NonNullable<Offer['block
 /** Refuses the offers that another run holds back: its lock, or the action's rerun policy. */
 function holdBack(offer: Offer, { lock, rerun }: Awaited<ReturnType<RunStore['findRunHolds']>>) {
     if (lock) {
+        const { number } = lock
         offer.blocked = {
             code: 'run.lock_conflict',
-            title: 'Another run holds the lock',
-            detail: `Wait for run #${lock.number} to end. If it has not been sent to your provider, ${mayCancel}.`,
+            ...said('run.lock_conflict.wait', {
+                params: { number },
+                title: 'Another run holds the lock',
+                detail: `Wait for run #${number} to end. If it has not been sent to your provider, ${mayCancel}.`
+            }),
             holder: lock
         }
     } else if (rerun) {
+        const { number } = rerun
         offer.blocked = {
             code: 'run.rerun_not_allowed',
-            title: 'Rerun not allowed',
-            detail: `The action’s rerun policy does not allow another run after run #${rerun.number}, of this release revision and environment.`,
+            ...said('run.rerun_not_allowed.after', {
+                params: { number },
+                title: 'Rerun not allowed',
+                detail: `The action’s rerun policy does not allow another run after run #${number}, of this release revision and environment.`
+            }),
             blockedBy: rerun
         }
     }
@@ -336,8 +360,8 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         }
 
         const person = reader ?? (await personIn(orgId, project.id, userId))
-        /** What is said of the actions that are left out for their condition. */
-        const unshown = new Set<string>()
+        /** What is said of the actions that are left out for their condition, each once. */
+        const unshown = new Map<string, Words>()
         /** Those that nothing but another run may still refuse, to be asked of together. */
         const open: { offer: Offer; target: HoldTarget }[] = []
         const places = judged.places.flatMap(
@@ -353,9 +377,8 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
                         // To everyone else the button is not there, as its condition cannot say it is (07 §8.1).
                         if (refused?.code !== 'run.unavailable') return true
                         // A value of the release that is too large is not a builder's to correct.
-                        unshown.add(
-                            tooLarge ? tooLargeSaid(tooLarge, 'An action is not shown.') : UNEVALUATED
-                        )
+                        const { message, words } = tooLarge ? unshownFor(tooLarge) : UNEVALUATED
+                        unshown.set(message, words)
                         return false
                     })
                     .map(({ action, offer, refused, target }): Offer => {
@@ -397,6 +420,9 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
             if (held) holdBack(offer, held)
         }
 
+        const { incomplete, incompleteWords = [] } = judged
+        const short = [incomplete, ...unshown.keys()].filter(Boolean).join(' ')
+
         return c.json({
             releaseId: release.id,
             releaseRevision: release.revision,
@@ -406,7 +432,8 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
                 ...place,
                 lastSucceeded: (place.environment && last.get(place.environment.id)) ?? null
             })),
-            incomplete: [judged.incomplete, ...unshown].filter(Boolean).join(' ') || null
+            incomplete: short || null,
+            ...(short && { incompleteWords: [...incompleteWords, ...unshown.values()] })
         } satisfies Answer)
     }
 

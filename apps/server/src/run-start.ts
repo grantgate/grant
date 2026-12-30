@@ -32,6 +32,7 @@ import {
     runReleaseSnapshot,
     runRuleContext,
     storedText,
+    type TOO_MUCH_TOGETHER,
     type TooLarge,
     tooLargeSaid,
     validateRunInputs
@@ -74,7 +75,7 @@ import {
     recheckAccess,
     runView,
     timeWindowOf,
-    unavailableDetail,
+    unavailable,
     unusableId
 } from './run-shared.ts'
 import * as api from './run-start.docs.ts'
@@ -624,13 +625,16 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
             }
             const unavailableAction = (
                 reason: 'AVAILABILITY' | 'VISIBLE_WHEN',
-                failed: { expressionError?: string; detail?: string; tooLarge?: TooLarge } = {}
+                failed: {
+                    expressionError?: string
+                    detail?: typeof TOO_MUCH_TOGETHER
+                    tooLarge?: TooLarge
+                } = {}
             ) =>
                 refuse({
                     status: 409,
                     code: 'run.unavailable',
-                    title: 'Action unavailable',
-                    detail: unavailableDetail(failed),
+                    ...unavailable(failed),
                     reason
                 })
             const judgedTooOften = () =>

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// What Grant says to a person, by id. The English stays where it is written; whoever writes a sentence gives
+// it the id and the parameters beside it, so that a page can say it in another language.
+
+import { SAYINGS } from './sayings.ts'
+
+export { SAYINGS }
+
+/** A part of a saying, named as the field of the answer that carries it. */
+export type Field = 'title' | 'detail' | 'hint' | 'message' | 'reason'
+
+/** What a parameter holds. A list of words is a closed set: the parameter is one of them. */
+export type Kind = 'string' | 'number' | 'list' | 'time' | readonly string[]
+
+export interface Saying {
+    readonly fields: readonly Field[]
+    readonly params: Readonly<Record<string, Kind>>
+}
+
+export type Id = keyof typeof SAYINGS
+
+type Value<K> = K extends 'number'
+    ? number
+    : K extends 'list'
+      ? string[]
+      : K extends readonly (infer One)[]
+        ? One
+        : string
+
+type Params<I extends Id> = (typeof SAYINGS)[I]['params']
+
+export type ParamsOf<I extends Id> = { [P in keyof Params<I>]: Value<Params<I>[P]> }
+
+export type TextOf<I extends Id> = Record<(typeof SAYINGS)[I]['fields'][number], string>
+
+/** A saying as an answer names it, beside its English. */
+export interface Words {
+    id: string
+    params?: Record<string, string | number | string[]>
+}
+
+/** What said() takes beside the id: the English, and the parameters where the saying has any. */
+export type Answer<I extends Id> = TextOf<I> &
+    (keyof Params<I> extends never ? { params?: never } : { params: ParamsOf<I> })
+
+/**
+ * A sentence, or the sentences that belong together, with their id. A parameter is what the English holds, after
+ * whatever was done to it there: redacted and cut. It is never a secret, nor a part of a sentence.
+ */
+export function said<I extends Id>(id: I, answer: NoInfer<Answer<I>>): TextOf<I> & { words: Words } {
+    const { params, ...text } = answer as TextOf<I> & Pick<Words, 'params'>
+
+    return { ...(text as TextOf<I>), words: { id, ...(params && { params }) } }
+}

@@ -1,0 +1,35 @@
+{
+    "name": "@grantgate/words",
+    "version": "0.0.0",
+    "description": "The ids of what Grant says to a person, and their parameters, so that a page can say them in another language.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "sideEffects": false,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/words"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./testing": {
+            "types": "./dist/testing.d.ts",
+            "default": "./dist/testing.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+}

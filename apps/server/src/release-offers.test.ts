@@ -4,6 +4,7 @@
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { type ReleaseRecord, releaseButtons } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it, vi } from 'vitest'
 import { releaseOffers } from './release-offers.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
@@ -153,7 +154,8 @@ describe('what a release offers whoever asks', () => {
         expect(refused).toEqual({
             code: 'run.unavailable',
             title: 'Action unavailable',
-            detail: 'The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (EXP-200). A project builder has to correct it and publish.'
+            detail: 'The condition of this action is broken: for this release it could not be evaluated, or did not give true or false (EXP-200). A project builder has to correct it and publish.',
+            words: { id: 'run.unavailable.broken', params: { code: 'EXP-200' } }
         })
     })
 
@@ -239,5 +241,95 @@ describe('what a release offers whoever asks', () => {
             { environment: { id: 'staging' }, blocked: { code: 'run.policy_unavailable' }, actions: [] },
             { environment: { id: 'production' }, blocked: null, actions: [] }
         ])
+    })
+})
+
+describe('the words beside each refusal', () => {
+    const images = { ...release, fields: { images: Array(1001).fill('x') } }
+    const refused = (document: Parameters<typeof configOf>[0], more: object = {}) => {
+        const answered = releaseOffers({
+            deploymentRuns: [],
+            release,
+            config: configOf({ actions: [action('ship', ['staging'])], ...document }),
+            project,
+            now: NOW,
+            calendarNow: NOW,
+            ...more
+        })
+
+        return answered.places[0]?.blocked ?? found(answered, 'staging', 'ship').refused
+    }
+    const nightShift = { businessHours: { days: {}, outside: 'block' } }
+    const badDate = new Date('0000-06-01T00:00:00Z')
+
+    it.each([
+        ['outside business hours', { policies: nightShift }, {}, 'run.freeze_active.outside_hours'],
+        ['frozen', { policies: weekly }, {}, 'run.freeze_active.frozen'],
+        ['a rule', { rules: [rule('off', { disable: ['ship'] })] }, {}, 'run.rule_blocked.ask'],
+        [
+            'a rule of a draft',
+            { rules: [rule('off', { disable: ['ship'] })] },
+            { draft: true },
+            'run.rule_blocked.draft'
+        ],
+        [
+            'a rule that a large release keeps from being read',
+            { rules: [rule('off', { disable: ['ship'] })] },
+            { release: images },
+            'run.rule_blocked.too_large_release'
+        ],
+        [
+            'a condition that a large release keeps from being read',
+            { actions: [action('ship', ['staging'], 'true')] },
+            { release: images },
+            'run.unavailable.too_large_release'
+        ],
+        [
+            'a condition of a draft that is broken',
+            { actions: [action('ship', ['staging'], 'has(release.commit.message)')] },
+            { draft: true },
+            'run.unavailable.broken_draft'
+        ],
+        ['a calendar', { policies: weekly }, { calendarNow: badDate }, 'run.policy_unavailable.ask'],
+        [
+            'a freeze of a draft that cannot be read',
+            { policies: weekly },
+            { calendarNow: badDate, draft: true },
+            'run.policy_unavailable.draft_items'
+        ]
+    ])('names what is said of %s, with nothing the English does not hold', (_, document, more, id) => {
+        const answer = refused(document, more)
+
+        expect(answer?.words?.id).toBe(id)
+        expect(untold(answer ?? {})).toEqual([])
+        if (answer && 'reasons' in answer) {
+            expect(answer.reasons.flatMap((reason) => (reason.words ? untold(reason) : []))).toEqual([])
+        }
+    })
+
+    it('names what Grant says of a rule that cannot be evaluated, but no writer’s reason', () => {
+        const answer = refused({
+            rules: [
+                rule('broken', { disable: ['ship'] }, 'has(release.commit.message)'),
+                rule('off', { disable: ['ship'] })
+            ]
+        })
+
+        expect(answer).toMatchObject({
+            reasons: [
+                { words: { id: 'rule.unevaluable.plain', params: { name: 'broken' } } },
+                { reason: 'Reason of off' }
+            ]
+        })
+        expect(JSON.stringify(answer)).not.toContain('rule.matched')
+    })
+
+    it('sends no words for a reason that had a credential taken out of it', () => {
+        const name = `grant_ci_${'a1'.repeat(16)}`
+        const answer = refused({
+            rules: [{ ...rule('broken', { disable: ['ship'] }, 'has(release.commit.message)'), name }]
+        })
+
+        expect(JSON.stringify(answer)).not.toContain(name)
     })
 })

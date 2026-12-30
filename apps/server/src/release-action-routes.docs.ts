@@ -5,9 +5,16 @@ import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 import { TRIED_CONFIGS } from './config-tools.ts'
 import { input } from './link-routes.docs.ts'
+import { words } from './words.docs.ts'
 
-const said = { title: z.string(), detail: z.string() }
-const reasons = z.array(z.strictObject({ ruleId: z.string(), reason: z.string() }))
+const said = { title: z.string(), detail: z.string(), words: words.optional() }
+const reasons = z.array(
+    z.strictObject({
+        ruleId: z.string(),
+        reason: z.string(),
+        words: words.optional().describe('Where the reason is what Grant says of the rule, not its writer.')
+    })
+)
 const run = z.strictObject({ id: z.string(), number: z.int(), status: z.enum(RUN_STATUSES) })
 
 /** Why the person may not press a button, whatever the release is. */
@@ -121,7 +128,11 @@ export const releaseActionsAnswer = z.strictObject({
      * Set where actions are not shown: the conditions ran out of their budget, or, for who cannot configure
      * the project, the condition of an action could not be evaluated.
      */
-    incomplete: z.string().nullable()
+    incomplete: z.string().nullable(),
+    incompleteWords: z
+        .array(words)
+        .optional()
+        .describe('The sentences `incomplete` joins with a space, in their order.')
 })
 
 export const releaseActions: RouteDoc = {
