@@ -26,6 +26,8 @@ export function createChangeFeed(failed: (error: unknown) => void = () => {}): C
             return () => {
                 listeners.delete(own)
             }
-        }
+        },
+        // Nothing lies between the teller and the listeners here.
+        hearing: () => true
     }
 }

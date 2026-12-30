@@ -11,6 +11,7 @@ import {
     type GuardedCallbackResultStore,
     openPg,
     openSqlite,
+    pgChanges,
     type RunDecisionStore,
     type RunWorkStore,
     type Store,
@@ -115,8 +116,17 @@ async function openStore(url: string): Promise<ServerStore> {
     throw new ConfigError('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
 }
 
-// What pages follow is told here once it is committed, by requests and jobs alike (09 §10).
-const changes = createChangeFeed((error) => log.error(logFields(error), 'a listener for changes failed'))
+// What pages follow is told here once it is committed, by requests and jobs alike (09 §10). On PostgreSQL it
+// is carried between the processes, so that a web replica hears what a worker did.
+const between = /^postgres(ql)?:\/\//.test(config.GRANT_DATABASE_URL)
+    ? pgChanges({
+          url: config.GRANT_DATABASE_URL,
+          failed: (error, hint) =>
+              log.warn(logFields(error), hint ?? 'changes were not carried between processes')
+      })
+    : undefined
+const changes =
+    between ?? createChangeFeed((error) => log.error(logFields(error), 'a listener for changes failed'))
 
 let store: ServerStore
 
@@ -474,6 +484,8 @@ async function shutdown(signal: string) {
         ])
         // An audit write that has begun finishes before the store closes.
         await within(audit.settled(), SHUTDOWN_GRACE_MS)
+        // What the last jobs wrote is still to be told.
+        await within(between?.close(), 5000)
         await within(store.close(), 5000)
     } catch (error) {
         log.error(logFields(error), 'could not stop cleanly')
