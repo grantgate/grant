@@ -14,6 +14,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { chooseLocale } from './i18n.ts'
+import { setLiveState } from './live-state.ts'
 import { OrgGate } from './org-gate.tsx'
 import { Frame, NotFound } from './shell.tsx'
 import { followOtherTabs } from './theme.ts'
@@ -384,6 +385,35 @@ describe('the frame', () => {
         expect(crumbs()).toEqual(['Acme', 'Projects'])
         expect(one<HTMLInputElement>('[aria-label="Draft"]').value).toBe('kept')
         expect(mounted).toBe(1)
+    })
+})
+
+describe('a page that is not told of changes', () => {
+    afterEach(() => setLiveState('off'))
+
+    const said = () => texts('.top__following')
+
+    it('says so in the header, quietly, and says nothing while all is well', async () => {
+        await render('/connections')
+        expect(said()).toEqual([])
+
+        await act(async () => setLiveState('down'))
+        expect(said()).toEqual(['Not live'])
+        expect(one('.top__following').closest('[aria-live], [role="status"], [role="alert"]')).toBeNull()
+
+        await act(async () => setLiveState('offline'))
+        expect(said()).toEqual(['Offline'])
+
+        await act(async () => setLiveState('live'))
+        expect(said()).toEqual([])
+    })
+
+    it('says so in Thai', async () => {
+        await chooseLocale('th')
+        setLiveState('down')
+        await render('/connections')
+
+        expect(said()).toEqual(['ไม่ได้อัปเดตสด'])
     })
 })
 

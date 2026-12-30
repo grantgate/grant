@@ -106,7 +106,9 @@
         }
     },
     "frame": {
-        "skip": "Skip to content"
+        "skip": "Skip to content",
+        "down": "Not live",
+        "offline": "Offline"
     },
     "loading": {
         "generic": "Loading…",

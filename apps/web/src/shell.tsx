@@ -12,6 +12,7 @@ import { useFocusOnArrival, usePageTitle } from './arrival.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
 import { HelpPanel } from './help-panel.tsx'
+import { useLiveState } from './live-state.ts'
 import { organizationStopped } from './org-gate.tsx'
 import { PaletteLauncher } from './palette-launcher.tsx'
 import { Person } from './person.tsx'
@@ -74,6 +75,7 @@ export function Frame() {
                         <header className="top">
                             <PhoneMenu>{menu}</PhoneMenu>
                             <Crumbs route={route} project={project} me={shown} page={page} />
+                            <Following />
                             {shown && (
                                 <PaletteLauncher
                                     me={shown}
@@ -225,6 +227,16 @@ function useProjectName(organization: string | undefined, project: string | unde
     )
 
     return list?.find((each) => each.slug === project || each.id === project?.toLowerCase())?.name ?? project
+}
+
+/** Said only where the page is not told of changes: nothing while all is well, and not announced. */
+function Following() {
+    const { t } = useTranslation()
+    const state = useLiveState()
+
+    return state === 'down' || state === 'offline' ? (
+        <p className="top__following">{t(`frame.${state}`)}</p>
+    ) : null
 }
 
 type Crumb = [label: string, to?: LinkProps['to']]

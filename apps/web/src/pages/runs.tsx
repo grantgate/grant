@@ -16,6 +16,7 @@ import {
     type RunFilters,
     type RunRow
 } from '../api.ts'
+import { useLiveState } from '../live-state.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { PlaceFlag } from '../place-flag.tsx'
 import { runStatusWord, StatusStamp } from '../status.tsx'
@@ -147,6 +148,8 @@ function RunList({ project, title, organization, onName }: ListProps) {
     })
     const onReturn = ({ state }: { state: { error: Error | null; errorUpdatedAt: number } }) =>
         !isWaiting(state)
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const runs = useInfiniteQuery({
         queryKey: ['runs', org, project, search],
         queryFn: ({ pageParam }) => client.projectRuns(project, filterOf(search), pageParam),

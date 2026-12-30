@@ -271,6 +271,13 @@
         display: none;
     }
 
+    .top__following {
+        flex: none;
+        color: var(--ink-soft);
+        font-size: var(--size-s);
+        white-space: nowrap;
+    }
+
     .crumbs {
         flex: 1;
         min-width: 0;

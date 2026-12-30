@@ -8,6 +8,7 @@ import { Link, useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, isRefused, type ListedRun, type ReleaseActions, retryUnlessRefused } from '../api.ts'
+import { isLive, useLiveState } from '../live-state.ts'
 import { type PinnedOrganization, useAskAgainOnError } from '../org-gate.tsx'
 import { PlaceFlag } from '../place-flag.tsx'
 import { StatusStamp } from '../status.tsx'
@@ -18,6 +19,8 @@ import { ageText, isWebUrl } from './shown.ts'
 /** Runs are read this often while one is under way, and less while each waits for a person. */
 export const READ_EVERY = 5_000
 export const READ_WAITING = 15_000
+/** While the server tells what changes (live.ts): for runs that nothing moves and nobody is asked about. */
+export const READ_LIVE = 30_000
 
 /** How often the ages are written again. */
 const AGED_EVERY = 30_000
@@ -45,6 +48,8 @@ export function pollEvery(runs: readonly { status: RunStatus }[]) {
     const open = runs.filter((run) => !FINISHED.includes(run.status))
 
     if (open.length === 0) return false
+    // Told of changes, asking covers only what could not be told.
+    if (isLive()) return open.every((run) => run.status === 'blocked') ? READ_LIVE : READ_WAITING
 
     return open.every((run) => run.status === 'awaiting_approval' || run.status === 'blocked')
         ? READ_WAITING
@@ -122,6 +127,8 @@ export function ReleaseRuns({
         // While runs are polled, coming back waits for the next turn too. After a refusal it is what reads
         // again: the session may have been signed in to since.
         (isRefused(query.state.error) || !pollEvery(query.state.data?.items ?? []))
+    // Drawn again when the stream goes or comes: the pace of asking below is worked out anew.
+    useLiveState()
     const { data, error, isPending } = useQuery({
         queryKey: ['release-runs', org, releaseId],
         queryFn: () => client.releaseRuns(projectId, releaseId),
