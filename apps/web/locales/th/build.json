@@ -213,6 +213,8 @@
             "lockByRelease": "เมื่อไม่มี Environment จะใช้ Lock แบบต่อ Release",
             "statuses": "แสดงบน Release สถานะใด",
             "chooseStatus": "เลือกสถานะอย่างน้อยหนึ่งสถานะ",
+            "deploys": "Deploy ไปยัง Environment ที่เลือก",
+            "deploysHelp": "เอาเครื่องหมายออกสำหรับปุ่มที่แค่ทดสอบหรือแจ้งเตือน Run ของปุ่มนั้นจะไม่นับว่า Release ไปถึง Environment แล้ว",
             "when": "แสดงเฉพาะเมื่อ",
             "whenHelp": "นิพจน์ (CEL) ที่เป็นจริงเมื่อจะให้แสดงปุ่ม เว้นว่าง: แสดงเสมอ"
         },

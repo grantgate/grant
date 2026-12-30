@@ -27,7 +27,7 @@ const parsed = parseConfig({
             matching: { tagPattern: { value: 'v*' } }
         }
     ],
-    actions: [action('deploy'), action('smoke')],
+    actions: [action('deploy'), action('smoke'), { ...action('lint'), deploys: false }],
     rules: []
 })
 if (!parsed.config) throw new Error(JSON.stringify(parsed.issues))
@@ -156,6 +156,62 @@ describe('deploymentsOf', () => {
         // One that is still offered there does hold.
         const failed = run({ status: 'failed' })
         expect(here(failed, run({ actionId: 'smoke' }))).toEqual(of(failed))
+    })
+
+    // A removed `smoke` may have been one that only tests: its success must not open what waits for a deploy.
+    it.each([
+        ['smoke', 'deleted', []],
+        ['smoke', 'renamed', ['smoke-test']],
+        ['deploy', 'deleted', []],
+        ['deploy', 'renamed', ['ship-it']]
+    ])('takes nothing from a success of this build once %s is %s', (id, _, renamed) => {
+        const old = config.actions.find((each) => each.id === id) as ProjectConfig['actions'][number]
+        const changed: ProjectConfig = {
+            ...config,
+            actions: [
+                ...config.actions.filter((each) => each !== old),
+                ...renamed.map((to) => ({ ...old, id: to }))
+            ]
+        }
+        const here = (...runs: DeploymentRun[]) => deploymentsOf(changed, release, runs).staging
+        const gone = run({ actionId: id })
+
+        expect(here(gone)).toEqual(nowhere)
+        for (const to of renamed) {
+            const again = run({ actionId: to })
+            expect(here(gone, again)).toEqual(of(again))
+        }
+    })
+
+    it('passes over a removed action’s success, whatever a configured action came to', () => {
+        const failed = run({ status: 'failed' })
+        expect(staging(failed, run({ actionId: 'gone' }))).toEqual(of(failed))
+
+        const deployed = run()
+        expect(staging(deployed, run({ actionId: 'gone' }))).toEqual(of(deployed))
+    })
+
+    it('still counts a removed action’s run that did not succeed, and one of an earlier build', () => {
+        const deployed = run()
+        const going = run({ actionId: 'gone', status: 'running' })
+        expect(staging(deployed, going)?.status).toBe('running')
+
+        const failed = run({ actionId: 'gone', status: 'failed' })
+        expect(staging(deployed, failed)).toEqual(of(failed))
+
+        expect(staging(deployed, run({ actionId: 'gone', releaseRevision: 1 }))).toEqual(nowhere)
+    })
+
+    it('passes over every run of an action that deploys nothing', () => {
+        const lint = (over: Partial<DeploymentRun> = {}) => run({ actionId: 'lint', ...over })
+
+        expect(staging(lint())).toEqual(nowhere)
+        const deployed = run()
+        expect(staging(deployed, lint({ status: 'failed' }))).toEqual(of(deployed))
+        expect(staging(deployed, lint({ status: 'running' }))).toEqual(of(deployed))
+        // Nor does it say that a later build was there.
+        const old = run({ releaseRevision: 1 })
+        expect(staging(old, lint())).toEqual(nowhere)
     })
 
     it('passes over other releases and environments the configuration has not', () => {

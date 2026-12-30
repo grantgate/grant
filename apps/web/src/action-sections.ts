@@ -44,7 +44,7 @@ export const readActionSearch = (
 })
 
 /** Of the fields of an action, those with a section not named after them; any other is under Basics. */
-const HELD: Record<string, SectionName> = { rerun: 'lock' }
+const HELD: Record<string, SectionName> = { rerun: 'lock', deploys: 'availability' }
 
 export function sectionOf({ at }: Pick<Located, 'at'>): SectionName {
     const field = String(at[2])

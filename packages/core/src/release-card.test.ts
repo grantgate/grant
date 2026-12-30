@@ -885,6 +885,14 @@ describe('release cards', () => {
 
 describe('where a release has been deployed, in cards and routes', () => {
     const config = configOf((document) => {
+        document.actions = [
+            {
+                id: 'ship',
+                label: 'Ship',
+                availability: { releaseTypes: ['web'], environments: ['production'] },
+                executor: { kind: 'manual.checklist', config: { items: [{ id: 'done', text: 'Done' }] } }
+            }
+        ]
         document.routing = [
             {
                 id: 'staged',

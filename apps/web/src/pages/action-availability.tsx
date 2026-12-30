@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// Availability (04 §10.3): the kinds of release, places and statuses an action is there for.
+// Availability (04 §10.3): the kinds of release, places and statuses an action is there for, and whether its
+// runs deploy there.
 
 import { RELEASE_STATUSES } from '@grantgate/config-model'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { environmentsOf, releaseTypesOf, strings, summaryOf } from '../action-facts.ts'
+import { actionsOf, environmentsOf, releaseTypesOf, strings, summaryOf } from '../action-facts.ts'
 import { askText, joinAnd } from '../builder-words.ts'
 import { member, type Step } from '../draft-document.ts'
 import { HelpBox } from '../help-button.tsx'
@@ -12,6 +13,7 @@ import { PlaceFlag } from '../place-flag.tsx'
 import { emptied, type SectionForm } from './action-basics.tsx'
 import { Choices } from './choices.tsx'
 import { ExpressionField } from './expression-field.tsx'
+import { messageIds, Problems } from './problems.tsx'
 
 /** Locks that are by an environment, which an action without one cannot have. */
 const BY_PLACE = ['release_environment', 'environment']
@@ -19,6 +21,8 @@ const BY_PLACE = ['release_environment', 'environment']
 /** Whether a field here says a problem itself: `path` is where it stands in the action. */
 export function saidByAvailability(path: readonly Step[], code: string, action: Record<string, unknown>) {
     const [section, field, ...inner] = path
+    // Its box is there where the action has a place to deploy to.
+    if (section === 'deploys') return strings(member(action.availability, 'environments')).length > 0
     if (section !== 'availability' || typeof field !== 'string') return false
     if (field === 'visibleWhen') return true
     // That one is empty, its boxes say in their own words.
@@ -114,6 +118,9 @@ export function Availability({ action, document, published, canEdit, found, put 
                     </p>
                 )}
             </Choices>
+            {places.length > 0 && (
+                <Deploys action={action} published={published} found={found(['deploys'])} put={put} />
+            )}
             <Choices
                 legend={t('action.availability.statuses')}
                 options={RELEASE_STATUSES.map((status) => ({
@@ -140,5 +147,40 @@ export function Availability({ action, document, published, canEdit, found, put 
                 />
             </HelpBox>
         </fieldset>
+    )
+}
+
+/** Ticked unless the action says its runs deploy nothing, which is all that is written of it. */
+function Deploys({
+    action,
+    published,
+    found,
+    put
+}: Pick<SectionForm, 'action' | 'published' | 'put'> & { found: ReturnType<SectionForm['found']> }) {
+    const { t } = useTranslation('build')
+    const id = useId()
+    const live = actionsOf(published).find((each) => each.id === action.id)
+    const by = [`${id}-hint`, ...messageIds(`${id}-found`, found)].join(' ')
+
+    return (
+        <div className="control">
+            <label className="check">
+                <input
+                    type="checkbox"
+                    checked={action.deploys !== false}
+                    aria-describedby={by}
+                    onChange={(event) => {
+                        // Ticked, it is written only where the published action writes it so.
+                        const unsaid = member(live, 'deploys') === true ? true : undefined
+                        put(['deploys'], event.target.checked ? unsaid : false, 'choice')
+                    }}
+                />
+                {t('action.availability.deploys')}
+            </label>
+            <p className="help" id={`${id}-hint`}>
+                {t('action.availability.deploysHelp')}
+            </p>
+            {found.length > 0 && <Problems id={`${id}-found`} found={found} />}
+        </div>
     )
 }

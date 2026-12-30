@@ -429,6 +429,9 @@ const action = z.strictObject({
         .strictObject({ scope: z.enum(LOCK_SCOPES).default('release_environment'), group: slug.optional() })
         .default({ scope: 'release_environment' }),
     rerun: z.enum(RERUN_POLICIES).default('after_failure'),
+    // Whether a run of it says where its release is deployed. Left out is true, and has no default here, so
+    // that a document without it stays as it is written.
+    deploys: z.boolean().optional(),
     result: z
         .strictObject({
             mode: z.enum(RESULT_MODES).optional(),

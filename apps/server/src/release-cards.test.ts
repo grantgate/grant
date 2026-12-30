@@ -735,6 +735,15 @@ describe('release cards', () => {
 
     it('routes and draws by where the release has been deployed', async () => {
         await publish((document) => {
+            // What deployed there: a success of an action the configuration has not says nothing.
+            document.actions = [
+                {
+                    id: 'deploy',
+                    label: 'Deploy',
+                    availability: { releaseTypes: ['web'], environments: ['production'] },
+                    executor: { kind: 'manual.checklist', config: { items: [{ id: 'done', text: 'Done' }] } }
+                }
+            ]
             document.channels.push({
                 id: 'live',
                 kind: 'google_chat',
