@@ -182,6 +182,10 @@ export const operateArea: Area = {
         },
         { name: 'runs', path: '/projects/shop/runs', ready: has('#7') },
         { name: 'runs empty', path: '/projects/shop/runs', state: { empty: true }, ready: 'main .empty' },
-        { name: 'run', path: '/projects/shop/runs/7', ready: has('The fix for the cart.') }
+        { name: 'run', path: '/projects/shop/runs/7', ready: has('The fix for the cart.') },
+        // As the links of a card open it: the line a person lands on, and the form that goes with it.
+        { name: 'run to approve', path: '/projects/shop/runs/7?intent=approve', ready: '.landed' },
+        { name: 'run to reject', path: '/projects/shop/runs/7?intent=reject', ready: '.decide textarea' },
+        { name: 'run to cancel', path: '/projects/shop/runs/7?intent=cancel', ready: '.landed' }
     ]
 }

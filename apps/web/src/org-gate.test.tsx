@@ -10,7 +10,12 @@ scriptedPages()
 describe('OrgGate', () => {
     it.each([
         ['/projects/web/runs/7', { next: '/projects/web/runs/7' }],
-        ['/projects/web/releases', {}]
+        ['/projects/web/releases', {}],
+        // What a run's link is for comes back with it, and nothing else of the query does.
+        ['/projects/web/runs/7?intent=approve', { next: '/projects/web/runs/7?intent=approve' }],
+        ['/projects/web/runs/7?token=abc&intent=reject', { next: '/projects/web/runs/7?intent=reject' }],
+        ['/projects/web/runs/7?intent=delete&x=1', { next: '/projects/web/runs/7' }],
+        ['/projects/web/releases?intent=approve', {}]
     ])('sends someone signed out at %s to sign in, to come back where it may', async (path, search) => {
         server.me = 'ended'
         const router = await render(path)

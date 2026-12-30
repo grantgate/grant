@@ -12,7 +12,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { TellFrame } from './frame-organization.ts'
 import type { HelpTopic } from './help-topics.ts'
-import { returnPath } from './pages/login.tsx'
+import { returnFrom } from './pages/login.tsx'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
 
@@ -114,8 +114,10 @@ export function OrgGate({
     const { t } = useTranslation()
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     // The address the page opened at, read once: by the time of a redirect the address is changing.
-    const path = useRouterState({ select: (state) => state.location.pathname })
-    const [returnsTo] = useState(() => returnPath(path))
+    const address = useRouterState({
+        select: ({ location }) => returnFrom(location.pathname, location.search as { intent?: unknown })
+    })
+    const [returnsTo] = useState(() => address)
     // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
     // not take the page (and edits not saved on it) away: it says so above the page instead.
     const known = useRef<Me | null>(null)

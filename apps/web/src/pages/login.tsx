@@ -12,15 +12,26 @@ import { LocaleSwitch } from '../locale-switch.tsx'
 import { signInWithPasskey } from '../passkey.ts'
 import { useSignInError } from '../sign-in-errors.ts'
 import { ErrorNote, ProviderButtons } from '../ui.tsx'
+import { RUN_INTENTS, readRunIntent } from './run-intent.ts'
 
-const RETURNS =
-    /^\/(l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|account\/passkeys|projects\/[A-Za-z0-9-]+\/runs\/[1-9]\d{0,9})$/
+const PAGES = /^\/(l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|account\/passkeys)$/
+// Of a query, only what Grant's own links to a run carry, by name and value: never whatever was written.
+const RUN = new RegExp(`^/projects/[A-Za-z0-9-]+/runs/[1-9]\\d{0,9}(\\?intent=(${RUN_INTENTS.join('|')}))?$`)
 
 /**
- * Where to go after signing in: a chat link's own page, the passkeys page or a run (the address CI is given),
- * and nowhere else, as the address bar is anyone's to write.
+ * Where to go after signing in: a chat link's own page, the passkeys page or a run (the address CI and the
+ * cards are given), and nowhere else, as the address bar is anyone's to write.
  */
-export const returnPath = (next: unknown) => (typeof next === 'string' && RETURNS.test(next) ? next : '/')
+export const returnPath = (next: unknown) =>
+    typeof next === 'string' && (PAGES.test(next) || RUN.test(next)) ? next : '/'
+
+/** Where to come back to from signing in, of the address a page was opened at. */
+export function returnFrom(pathname: string, search: { intent?: unknown }) {
+    const intent = readRunIntent(search.intent)
+    const whole = intent ? returnPath(`${pathname}?intent=${intent}`) : '/'
+
+    return whole === '/' ? returnPath(pathname) : whole
+}
 
 export function readLoginSearch(search: Record<string, unknown>): { next?: string; error?: string } {
     const next = returnPath(search.next)

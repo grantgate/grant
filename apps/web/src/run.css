@@ -52,6 +52,14 @@
         margin-top: var(--s-5);
     }
 
+    /* Where a link to the run brings a person. */
+    .landed {
+        max-width: 40rem;
+        margin-top: var(--s-5);
+        font-size: var(--size-l);
+        overflow-wrap: anywhere;
+    }
+
     /* A long address in what a person wrote breaks, and does not widen the page. */
     .decide section {
         overflow-wrap: anywhere;
