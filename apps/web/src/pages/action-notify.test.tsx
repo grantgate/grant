@@ -96,6 +96,16 @@ describe('the channels told of its runs', () => {
         expect(sent('PUT', '/draft')).toEqual([])
     })
 
+    it('names on each box its column, which a narrow window shows in place of the heads', async () => {
+        await open()
+
+        const cells = [...section().querySelectorAll('tbody tr:first-child td')]
+        const heads = [...section().querySelectorAll('thead th')].slice(1).map((each) => each.textContent)
+
+        expect(heads).toHaveLength(3)
+        expect(cells.map((each) => each.getAttribute('data-label'))).toEqual(heads)
+    })
+
     it('says that a tick only adds to the project’s routing', async () => {
         await open()
 

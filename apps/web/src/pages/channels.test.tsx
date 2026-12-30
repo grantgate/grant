@@ -269,7 +269,7 @@ describe('the channels of a project', () => {
             [...window.document.querySelectorAll('main .phone-only')].map((each) => each.textContent)
 
         expect(phone()).toEqual([
-            'To change the channels and routes, open this on a wider screen.',
+            'To change the channels and routes, open this on a computer or in a wider window.',
             `Anything else goes to: ${releases.name}`
         ])
         // The box is among what a phone does not show.

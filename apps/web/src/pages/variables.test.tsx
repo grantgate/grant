@@ -437,7 +437,7 @@ describe('the variables of a project', () => {
         expect(worded('New variable')).toBeUndefined()
         expect(labelled('Remove STORE_URL')).toBeNull()
         expect(labelled('Rename STORE_URL')).toBeNull()
-        expect(page()).not.toContain('wider screen')
+        expect(page()).not.toContain('wider window')
 
         await press(labelled('Read in 3 places: STORE_URL'))
         expect(row('STORE_URL')?.querySelectorAll('li')).toHaveLength(3)
