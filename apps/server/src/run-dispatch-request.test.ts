@@ -231,7 +231,7 @@ describe('the request of a GitHub workflow', () => {
             run: {
                 id: 'run-1',
                 number: 7,
-                url: 'https://grant.test/projects/web/runs/7',
+                url: 'https://grant.test/projects/web/runs/7?org=org-1',
                 actor: { id: 'user-1', label: 'Alex Reyes' },
                 environmentId: 'staging',
                 source: 'web'
@@ -243,7 +243,7 @@ describe('the request of a GitHub workflow', () => {
             grantContext: {
                 v: 1,
                 runId: 'run-1',
-                runUrl: 'https://grant.test/projects/web/runs/7',
+                runUrl: 'https://grant.test/projects/web/runs/7?org=org-1',
                 callbackUrl: 'https://grant.test/api/v1/runs/run-1',
                 token: TOKEN
             },

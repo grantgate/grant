@@ -73,7 +73,7 @@ describe('a queued checklist run', () => {
             items: {},
             renderedText: {
                 instructions: expect.stringMatching(
-                    /^Release \*\*v1\.2\.0\*\* as \[this run\]\(https?:\/\/[^ ]+\/runs\/1\)$/
+                    /^Release \*\*v1\.2\.0\*\* as \[this run\]\(https?:\/\/[^ ]+\/runs\/1\?org=[^ )]+\)$/
                 ),
                 items: { '{{ release.tag }}': 'Smoke test v1.2.0' }
             }

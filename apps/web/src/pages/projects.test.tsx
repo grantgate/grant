@@ -116,6 +116,23 @@ describe('Projects', () => {
         expect(server.projects.map((project) => project.slug)).toEqual(['web', 'shop'])
     })
 
+    it('starts the form over where the address turns to another organization', async () => {
+        const router = await render('/projects')
+        const typed = () => [...container.querySelectorAll('input')].map(({ value }) => value)
+        await type(container.querySelectorAll('input')[1] as HTMLInputElement, 'shop')
+        expect(typed()).toContain('shop')
+        server.working = 'o-2'
+
+        await act(async () => queries.refetchQueries({ queryKey: ['me'] }))
+        await settle()
+        expect(typed()).toContain('shop')
+        await act(async () => router.history.push('/projects?org=o-2'))
+        await settle()
+
+        expect(typed()).toHaveLength(2)
+        expect(typed()).not.toContain('shop')
+    })
+
     it('offers importing to whoever may create projects and write their configuration', async () => {
         await render('/projects')
         expect(container.querySelector('a[href="/import"]')?.textContent).toBe('Import a project')
