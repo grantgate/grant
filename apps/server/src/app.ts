@@ -492,7 +492,8 @@ export function createApp(options: AppOptions): Hono {
         app.route('/api/v1/org/members', memberRoutes({ auth: identity.auth }))
 
         if (identity.live) {
-            app.route('/api/v1/events', liveRoutes({ auth: identity.auth, ...identity.live }))
+            const sessionCookie = sessionCookieName(baseUrl)
+            app.route('/api/v1/events', liveRoutes({ auth: identity.auth, sessionCookie, ...identity.live }))
         }
 
         if (identity.invitations) {

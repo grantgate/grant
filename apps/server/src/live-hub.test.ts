@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ProjectRole } from '@grantgate/config-model'
 import type { Change, ChangeFeed } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -20,6 +21,8 @@ interface Someone {
     signedIn: boolean
     roles: Record<string, string>
     projects: Record<string, string[]>
+    /** When their project roles run out. */
+    until?: Date
 }
 
 function world(maxStreams = 100) {
@@ -46,10 +49,21 @@ function world(maxStreams = 100) {
         ),
         getRevision: vi.fn(async (id: string) => (id === 'rev1' ? { projectId: 'p1' } : undefined)),
         getProject: vi.fn(async (id: string) => (id === 'p1' ? { id, orgId: 'acme' } : undefined)),
-        projectRolesOf: vi.fn(async (_scope: { orgId: string }, projectId: string, userId: string) => [
-            ...(people.get(userId)?.projects[projectId] ?? [])
-        ])
+        listProjectRoles: vi.fn(async (_scope: { orgId: string }, projectId: string) =>
+            bound(projectId).map((binding) => ({ ...binding }))
+        )
     }
+    /** Every binding of a project, as the people of the test are bound now. */
+    const bound = (projectId: string) =>
+        [...people].flatMap(([userId, someone]) =>
+            (someone.projects[projectId] ?? []).map((role) => ({
+                userId,
+                role: role as ProjectRole,
+                expiresAt: someone.until ?? null,
+                createdBy: null,
+                createdAt: new Date(0)
+            }))
+        )
     const personOf = (headers: Headers) => headers.get('cookie') ?? ''
     const auth = {
         peekSession: vi.fn(async (headers: Headers) => {
@@ -103,6 +117,7 @@ function world(maxStreams = 100) {
         hub,
         feed,
         store,
+        bound,
         auth,
         log,
         people,
@@ -359,21 +374,27 @@ describe('access while a stream is open', () => {
         expect(told).toHaveBeenCalledWith([runEvent('run1', 'running')])
     })
 
-    it('throws away an answer that was asked for before the latest check', async () => {
+    it.each<[string, Change]>([
+        ['a change to access', { kind: 'access', orgId: 'acme', userId: 'ann' }],
+        ['a gap', { kind: 'reset' }]
+    ])('throws away an answer that was asked for before %s', async (_, change) => {
         const w = world()
         const ann = w.signIn('ann')
         ann.projects.p1 = ['builder']
         const stream = w.open('ann')
         await settle()
-        const roles = held<string[]>()
-        w.store.projectRolesOf.mockReturnValueOnce(roles.promise)
+        const roles = held<ReturnType<typeof w.bound>>()
+        const before = w.bound('p1')
+        w.store.listProjectRoles.mockReturnValueOnce(roles.promise)
         w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
         await settle()
 
         ann.projects.p1 = ['viewer']
-        w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
+        w.feed.tell(change)
         await settle()
-        roles.answer(['builder'])
+        // A gap says to read again, which is taken first.
+        await taken(stream)
+        roles.answer(before)
         await expect(taken(stream)).resolves.toEqual([])
 
         // Nor was it kept: the next draft is judged by what holds now.
@@ -442,21 +463,44 @@ describe('a look that does not come back', () => {
         expect(w.log.error).toHaveBeenCalledOnce()
     })
 
-    it('tells to read again the one whose role in a project cannot be read, and nobody else', async () => {
+    it('tells to read again those whose roles for a draft cannot be read, and no owner', async () => {
+        const w = world()
+        w.signIn('ann').projects.p1 = ['builder']
+        w.signIn('bob').projects.p1 = ['builder']
+        w.signIn('cid', 'acme', 'owner')
+        const [ann, bob, cid] = [w.open('ann'), w.open('bob'), w.open('cid')]
+        await settle()
+        w.store.listProjectRoles.mockImplementationOnce(never)
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+
+        const draft = [{ kind: 'draft', projectId: 'p1' }]
+        await expect(taken(cid)).resolves.toEqual(draft)
+        await expect(taken(ann)).resolves.toEqual([])
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
+        await expect(taken(ann)).resolves.toEqual([{ kind: 'reset' }])
+        await expect(taken(bob)).resolves.toEqual([{ kind: 'reset' }])
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await expect(taken(ann)).resolves.toEqual(draft)
+    })
+
+    it('does not keep a read of roles that failed for who is judged after it', async () => {
         const w = world()
         w.signIn('ann').projects.p1 = ['builder']
         w.signIn('bob').projects.p1 = ['builder']
         const [ann, bob] = [w.open('ann'), w.open('bob')]
         await settle()
-        w.store.projectRolesOf.mockImplementationOnce(never)
-
+        const role = held<string>()
+        w.auth.memberRole.mockReturnValueOnce(role.promise)
+        w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
+        w.store.listProjectRoles.mockRejectedValueOnce(new Error('database away'))
         w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await expect(taken(bob)).resolves.toEqual([{ kind: 'reset' }])
 
-        await expect(taken(bob)).resolves.toEqual([{ kind: 'draft', projectId: 'p1' }])
-        await expect(taken(ann)).resolves.toEqual([])
-        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
-        await expect(taken(ann)).resolves.toEqual([{ kind: 'reset' }])
-        await expect(taken(bob)).resolves.toEqual([])
+        role.answer('member')
+
+        await expect(taken(ann)).resolves.toEqual([{ kind: 'draft', projectId: 'p1' }])
     })
 
     it('says to read again for what cannot be read in time, and goes on to the next', async () => {
@@ -530,38 +574,124 @@ describe('many at once, on a slow database', () => {
         expect(next.ended).toBeUndefined()
     })
 
-    it('reads the roles for a draft in the same turns, and tells nobody to read again for the wait', async () => {
+    it('reads a project’s roles once for a draft, however many it is judged for', async () => {
         const w = world()
         for (const id of many(12)) w.signIn(id).projects.p1 = ['builder']
-        const streams = many(12).map((id) => w.open(id))
-        await settle()
-        const roles = slow(LOOK_LIMIT_MS / 2)
-        w.store.projectRolesOf.mockImplementation(() => roles.answer(['builder']))
-
-        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
-        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS * 1.5)
-
-        expect(roles.at.asked).toBe(12)
-        expect(roles.at.most).toBe(LOOKS_AT_ONCE)
-        const told = await Promise.all(streams.map(taken))
-        expect(told).toEqual(streams.map(() => [{ kind: 'draft', projectId: 'p1' }]))
-    })
-
-    it('asks nothing for who went while it waited in line', async () => {
-        const w = world()
-        for (const id of many(8)) w.signIn(id).projects.p1 = ['builder']
-        const streams = many(8).map((id) => w.open(id))
+        w.signIn('viewer').projects.p1 = ['viewer']
+        const streams = [...many(12), 'viewer'].map((id) => w.open(id))
         await settle()
         const roles = slow(1000)
-        w.store.projectRolesOf.mockImplementation(() => roles.answer(['builder']))
+        w.store.listProjectRoles.mockImplementation(() => roles.answer(w.bound('p1')))
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await vi.advanceTimersByTimeAsync(1000)
+
+        // All of them after one read's time.
+        expect(roles.at.asked).toBe(1)
+        const told = await Promise.all(streams.map(taken))
+        const draft = [{ kind: 'draft', projectId: 'p1' }]
+        expect(told).toEqual([...many(12).map(() => draft), []])
+    })
+
+    it('reads them anew for the next draft, whether or not a change was told', async () => {
+        const w = world()
+        const ann = w.signIn('ann')
+        ann.projects.p1 = ['builder']
+        const stream = w.open('ann')
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await expect(taken(stream)).resolves.toHaveLength(1)
+
+        ann.projects.p1 = ['viewer']
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+
+        await expect(taken(stream)).resolves.toEqual([])
+        expect(w.store.listProjectRoles).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives nothing by a role that ran out since it was read', async () => {
+        const w = world()
+        const ann = w.signIn('ann')
+        ann.projects.p1 = ['builder']
+        ann.until = new Date(Date.now() + 5000)
+        w.signIn('bob').projects.p1 = ['builder']
+        const [annSees, bobSees] = [w.open('ann'), w.open('bob')]
+        await settle()
+        // Ann is judged late: a check of them is under way as the draft comes.
+        const role = held<string>()
+        w.auth.memberRole.mockReturnValueOnce(role.promise)
+        w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await expect(taken(bobSees)).resolves.toHaveLength(1)
+
+        await vi.advanceTimersByTimeAsync(6000)
+        role.answer('member')
+
+        await expect(taken(annSees)).resolves.toEqual([])
+        expect(w.store.listProjectRoles).toHaveBeenCalledOnce()
+    })
+
+    it('reads roles in its turn, like a check', async () => {
+        const w = world()
+        w.signIn('ann').projects.p1 = ['builder']
+        const stream = w.open('ann')
+        await settle()
+        for (let i = 0; i < LOOKS_AT_ONCE; i++) w.auth.memberRole.mockImplementationOnce(never)
+        for (const id of many(LOOKS_AT_ONCE)) w.open(id)
+
         w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
         await settle()
+        expect(w.store.listProjectRoles).not.toHaveBeenCalled()
 
-        for (const stream of streams) stream.close()
-        await vi.advanceTimersByTimeAsync(2000)
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
+        await expect(taken(stream)).resolves.toEqual([{ kind: 'draft', projectId: 'p1' }])
+    })
 
-        expect(roles.at.asked).toBe(LOOKS_AT_ONCE)
-        expect(vi.getTimerCount()).toBe(0)
+    it('reads the roles for a draft ahead of the checks that wait their turn', async () => {
+        const w = world()
+        w.signIn('ann').projects.p1 = ['builder']
+        const stream = w.open('ann')
+        await settle()
+        const role = slow(1000)
+        w.auth.memberRole.mockImplementation(() => role.answer('member'))
+        for (const id of many(12)) w.open(id)
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await vi.advanceTimersByTimeAsync(1000)
+
+        // With the first place that came free, and two turns of checks still behind it.
+        await expect(taken(stream)).resolves.toEqual([{ kind: 'draft', projectId: 'p1' }])
+        expect(role.at.asked).toBeLessThan(12)
+    })
+
+    it('reads the roles of two organizations’ projects in the order their drafts came', async () => {
+        const w = world()
+        w.store.getRevision.mockImplementation(async (id) => ({ projectId: id === 'rev1' ? 'p1' : 'p2' }))
+        w.store.getProject.mockImplementation(async (id) => ({ id, orgId: id === 'p1' ? 'acme' : 'other' }))
+        w.open('ann')
+        w.open('zoe', 'other')
+        await settle()
+        for (let i = 0; i < LOOKS_AT_ONCE; i++) w.auth.memberRole.mockImplementationOnce(never)
+        for (const id of many(LOOKS_AT_ONCE)) w.open(id)
+
+        w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
+        await settle()
+        w.feed.tell({ kind: 'draft', revisionId: 'rev2' })
+        await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)
+
+        expect(w.store.listProjectRoles.mock.calls.map(([, projectId]) => projectId)).toEqual(['p1', 'p2'])
+    })
+
+    it('reads what changed while every turn is taken: everyone’s events would wait otherwise', async () => {
+        const w = world()
+        const bob = w.open('bob')
+        await settle()
+        for (let i = 0; i < LOOKS_AT_ONCE; i++) w.auth.memberRole.mockImplementationOnce(never)
+        for (const id of many(LOOKS_AT_ONCE)) w.open(id)
+
+        w.run('run1', 'running')
+        w.feed.tell({ kind: 'run', runId: 'run1' })
+
+        await expect(taken(bob)).resolves.toEqual([runEvent('run1', 'running')])
     })
 
     it('throws away an answer from before a change whose check still waits its turn', async () => {
@@ -570,8 +700,9 @@ describe('many at once, on a slow database', () => {
         ann.projects.p1 = ['builder']
         const stream = w.open('ann')
         await settle()
-        const roles = held<string[]>()
-        w.store.projectRolesOf.mockReturnValueOnce(roles.promise)
+        const roles = held<ReturnType<typeof w.bound>>()
+        const before = w.bound('p1')
+        w.store.listProjectRoles.mockReturnValueOnce(roles.promise)
         w.feed.tell({ kind: 'draft', revisionId: 'rev1' })
         await settle()
         // Every other place is taken, and one more waits: the check of the change below waits behind it.
@@ -580,7 +711,7 @@ describe('many at once, on a slow database', () => {
 
         ann.projects.p1 = ['viewer']
         w.feed.tell({ kind: 'access', orgId: 'acme', userId: 'ann' })
-        roles.answer(['builder'])
+        roles.answer(before)
 
         await expect(taken(stream)).resolves.toEqual([])
         await vi.advanceTimersByTimeAsync(LOOK_LIMIT_MS)

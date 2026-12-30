@@ -49,7 +49,7 @@ export interface LiveHubOptions {
     feed: ChangeFeed
     store: Pick<Store, 'getReleaseSummary' | 'getRevision' | 'getProject'> &
         Pick<GuardedCallbackResultStore, 'getRunDetail'> &
-        Pick<ProjectRoleStore, 'projectRolesOf'>
+        Pick<ProjectRoleStore, 'listProjectRoles'>
     auth: Pick<Auth, 'peekSession' | 'memberRole'>
     clock: Clock
     log: { error(fields: object, message: string): void }
@@ -93,20 +93,22 @@ function within<T>(look: Promise<T>): Promise<T> {
 }
 
 /**
- * Runs what it is given a few at a time, in the order asked. Each has its limit from its own start, so that
- * waiting in line is never taken for a hang; one that hangs gives its place up with that.
+ * Runs what it is given a few at a time, in the order asked, but what is given as `first` ahead of the rest.
+ * Each has its limit from its own start, so that waiting in line is never taken for a hang; one that hangs
+ * gives its place up with that.
  */
 function inTurn(places: number) {
+    const ahead: (() => void)[] = []
     const line: (() => void)[] = []
     let free = places
 
-    return async <T>(look: () => Promise<T>) => {
+    return async <T>(look: () => Promise<T>, first = false) => {
         if (free > 0) free--
-        else await new Promise<void>((turn) => line.push(turn))
+        else await new Promise<void>((turn) => (first ? ahead : line).push(turn))
         try {
             return await within(look())
         } finally {
-            const next = line.shift()
+            const next = ahead.shift() ?? line.shift()
             if (next) next()
             else free++
         }
@@ -191,8 +193,6 @@ interface Person {
     again: boolean
     /** How many times a check has been asked for: what was read before the latest is not current. */
     round: number
-    /** By organization and project: whether they may configure it, as last asked. */
-    configures: Map<string, boolean>
     /** What waits to be handed to their streams, by what it is of. */
     waiting: Map<string, Found>
     handing: boolean
@@ -202,6 +202,8 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     const { feed, store, auth, clock, log, maxStreams } = options
     const people = new Map<string, Person>()
     const look = inTurn(LOOKS_AT_ONCE)
+    /** By organization and project: its role bindings by user, read once for all a draft may go to. */
+    const bindings = new Map<string, ReturnType<typeof readBindings>>()
     const hints = new Map<string, Hint>()
     let count = 0
     let draining = false
@@ -263,7 +265,6 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     function check(person: Person) {
         // What was asked before this is not current, whether or not the turn of this check has come.
         person.round++
-        person.configures.clear()
         if (person.checking) {
             person.again = true
             return
@@ -314,25 +315,40 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
         return project && { orgId: project.orgId, event: { kind: hint.kind, projectId: project.id } }
     }
 
-    async function mayConfigure(person: Person, stream: Open, projectId: string) {
-        if (permissionsOfOrgRole(stream.orgRole).has('project.configure')) return true
-        const { orgId } = stream.who
-        const key = `${orgId} ${projectId}`
-        let may = person.configures.get(key)
+    async function readBindings(orgId: string, projectId: string) {
+        // Ahead of the checks that wait: everyone the draft may go to waits for this one read.
+        const rows = await look(() => store.listProjectRoles({ orgId }, projectId, clock.now()), true)
+        const byUser = new Map<string, typeof rows>()
+        for (const row of rows) byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row])
 
-        if (may === undefined) {
-            const { round } = person
-            const held = await look(async () =>
-                // Nothing is asked for a person whose streams all went while this waited.
-                person.streams.size > 0
-                    ? store.projectRolesOf({ orgId }, projectId, person.userId, clock.now())
-                    : []
-            )
-            may = permissionsOfProjectRoles(held).has('project.configure')
-            if (round === person.round) person.configures.set(key, may)
+        return byUser
+    }
+
+    /** The project's bindings as last read since a change was heard, or a new read of them. */
+    function bindingsOf(orgId: string, projectId: string) {
+        const key = `${orgId} ${projectId}`
+        let read = bindings.get(key)
+
+        if (!read) {
+            read = readBindings(orgId, projectId)
+            bindings.set(key, read)
+            // One that failed is not kept: whoever asks next has them read anew.
+            read.catch(() => {
+                if (bindings.get(key) === read) bindings.delete(key)
+            })
         }
 
-        return may
+        return read
+    }
+
+    async function mayConfigure(person: Person, stream: Open, projectId: string) {
+        if (permissionsOfOrgRole(stream.orgRole).has('project.configure')) return true
+        const held = (await bindingsOf(stream.who.orgId, projectId)).get(person.userId) ?? []
+        // By the clock as it is now: what has run out since the read grants nothing.
+        const now = clock.now()
+        const live = held.filter(({ expiresAt }) => expiresAt === null || expiresAt > now)
+
+        return permissionsOfProjectRoles(live.map(({ role }) => role)).has('project.configure')
     }
 
     async function give(person: Person, stream: Open, key: string, event: LiveEvent) {
@@ -401,6 +417,8 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     }
 
     function heard(change: Change) {
+        // What was read before a draft, or before a change to anyone's access, judges nothing after it.
+        if (change.kind === 'draft' || change.kind === 'access' || change.kind === 'reset') bindings.clear()
         if (change.kind === 'access') {
             const person = people.get(change.userId)
             if (person) check(person)
@@ -435,7 +453,6 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
                 streams: new Set<Open>(),
                 again: false,
                 round: 0,
-                configures: new Map<string, boolean>(),
                 waiting: new Map<string, Found>(),
                 handing: false
             }
