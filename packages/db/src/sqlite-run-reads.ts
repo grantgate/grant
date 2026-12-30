@@ -20,6 +20,7 @@ import {
     sql
 } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
+import { type DeploymentRunRow, deploymentRun, sqliteDeploymentRuns } from './deployment-runs.ts'
 import {
     approvalsGiven,
     byRelease,
@@ -548,6 +549,21 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                 rows.map(({ place: _place, ...row }) => ({ ...row, status: row.status as RunStatus })),
                 look
             )
+        },
+
+        async listDeploymentRuns({ orgId }, projectId, releaseIds, exceptRunId) {
+            const asked = releaseIds.filter(isUuid).map(sameId)
+            if (!asked.length) return []
+            const rows = await db.all<DeploymentRunRow>(
+                sqliteDeploymentRuns({
+                    orgId,
+                    projectId: sameId(projectId),
+                    releaseIds: asked,
+                    exceptRunId: exceptRunId === undefined ? undefined : sameId(exceptRunId)
+                })
+            )
+
+            return rows.map(deploymentRun)
         },
 
         async viewRun({ orgId }, ref) {

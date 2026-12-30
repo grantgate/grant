@@ -6,6 +6,7 @@ import type { RunStatus } from '@grantgate/config-model'
 import type { ExternalRunRef, RunResult } from '@grantgate/core'
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { type DeploymentRunRow, deploymentRun, pgDeploymentRuns } from './deployment-runs.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     approvalsGiven,
@@ -518,6 +519,18 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 rows.map(({ place: _place, ...row }) => ({ ...row, status: row.status as RunStatus })),
                 look
             )
+        },
+
+        async listDeploymentRuns({ orgId }, projectId, releaseIds, exceptRunId) {
+            const asked = releaseIds.filter(isUuid)
+            if (!asked.length || !isUuid(orgId) || !isUuid(projectId)) return []
+            // What is no uuid names no run, so there is none to leave out.
+            const except = exceptRunId !== undefined && isUuid(exceptRunId) ? exceptRunId : undefined
+            const { rows } = await db.execute<DeploymentRunRow & Record<string, unknown>>(
+                pgDeploymentRuns({ orgId, projectId, releaseIds: asked, exceptRunId: except })
+            )
+
+            return rows.map(deploymentRun)
         },
 
         async viewRun({ orgId }, ref) {

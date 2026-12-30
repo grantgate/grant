@@ -69,6 +69,13 @@ export {
     type RuleProblem
 } from './config-check.ts'
 export {
+    type Deployment,
+    type DeploymentRun,
+    type Deployments,
+    deploymentsOf,
+    succeededEnvironments
+} from './deployments.ts'
+export {
     CORRELATION_INTERVAL_MS,
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,

@@ -173,6 +173,7 @@ const TOLD: Placed = {
     listFailedRunsBy: 'reads',
     listJobs: 'reads',
     listLatestReleases: 'reads',
+    listDeploymentRuns: 'reads',
     listNewestRuns: 'reads',
     listPendingRevisions: 'reads',
     listPlaceRuns: 'reads',

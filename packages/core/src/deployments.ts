@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Which environments a release has reached, derived from its runs each time it is asked. Only runs that were,
+// or may have been, sent count: the store reads those alone (`listDeploymentRuns`). Rules guard with it, so
+// wherever there is doubt an environment does not say `succeeded`.
+
+import { type ProjectConfig, type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
+import { coversActionTarget } from './action-rules.ts'
+
+/**
+ * A run of a release that counts: of those of one environment, action and build, the one that happened last.
+ * One that goes on is later than every ended one; ended ones go by when they ended, then by number.
+ */
+export interface DeploymentRun {
+    releaseId: string
+    environmentId: string
+    actionId: string
+    /** The build of the release it was asked for; null where that was not kept. */
+    releaseRevision: number | null
+    number: number
+    status: RunStatus
+    finishedAt: Date | null
+}
+
+/** What `release.deployments.<environment>` holds. All null where this build has not been there. */
+export interface Deployment {
+    status: RunStatus | null
+    runNumber: number | null
+    finishedAt: Date | null
+}
+
+/** One entry for every environment of the configuration. */
+export type Deployments = Readonly<Record<string, Deployment>>
+
+const NOWHERE: Deployment = Object.freeze({ status: null, runNumber: null, finishedAt: null })
+
+const goesOn = ({ status }: DeploymentRun) =>
+    !(TERMINAL_RUN_STATUSES as readonly RunStatus[]).includes(status)
+
+/** The later first, as `DeploymentRun` orders them. */
+const byLast = (left: DeploymentRun, right: DeploymentRun) =>
+    Number(goesOn(right)) - Number(goesOn(left)) ||
+    (right.finishedAt?.getTime() ?? 0) - (left.finishedAt?.getTime() ?? 0) ||
+    right.number - left.number
+
+/**
+ * What one environment has come to, from the runs there of one release. The run that happened last says
+ * whether this build is what was last there. Where an action that can still be run there has, for this build,
+ * a run there that did not succeed and none since, the environment is that run's: the success of another
+ * action, such as a test, does not cover a deploy that failed. An action no longer configured, or no longer
+ * there for this release in this environment, is judged by what happened last alone: nothing could run it
+ * again, so it cannot hold the environment back for good.
+ */
+function deploymentOf(runs: DeploymentRun[], revision: number, actions: ReadonlySet<string>): Deployment {
+    runs.sort(byLast)
+    const [last] = runs
+    if (last?.releaseRevision !== revision) return NOWHERE
+
+    // In order, so the first of an action is its latest of this build.
+    const judged = new Set<string>()
+    const unsuccessful = runs.find((run) => {
+        if (run.releaseRevision !== revision || judged.has(run.actionId)) return false
+        judged.add(run.actionId)
+
+        return actions.has(run.actionId) && run.status !== 'succeeded'
+    })
+    const { status, number, finishedAt } = unsuccessful ?? last
+
+    return { status, runNumber: number, finishedAt: goesOn(unsuccessful ?? last) ? null : finishedAt }
+}
+
+/**
+ * The deployments of one release, in every environment of the configuration that judges. `runs` may hold
+ * those of other releases, which are passed over.
+ */
+export function deploymentsOf(
+    config: ProjectConfig,
+    release: { id: string; revision: number; releaseTypeId: string },
+    runs: readonly DeploymentRun[]
+): Deployments {
+    /** Those that can be run for this release in an environment. */
+    const runnable = (environmentId: string) =>
+        new Set(
+            config.actions.flatMap((action) =>
+                coversActionTarget(action, release.releaseTypeId, environmentId) ? [action.id] : []
+            )
+        )
+    const places = new Map<string, DeploymentRun[]>()
+
+    for (const run of runs) {
+        if (run.releaseId !== release.id) continue
+        const there = places.get(run.environmentId)
+        if (there) there.push(run)
+        else places.set(run.environmentId, [run])
+    }
+
+    return Object.fromEntries(
+        config.environments.map(({ id }) => [
+            id,
+            deploymentOf(places.get(id) ?? [], release.revision, runnable(id))
+        ])
+    )
+}
+
+/** `release.succeededEnvironments`: in the order of the configuration. */
+export const succeededEnvironments = (deployments: Deployments) =>
+    Object.entries(deployments).flatMap(([id, { status }]) => (status === 'succeeded' ? [id] : []))
