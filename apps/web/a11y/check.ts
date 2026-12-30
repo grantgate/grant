@@ -193,6 +193,25 @@ async function settled(page: Page, ready: string, lines: string[], open: Set<Req
     }
 }
 
+/**
+ * In the page: the stream of what changes, which says hello and has nothing to tell, so that the page is live
+ * and stays as it is. Answered here because a route can only send a whole answer, which would end the stream.
+ */
+function quietStream() {
+    const real = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+        if (input !== '/api/v1/events') return real(input, init)
+        const body = new ReadableStream({
+            start(stream) {
+                stream.enqueue(new TextEncoder().encode('data: {"kind":"hello"}\n\n'))
+                init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason))
+            }
+        })
+
+        return Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+    }
+}
+
 /** A page as one person in one language at one width gets it. */
 async function visit(browser: Browser, state: State, locale: string, width: keyof typeof WIDTHS) {
     const unknown = new Set<string>()
@@ -205,6 +224,7 @@ async function visit(browser: Browser, state: State, locale: string, width: keyo
     })
     context.setDefaultTimeout(PATIENCE)
     await context.addInitScript((value) => localStorage.setItem('grant-locale', value), locale)
+    await context.addInitScript(quietStream)
     await context.route('**/*', serve(state, unknown))
     const page = await context.newPage()
     // The data is of one time, so the page is too: what has run out stays so, whatever the day.
