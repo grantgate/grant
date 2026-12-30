@@ -4,6 +4,8 @@
 
 import { type ProjectConfig, type ProjectRole, SCHEMA_VERSION } from '@grantgate/config-model'
 import { parseVersion, versionSortKey } from '@grantgate/core'
+import type { Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
 import { CHECKS_PER_MINUTE } from './check-limit.ts'
@@ -76,6 +78,30 @@ const build = (overrides: Partial<Store> = {}, { log, at = clock }: { log?: Log;
         runStart: { store, clock, ids }
     })
 
+/** What an answer says without an id, or with one that names what its English does not. */
+function wrongWords(body: Actions): string[] {
+    const refusals = body.places.flatMap(({ blocked, actions }) => [
+        blocked,
+        ...actions.flatMap((offer) => [offer.blocked, offer.blockedForYou])
+    ])
+    const rules = offers(body).flatMap(({ blocked, warnings }) => [
+        ...warnings,
+        ...(blocked?.code === 'run.rule_blocked' ? blocked.reasons : [])
+    ])
+    const short = body.incomplete
+        ? (body.incompleteWords ?? [undefined]).flatMap((words: Words | undefined) =>
+              untold({ words, message: body.incomplete })
+          )
+        : []
+
+    return [
+        ...refusals.flatMap((refusal) => (refusal ? untold(refusal) : [])),
+        // A writer's reason has no id: only what Grant says of a rule does.
+        ...rules.flatMap((rule) => (rule.words ? untold(rule) : [])),
+        ...short
+    ]
+}
+
 /** `null` for someone signed out. */
 async function read(
     user: string | null = requester,
@@ -85,6 +111,8 @@ async function read(
         headers: user ? { cookie: `__Host-grant_session=${user}` } : {}
     })
     const body = (await response.json()) as Actions & { code?: string }
+    // Every reading of these tests: what can be said in another language is, and says no more than the English.
+    if (response.status === 200) expect(wrongWords(body)).toEqual([])
     return { http: response.status, headers: response.headers, body }
 }
 
@@ -383,7 +411,8 @@ describe('why an action cannot be pressed', () => {
         expect(http).toBe(200)
         expect(offerOf(body, 'ship').blocked).toMatchObject({
             code: 'auth.forbidden',
-            permission: 'action.run'
+            permission: 'action.run',
+            words: { id: 'auth.forbidden.action_run' }
         })
         expect(offerOf(body, 'ship').blocked).not.toHaveProperty('holder')
         expect(JSON.stringify(body)).not.toContain(run)
@@ -402,7 +431,10 @@ describe('why an action cannot be pressed', () => {
         const { body } = await read(deployer)
 
         expect(offerOf(body, 'ship').blocked).toBeNull()
-        expect(offerOf(body, 'release').blocked).toMatchObject({ code: 'run.not_in_run_list' })
+        expect(offerOf(body, 'release').blocked).toMatchObject({
+            code: 'run.not_in_run_list',
+            words: { id: 'run.not_in_run_list' }
+        })
         expect(offerOf(body, 'release').blocked).not.toHaveProperty('teamsOnly')
         expect(offerOf(body, 'teams').blocked).toMatchObject({
             code: 'run.not_in_run_list',
@@ -550,12 +582,17 @@ describe('why an action cannot be pressed', () => {
         const refusedRerun = await press(requester, before.body, 'ship')
 
         const holder = { id: run, number: 1, status: 'awaiting_approval' }
-        expect(offerOf(locked.body, 'ship').blocked).toMatchObject({ code: 'run.lock_conflict', holder })
+        expect(offerOf(locked.body, 'ship').blocked).toMatchObject({
+            code: 'run.lock_conflict',
+            holder,
+            words: { id: 'run.lock_conflict.wait', params: { number: 1 } }
+        })
         expect(refusedLocked).toMatchObject({ code: 'run.lock_conflict', holder })
         const blockedBy = { id: run, number: 1, status: 'succeeded' }
         expect(offerOf(rerun.body, 'ship').blocked).toMatchObject({
             code: 'run.rerun_not_allowed',
-            blockedBy
+            blockedBy,
+            words: { id: 'run.rerun_not_allowed.after', params: { number: 1 } }
         })
         expect(refusedRerun).toMatchObject({ code: 'run.rerun_not_allowed', blockedBy })
     })
@@ -945,6 +982,10 @@ describe('what the open draft would offer', () => {
         expect(body.places[1]?.blocked?.detail).toBe(
             'In the draft, freeze window `never` of environment QA cannot be read. Correct it there.'
         )
+        expect(body.places[1]?.blocked?.words).toEqual({
+            id: 'run.policy_unavailable.draft_items',
+            params: { name: 'QA', ids: ['never'], hours: 'no' }
+        })
         expect(offerOf(body, 'ship').blocked).toMatchObject({ code: 'run.unavailable' })
     })
 

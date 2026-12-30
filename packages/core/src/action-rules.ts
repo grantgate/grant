@@ -9,6 +9,7 @@ import {
     render,
     type WorkBudget
 } from '@grantgate/expression'
+import { said, type Words } from '@grantgate/words'
 import type { releaseNamespace } from './release-card.ts'
 import { newWorkBudget } from './work-budget.ts'
 
@@ -43,6 +44,8 @@ export const TOO_MUCH_TOGETHER =
 /** A value over a size limit, as a user reads of it: what is wrong, and what to do where there is something. */
 export interface TooLarge {
     words: string
+    /** What is too large, as `words` names it. */
+    field: string
     /** Only of a value of the release, which can be sent smaller. */
     advice?: string
 }
@@ -54,7 +57,9 @@ export const tooLargeToRead = (path: string): TooLarge => {
     const at = parts[0] === 'event' ? 1 : 0
 
     if (parts[at] !== 'release') {
-        return { words: `A value the conditions are given is too large for them to be read: \`${path}\`.` }
+        const words = `A value the conditions are given is too large for them to be read: \`${path}\`.`
+
+        return { words, field: path }
     }
 
     // A custom field has the key that the configuration chose. What is under it is the release's own data.
@@ -62,6 +67,7 @@ export const tooLargeToRead = (path: string): TooLarge => {
 
     return {
         words: `Something in this release is too large for the conditions to be read: \`${named}\`.`,
+        field: named,
         advice: 'Send less in it when the release is announced.'
     }
 }
@@ -77,7 +83,7 @@ export type ActionAvailability =
           reason: 'AVAILABILITY' | 'VISIBLE_WHEN'
           expressionError?: string
           /** What is to be said besides the code. */
-          detail?: string
+          detail?: typeof TOO_MUCH_TOGETHER
           /** What is to be said where it is a value that is at fault, and not the condition. */
           tooLarge?: TooLarge
       }
@@ -259,6 +265,8 @@ export function actionAvailability(
 export interface AppliedActionRule {
     ruleId: string
     reason: string
+    /** Of a reason that is Grant's own words, not the writer's. */
+    words?: Words
     /** EXP-* code when a condition failed; never includes activation values. */
     expressionError?: string
     /** TPL-* code of a rule that matched and whose reason could not be written: `reason` stands in for it. */
@@ -281,6 +289,18 @@ export interface ActionRules {
 }
 
 const MAX_REASON_LENGTH = 300
+
+/** What is said of a rule whose condition could not be evaluated, in place of its own reason. */
+function unevaluableReason(name: string, together: boolean, tooLarge: TooLarge | undefined) {
+    const why = together ? TOO_MUCH_TOGETHER : tooLarge?.words
+    const text = { reason: `Rule could not be evaluated: ${name}${why ? `. ${why}` : ''}` }
+    if (together) return said('rule.unevaluable.too_much', { params: { name }, ...text })
+    if (!tooLarge) return said('rule.unevaluable.plain', { params: { name }, ...text })
+
+    const id = tooLarge.advice ? 'too_large_release' : 'too_large_given'
+
+    return said(`rule.unevaluable.${id}`, { params: { name, field: tooLarge.field }, ...text })
+}
 
 /** Rules are shared by all viewers: neither the actor nor their submitted inputs are in this context. */
 export function evaluateActionRules(
@@ -311,11 +331,10 @@ export function evaluateActionRules(
 
             if (error.together && rule.then.recommend) silencedBy ??= rule.id
             const tooLarge = error.oversized === undefined ? undefined : tooLargeToRead(error.oversized)
-            const why = error.together ? TOO_MUCH_TOGETHER : tooLarge?.words
             // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
             applied.push({
                 ruleId: rule.id,
-                reason: `Rule could not be evaluated: ${rule.name}${why ? `. ${why}` : ''}`,
+                ...unevaluableReason(rule.name, error.together === true, tooLarge),
                 expressionError: error.code,
                 ...(error.together && { together: true as const }),
                 ...(tooLarge && { tooLarge }),
@@ -342,7 +361,12 @@ export function evaluateActionRules(
         const reasonError = rendered.error?.code ?? (text.length > MAX_REASON_LENGTH ? 'TPL-132' : undefined)
         applied.push({
             ruleId: rule.id,
-            reason: text && !reasonError ? text : `Rule "${rule.name}" matched`,
+            ...(text && !reasonError
+                ? { reason: text }
+                : said('rule.matched', {
+                      params: { name: rule.name },
+                      reason: `Rule "${rule.name}" matched`
+                  })),
             ...(reasonError && { reasonError }),
             outcomes: rule.then
         })

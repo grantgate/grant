@@ -28,6 +28,7 @@
         "@grantgate/db": "workspace:*",
         "@grantgate/expression": "workspace:*",
         "@grantgate/templates": "workspace:*",
+        "@grantgate/words": "workspace:*",
         "@hono/node-server": "2.1.11",
         "hono": "4.13.23",
         "pino": "10.4.0",

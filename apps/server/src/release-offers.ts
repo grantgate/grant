@@ -21,11 +21,12 @@ import {
     tooLargeSaid
 } from '@grantgate/core'
 import type { HoldTarget, ProjectRow } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import type { z } from 'zod'
 import { field } from './link-routes.ts'
 import type { releaseActionsAnswer } from './release-action-routes.docs.ts'
 import { recommendationReason } from './release-recommendations.ts'
-import { calendarHold, confirmationOf, unavailableDetail } from './run-shared.ts'
+import { calendarHold, confirmationOf, unavailable } from './run-shared.ts'
 
 export type Answer = z.infer<typeof releaseActionsAnswer>
 export type Offer = Answer['places'][number]['actions'][number]
@@ -55,10 +56,34 @@ export type JudgedPlace = Omit<Answer['places'][number], 'actions' | 'lastSuccee
 }
 
 /** A rule's reason: whatever its writer, or a fact of the release it repeats, put there. */
-const said = ({ ruleId, reason }: { ruleId: string; reason: string }) => ({
-    ruleId,
-    reason: redactSecrets(reason)
-})
+function ofRule({ ruleId, reason, words }: { ruleId: string; reason: string; words?: Words }) {
+    const shown = redactSecrets(reason)
+
+    // Where something was taken out of the sentence, its parameters would still hold it: they are not sent.
+    return { ruleId, reason: shown, ...(words && shown === reason && { words }) }
+}
+
+/** What a rule, or more than one, refuses the action with. */
+function ruleRefusal(tooLarge: TooLarge | undefined, draft: boolean) {
+    if (tooLarge) {
+        return said(`run.rule_blocked.${tooLarge.advice ? 'too_large_release' : 'too_large_given'}`, {
+            params: { field: tooLarge.field },
+            title: 'A project rule blocks this action',
+            detail: tooLargeSaid(tooLarge)
+        })
+    }
+    if (draft) {
+        return said('run.rule_blocked.draft', {
+            title: 'A project rule blocks this action',
+            detail: 'Review the matching rules in the draft.'
+        })
+    }
+
+    return said('run.rule_blocked.ask', {
+        title: 'A project rule blocks this action',
+        detail: 'Choose another action, or ask a project builder to review the matching rules.'
+    })
+}
 
 /** What the action's condition, the rules or the calendar of the place refuse everyone with. */
 function refusedOf(
@@ -66,39 +91,34 @@ function refusedOf(
     { calendar }: ReleasePlaces[number],
     draft: boolean
 ): Blocked | null {
-    if (unevaluable) {
-        return {
-            code: 'run.unavailable',
-            title: 'Action unavailable',
-            detail: unavailableDetail(unevaluable, draft)
-        }
-    }
+    if (unevaluable) return { code: 'run.unavailable', ...unavailable(unevaluable, draft) }
     if (blocked) {
         const tooLarge = effects.reasons.find((applied) => applied.tooLarge)?.tooLarge
 
         return {
             code: 'run.rule_blocked',
-            title: 'A project rule blocks this action',
-            detail: tooLarge
-                ? tooLargeSaid(tooLarge)
-                : draft
-                  ? 'Review the matching rules in the draft.'
-                  : 'Choose another action, or ask a project builder to review the matching rules.',
-            reasons: effects.reasons.map(said)
+            ...ruleRefusal(tooLarge, draft),
+            reasons: effects.reasons.map(ofRule)
         }
     }
     const hold = calendarHold(calendar)
     if (!hold) return null
+    const { title, ends } = hold
 
     return {
         code: 'run.freeze_active',
-        title: hold.title,
-        detail: hold.ends
-            ? 'Start the run after the freeze ends. Grant cannot override a freeze yet.'
-            : 'Start the run during the business hours of the environment. Grant cannot override them yet.',
+        ...(ends
+            ? said('run.freeze_active.frozen', {
+                  title,
+                  detail: 'Start the run after the freeze ends. Grant cannot override a freeze yet.'
+              })
+            : said('run.freeze_active.outside_hours', {
+                  title,
+                  detail: 'Start the run during the business hours of the environment. Grant cannot override them yet.'
+              })),
         // Whatever its writer put there.
         freezeReason: hold.freezeReason && redactSecrets(hold.freezeReason),
-        freezeEndsAt: hold.ends?.toISOString() ?? null
+        freezeEndsAt: ends?.toISOString() ?? null
     }
 }
 
@@ -112,13 +132,48 @@ function unreadPolicies(environment: Environment, now: Date, timezone: string | 
         return calendarAt({ ...environment, policies }, now, timezone).kind === 'unavailable'
     }
 
-    return [
-        ...freeze.filter((each) => unread({ freeze: [each] })).map(({ id }) => `freeze window \`${id}\``),
-        ...freezeDates
-            .filter((each) => unread({ freezeDates: [each] }))
-            .map(({ id }) => `freeze date \`${id}\``),
-        ...(businessHours && unread({ businessHours }) ? ['the business hours'] : [])
+    const ids = (of: readonly { id: string }[]) => of.map(({ id }) => id)
+
+    return {
+        freezes: ids(freeze.filter((each) => unread({ freeze: [each] }))),
+        dates: ids(freezeDates.filter((each) => unread({ freezeDates: [each] }))),
+        hours: businessHours !== null && businessHours !== undefined && unread({ businessHours })
+    }
+}
+
+/** Why nothing can be run in an environment whose calendar cannot be read. */
+function unreadableCalendar(
+    environment: Environment,
+    { now, timezone, draft }: { now: Date; timezone: string | undefined; draft: boolean }
+) {
+    const title = 'Calendar policy could not be evaluated'
+    if (!draft) {
+        return said('run.policy_unavailable.ask', {
+            title,
+            detail: 'Ask a Grant administrator to check the calendar of the environment, then try again.'
+        })
+    }
+    const { name } = environment
+    const { freezes, dates, hours } = unreadPolicies(environment, now, timezone)
+    const at = [
+        ...freezes.map((id) => `freeze window \`${id}\``),
+        ...dates.map((id) => `freeze date \`${id}\``),
+        ...(hours ? ['the business hours'] : [])
     ]
+    const what = at.length ? at.join(', ') : 'the calendar'
+    const text = {
+        title,
+        detail: `In the draft, ${what} of environment ${name} cannot be read. Correct it there.`
+    }
+    const ids = [...freezes, ...dates]
+    if (ids.length) {
+        return said('run.policy_unavailable.draft_items', {
+            params: { name, ids, hours: hours ? 'yes' : 'no' },
+            ...text
+        })
+    }
+
+    return said(`run.policy_unavailable.draft_${hours ? 'hours' : 'calendar'}`, { params: { name }, ...text })
 }
 
 /** What a run of the action would have to take, where it may not be there to be had. */
@@ -157,7 +212,7 @@ export function releaseOffers({
     deploymentRuns: readonly DeploymentRun[]
     /** Judged for who is writing the configuration: what is wrong with it is theirs to correct. */
     draft?: boolean
-}): { places: JudgedPlace[]; incomplete: string | null; validUntil: number } {
+}): { places: JudgedPlace[]; incomplete: string | null; incompleteWords?: Words[]; validUntil: number } {
     const work = newWorkBudget()
     const judged = releasePlaces({ release, config, project, now, calendarNow, work, deploymentRuns })
     let omitted = false
@@ -178,7 +233,7 @@ export function releaseOffers({
             ...(effects.visibility === 'hidden' && { hidden: true as const }),
             recommended,
             recommendReason: why && redactSecrets(why),
-            warnings: effects.reasons.filter(({ outcomes }) => outcomes.warn.includes(action.id)).map(said),
+            warnings: effects.reasons.filter(({ outcomes }) => outcomes.warn.includes(action.id)).map(ofRule),
             inputs: action.inputs.map(field),
             confirm,
             reasonRequired,
@@ -236,32 +291,30 @@ export function releaseOffers({
             config.actions.some((action) =>
                 matchesActionTarget(action, release.releaseTypeId, release.status, environment.id)
             )
-        let blocked: JudgedPlace['blocked'] = null
-        if (unread) {
-            let detail = 'Ask a Grant administrator to check the calendar of the environment, then try again.'
-            if (draft) {
-                const at = unreadPolicies(environment, calendarNow, config.project.timezone)
-                const what = at.length ? at.join(', ') : 'the calendar'
-                detail = `In the draft, ${what} of environment ${environment.name} cannot be read. Correct it there.`
-            }
-            blocked = {
-                code: 'run.policy_unavailable',
-                title: 'Calendar policy could not be evaluated',
-                detail
-            }
-        }
+        const at = { now: calendarNow, timezone: config.project.timezone, draft }
+        const blocked: JudgedPlace['blocked'] = unread
+            ? { code: 'run.policy_unavailable', ...unreadableCalendar(environment, at) }
+            : null
 
         return [{ environment: shown, blocked, actions }]
     })
 
-    const missing = (omitted && 'Some actions are not shown') || (unsaid && 'A recommendation may be missing')
+    const missing = omitted ? 'actions' : unsaid ? 'recommendation' : undefined
 
     return {
         places,
-        incomplete: missing
-            ? `${TOO_MUCH_TOGETHER} ${missing}: ${draft ? 'simplify them in the draft' : 'ask a project builder to simplify them'}.`
-            : null,
+        ...(missing ? shortOf(missing, draft) : { incomplete: null }),
         // Until when, by the clock the calendars were read at, every one of them answers the same.
         validUntil: Math.min(Number.MAX_SAFE_INTEGER, ...judged.map(({ calendar }) => calendar.validUntil))
     }
+}
+
+/** Says that something the conditions found no room for is not there. */
+function shortOf(missing: 'actions' | 'recommendation', draft: boolean) {
+    const what = missing === 'actions' ? 'Some actions are not shown' : 'A recommendation may be missing'
+    const advice = draft ? 'simplify them in the draft' : 'ask a project builder to simplify them'
+    const text = { message: `${TOO_MUCH_TOGETHER} ${what}: ${advice}.` }
+    const { message, words } = said(`incomplete.${missing}${draft ? '_draft' : ''}`, text)
+
+    return { incomplete: message, incompleteWords: [words] }
 }

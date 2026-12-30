@@ -138,6 +138,7 @@ describe('a release with a value too large to read', () => {
         `Something in this release is too large for the conditions to be read: \`${named}\`.`
     const read = (named: string) => ({
         words: words(named),
+        field: named,
         advice: 'Send less in it when the release is announced.'
     })
 
@@ -180,7 +181,8 @@ describe('a release with a value too large to read', () => {
         'event.run.requestedBy.name'
     ])('is named in neutral words, without advice, where it is `%s`', (path) => {
         expect(tooLargeToRead(path)).toEqual({
-            words: `A value the conditions are given is too large for them to be read: \`${path}\`.`
+            words: `A value the conditions are given is too large for them to be read: \`${path}\`.`,
+            field: path
         })
     })
 

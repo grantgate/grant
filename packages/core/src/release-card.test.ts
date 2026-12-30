@@ -172,6 +172,7 @@ describe('release cards', () => {
                     code: 'EXP-203',
                     tooLarge: {
                         words: 'Something in this release is too large for the conditions to be read: `event.release.fields.payload`.',
+                        field: 'event.release.fields.payload',
                         advice: 'Send less in it when the release is announced.'
                     }
                 }
