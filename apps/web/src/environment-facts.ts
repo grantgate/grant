@@ -234,10 +234,19 @@ const deployed = (condition: unknown, id: string) => {
         )
     )
 }
-/** A condition that compares a run's or an event's environment with this id, or reads its deployments. */
+/**
+ * Whether a condition reads where a release has succeeded and has this id as a text: removed, the id is
+ * never among those, so a rule that waits for it would hold for good.
+ */
+const awaited = (condition: unknown, id: string) =>
+    typeof condition === 'string' &&
+    /(?<![\w.])(?:event\.)?release(?:\.|\s*\[\s*["'])succeededEnvironments(?![\w-])/.test(condition) &&
+    [`'${id}'`, `"${id}"`].some((text) => condition.includes(text))
+/** A condition that compares a run's or an event's environment with this id, or asks where a release is. */
 const names = (condition: unknown, id: string) =>
     comparesWith(condition, `(?<![\\w.])(?:event\\.)?environment(?:\\.id|\\[\\s*["']id["']\\s*\\])`, id) ||
-    deployed(condition, id)
+    deployed(condition, id) ||
+    awaited(condition, id)
 
 /**
  * What names the environment: the references `config-model` checks, the buttons of cards, and the conditions

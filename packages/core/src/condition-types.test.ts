@@ -187,6 +187,28 @@ describe('whatever a condition compares', () => {
     })
 })
 
+// What waits for an id no environment has would wait for good.
+describe('where a release has succeeded, asked for an environment there is not', () => {
+    const warning =
+        'No environment has the id `"stagin"`, so `release.succeededEnvironments` never holds it. Write the id of an environment.'
+
+    it.each([
+        '!("stagin" in release.succeededEnvironments)',
+        'event.release.succeededEnvironments[0] == "stagin"',
+        '"stagin" != release.succeededEnvironments[0]'
+    ])('warns of %s', (condition) => {
+        expect(said(condition, condition.startsWith('event') ? 'route' : 'rule')).toEqual([warning])
+    })
+
+    it.each([
+        '"staging" in release.succeededEnvironments',
+        'release.succeededEnvironments[0] != "staging"',
+        'release.tag in ["stagin"]'
+    ])('says nothing of %s', (condition) => {
+        expect(said(condition)).toEqual([])
+    })
+})
+
 describe('a name taken for true or false (CFG-302)', () => {
     const found = (condition: string, place: Place = 'rule', transfer = false) => {
         const { errors, warnings } = checkConfig(documentOf(place, condition), {

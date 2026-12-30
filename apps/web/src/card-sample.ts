@@ -21,7 +21,7 @@ import {
 import { LIMITS, RELEASE_STATUSES } from '@grantgate/config-model'
 import { MAX_FACT_CHANGES, render, stringify } from '@grantgate/expression'
 import { alsoKeys, environmentsOf, guardsAt, type Place } from './action-facts.ts'
-import type { ReleaseChangeView, ReleaseView } from './api.ts'
+import type { ReleaseChangeView, ReleaseDeployments, ReleaseView } from './api.ts'
 import { hasButtons, isPosted, itemsAt, type PostedEvent } from './card-facts.ts'
 import { isItemList, isObject, member } from './draft-document.ts'
 import { textOf } from './environment-facts.ts'
@@ -81,6 +81,8 @@ export interface ReleaseFacts {
         committedAt: Date | null
     }>
     changesCount: number
+    /** Where it has been deployed, as the API says; a made-up release has been nowhere. */
+    deployments?: ReleaseDeployments | undefined
 }
 
 const MINUTE = 60_000
@@ -157,7 +159,8 @@ const CHANGES = [
 export function releaseFromApi(
     release: ReleaseView,
     changes: readonly ReleaseChangeView[],
-    type: Item | undefined
+    type: Item | undefined,
+    deployments?: ReleaseDeployments
 ): ReleaseFacts {
     const scheme = textOf(member(member(type, 'version'), 'scheme')) || 'semver'
 
@@ -191,7 +194,8 @@ export function releaseFromApi(
             issueKeys: change.issues,
             committedAt: change.committedAt === null ? null : new Date(change.committedAt)
         })),
-        changesCount: release.changesCount
+        changesCount: release.changesCount,
+        deployments
     }
 }
 
@@ -655,6 +659,22 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
 /** The `release` namespace (07 §4.1), every path there, as `core` fills it from a release row. */
 function releaseNamespace(release: ReleaseFacts, { document, type }: Pick<Sampled, 'document' | 'type'>) {
     const { commitSha: sha, ref } = release
+    // Every environment of the document, as the server has every one of the configuration.
+    const deployments = Object.fromEntries(
+        itemsAt(document, 'environments').map((each) => {
+            const id = textOf(each.id)
+            const { status, runNumber, finishedAt } = release.deployments?.[id] ?? {}
+
+            return [
+                id,
+                {
+                    status: status ?? null,
+                    runNumber: runNumber ?? null,
+                    finishedAt: finishedAt ? new Date(finishedAt) : null
+                }
+            ]
+        })
+    )
     // A tag names no branch, and nor does the tag's own name.
     const branch =
         !ref || ref === release.tag || ref.startsWith('refs/tags/') ? null : ref.replace(/^refs\/heads\//, '')
@@ -693,13 +713,10 @@ function releaseNamespace(release: ReleaseFacts, { document, type }: Pick<Sample
         changedPaths: [],
         authors: release.authors,
         pullRequests: [],
-        deployments: Object.fromEntries(
-            itemsAt(document, 'environments').map((each) => [
-                textOf(each.id),
-                { status: null, runNumber: null, finishedAt: null }
-            ])
-        ),
-        succeededEnvironments: []
+        deployments,
+        succeededEnvironments: Object.entries(deployments).flatMap(([id, { status }]) =>
+            status === 'succeeded' ? [id] : []
+        )
     }
 }
 

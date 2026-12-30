@@ -249,8 +249,28 @@ function typesAt(config: ProjectConfig, place: ConditionPlace): Types {
     }
 }
 
+/** `release.succeededEnvironments` as a path; the group is there where it is one item of it. */
+const SUCCEEDED = /^(?:event\.)?release\.succeededEnvironments(\.\d+)?$/
+
+/** A written text looked for where a release has succeeded that no environment has as its id. */
+function noEnvironment({ op, left, right }: Comparison, ids: ReadonlySet<string>): string | undefined {
+    const [held, other] = 'name' in left ? [left, right] : [right, left]
+
+    if (!('name' in held) || !('literal' in other)) return undefined
+    const found = SUCCEEDED.exec(held.name.join('.'))
+    const { literal } = other
+    // The list is looked in with `in`, and one of it is compared with `==` or `!=`.
+    const asked = found && (found[1] ? op === '==' || op === '!=' : op === 'in')
+
+    if (!asked || typeof literal !== 'string' || ids.has(literal)) return undefined
+
+    return `No environment has the id ${shown(literal) ? `\`${shown(literal)}\`` : 'written here'}, so \`release.succeededEnvironments\` never holds it. Write the id of an environment.`
+}
+
 /** What is wrong with the types a condition that compiles compares. */
 export function conditionTypeCheck(config: ProjectConfig) {
+    const ids = new Set(config.environments.map(({ id }) => id))
+
     return (place: ConditionPlace, source: string): Issue[] => {
         const comparisons = comparisonsOf(source, place.context)
 
@@ -258,7 +278,9 @@ export function conditionTypeCheck(config: ProjectConfig) {
 
         const types = typesAt(config, place)
         const found = comparisons.flatMap(({ op, left, right }) => {
-            const message = judge(op, sideOf(left, types), sideOf(right, types))
+            const message =
+                noEnvironment({ op, left, right }, ids) ??
+                judge(op, sideOf(left, types), sideOf(right, types))
 
             return message ? [message] : []
         })

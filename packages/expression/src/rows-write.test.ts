@@ -16,7 +16,8 @@ import {
     rowFor,
     textFor
 } from './rows.fixtures.ts'
-import { type ConditionRow, isDeclaredNumber, writeRows } from './rows-write.ts'
+import { readRows } from './rows-read.ts'
+import { type ConditionRow, deploymentField, isDeclaredNumber, rowOps, writeRows } from './rows-write.ts'
 
 describe('numbers of declared fields', () => {
     it.each([
@@ -161,5 +162,46 @@ describe('a condition written from rows', () => {
 
         expect(textFor(all(text(LIMITS.sourceChars)))).toHaveLength(LIMITS.sourceChars)
         expect(writeRows(all(text(LIMITS.sourceChars + 1)))).toEqual({ refused: 'long' })
+    })
+})
+
+describe('a row of where a release is deployed', () => {
+    const notYet = (place: string): ConditionRow => ({
+        field: deploymentField(place),
+        op: 'is_not',
+        value: 'succeeded'
+    })
+    const nowhere = { status: null, runNumber: null, finishedAt: null }
+    const facts = (place: string, status: string | null) => ({
+        release: { deployments: { [place]: { ...nowhere, status } } }
+    })
+
+    it.each([
+        ['staging', 'release.deployments.staging.status != "succeeded"'],
+        ['pre-prod', 'release.deployments["pre-prod"].status != "succeeded"'],
+        // A word of CEL is no name after a dot.
+        ['in', 'release.deployments["in"].status != "succeeded"']
+    ])('is written for %s so that CEL reads it, and read back', (place, source) => {
+        expect(textFor(all(notYet(place)))).toBe(source)
+        expect(compileCel(source, 'rule.when').issues).toEqual([])
+        expect(readRows(source)).toEqual({ rows: all(notYet(place)) })
+        expect(evaluateCondition(source, facts(place, null), 'rule.when')).toBe(true)
+        expect(evaluateCondition(source, facts(place, 'failed'), 'rule.when')).toBe(true)
+        expect(evaluateCondition(source, facts(place, 'succeeded'), 'rule.when')).toBe(false)
+    })
+
+    it('can ask whether the release has been there at all, in a route too', () => {
+        const field = deploymentField('staging')
+        const source = 'event.release.deployments.staging.status == null'
+        const row: ConditionRow = { field: `event.${field}`, op: 'empty' }
+
+        expect(rowOps(field)).toEqual(['is', 'is_not', 'one_of', 'not_one_of', 'empty', 'not_empty'])
+        expect(textFor(all(row))).toBe(source)
+        expect(readRows(source, {}, 'event')).toEqual({ rows: all(row) })
+    })
+
+    it('leaves as text what a row would write another way', () => {
+        expect(readRows('release.deployments["staging"].status == "failed"')).toEqual({ refused: 'written' })
+        expect(readRows('release.deployments.staging.runNumber == 1')).toMatchObject({ refused: 'field' })
     })
 })

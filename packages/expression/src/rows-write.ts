@@ -30,8 +30,21 @@ export type RowScope = 'release' | 'event'
 /** What only an event has: each is one of a few values. */
 export const EVENT_FIELDS = { 'event.type': 'choice', 'event.status': 'choice' } as const
 
-export type EventField = keyof typeof EVENT_FIELDS | `event.${BuiltInField | `release.fields.${string}`}`
-export type RowField = BuiltInField | `release.fields.${string}` | EventField
+/** The status of the release in one environment, by the environment's id. */
+export type DeploymentField = `release.deployments.${string}.status`
+
+export type EventField =
+    | keyof typeof EVENT_FIELDS
+    | `event.${BuiltInField | `release.fields.${string}` | DeploymentField}`
+export type RowField = BuiltInField | `release.fields.${string}` | DeploymentField | EventField
+
+export const deploymentField = (environmentId: string): DeploymentField =>
+    `release.deployments.${environmentId}.status`
+
+const DEPLOYMENT = /^release\.deployments\.([a-z][a-z0-9-]{0,39})\.status$/
+
+/** The environment a field asks of, where it is one of those. */
+export const deploymentPlace = (field: string) => DEPLOYMENT.exec(plain(field))?.[1]
 
 /** The name as a rule reads it: what stands for the same thing, whoever asks. */
 export const plain = (field: string) =>
@@ -51,7 +64,9 @@ type Fields<Kind extends RowKind> =
     | Built<Kind>
     | `release.fields.${string}`
     | `event.${Built<Kind> | `release.fields.${string}`}`
-    | ('choice' extends Kind ? keyof typeof EVENT_FIELDS : never)
+    | ('choice' extends Kind
+          ? keyof typeof EVENT_FIELDS | DeploymentField | `event.${DeploymentField}`
+          : never)
 
 const COMPARED = ['is', 'is_not', 'above', 'at_least', 'below', 'at_most'] as const
 const MATCHED = ['is', 'is_not', 'starts_with', 'ends_with', 'contains'] as const
@@ -91,6 +106,7 @@ export const isDeclaredNumber = (value: unknown): value is number =>
 export const rowKind = (field: string, declared: DeclaredFields = {}): RowKind | undefined => {
     if (Object.hasOwn(EVENT_FIELDS, field)) return 'choice'
     if (Object.hasOwn(ROW_FIELDS, plain(field))) return ROW_FIELDS[plain(field) as BuiltInField]
+    if (deploymentPlace(field) !== undefined) return 'choice'
 
     return Object.hasOwn(declared, field) ? declared[field] : undefined
 }
@@ -102,8 +118,11 @@ export const rowOps = (field: string, declared: DeclaredFields = {}): readonly R
     if (!kind) return []
     if (Object.hasOwn(declared, field)) return OPS[kind]
 
-    return NULLABLE.has(plain(field)) ? [...OPS[kind], ...BLANKS] : OPS[kind]
+    return nullable(field) ? [...OPS[kind], ...BLANKS] : OPS[kind]
 }
+
+/** Whether a row may ask if there is anything to read: null where the release has not been, too. */
+export const nullable = (field: string) => NULLABLE.has(plain(field)) || deploymentPlace(field) !== undefined
 
 export type ConditionRow = {
     /**
@@ -121,7 +140,11 @@ export type ConditionRow = {
     | { field: Fields<'text'>; op: (typeof MATCHED)[number]; value: string }
     | { field: Fields<'choice'>; op: 'is' | 'is_not'; value: string }
     | { field: Fields<'text' | 'choice'>; op: (typeof LISTED)[number]; value: string[] }
-    | { field: Fields<'number' | 'text' | 'presence'>; op: (typeof BLANKS)[number]; value?: never }
+    | {
+          field: Fields<'number' | 'text' | 'presence'> | DeploymentField | `event.${DeploymentField}`
+          op: (typeof BLANKS)[number]
+          value?: never
+      }
     | { field: Fields<'yesno'>; op: 'yes' | 'no'; value?: never }
 )
 
@@ -195,7 +218,26 @@ const literal = (value: string | number) =>
 
 const listed = (values: readonly string[]) => `[${values.map(literal).join(', ')}]`
 
-function asked({ field, op, value }: ConditionRow): string {
+/** What CEL reads as a word of its own, and not as a name after a dot. */
+const RESERVED = new Set(
+    'as break const continue else false for function if import in let loop namespace null package return true var void while'.split(
+        ' '
+    )
+)
+
+/** A field as CEL reads it: an environment whose id is no name of it is asked for in brackets. */
+function named(field: string) {
+    const place = deploymentPlace(field)
+
+    if (place === undefined || (/^[a-z][a-z0-9]*$/.test(place) && !RESERVED.has(place))) return field
+
+    return field.replace(`.${place}.`, `[${literal(place)}].`)
+}
+
+function asked(row: ConditionRow): string {
+    const { op, value } = row
+    const field = named(row.field)
+
     switch (op) {
         case 'yes':
             return field

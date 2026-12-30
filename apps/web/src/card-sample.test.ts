@@ -329,6 +329,16 @@ describe('the sample a card is drawn from', () => {
             { releaseTypeId: 'release', ref: 'refs/tags/web-v9', commitSha: null, url: null, buildUrl: null }
         ]
 
+        // It has been to staging, by the second run there.
+        const finishedAt = new Date('2026-12-01T10:00:00.000Z')
+        const places = {
+            type: 'text' as const,
+            text: ['status', 'runNumber', 'finishedAt']
+                .map((key) => `{{ release.deployments.staging.${key} }}`)
+                .concat('{{ release.succeededEnvironments | join }}')
+                .join(' ')
+        }
+
         for (const row of rows) {
             const shared = {
                 id: 'r-9',
@@ -378,7 +388,8 @@ describe('the sample a card is drawn from', () => {
                     issues: change.issues,
                     committedAt: null
                 })),
-                unread
+                unread,
+                { staging: { status: 'succeeded', runNumber: 2, finishedAt: finishedAt.toISOString() } }
             )
             const here = sampleInput({
                 ...sampled('release.ready'),
@@ -387,7 +398,17 @@ describe('the sample a card is drawn from', () => {
                 release: shown
             })
             const there = releaseCardInput({
-                deploymentRuns: [],
+                deploymentRuns: [
+                    {
+                        releaseId: record.id,
+                        environmentId: 'staging',
+                        actionId: 'deploy',
+                        releaseRevision: record.revision,
+                        number: 2,
+                        status: 'succeeded',
+                        finishedAt
+                    }
+                ],
                 release: record as unknown as Parameters<typeof releaseCardInput>[0]['release'],
                 config: settings,
                 project,
@@ -399,7 +420,10 @@ describe('the sample a card is drawn from', () => {
                 buttons: sampleButtons(document_, unread)
             })
 
-            for (const template of [defaultCards('en')['release.ready'], ...cards]) {
+            const reached = { ...everything, blocks: [places] }
+
+            expect(JSON.stringify(renderCard(reached, here))).toContain('succeeded 2 ')
+            for (const template of [defaultCards('en')['release.ready'], reached, ...cards]) {
                 const card = { ...template, event: 'release.ready' as const }
                 // The card's key and its buttons' numbers are its own; what is drawn is not.
                 expect({ ...renderCard(card, here), cardKey: '' }).toEqual({

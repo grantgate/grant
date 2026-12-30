@@ -415,6 +415,18 @@ export const builderArea: Area = {
             path: '/projects/shop/configure/rules/careful',
             ready: '.tester__tag'
         },
+        {
+            // The start that waits for an environment, with what counts there and what it holds back.
+            name: 'rules new waiting',
+            path: '/projects/shop/configure/rules',
+            ready: '.rulerow__hits:not(:empty)',
+            act: async (page) => {
+                await opens('main .btn--main.edits')(page)
+                await press('dialog[open] fieldset label:nth-of-type(3)')(page)
+            },
+            after: 'dialog[open] .choices',
+            only: 'wide'
+        },
         { name: 'cards', path: '/projects/shop/configure/cards', ready: has('Release notes') },
         {
             // The card the project wrote itself, whose blocks are the form.

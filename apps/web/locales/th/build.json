@@ -525,6 +525,7 @@
             "releaseType": "ชนิด Release",
             "source": "ที่มา",
             "environment": "Environment",
+            "deployment": "สถานะใน {place}",
             "unknown": "{field}"
         },
         "op": {
@@ -641,6 +642,13 @@
         "startFrom": "เริ่มจาก",
         "startEmpty": "Rule ว่าง",
         "startPatch": "เลข patch เป็น 0: Release ที่ขึ้นเลข minor หรือ major ใหม่",
+        "startAfter": "ยังไม่สำเร็จใน {place}",
+        "countsThere": "Action ที่นับที่นั่น: {actions} อันที่แค่ทดสอบหรือแจ้งเตือน เอาเครื่องหมายออกได้ที่ความพร้อมใช้งานของ Action นั้น",
+        "countsNothing": "ไม่มี Action ที่นับใน {place}: ไม่มีอันไหน Deploy ไปที่นั่น Rule นี้จึงจะกันไว้ตลอด",
+        "holdIn": "กันไม่ให้กดใน",
+        "holdOpen": "{place} ยังเปิดอยู่ เพื่อให้รัน Release ที่นั่นก่อนได้",
+        "holdUnordered": "ลำดับของ Environment บอกไม่ได้ว่าอันไหนอยู่หลัง {place} เลือกอันที่จะกันเอง",
+        "chooseHeld": "เลือก Environment ที่จะกันอย่างน้อยหนึ่งแห่ง",
         "create": "สร้าง",
         "ruleTitle": "Rule",
         "noSuch": "ไม่พบ Rule นี้",
@@ -964,7 +972,8 @@
             "environment": "Environment",
             "environmentProtection": "การป้องกัน Environment",
             "eventType": "เหตุการณ์",
-            "eventStatus": "สถานะ"
+            "eventStatus": "สถานะ",
+            "deployment": "สถานะใน {place}"
         },
         "when": "เมื่อ",
         "howWrite": "วิธีเขียนเงื่อนไข",
