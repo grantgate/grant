@@ -18,10 +18,35 @@ import {
     createTestContext,
     FakeNetworkFailure,
     type FakeServer,
-    type TestContext
+    type TestContext,
+    untold
 } from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { httpExecutor } from './executor.ts'
+import { httpExecutor as inner } from './executor.ts'
+
+/** Only what a test's transport, or its fake network and secrets, made comes without a name. */
+const UNNAMED =
+    /^(Said by the transport|Could not connect to the provider|The connection has no \w+ secret\. Add it)\.$/
+
+/** Whatever a request fails with is read in the reader's language, and says no more there. */
+const httpExecutor: typeof inner = (context) => {
+    const executor = inner(context)
+    const checked =
+        <A extends unknown[], R>(call: ((...args: A) => Promise<R>) | undefined) =>
+        async (...args: A): Promise<R> => {
+            try {
+                return await (call as (...args: A) => Promise<R>)(...args)
+            } catch (error) {
+                const { hint, words } = (error as ConnectorError).options ?? {}
+                const { message } = error as Error
+                if (words) expect(untold({ message, hint, words })).toEqual([])
+                else expect(message).toMatch(UNNAMED)
+                throw error
+            }
+        }
+
+    return { ...executor, dispatch: checked(executor.dispatch), preview: checked(executor.preview) }
+}
 
 const RUN_ID = '0193d1f2-7a00-7000-8000-00000000c0de'
 const TOKEN = 'grant_run_sentinelsentinel'
@@ -473,7 +498,7 @@ describe('what the network does', () => {
         ['something unforeseen is thrown', 'unknown', () => () => Promise.reject(new Error(`bad ${SECRET}`))]
     ] as [string, string, Send][])(
         '%s: it may have arrived, so it is never sent again',
-        async (_, code, send) => {
+        async (when, code, send) => {
             const caller = new AbortController()
 
             over(send(caller), PUBLIC, caller.signal)
@@ -486,6 +511,11 @@ describe('what the network does', () => {
                 options: { sentToProvider: 'unknown', retryable: false, hintLooksFirst: true }
             })
             expect(error.options.hint).toMatch(/before you run/)
+            // What SafeFetch said keeps its name beside the advice: a test transport's own errors have none.
+            const hint = [{ id: 'http.check_first' }]
+            expect(error.options.words).toMatchObject({ hint })
+            const theirs = ['no answer comes in time', 'the caller cancels'].includes(when)
+            expect(Object.keys(error.options.words ?? {}).includes('message')).toBe(!theirs)
             expect(everything(error)).not.toContain('Sentinel')
         }
     )
