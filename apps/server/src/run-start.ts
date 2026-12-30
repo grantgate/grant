@@ -55,7 +55,14 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type ClientIp, callerOf } from './client-ip.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
+import {
+    forbidden,
+    type OrgAccess,
+    type OrgAuth,
+    orgAccess,
+    stepUpRefusal,
+    wordedStepUp
+} from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -851,7 +858,9 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuseUnlessReplayed(async () => {
                         const then = 'send the request again with the same idempotency key'
                         try {
-                            return problem(c, await stepUpRefusal(auth, user.id, 'Running this action', then))
+                            const refusal = await stepUpRefusal(auth, user.id, 'Running this action', then)
+
+                            return problem(c, wordedStepUp(refusal, 'start'))
                         } catch {
                             log?.error('could not read what a step-up lacks for run admission')
                             return problem(

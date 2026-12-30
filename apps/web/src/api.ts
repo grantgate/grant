@@ -1131,7 +1131,7 @@ export interface RunDetail extends RunRow {
             canFinish: boolean
             canSucceed: boolean
             /** Why it would not be taken as succeeded, and so why anything else false here is refused. */
-            blocked: { code: string; title: string; reason?: 'ACTION_UNPUBLISHED' } | null
+            blocked: { code: string; title: string; words?: Words; reason?: 'ACTION_UNPUBLISHED' } | null
         } | null
     } | null
     /** Null for a run that asked for none. */
@@ -1157,6 +1157,7 @@ export interface RunDetail extends RunRow {
 export interface RunBlocked {
     code: string
     title: string
+    words?: Words
     freezeReason?: string | null
     freezeEndsAt?: string | null
     /** Of `approval.duplicate`: what they had decided. */

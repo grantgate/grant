@@ -1067,6 +1067,7 @@ describe('the approval of a run', () => {
         expect((await approvalOf(runId)).mine.blocked).toEqual({
             code: 'run.freeze_active',
             title: 'The environment is frozen',
+            words: { id: 'run.freeze_active.decide_after', params: { deadlineAt: expect.any(String) } },
             freezeReason: 'Release freeze',
             freezeEndsAt: expect.any(String)
         })

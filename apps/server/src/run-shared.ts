@@ -17,7 +17,10 @@ export const mayCancel = 'its requester, a project admin or an organization owne
  * No write takes an account id that is not stored as Grant writes ids, however often it is sent: the person is
  * told so, not that the run is busy. `meanwhile` says what else can end the run, and `id` names the whole.
  */
-export function unusableId(id: 'run.unusable_id.start' | undefined, meanwhile: string): Problem {
+export function unusableId(
+    id: 'run.unusable_id.start' | 'run.unusable_id.decision' | 'run.unusable_id.cancel' | undefined,
+    meanwhile: string
+): Problem {
     const text = {
         title: 'Your account id cannot be used',
         detail: `Nothing was recorded, and sending it again will not help: the id of your account is not stored the way Grant writes ids, as imported data may not be, so Grant cannot use it. Ask a Grant administrator to correct your account. ${meanwhile}`
@@ -188,13 +191,6 @@ export const freezeRefusal = (
     ...answer,
     freezeReason,
     freezeEndsAt: ends?.toISOString() ?? null
-})
-
-export const calendarUnreadable = (detail: string): Problem => ({
-    status: 409,
-    code: 'run.policy_unavailable',
-    title: 'Calendar policy could not be evaluated',
-    detail
 })
 
 /** The time a calendar state holds for, as a write's `timeWindow`. */

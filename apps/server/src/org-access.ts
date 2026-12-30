@@ -14,7 +14,7 @@ import {
     SESSION_CHANGED
 } from '@grantgate/auth'
 import type { ProjectRoleStore } from '@grantgate/db'
-import type { Words } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import type { Context } from 'hono'
 import { passHeaders } from './headers.ts'
 import { type Problem, problem } from './problem.ts'
@@ -212,6 +212,20 @@ export async function stepUpRefusal(
         title: 'Passkeys are not available',
         detail: `${what} ${NEEDS}, and this server cannot take one: ${lacks.unavailable}. Ask whoever runs Grant to fix that.`
     }
+}
+
+/** A step-up refusal with the id of what it was asked for. A server that takes no passkey says why itself. */
+export function wordedStepUp(problem: Problem, of: 'decision' | 'start'): Problem {
+    const params = { minutes: SESSION.freshSeconds / 60 }
+    const text = { params, title: problem.title, detail: problem.detail }
+    if (problem.code === 'auth.step_up_required') {
+        return { ...problem, ...said(`auth.step_up_required.${of}`, text) }
+    }
+    if (problem.code === 'auth.passkey_required') {
+        return { ...problem, ...said(`auth.passkey_required.${of}`, text) }
+    }
+
+    return problem
 }
 
 export const forbidden = (c: Context, permission: Permission, detail: string, words?: Words) =>

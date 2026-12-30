@@ -12,6 +12,7 @@ import {
 import { z } from 'zod'
 import { paging, type RouteDoc } from './api-docs.ts'
 import { MAX_LIMIT } from './paging.ts'
+import { words } from './words.docs.ts'
 
 const source = z.enum(RUN_SOURCES)
 const decision = z.enum(['approved', 'rejected'])
@@ -106,6 +107,7 @@ export const approvers = z.strictObject({
 const blocked = z.strictObject({
     code: z.string(),
     title: z.string(),
+    words: words.optional(),
     permission: z.string().optional(),
     reason: z.string().optional(),
     freezeReason: z.string().nullable().optional(),
@@ -168,6 +170,7 @@ export const checklist = z.strictObject({
                 .strictObject({
                     code: z.string(),
                     title: z.string(),
+                    words: words.optional(),
                     reason: z
                         .enum(['ACTION_UNPUBLISHED'])
                         .optional()

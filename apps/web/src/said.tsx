@@ -2,6 +2,7 @@
 // What the server says, drawn: see server-words.ts for which language it is in.
 
 import type { Words } from '@grantgate/words'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shownWords } from './server-words.ts'
 
@@ -19,6 +20,25 @@ export function Titled({ said }: { said: { title: string; detail: string; words?
                 {title.stop}
             </strong>{' '}
             <span lang={detail.lang}>{detail.text}</span>
+        </>
+    )
+}
+
+/** A title closed as a sentence, and what the page says after it. */
+export function sentenceThen(
+    { title, words }: { title: string; words?: Words | undefined },
+    ...more: Array<string | false | null | undefined>
+): ReactNode {
+    const said = shownWords(words, 'title', title)
+    const closed = `${said.text}${said.stop}`
+    const rest = more.filter(Boolean).join(' ')
+    // What the page adds is in its own language, so English is marked around the title only.
+    if (!said.lang) return rest ? `${closed} ${rest}` : closed
+
+    return (
+        <>
+            <span lang={said.lang}>{closed}</span>
+            {rest && ` ${rest}`}
         </>
     )
 }

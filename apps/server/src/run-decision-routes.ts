@@ -11,13 +11,14 @@ import {
     RunIdUnusableError,
     type RunReadStore
 } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody, readOptional } from './body.ts'
 import { type ClientIp, callerOf } from './client-ip.ts'
-import { type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
+import { type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal, wordedStepUp } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -89,7 +90,13 @@ interface Kind {
     read(c: Context): ReturnType<typeof readOptional<{ comment?: string }>>
     invalid: string
     /** This person's stored decision, when it is the other one. */
-    other: { noun: Kind['noun']; title: string; detail: string }
+    other: {
+        noun: Kind['noun']
+        /** The refusal while the run still waits for approval. */
+        waiting: { title: string; detail: string; words: Words }
+        /** The same once the run has moved on: the detail then says where the run stands. */
+        moved(detail: string): { title: string; detail: string; words: Words }
+    }
 }
 const KINDS: Kind[] = [
     {
@@ -100,8 +107,12 @@ const KINDS: Kind[] = [
         invalid: sendOptional,
         other: {
             noun: 'rejection',
-            title: 'You already rejected this run',
-            detail: 'A decision cannot be changed, so your rejection stands and the run is closed.'
+            waiting: said('approval.duplicate.rejected', {
+                title: 'You already rejected this run',
+                detail: 'A decision cannot be changed, so your rejection stands and the run is closed.'
+            }),
+            moved: (detail) =>
+                said('approval.duplicate.moved_rejected', { title: 'You already rejected this run', detail })
         }
     },
     {
@@ -112,8 +123,12 @@ const KINDS: Kind[] = [
         invalid: 'Send {"comment": "…"}, saying in 1 to 2000 characters why the run is rejected.',
         other: {
             noun: 'approval',
-            title: 'You already approved this run',
-            detail: `A decision cannot be changed, so your approval stands. If the run must not go ahead while it still waits for approval, ask another eligible approver to reject it. Also, ${mayCancel}.`
+            waiting: said('approval.duplicate.approved', {
+                title: 'You already approved this run',
+                detail: `A decision cannot be changed, so your approval stands. If the run must not go ahead while it still waits for approval, ask another eligible approver to reject it. Also, ${mayCancel}.`
+            }),
+            moved: (detail) =>
+                said('approval.duplicate.moved_approved', { title: 'You already approved this run', detail })
         }
     }
 ]
@@ -124,8 +139,10 @@ const MAX_ATTEMPTS = 3
 const rerunRefused: Problem = {
     status: 409,
     code: 'run.rerun_not_allowed',
-    title: 'Rerun not allowed',
-    detail: 'Your approval was not recorded, because the rerun policy of the action no longer allows this run. Reject the run to release its lock.'
+    ...said('run.rerun_not_allowed.decision', {
+        title: 'Rerun not allowed',
+        detail: 'Your approval was not recorded, because the rerun policy of the action no longer allows this run. Reject the run to release its lock.'
+    })
 }
 
 /*
@@ -163,8 +180,8 @@ export function runDecisionRoutes({
     const app = new Hono<Env>()
     // One counter for decisions and cancellations.
     const rate = rateLimit({ max: 30, windowMs: 60_000, clock })
-    const retry = (c: Context, code: string, title: string, detail: string) =>
-        problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
+    const retry = (c: Context, code: string, answer: { title: string; detail: string; words: Words }) =>
+        problem(c, { status: 503, code, ...answer }, { 'retry-after': '1' })
 
     /** Records what a person did to a run once the write that changed it has won. Never fails the request. */
     const told = async (
@@ -249,24 +266,26 @@ export function runDecisionRoutes({
         return retry(
             c,
             'run.decision_recorded',
-            `${capital(noun)} recorded, run not read`,
-            `Your ${noun} is recorded. Send it again to see the status of the run.`
+            said('run.decision_recorded', {
+                params: { noun },
+                title: `${capital(noun)} recorded, run not read`,
+                detail: `Your ${noun} is recorded. Send it again to see the status of the run.`
+            })
         )
     }
 
     /** Their other decision stands. The run goes with the answer when it can be read, as with notWaiting. */
     const duplicate = async (c: Context, { other }: Kind, orgId: string, runId: string) => {
-        const { title, detail } = other
-        const stands: Problem = { status: 409, code: 'approval.duplicate', title, detail }
+        const stands: Problem = { status: 409, code: 'approval.duplicate', ...other.waiting }
         try {
             const found = await findRunInOrg(store, orgId, runId)
             if (found) {
                 const { status } = found.run
                 const next = await nextStepOf(store, orgId, found.run)
-                const since = `Your ${other.noun} was recorded. The run is ${status}. ${next}`
+                const since = `Your ${other.noun} was recorded. The run is ${status}. ${next.text}`
                 return problem(c, {
                     ...stands,
-                    detail: status === 'awaiting_approval' ? detail : since,
+                    ...(status !== 'awaiting_approval' && other.moved(since)),
                     run: runView(found.run)
                 })
             }
@@ -300,8 +319,11 @@ export function runDecisionRoutes({
         return retry(
             c,
             'run.write_unconfirmed',
-            `Could not confirm the ${noun}`,
-            'It may or may not be recorded. Send it again to find out; it is never recorded twice.'
+            said('run.decision_unconfirmed', {
+                params: { noun },
+                title: `Could not confirm the ${noun}`,
+                detail: 'It may or may not be recorded. Send it again to find out; it is never recorded twice.'
+            })
         )
     }
 
@@ -328,8 +350,10 @@ export function runDecisionRoutes({
                 {
                     status: 429,
                     code: 'rate_limited',
-                    title: 'Too many run decisions',
-                    detail: 'You can send up to 30 approvals, rejections and cancellations per minute in total. Wait a minute, then retry.'
+                    ...said('rate_limited.run_decisions', {
+                        title: 'Too many run decisions',
+                        detail: 'You can send up to 30 approvals, rejections and cancellations per minute in total. Wait a minute, then retry.'
+                    })
                 },
                 { 'retry-after': '60' }
             )
@@ -377,8 +401,11 @@ export function runDecisionRoutes({
                 return retry(
                     c,
                     'run.snapshot_unavailable',
-                    'Could not check the run',
-                    `This request recorded nothing. Send the ${noun} again.`
+                    said('run.snapshot_unavailable.decision', {
+                        params: { noun },
+                        title: 'Could not check the run',
+                        detail: `This request recorded nothing. Send the ${noun} again.`
+                    })
                 )
             }
             if (judged === 'moved') continue
@@ -392,11 +419,17 @@ export function runDecisionRoutes({
                         { runId },
                         `cannot record a run ${noun}: an account id is not as Grant writes ids`
                     )
-                    const meanwhile =
+                    const refusal =
                         noun === 'cancellation'
-                            ? 'Meanwhile someone else can cancel it: a project admin, an organization owner or admin, or whoever asked for the run if that was not you.'
-                            : 'Meanwhile another approver can decide on the run, and its lock is also freed when the approval deadline passes.'
-                    return problem(c, unusableId(undefined, meanwhile))
+                            ? unusableId(
+                                  'run.unusable_id.cancel',
+                                  'Meanwhile someone else can cancel it: a project admin, an organization owner or admin, or whoever asked for the run if that was not you.'
+                              )
+                            : unusableId(
+                                  'run.unusable_id.decision',
+                                  'Meanwhile another approver can decide on the run, and its lock is also freed when the approval deadline passes.'
+                              )
+                    return problem(c, refusal)
                 }
                 // run.busy rolled back completely. Anything else may have been written.
                 if ((error as { code?: unknown }).code !== 'run.busy')
@@ -407,11 +440,16 @@ export function runDecisionRoutes({
         // A sign-in the database has not seen start reads as changed evidence on every attempt.
         const skewed = await clockSkewAnswer(c, store, access.session)
         if (skewed) return skewed
+        const busy = {
+            title: 'The run is busy',
+            detail: `This request recorded nothing, because ${moving} kept changing, or the database is busy. Send the ${noun} again.`
+        }
         return retry(
             c,
             'run.busy',
-            'The run is busy',
-            `This request recorded nothing, because ${moving} kept changing, or the database is busy. Send the ${noun} again.`
+            noun === 'cancellation'
+                ? said('run.busy.cancel', busy)
+                : said('run.busy.decision', { params: { noun }, ...busy })
         )
     }
 
@@ -431,7 +469,8 @@ export function runDecisionRoutes({
                 // Said once the run and the calendar hold nothing against it: then as the person can act.
                 if (judged.problem.code !== 'auth.step_up_required') return problem(c, judged.problem)
                 const { id } = access.session.user
-                return problem(c, await stepUpRefusal(auth, id, ...STEP_UP_DECISION))
+                const refusal = await stepUpRefusal(auth, id, ...STEP_UP_DECISION)
+                return problem(c, wordedStepUp(refusal, 'decision'))
             }
             if (judged.kind === 'moved') return 'moved'
             if (judged.kind === 'decided') {
