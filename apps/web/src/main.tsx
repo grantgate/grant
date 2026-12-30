@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { readActionSearch } from './action-sections.ts'
 import { Home, Organizations } from './home.tsx'
 import { startI18n } from './i18n.ts'
+import { Live } from './live.tsx'
 import { ProjectAction } from './pages/action.tsx'
 import { ProjectActions } from './pages/actions.tsx'
 import { readAuditSearch, readProjectAuditSearch } from './pages/audit-search.ts'
@@ -296,6 +297,7 @@ async function start() {
         createRoot(root).render(
             <StrictMode>
                 <QueryClientProvider client={queryClient}>
+                    <Live />
                     <RouterProvider router={router} />
                 </QueryClientProvider>
             </StrictMode>

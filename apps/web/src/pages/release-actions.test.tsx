@@ -362,6 +362,21 @@ describe('the places of a release', () => {
         expect(shownPlaces().map((each) => each.getAttribute('aria-label'))).toEqual(['p0'])
     })
 
+    it('keeps the focus on “Read again” while it reads, whoever started the reading', async () => {
+        api.actions = offered(line(0, 1))
+        await open()
+        const read = button('Read again') as HTMLButtonElement
+        await act(async () => read.focus())
+        api.actions = new Promise(() => {})
+
+        await click(read)
+        await settle()
+
+        expect(read.getAttribute('aria-disabled')).toBe('true')
+        expect(read.disabled).toBe(false)
+        expect(document.activeElement).toBe(read)
+    })
+
     it('flags each run with its place in that place’s colour, and a place it no longer has in gray', async () => {
         api.actions = offered([place(production, offer('ship', 'Ship'))])
         api.runs = runsAre(

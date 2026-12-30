@@ -487,6 +487,28 @@ describe('the record of a run', () => {
         expect(head()).toBe('The recordFollowing live')
     })
 
+    it('keeps the focus on “Show older events” while they are read', async () => {
+        Object.assign(api, { status: 'running', detail: { finishedAt: null } })
+        api.olderEvents = true
+        api.latest = range(5, 6)
+        await render('/projects/web/runs/7')
+        const rest = globalThis.fetch
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((url: string, init?: RequestInit) =>
+                url.includes('/events') ? new Promise<Response>(() => {}) : rest(url, init)
+            )
+        )
+        const older = button('Show older events') as HTMLButtonElement
+        await act(async () => older.focus())
+
+        await press('Show older events')
+
+        expect(older.textContent).toBe('Reading…')
+        expect(older.disabled).toBe(false)
+        expect(document.activeElement).toBe(older)
+    })
+
     it('counts a place as settled only a minute after it was first read, however often it is asked', async () => {
         Object.assign(api, { status: 'running', detail: { finishedAt: null } })
         api.olderEvents = true

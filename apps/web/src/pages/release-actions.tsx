@@ -3,7 +3,7 @@
 // what was pressed. The list advises; `POST /runs` decides, and nothing is sent until Run is pressed there.
 
 import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
-import { InfoIcon, Note, Places, Stations, WarnIcon } from '@grantgate/ui'
+import { Button, InfoIcon, Note, Places, Stations, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -667,9 +667,11 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
         <section ref={panel} tabIndex={-1} aria-label={t('releases.actionsSection')} className="space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4">
                 <h2 className="text-xl font-medium">{t('releases.whereNext')}</h2>
-                <button
-                    type="button"
-                    className="text-sm underline disabled:opacity-50"
+                {/* Keeps the focus while it is off: any release or run of the project may set it reading. */}
+                <Button
+                    size="s"
+                    variant="quiet"
+                    className="underline"
                     disabled={isFetching || organization.stopped}
                     onClick={() => {
                         onChanged()
@@ -677,7 +679,7 @@ export function ActionPanel({ release, pageId, project, user, organization, now,
                     }}
                 >
                     {t('releases.readAgain')}
-                </button>
+                </Button>
             </div>
             {!data && !error && !organization.stopped && <p>{t('releases.readingActions')}</p>}
             {/* Always there, so that what appears in it is read out. */}
