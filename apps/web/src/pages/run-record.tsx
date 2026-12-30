@@ -2,7 +2,7 @@
 // What has happened to a run, oldest first (05 §7). The page's answer holds the latest events; older ones
 // are read from the start of the record when asked for.
 
-import { Stamp, type Step } from '@grantgate/ui'
+import { Button, Stamp, type Step } from '@grantgate/ui'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -146,9 +146,9 @@ export function RunRecord({ answer, readAt, organization, following, now }: Reco
             )}
             {more && !stopped && !older.isPaused && (
                 <p>
-                    <button type="button" className="btn btn--s" disabled={older.isFetching} onClick={read}>
+                    <Button size="s" disabled={older.isFetching} onClick={read}>
                         {older.isFetching ? t('runs.readingOlder') : t('runs.showOlder')}
-                    </button>
+                    </Button>
                 </p>
             )}
             <Rows

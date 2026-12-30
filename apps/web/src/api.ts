@@ -1815,10 +1815,12 @@ export const apiFor = (organizationId: string | undefined, viewer?: string) =>
     createApi((input, init = {}) =>
         fetch(input, {
             ...init,
-            headers: {
-                ...(init.headers as Record<string, string>),
-                ...(organizationId !== undefined && { 'x-grant-organization': organizationId }),
-                ...(viewer !== undefined && { 'x-grant-viewer': viewer })
-            }
+            headers: { ...(init.headers as Record<string, string>), ...pinned(organizationId, viewer) }
         })
     )
+
+/** The headers that say which organization a request is for, and for whom. */
+export const pinned = (organizationId: string | undefined, viewer?: string): Record<string, string> => ({
+    ...(organizationId !== undefined && { 'x-grant-organization': organizationId }),
+    ...(viewer !== undefined && { 'x-grant-viewer': viewer })
+})
