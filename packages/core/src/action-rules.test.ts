@@ -499,7 +499,7 @@ describe('recommendations from an imported project', () => {
                 { events: [], jobs: [] }
             )
             if (!created.created) throw new Error(`Could not create fixture release for ${tag}`)
-            const release = releaseNamespace(created.release, config)
+            const release = releaseNamespace(created.release, config, [])
             const facts: ActionRuleContext = {
                 ...context,
                 project: config.project,

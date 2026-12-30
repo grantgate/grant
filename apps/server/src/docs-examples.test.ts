@@ -376,6 +376,7 @@ function activationOf({ release, now, inputs, event }: (typeof SAMPLES)[number])
     const config = configOf({})
     const [environment] = config.environments
     const { unavailableReleaseFacts: _, ...facts } = runRuleContext({
+        deploymentRuns: [],
         release,
         config,
         project: { id: 'project-1', slug: 'app', name: 'App' },
@@ -470,6 +471,7 @@ function factsOf(example: Example, release: ReleaseRecord): DispatchFacts {
             archived: false
         },
         release,
+        deploymentRuns: [],
         calendar: {
             frozen: false,
             freezeReason: null,
@@ -549,7 +551,7 @@ describe('template recipes', () => {
         const run = { startedAt: new Date('2026-12-07T07:05:00Z') }
 
         for (const { cells } of table('templates.md', 'In a card')) {
-            const release = releaseNamespace(TEMPLATE_RELEASE, configOf({}))
+            const release = releaseNamespace(TEMPLATE_RELEASE, configOf({}), [])
             const options = { context: 'card', target: 'text' } as const
 
             expect(render(cells.Write as string, { release, run }, options)).toEqual({ value: cells.Gives })

@@ -104,3 +104,13 @@ export function deploymentsOf(
 /** `release.succeededEnvironments`: in the order of the configuration. */
 export const succeededEnvironments = (deployments: Deployments) =>
     Object.entries(deployments).flatMap(([id, { status }]) => (status === 'succeeded' ? [id] : []))
+
+/**
+ * The counting runs as one short text, equal for two reads exactly where the same runs count and stand as they
+ * did: what was judged from them holds that long. A run's version would change at every look at its provider.
+ */
+export const deploymentStamp = (runs: readonly DeploymentRun[]) =>
+    runs
+        .map(({ number, status }) => `${number}:${status}`)
+        .sort()
+        .join(' ')

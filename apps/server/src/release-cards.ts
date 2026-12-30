@@ -228,10 +228,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         // The cards have what the routing leaves of this: the two are one job's conditions.
         const work = newWorkBudget()
+        const deploymentRuns = await store.listDeploymentRuns(scope, project.id, [release.id])
         const routed = routeEvent(
             config,
             {
-                event: releaseEventNamespace(release, config, event),
+                event: releaseEventNamespace(release, config, event, deploymentRuns),
                 project: projectNamespace(project, config),
                 now: clock.now()
             },
@@ -526,7 +527,14 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             }
         }
 
-        const judged = { release, config: context.config, project: context.project, now }
+        const judged = {
+            release,
+            config: context.config,
+            project: context.project,
+            now,
+            // Read under the lease, as the release is: the card says where it has been deployed by now.
+            deploymentRuns: await store.listDeploymentRuns(scope, context.project.id, [release.id])
+        }
         // What the rules say of each environment, asked once for the buttons and the recommendations. An
         // archived project's rules recommend nothing: nothing of it can be run.
         const answers =

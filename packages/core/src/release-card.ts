@@ -15,6 +15,7 @@ import {
 import { type TooLarge, tooLargeToRead } from './action-rules.ts'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
+import { type DeploymentRun, deploymentsOf, succeededEnvironments } from './deployments.ts'
 import type { ReleaseRecord } from './ports.ts'
 import type { KeptChange } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
@@ -102,13 +103,19 @@ export const releaseEventNulls = (config: ProjectConfig) => ({
 
 /**
  * The `release` namespace (07 §4.1). Every documented path is there (D-07.2): what the release row does not
- * hold yet (enrichment, deployments) is null or empty, so a condition such as `release.commit.message == null`
- * evaluates instead of failing.
+ * hold yet (enrichment) is null or empty, so a condition such as `release.commit.message == null` evaluates
+ * instead of failing. `deploymentRuns` are the runs of the release that the store gave as counting
+ * (`listDeploymentRuns`): what was deployed where is told from them by `config`.
  */
-export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
+export function releaseNamespace(
+    release: ReleaseRecord,
+    config: ProjectConfig,
+    deploymentRuns: readonly DeploymentRun[]
+) {
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const sha = release.commitSha
     const unrecorded = unrecordedOf(config)
+    const deployments = deploymentsOf(config, release, deploymentRuns)
 
     return {
         id: release.id,
@@ -134,16 +141,20 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         changedPaths: [],
         authors: release.authors,
         pullRequests: [],
-        deployments: unrecorded.deployments,
-        succeededEnvironments: []
+        deployments,
+        succeededEnvironments: succeededEnvironments(deployments)
     }
 }
 
 const shown = <Value>(value: Value) => cardValue(value as FieldValue) as Value
 
 /** The `release` namespace as a card may show it: what was announced, without credentials. */
-export function cardReleaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
-    const value = releaseNamespace(release, config)
+export function cardReleaseNamespace(
+    release: ReleaseRecord,
+    config: ProjectConfig,
+    deploymentRuns: readonly DeploymentRun[]
+) {
+    const value = releaseNamespace(release, config, deploymentRuns)
 
     return {
         ...value,
@@ -180,11 +191,16 @@ export function shownFields(type: ReleaseType | undefined, values: Record<string
  * The `event` namespace of a release event (07 §4.8), which routes are judged by: the release as it was
  * announced, and null for what a release event does not have.
  */
-export function releaseEventNamespace(release: ReleaseRecord, config: ProjectConfig, event: CardEvent) {
+export function releaseEventNamespace(
+    release: ReleaseRecord,
+    config: ProjectConfig,
+    event: CardEvent,
+    deploymentRuns: readonly DeploymentRun[]
+) {
     return {
         type: event,
         status: release.status,
-        release: inEvent(releaseNamespace(release, config)),
+        release: inEvent(releaseNamespace(release, config, deploymentRuns)),
         environment: null,
         action: null,
         run: null,
@@ -463,13 +479,15 @@ export function releaseCardInput(options: {
     /** GRANT_BASE_URL, for "Open in Grant". */
     baseUrl: string
     now: Date
+    /** The release's runs that count (`listDeploymentRuns`). */
+    deploymentRuns: readonly DeploymentRun[]
     /** What the project's rules recommend for the release; none unless given. */
     recommendations?: readonly CardRecommendation[]
     /** The release's buttons; none unless given. */
     buttons?: CardInput['buttons']
 }): CardInput {
-    const { release, config, project, event, channel } = options
-    const releaseValue = cardReleaseNamespace(release, config)
+    const { release, config, project, event, channel, deploymentRuns } = options
+    const releaseValue = cardReleaseNamespace(release, config, deploymentRuns)
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const base = options.baseUrl.replace(/\/+$/, '')
 
@@ -481,7 +499,10 @@ export function releaseCardInput(options: {
             timezone: channel.timezone ?? config.project.timezone
         }),
         context: {
-            event: { ...releaseEventNamespace(release, config, event), release: inEvent(releaseValue) },
+            event: {
+                ...releaseEventNamespace(release, config, event, deploymentRuns),
+                release: inEvent(releaseValue)
+            },
             project: projectNamespace(project, config),
             release: releaseValue,
             now: options.now,

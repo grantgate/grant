@@ -77,7 +77,7 @@ describe('trying where an event would go', () => {
         (status) => {
             const config = routed(known)
             const event = `release.${status}` as const
-            const namespace = releaseEventNamespace(release({ status }), config, event)
+            const namespace = releaseEventNamespace(release({ status }), config, event, [])
             const channels = tryRoutes(
                 config,
                 project,
@@ -142,7 +142,10 @@ describe('trying where an event would go', () => {
         'event.release.version.major > 1',
         "event.run.reason.contains('hotfix')",
         "event.action.id == 'ship'",
-        "event.release.fields.track == 'canary' // the slow ones"
+        "event.release.fields.track == 'canary' // the slow ones",
+        // Where it has been deployed is the release’s own to say, which a made-up event has not.
+        "event.release.deployments.production.status == 'succeeded'",
+        'size(event.release.succeededEnvironments) > 0'
     ])('says %s depends on what the trial does not know', (when) => {
         expect(results([{ when }])).toEqual(['depends'])
         // Either channel may get it, the default one where the route turns out not to match.
@@ -290,8 +293,6 @@ describe('trying where an event would go', () => {
         'event.release.changesTruncated',
         'event.release.commit.message != null',
         'size(event.release.pullRequests) > 0',
-        'size(event.release.succeededEnvironments) > 0',
-        "event.release.deployments.production.status == 'succeeded'",
         'event.run.attempt != null'
     ])('judges %s as sending does, and does not say it depends', (when) => {
         const config = routed([{ when }])

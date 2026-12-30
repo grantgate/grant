@@ -173,6 +173,7 @@ function factsOf({
             archived: false
         },
         release,
+        deploymentRuns: [],
         calendar: {
             frozen: false,
             freezeReason: null,

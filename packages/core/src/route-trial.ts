@@ -82,14 +82,12 @@ function probe(
  * What every event holds of a release, whatever the release (07 §4.8): no change list, and null or nothing for
  * what Grant does not record.
  */
-const ofEveryRelease = (config: ProjectConfig) => ({
-    changes: [],
-    changesTruncated: false,
-    changedPaths: [],
-    pullRequests: [],
-    succeededEnvironments: [],
-    ...releaseEventNulls(config).release
-})
+const ofEveryRelease = (config: ProjectConfig) => {
+    // Where a release has been deployed is its own to say, so a made-up event does not know it.
+    const { deployments: _, ...nulls } = releaseEventNulls(config).release
+
+    return { changes: [], changesTruncated: false, changedPaths: [], pullRequests: [], ...nulls }
+}
 
 /** What every event of its kind holds of its run: of one that has not started or ended, null. */
 function ofEveryRun({ event, status }: RouteTrial) {

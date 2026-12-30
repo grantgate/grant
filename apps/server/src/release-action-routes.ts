@@ -8,6 +8,8 @@ import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth
 import { type ConfigIssue, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import {
     type Clock,
+    type DeploymentRun,
+    deploymentStamp,
     type LastSucceededRun,
     namesTeamsOnly,
     type ReleaseRecord,
@@ -22,6 +24,7 @@ import type {
     ProjectRoleStore,
     ProjectRow,
     ReleaseStore,
+    RunReadStore,
     RunStore
 } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
@@ -46,6 +49,7 @@ export interface ReleaseActionOptions {
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'findReleaseHolds'> &
         Pick<GuardedCallbackResultStore, 'databaseTime'> &
+        Pick<RunReadStore, 'listDeploymentRuns'> &
         RunHistoryRepository
     clock: Clock
     /** The person's checks of a configuration (check-limit.ts), which judging a draft is one of. */
@@ -176,11 +180,16 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
                 `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
             )
         }
-        // Every write to a release raises its row version, and every publish makes a new revision.
-        const key = [project.orgId, release.id, release.rowVersion, revisionId].join(' ')
+        // Every write to a release raises its row version, and every publish makes a new revision. A run
+        // raises neither, so what the runs say of where the release is deployed is in the key too.
+        const runs = await deploymentRunsOf(release, project)
+        const key = [project.orgId, release.id, release.rowVersion, revisionId, deploymentStamp(runs)]
 
-        return kept(key, () => judgeRevision(release, project, revisionId, time))
+        return kept(key.join(' '), () => judgeRevision(release, project, revisionId, time, runs))
     }
+
+    const deploymentRunsOf = (release: ReleaseRecord, { orgId, id }: ProjectRow) =>
+        store.listDeploymentRuns({ orgId }, id, [release.id])
 
     /** The same by the open draft, which the builder may still change under the same revision. */
     async function judgeDraft(c: Context, userId: string, release: ReleaseRecord, project: ProjectRow) {
@@ -190,13 +199,15 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         const { config, revisionId, revision } = read
         // A key no published read has, as publishing keeps the revision: what was judged before the stored
         // revision was verified never answers for the published one.
+        const runs = await deploymentRunsOf(release, project)
         const key = [
             project.orgId,
             release.id,
             release.rowVersion,
             revisionId,
             'draft',
-            revision.draftVersion
+            revision.draftVersion,
+            deploymentStamp(runs)
         ].join(' ')
         // Judging one checks it, which counts with the person's other checks; one that is kept is not judged.
         if (!kept.holds(key) && !checks.take(userId)) return { ok: false, response: tooManyChecks(c) }
@@ -209,7 +220,7 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
             const of = { revisionId, draftVersion: revision.draftVersion }
 
             // Read after the check, which can take seconds: the calendars are judged at this time.
-            return judgement(release, config, project, of, await readClocks())
+            return judgement(release, config, project, of, await readClocks(), runs)
         })
     }
 
@@ -218,7 +229,8 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         release: ReleaseRecord,
         project: ProjectRow,
         revisionId: string,
-        time: Clocks
+        time: Clocks,
+        runs: readonly DeploymentRun[]
     ) {
         const scope = { orgId: project.orgId, projectId: project.id, exactId: true }
         const revision = await store.getRevision(revisionId, scope)
@@ -226,7 +238,7 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         const config = matchesRevisionHash(revision) ? parseConfig(revision.document).config : undefined
         if (!config) return { value: INVALID, until: 0 }
 
-        return judgement(release, config, project, { revisionId, draftVersion: null }, time)
+        return judgement(release, config, project, { revisionId, draftVersion: null }, time, runs)
     }
 
     function judgement(
@@ -234,12 +246,14 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         config: ProjectConfig,
         project: ProjectRow,
         of: { revisionId: string; draftVersion: number | null },
-        { asked, databaseNow }: Clocks
+        { asked, databaseNow }: Clocks,
+        deploymentRuns: readonly DeploymentRun[]
     ) {
         const offers = releaseOffers({
             release,
             config,
             project,
+            deploymentRuns,
             now: clock.now(),
             calendarNow: databaseNow,
             draft: of.draftVersion !== null

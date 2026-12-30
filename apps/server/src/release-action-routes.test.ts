@@ -635,7 +635,10 @@ describe('what is kept of a release for the next read', () => {
             run: { id: runId, number: 1, finishedAt, releaseRevision: 1 },
             release: { id: releaseId, tag: 'v1.2.0', version: '1.2.0' }
         })
-        expect(judged.times).toBe(1)
+        // The ended run says something new of where the release is, which conditions read: judged again.
+        expect(judged.times).toBe(2)
+        await last()
+        expect(judged.times).toBe(2)
         // A rebuild changes the release's build, not the one the run was of.
         exec('UPDATE release SET revision = 2, row_version = row_version + 1')
         expect((await read(requester, { app })).body.releaseRevision).toBe(2)
@@ -831,6 +834,33 @@ describe('what the open draft would offer', () => {
         const finishedAt = requestTime.toISOString()
         exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", finishedAt, runId)
         expect((await readDraft()).body.places[0]?.lastSucceeded?.run).toMatchObject({ id: runId })
+    })
+
+    it('judges the draft again once a run of the release has ended, not before', async () => {
+        const runId = await waiting()
+        await draft(named('Ship it next'))
+        // A judgement reads the database's time once more than an answer that is kept does.
+        let asked = 0
+        const app = build({
+            databaseTime: () => {
+                asked++
+                return store.databaseTime()
+            }
+        })
+        const reading = async () => {
+            const before = asked
+            await readDraft(requester, { app })
+            return asked - before
+        }
+        const judging = await reading()
+        const kept = await reading()
+        expect(kept).toBeLessThan(judging)
+
+        const finishedAt = requestTime.toISOString()
+        exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", finishedAt, runId)
+
+        expect(await reading()).toBe(judging)
+        expect(await reading()).toBe(kept)
     })
 
     it('tells who cannot configure the project only that, whether or not there is a draft', async () => {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { plainText, renderCard } from '@grantgate/card-model'
-import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { type Channel, type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
+import type { DeploymentRun } from './deployments.ts'
 import type { ReleaseRecord } from './ports.ts'
 import {
     cardReleaseNamespace,
@@ -277,7 +278,7 @@ describe('release cards', () => {
 
         return routeEvent(config, {
             ...activation(config),
-            event: releaseEventNamespace(bare, config, 'release.ready')
+            event: releaseEventNamespace(bare, config, 'release.ready', [])
         })
     }
     const bothOrders = (left: string, operator: string, right: string) => [
@@ -352,7 +353,7 @@ describe('release cards', () => {
                 build: ['9']
             }
         })
-        const event = releaseEventNamespace(full, config, 'release.ready')
+        const event = releaseEventNamespace(full, config, 'release.ready', [])
 
         expect(nulls(event).sort()).toEqual(nulls(releaseEventNulls(config)).sort())
     })
@@ -495,6 +496,7 @@ describe('release cards', () => {
     it('renders a release card with the release, its fields on the card and a link to Grant', () => {
         const config = configOf()
         const input = releaseCardInput({
+            deploymentRuns: [],
             release: release(),
             config,
             project,
@@ -536,6 +538,7 @@ describe('release cards', () => {
         })
         expect(
             releaseCardInput({
+                deploymentRuns: [],
                 release: release({ status: 'failed', url: null }),
                 config,
                 project,
@@ -553,6 +556,7 @@ describe('release cards', () => {
         const token = `ghp_${'a'.repeat(36)}`
         const channel = config.channels[0] as ProjectConfig['channels'][0]
         const input = releaseCardInput({
+            deploymentRuns: [],
             release: release({
                 authors: [
                     { name: 'Ann <b>Lee</b>', login: 'ann', commits: 3 },
@@ -597,6 +601,7 @@ describe('release cards', () => {
             committedAt: null
         }
         const input = releaseCardInput({
+            deploymentRuns: [],
             release: release({
                 changes: [
                     {
@@ -660,7 +665,8 @@ describe('release cards', () => {
                     changes: Array.from({ length: count }, (_, at) => ({ ...change, message: `c${at}` })),
                     changesCount: count
                 }),
-                configOf()
+                configOf(),
+                []
             )
 
         expect(of(250)).toMatchObject({ changesTruncated: false })
@@ -681,6 +687,7 @@ describe('release cards', () => {
             committedAt: null
         }))
         const input = releaseCardInput({
+            deploymentRuns: [],
             release: release({ changes, changesCount: 700 }),
             config,
             project,
@@ -714,6 +721,7 @@ describe('release cards', () => {
         }
         const input = (recommendations?: (typeof recommendation)[]) =>
             releaseCardInput({
+                deploymentRuns: [],
                 release: release(),
                 config,
                 project,
@@ -732,7 +740,7 @@ describe('release cards', () => {
 
     it('gives the branch a ref names, and none for a tag build', () => {
         const config = configOf()
-        const branch = (ref: string | null) => releaseNamespace(release({ ref }), config).commit.branch
+        const branch = (ref: string | null) => releaseNamespace(release({ ref }), config, []).commit.branch
 
         expect(branch('refs/heads/main')).toBe('main')
         expect(branch('refs/tags/v1.4.2')).toBeNull()
@@ -752,7 +760,7 @@ describe('release cards', () => {
             ]
         })
         const routed = routeEvent(config, {
-            event: releaseEventNamespace(release({ ref: 'refs/heads/main' }), config, 'release.ready'),
+            event: releaseEventNamespace(release({ ref: 'refs/heads/main' }), config, 'release.ready', []),
             project: { slug: 'web', name: 'Web', vars: {} },
             now: new Date('2026-12-11T10:00:00Z')
         })
@@ -767,6 +775,7 @@ describe('release cards', () => {
 
         expect(
             releaseCardInput({
+                deploymentRuns: [],
                 release: release({ fields: {} }),
                 config,
                 project,
@@ -799,6 +808,7 @@ describe('release cards', () => {
             }
         })
         const input = releaseCardInput({
+            deploymentRuns: [],
             release: leaky,
             config,
             project,
@@ -827,7 +837,7 @@ describe('release cards', () => {
         })
 
         return routeEvent(config, {
-            event: releaseEventNamespace(announced, config, 'release.ready'),
+            event: releaseEventNamespace(announced, config, 'release.ready', []),
             project: projectNamespace(project, config),
             now: new Date('2026-12-11T10:00:00Z')
         })
@@ -840,7 +850,7 @@ describe('release cards', () => {
         const announced = release({ url })
 
         expect(routed(when, announced)).toMatchObject({ channels: [{ id: 'oncall' }], failed: [] })
-        expect(cardReleaseNamespace(announced, configOf()).url).toBeNull()
+        expect(cardReleaseNamespace(announced, configOf(), []).url).toBeNull()
     })
 
     it('says why a route failed without a credential the condition read', () => {
@@ -854,11 +864,12 @@ describe('release cards', () => {
 
     it('reads a release with no commit and fields that are not text', () => {
         const config = configOf()
-        const namespace = releaseNamespace(release({ commitSha: null, fields: { note: 3 } }), config)
+        const namespace = releaseNamespace(release({ commitSha: null, fields: { note: 3 } }), config, [])
 
         expect(namespace.commit).toEqual({ sha: null, shortSha: null, message: null, branch: 'main' })
         expect(
             releaseCardInput({
+                deploymentRuns: [],
                 release: release({ fields: { note: 3 } }),
                 config,
                 project,
@@ -869,5 +880,66 @@ describe('release cards', () => {
                 now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([{ label: 'Note', value: '3' }])
+    })
+})
+
+describe('where a release has been deployed, in cards and routes', () => {
+    const config = configOf((document) => {
+        document.routing = [
+            {
+                id: 'staged',
+                when: "event.release.deployments.production.status == 'succeeded' && 'production' in event.release.succeededEnvironments",
+                channels: ['oncall']
+            }
+        ]
+    })
+    const ran = (over: Partial<DeploymentRun> = {}): DeploymentRun => ({
+        releaseId: release().id,
+        environmentId: 'production',
+        actionId: 'ship',
+        releaseRevision: release().revision,
+        number: 4,
+        status: 'succeeded',
+        finishedAt: new Date('2026-12-11T09:30:00Z'),
+        ...over
+    })
+
+    it('holds what the runs that count say, by environment', () => {
+        const namespace = releaseNamespace(release(), config, [ran()])
+
+        expect(namespace.deployments).toEqual({
+            production: { status: 'succeeded', runNumber: 4, finishedAt: ran().finishedAt }
+        })
+        expect(namespace.succeededEnvironments).toEqual(['production'])
+        expect(releaseNamespace(release(), config, []).succeededEnvironments).toEqual([])
+    })
+
+    it('routes a release event by them', () => {
+        const to = (runs: DeploymentRun[]) =>
+            routeEvent(config, {
+                ...activation(config),
+                event: releaseEventNamespace(release(), config, 'release.ready', runs)
+            }).channels.map(({ id }) => id)
+
+        expect(to([ran()])).toEqual(['oncall'])
+        // Else it goes to the default channel.
+        expect(to([ran({ status: 'failed' })])).toEqual(['releases'])
+        expect(to([ran({ releaseRevision: release().revision - 1 })])).toEqual(['releases'])
+    })
+
+    it('are written on a card', () => {
+        const input = releaseCardInput({
+            release: release(),
+            config,
+            project,
+            event: 'release.ready',
+            channel: config.channels[0] as Channel,
+            revision: 1,
+            baseUrl: 'https://grant.example.com',
+            now: new Date('2026-12-11T10:00:00Z'),
+            deploymentRuns: [ran()]
+        })
+
+        expect(input.context.release).toMatchObject({ succeededEnvironments: ['production'] })
     })
 })

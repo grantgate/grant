@@ -6,6 +6,7 @@
 import { type ColorToken, type Environment, needsStepUp, type ProjectConfig } from '@grantgate/config-model'
 import {
     calendarAt,
+    type DeploymentRun,
     inOrder,
     matchesActionTarget,
     newWorkBudget,
@@ -144,18 +145,21 @@ export function releaseOffers({
     project,
     now,
     calendarNow,
-    draft = false
+    draft = false,
+    deploymentRuns
 }: {
     release: ReleaseRecord
     config: ProjectConfig
     project: ProjectRow
     now: Date
     calendarNow: Date
+    /** The release's runs that count (`listDeploymentRuns`). */
+    deploymentRuns: readonly DeploymentRun[]
     /** Judged for who is writing the configuration: what is wrong with it is theirs to correct. */
     draft?: boolean
 }): { places: JudgedPlace[]; incomplete: string | null; validUntil: number } {
     const work = newWorkBudget()
-    const judged = releasePlaces({ release, config, project, now, calendarNow, work })
+    const judged = releasePlaces({ release, config, project, now, calendarNow, work, deploymentRuns })
     let omitted = false
     let unsaid = false
 

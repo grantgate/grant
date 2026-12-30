@@ -150,6 +150,7 @@ describe('a queued run that may be sent', () => {
             project: expect.objectContaining({ id: projectId, publishedRevisionId: rev }),
             release: expect.objectContaining({ id: releaseId, revision: 1 }),
             connection: null,
+            deploymentRuns: [],
             now: new Date('2030-01-07T09:00:30.500Z'),
             calendar: expect.objectContaining({ frozen: false }),
             claim: {

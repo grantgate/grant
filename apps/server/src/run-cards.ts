@@ -254,7 +254,15 @@ export function drawRunCard(
         !replaced &&
         mode !== 'webhook'
     const answers = offers
-        ? judge({ release, config, project, now, revision: published.number, left })
+        ? judge({
+              release,
+              config,
+              project,
+              now,
+              revision: published.number,
+              left,
+              deploymentRuns: facts.deploymentRuns
+          })
         : undefined
     const buttons = answers?.buttons()
     if (answers?.spent()) log.warn({ project: project.slug, channel: channel.id }, CARD_SPENT)

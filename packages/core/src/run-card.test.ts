@@ -151,6 +151,29 @@ describe('what a run’s event holds', () => {
         expect(event.actor.name).toBe(hidden)
     })
 
+    it('holds where its release has been deployed, and nothing of that for a build since replaced', () => {
+        const there = {
+            releaseId: release().id,
+            environmentId: 'production',
+            actionId: 'ship',
+            releaseRevision: 1,
+            number: 3,
+            status: 'succeeded' as const,
+            finishedAt: at('09:00')
+        }
+        const held = eventOf({ run: finished(), deploymentRuns: [there] }).release
+
+        expect(held.succeededEnvironments).toEqual(['production'])
+        expect(held.deployments.production).toMatchObject({ status: 'succeeded', runNumber: 3 })
+        const after = eventOf({
+            run: finished(),
+            release: release({ revision: 2 }),
+            deploymentRuns: [{ ...there, releaseRevision: 2 }]
+        }).release
+        expect(after.succeededEnvironments).toEqual([])
+        expect(after.deployments.production?.status).toBeNull()
+    })
+
     it('holds nothing of a build that a later one replaced, but the tag and its version', () => {
         const rebuilt = release({
             revision: 2,
@@ -412,7 +435,9 @@ describe('where a run’s event is routed', () => {
         '!has(event.release.url)',
         'size(event.release.authors) == 0',
         "!event.release.authors.exists(a, a.login == 'ann')",
-        'event.release.buildUrl == null'
+        'event.release.buildUrl == null',
+        'event.release.deployments.production.status == null',
+        'size(event.release.succeededEnvironments) == 0'
     ])('does not match %s once the release was built again, and still tells the default channel', (when) => {
         expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
             channels: [{ id: 'releases' }],

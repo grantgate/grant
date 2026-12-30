@@ -16,6 +16,7 @@ import type { DispatchRequest, JsonValue, RenderedMapping } from '@grantgate/con
 import {
     type CalendarState,
     DEFAULT_RUN_TIMEOUT_MS,
+    type DeploymentRun,
     executorFieldPolicy,
     inputsActivation,
     isStorableText,
@@ -49,6 +50,8 @@ export interface DispatchFacts {
     }
     project: ProjectRow
     release: ReleaseRecord
+    /** The release's runs that counted when the preflight judged, without this run. */
+    deploymentRuns: readonly DeploymentRun[]
     /** What the preflight judged the environment's calendar to be, and when. */
     calendar: CalendarState
     now: Date
@@ -240,7 +243,7 @@ function templateFailed(error: unknown, actionId: string, not: 'sent' | 'started
 
 /** What templates read (07 §4): the same release, project and environment names rules read. */
 function activationOf(facts: DispatchFacts): Activation {
-    const { run, snapshot, project, release, calendar, now, actor, source } = facts
+    const { run, snapshot, project, release, calendar, now, actor, source, deploymentRuns } = facts
     const { admission, config, action, environment } = snapshot
     const url = runUrlOf(facts)
     const {
@@ -253,7 +256,8 @@ function activationOf(facts: DispatchFacts): Activation {
         project,
         environment,
         calendar,
-        now
+        now,
+        deploymentRuns
     })
     const person = ({ name, email }: DispatchPerson) => ({ email, name })
 

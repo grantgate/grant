@@ -117,6 +117,7 @@ function facts(action: object): RequestFacts {
         action: config.actions[0] as (typeof config.actions)[number],
         environment,
         release,
+        deploymentRuns: [],
         person: { id: 'u1', name: 'Kim', email: 'kim@acme.test', orgRole: 'owner', roles: [] },
         calendar: calendar.state,
         now,

@@ -7,6 +7,7 @@
 import { type ProjectConfig, parseConfig, ruleApplies } from '@grantgate/config-model'
 import {
     checkRules,
+    type DeploymentRun,
     matchingPatternsIssue,
     newWorkBudget,
     placeActions,
@@ -15,7 +16,7 @@ import {
     redactSecrets,
     releasePlaces
 } from '@grantgate/core'
-import type { GuardedCallbackResultStore, ProjectRow, ReleaseStore } from '@grantgate/db'
+import type { GuardedCallbackResultStore, ProjectRow, ReleaseStore, RunReadStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
@@ -41,6 +42,7 @@ const PER_MINUTE = 30
 export interface RuleTestOptions extends ConfigToolPorts {
     store: ConfigToolPorts['store'] &
         Pick<ReleaseStore, 'listLatestReleases'> &
+        Pick<RunReadStore, 'listDeploymentRuns'> &
         Pick<GuardedCallbackResultStore, 'databaseTime'>
 }
 
@@ -98,12 +100,13 @@ function judgeRules(
     release: ReleaseRecord,
     config: ProjectConfig,
     project: ProjectRow,
+    deploymentRuns: readonly DeploymentRun[],
     { now, calendarNow }: { now: Date; calendarNow: Date }
 ) {
     // What a release page has for one release, so that what is said here is what it says.
     const work = newWorkBudget()
     const had = work.left
-    const places = releasePlaces({ release, config, project, now, calendarNow, work })
+    const places = releasePlaces({ release, config, project, now, calendarNow, work, deploymentRuns })
     const rules = config.rules.map((rule) => {
         // Environments that are told the same, together.
         const alike = new Map<string, NonNullable<api.TestedRelease['rules']>[number]['judged'][number]>()
@@ -145,7 +148,7 @@ function judgeRules(
     // Only what has a button there: a page leaves out an action that found no room, though a card names it.
     const said = project.archived
         ? []
-        : releaseRecommendations({ release, config, project, now, places }).filter(
+        : releaseRecommendations({ release, config, project, now, places, deploymentRuns }).filter(
               ({ environmentId, actionId }) =>
                   pages.some((each) => each.environment === environmentId && each.offered.has(actionId))
           )
@@ -256,6 +259,12 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             problems: written.filter(({ pointer }) => pointer[1] === at)
         }))
         const tested: api.TestedRelease[] = []
+        // Read once for all of them. A made-up release has been nowhere.
+        const deploymentRuns = await store.listDeploymentRuns(
+            { orgId: project.orgId },
+            project.id,
+            releases.flatMap(({ id }) => (id === NO_ID ? [] : [id]))
+        )
 
         for (const release of releases) {
             const { id, tag, releaseTypeId: type, status } = release
@@ -266,7 +275,7 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
                 continue
             }
             await pause()
-            const judged = judgeRules(release, config, project, at)
+            const judged = judgeRules(release, config, project, deploymentRuns, at)
             total.left -= judged.took
             tested.push({ ...of, ...judged.tested })
         }
