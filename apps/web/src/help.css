@@ -207,10 +207,24 @@
         }
     }
 
-    /* Nothing is edited on a phone, and it has no keys to name. */
-    @media (max-width: 47.99rem) {
+    /* Nothing is edited on a phone, a narrow screen that is touched, and it has no keys to name. A window that
+       zoom or its own size has made narrow keeps them (WCAG 1.4.4). */
+    @media (max-width: 47.99rem) and (pointer: coarse) {
         .helppanel__foot {
             display: none;
+        }
+    }
+
+    /* In a short window the head and the foot leave the text no room, or lie over it: all of it scrolls. */
+    @media (max-width: 63.99rem) and (max-height: 24rem) {
+        .helppanel {
+            grid-template-rows: none;
+            grid-auto-rows: max-content;
+            overflow-y: auto;
+        }
+
+        .helppanel__body {
+            overflow: visible;
         }
     }
 }

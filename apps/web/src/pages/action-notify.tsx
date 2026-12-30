@@ -140,7 +140,7 @@ export function NotifySection({ action, document, published, canEdit, found, put
                                             <span className="ledger__free">{name}</span>
                                         </th>
                                         {RUN_EVENTS.map((event) => (
-                                            <td key={event}>
+                                            <td key={event} data-label={t(WHEN[event])}>
                                                 <input
                                                     type="checkbox"
                                                     aria-label={`${name}: ${t(WHEN[event])}`}

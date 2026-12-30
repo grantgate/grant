@@ -393,6 +393,18 @@ export const builderArea: Area = {
         },
         { name: 'action', path: '/projects/shop/configure/actions/deploy', ready: has('Why now') },
         {
+            // Closed, a section says in one line what is set in it.
+            name: 'action folded',
+            path: '/projects/shop/configure/actions/deploy',
+            ready: has('Why now'),
+            act: async (page) => {
+                // Each press leaves one head fewer to match, so it is the first that is pressed every time.
+                const open = page.locator('main .fold[open] > .fold__head')
+                for (let left = await open.count(); left > 0; left--) await open.first().click()
+            },
+            after: 'main .fold:not([open])'
+        },
+        {
             // The rules are tried against the latest releases after a pause, which no open request shows.
             name: 'rules',
             path: '/projects/shop/configure/rules',
@@ -404,7 +416,23 @@ export const builderArea: Area = {
             ready: '.tester__tag'
         },
         { name: 'cards', path: '/projects/shop/configure/cards', ready: has('Release notes') },
+        {
+            // The card the project wrote itself, whose blocks are the form.
+            name: 'card written',
+            path: '/projects/shop/configure/cards',
+            ready: has('Release notes'),
+            act: (page) => page.locator('main .cardevent').nth(3).click(),
+            after: 'main .cardblock'
+        },
         { name: 'channels', path: '/projects/shop/configure/channels', ready: has('Team chat') },
+        {
+            name: 'route opened',
+            path: '/projects/shop/configure/channels',
+            ready: has('Team chat'),
+            act: press('main [data-change]'),
+            after: '.routes__editor',
+            only: 'wide'
+        },
         {
             name: 'channels empty',
             path: '/projects/shop/configure/channels',

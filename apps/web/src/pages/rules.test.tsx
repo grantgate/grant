@@ -212,7 +212,7 @@ describe('the list of rules', () => {
         expect(names()).toHaveLength(3)
         expect(rows().flatMap((each) => [...each.querySelectorAll('button')])).toEqual([])
         expect(page()).not.toContain('A rule is written')
-        expect(page()).not.toContain('wider screen')
+        expect(page()).not.toContain('wider window')
     })
 
     it('asks before deleting, and keeps the keyboard in the list', async () => {

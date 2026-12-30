@@ -41,7 +41,7 @@ const read = (parts: Part[]): string =>
             if ('options' in part) return read(part.options.other?.value ?? [])
 
             // 0 is the parser's number for plain text.
-            return part.type === 0 ? part.value : ' | '
+            return part.type === 0 ? part.value : '|'
         })
         .join('')
 

@@ -52,3 +52,85 @@ describe('a page with the draft bar', () => {
         expect(css).not.toMatch(/scroll-margin-top/)
     })
 })
+
+/** Every rule of a sheet, with the queries it stands under. */
+function rules(css: string) {
+    const found: { media: string[]; selector: string; body: string }[] = []
+    const open: string[] = []
+    for (const [, before = '', brace] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]*)([{}])/g)) {
+        if (brace === '{') open.push(before.trim().split(';').at(-1)?.trim() ?? '')
+        else {
+            const selector = open.pop() ?? ''
+            const media = open.filter((each) => each.startsWith('@media'))
+            if (!selector.startsWith('@')) found.push({ media, selector, body: before })
+        }
+    }
+
+    return found
+}
+
+describe('editing on a narrow screen', () => {
+    // A DOM has no layout or pointer: which screens lose the form is held here (D-04.3, WCAG 1.4.4).
+    const touched = ['@media (max-width: 47.99rem) and (pointer: coarse)']
+    const all = sheets(new URL('./', import.meta.url)).flatMap((sheet) => rules(readFileSync(sheet, 'utf8')))
+    const changes = (selector: string) => /\.(edits|routes__do)\b/.test(selector)
+
+    it('leaves what changes out only where the screen is touched too, as a phone is', () => {
+        const hidden = all.filter(({ selector, body }) => changes(selector) && /display:\s*none/.test(body))
+
+        expect(hidden.map(({ selector }) => selector).sort()).toEqual([
+            '.cardrow__do.edits',
+            '.edits',
+            '.envbig .edits',
+            '.routes__do'
+        ])
+        for (const rule of hidden) expect(rule.media, rule.selector).toEqual(touched)
+    })
+
+    it('says that it is left out only there', () => {
+        const said = all.filter(
+            ({ selector, body }) => selector === '.phone-only' && !/display:\s*none/.test(body)
+        )
+
+        expect(said.map(({ media }) => media)).toEqual([touched])
+    })
+})
+
+describe('the menu of an action', () => {
+    it('goes on below where a mouse, which cannot slide it along, has no room for it', () => {
+        const css = readFileSync(new URL('./builder.css', import.meta.url), 'utf8')
+        const wraps = rules(css).filter(
+            ({ selector, body }) => selector === '.builder__menu' && /flex-wrap:\s*wrap/.test(body)
+        )
+
+        expect(wraps.map(({ media }) => media)).toEqual([
+            ['@media (max-width: 63.99rem) and (pointer: fine)']
+        ])
+    })
+})
+
+describe('the help drawer', () => {
+    const help = () => rules(readFileSync(new URL('./help.css', import.meta.url), 'utf8'))
+
+    it('keeps its foot, which turns the following off, everywhere but on a phone', () => {
+        const hidden = help().filter(
+            ({ selector, body }) => selector === '.helppanel__foot' && /display:\s*none/.test(body)
+        )
+
+        expect(hidden.map(({ media }) => media)).toEqual([
+            ['@media (max-width: 47.99rem) and (pointer: coarse)']
+        ])
+    })
+
+    // A head and a foot that stay would leave the text no room, or lie over its links.
+    it('scrolls as one where the window is short', () => {
+        const short = help()
+            .filter(({ media }) => media.join() === '@media (max-width: 63.99rem) and (max-height: 24rem)')
+            .map(({ selector, body }) => [selector, body.replace(/\s+/g, ' ').trim()])
+
+        expect(short).toEqual([
+            ['.helppanel', 'grid-template-rows: none; grid-auto-rows: max-content; overflow-y: auto;'],
+            ['.helppanel__body', 'overflow: visible;']
+        ])
+    })
+})

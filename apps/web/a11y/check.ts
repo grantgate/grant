@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // axe on every page of the built dashboard, in a real browser: colour, size and layout are not there to be
-// measured without one. Each phone view is also measured at 320 px, for sideways scrolling. The server is not
-// run: the browser's requests are answered here, from the build and from the areas. `pnpm a11y` builds and
-// runs it; `pnpm a11y -- --only=text` runs the scenes whose name has that text.
+// measured without one. A phone is a narrow screen that is touched. Each of its views is also measured at
+// 320 px, for sideways scrolling, and a page of a project's configuration is measured again as zoom leaves it:
+// narrow, with a mouse, and with everything that changes it. The server is not run: the browser's requests are
+// answered here, from the build and from the areas. `pnpm a11y` builds and runs it;
+// `pnpm a11y -- --only=text` runs the scenes whose name has that text.
 
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -14,6 +16,7 @@ import { type Browser, chromium, type Page, type Request, type Route } from 'pla
 import { type Area, type Endpoint, Refused, type Scene, type State } from './area.ts'
 import { builderArea } from './builder.ts'
 import { AT } from './data.ts'
+import { cramped } from './fit.ts'
 import { known } from './known.ts'
 import { waitingLines } from './loading.ts'
 import { operateArea } from './operate.ts'
@@ -33,6 +36,10 @@ const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js')
 const WIDTHS = { wide: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
 const NARROWEST = { width: 320, height: 640 }
+/** A 1280 px window at 200 % zoom. */
+const ZOOMED = { width: 640, height: 450 }
+/** The pages that change a project's configuration. */
+const CHANGES = /^\/projects\/[^/]+(\/configure(\/|$)|$)/
 const LOCALES = ['en', 'th']
 /** The rules whose answer depends on the colours: all that the dark theme can change. */
 const COLOUR_RULES = ['color-contrast', 'link-in-text-block']
@@ -156,18 +163,40 @@ function stillWaiting(lines: string[]): string | null {
 }
 
 /**
- * In the page: what reaches past its right edge and so makes it scroll sideways, or nothing. What scrolls
- * inside a box of its own, as a wide table may, does not.
+ * In the page: what reaches past the right edge of the window, or of an open dialog, and so makes it scroll
+ * sideways; or nothing. What scrolls inside a box of its own, as a wide table may, does not.
  */
 function tooWide(): { target: string; width: number } | null {
     const root = document.documentElement
-    if (root.scrollWidth <= root.clientWidth) return null
-    const past = [...document.body.querySelectorAll('*')].find(
-        (each) => each.getBoundingClientRect().right > root.clientWidth + 1
-    )
-    const name = past && [past.tagName.toLowerCase(), ...past.classList].join('.')
+    for (const box of [root, ...document.querySelectorAll('dialog[open]')]) {
+        if (box.scrollWidth <= box.clientWidth) continue
+        const edge = box === root ? root.clientWidth : box.getBoundingClientRect().right
+        const past = [...box.querySelectorAll('*')].find(
+            (each) => each.getBoundingClientRect().right > edge + 1
+        )
+        const name = [past ?? box].map((each) => [each.tagName.toLowerCase(), ...each.classList].join('.'))
 
-    return { target: name ?? 'html', width: root.scrollWidth }
+        return { target: name.join(), width: box.scrollWidth }
+    }
+
+    return null
+}
+
+/**
+ * In the page: what changes the configuration or the help drawer's foot, or the words that say the form is
+ * left out, where the other belongs.
+ * Only a phone leaves it out (D-04.3): a narrow window with a mouse is zoomed, and loses nothing (WCAG 1.4.4).
+ */
+function wrongForm(phone: boolean): string | null {
+    const wrong = [...document.querySelectorAll('.edits, .routes__do, .helppanel__foot, .phone-only')].find(
+        (each) => {
+            const shown = getComputedStyle(each).display !== 'none'
+
+            return each.matches('.phone-only') ? shown !== phone : shown === phone
+        }
+    )
+
+    return wrong ? [wrong.tagName.toLowerCase(), ...wrong.classList].join('.') : null
 }
 
 /**
@@ -219,6 +248,8 @@ async function visit(browser: Browser, state: State, locale: string, width: keyo
     const open = new Set<Request>()
     const context = await browser.newContext({
         viewport: WIDTHS[width],
+        // Which makes the pointer a coarse one, as a phone's is.
+        hasTouch: width === 'phone',
         reducedMotion: 'reduce',
         timezoneId: 'UTC'
     })
@@ -276,28 +307,71 @@ async function look(
         const light = await violations(page)
         await page.emulateMedia({ colorScheme: 'dark' })
         const dark = await violations(page, COLOUR_RULES)
+        // What is run again in another window is run in the light theme, as the first run was.
+        await page.emulateMedia({ colorScheme: 'light' })
         const all = [...found(light, variant), ...found(dark, `${variant} dark`)]
-        if (width === 'wide') return all
+        await form(variant)
 
-        // The narrowest screen a page has to fit (WCAG 1.4.10), which is also 400 % zoom of 1280 px.
-        await page.setViewportSize(NARROWEST)
-        await page.evaluate(
-            () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-        )
-        const wide = await page.evaluate(tooWide)
-        if (wide) {
+        if (width === 'phone') await narrow(NARROWEST)
+        else if (CHANGES.test(scene.path)) {
+            // As zoom leaves the window of a computer: 200 % and then 400 % of 1280 px.
+            await narrow(ZOOMED)
+            all.push(...found(await violations(page), `${locale} ${ZOOMED.width}`))
+            await form(`${locale} ${ZOOMED.width}`)
+            await fits(ZOOMED.width)
+            await narrow(NARROWEST)
+            await fits(NARROWEST.width)
+        }
+
+        return all
+
+        /** Narrows the window, and tells what then scrolls it sideways (WCAG 1.4.10). */
+        async function narrow(size: typeof NARROWEST) {
+            await page.setViewportSize(size)
+            await page.evaluate(
+                () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+            )
+            const wide = await page.evaluate(tooWide)
+            if (!wide) return
             all.push({
                 scene: scene.name,
                 locale,
-                variant: `${locale} 320`,
+                variant: `${locale} ${size.width}`,
                 rule: 'reflow',
-                help: 'The page scrolls sideways on a screen of 320 px (WCAG 1.4.10)',
+                help: `The page scrolls sideways at ${size.width} px (WCAG 1.4.10)`,
                 target: wide.target,
                 summary: `It is ${wide.width} px wide.`
             })
         }
 
-        return all
+        async function fits(at: number) {
+            for (const { target, summary } of await page.evaluate(cramped)) {
+                const help = `Everything can be read at ${at} px (WCAG 1.4.10)`
+                all.push({
+                    scene: scene.name,
+                    locale,
+                    variant: `${locale} ${at}`,
+                    rule: 'fit',
+                    help,
+                    target,
+                    summary
+                })
+            }
+        }
+
+        async function form(of: string) {
+            const target = await page.evaluate(wrongForm, width === 'phone')
+            if (!target) return
+            all.push({
+                scene: scene.name,
+                locale,
+                variant: of,
+                rule: 'form',
+                help: 'The configuration is changed on every screen but a phone, which says so',
+                target,
+                summary: width === 'phone' ? 'A phone shows what it should leave out.' : 'It is left out.'
+            })
+        }
     } catch (error) {
         // What the page said or asked for says more than what was waited for in vain.
         sound()

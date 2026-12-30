@@ -101,6 +101,24 @@
         border-bottom: 1px solid var(--line);
     }
 
+    /* A text of one line that a narrow window breaks into two is shown whole. */
+    @media (max-width: 47.99rem) {
+        .builder textarea[rows="1"] {
+            field-sizing: content;
+        }
+    }
+
+    /* What changes a row goes under it where beside it would leave the row a few letters to a line. */
+    @media (max-width: 29.99rem) {
+        .actrow {
+            flex-wrap: wrap;
+        }
+
+        .actrow__do {
+            flex-basis: 100%;
+        }
+    }
+
     .orderbtns {
         display: grid;
         align-content: start;
@@ -425,6 +443,13 @@
         overflow: hidden;
     }
 
+    /* A seventh of 320 px is narrower than a day's name in Thai. */
+    @media (max-width: 23.99rem) {
+        .month__head {
+            font-size: var(--size-xs);
+        }
+    }
+
     .month__cell {
         position: relative;
         isolation: isolate;
@@ -476,6 +501,15 @@
         gap: var(--s-2);
         padding: var(--s-4) var(--s-6);
         border-top: 1px solid var(--line);
+    }
+
+    /* At 320 px every bit of the width is for what the dialog holds, a month of seven days among it. */
+    @media (max-width: 23.99rem) {
+        .dialog__head,
+        .dialog__body,
+        .dialog__foot {
+            padding-inline: var(--s-4);
+        }
     }
 
     .newaction,
@@ -746,6 +780,8 @@
     /* A name is read, not pressed for what it does: no heavier than the text around it. */
     .names__list .btn {
         font-weight: 400;
+        /* A name is one word, and may be longer than the list is wide. */
+        overflow-wrap: anywhere;
     }
 
     /* A rule beside what it does to the releases, where there is room for both. */
@@ -903,6 +939,27 @@
         padding-block: var(--s-2);
     }
 
+    /* Beside one another the boxes would be too narrow to show what is chosen: one under the other. */
+    @media (max-width: 47.99rem) {
+        .cond {
+            grid-template-columns: 2rem minmax(0, 1fr) auto;
+        }
+
+        .cond > * {
+            grid-column: 2;
+        }
+
+        .cond > .cond__join {
+            grid-row: 1;
+            grid-column: 1;
+        }
+
+        .cond > .cond__remove {
+            grid-row: 1;
+            grid-column: 3;
+        }
+    }
+
     /* The page of an action: what it does in a sentence, then its menu beside its sections. */
     .sentence {
         max-width: 60rem;
@@ -1025,6 +1082,21 @@
         white-space: normal;
     }
 
+    /* Under the heading where beside it the line would be cut short, or have a few letters to a row. */
+    @media (max-width: 47.99rem) {
+        .fold__head {
+            flex-wrap: wrap;
+            row-gap: var(--s-1);
+        }
+
+        .fold__line {
+            flex-basis: 100%;
+            padding-inline-start: var(--s-8);
+            text-align: left;
+            white-space: normal;
+        }
+    }
+
     .fold__body {
         display: grid;
         gap: var(--s-3);
@@ -1056,12 +1128,20 @@
         }
     }
 
-    /* A phone only looks (D-04.3): what changes the list is left out, and said to be. */
+    /* A mouse cannot slide the row along: where it does not fit, it goes on below. */
+    @media (max-width: 63.99rem) and (pointer: fine) {
+        .builder__menu {
+            flex-wrap: wrap;
+        }
+    }
+
+    /* A phone only looks (D-04.3): what changes the list is left out, and said to be. A phone is narrow and
+       touched: a window that zoom or its own size has made narrow edits as a wide one does (WCAG 1.4.4). */
     .phone-only {
         display: none;
     }
 
-    @media (max-width: 47.99rem) {
+    @media (max-width: 47.99rem) and (pointer: coarse) {
         .edits {
             display: none;
         }
@@ -1069,7 +1149,9 @@
         .phone-only {
             display: block;
         }
+    }
 
+    @media (max-width: 47.99rem) {
         .rulerow {
             flex-wrap: wrap;
         }
@@ -1267,8 +1349,10 @@
         .envbig__name {
             min-height: 0;
         }
+    }
 
-        /* A class of the band that sets `display` would win over `.edits` alone, being later in this layer. */
+    /* A class of the band that sets `display` would win over `.edits` alone, being later in this layer. */
+    @media (max-width: 47.99rem) and (pointer: coarse) {
         .envbig .edits {
             display: none;
         }
@@ -1373,7 +1457,14 @@
             grid-template-columns: var(--s-6) minmax(0, 1fr);
         }
 
-        /* Changing is for a wider screen: this class sets `display`, which `.edits` alone would lose to. */
+        /* Under what they change: beside it there is no room for them. */
+        .routes__do {
+            grid-column: 2 / -1;
+        }
+    }
+
+    /* A phone only looks: this class sets `display`, which `.edits` alone would lose to. */
+    @media (max-width: 47.99rem) and (pointer: coarse) {
         .routes__do {
             display: none;
         }
@@ -1714,6 +1805,20 @@
         white-space: nowrap;
     }
 
+    /* A few letters of what a closed block says are none of it: there it has lines of its own. */
+    @media (max-width: 29.99rem) {
+        .cardblock__line {
+            flex-wrap: wrap;
+            row-gap: 0;
+        }
+
+        .cardblock__says {
+            flex-basis: 100%;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+    }
+
     .cardblock__what {
         display: grid;
         flex: 1;
@@ -1739,7 +1844,7 @@
     }
 
     /* The `display` above would win over `.edits` alone, being later in this layer. */
-    @media (max-width: 47.99rem) {
+    @media (max-width: 47.99rem) and (pointer: coarse) {
         .cardrow__do.edits {
             display: none;
         }
