@@ -3,6 +3,7 @@
 
 import type { DispatchEvidence } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
+import { sqliteDeploymentRunsStand } from './deployment-runs.ts'
 import { rerunStillAllows } from './run-decision.ts'
 import type { NewRun, RunAdmission } from './store.ts'
 
@@ -39,7 +40,13 @@ export const expiryTime = (at: SQL) => {
  */
 export const dispatchEvidenceHolds = (evidence: DispatchEvidence, runId: string) => {
     const { orgId, projectId, releaseId, releaseRevision, releaseRowVersion, publishedRevisionId } = evidence
-    const { connection, rerun } = evidence
+    const { connection, rerun, deploymentRuns } = evidence
+    const deployed = deploymentRuns
+        ? sqliteDeploymentRunsStand(
+              { orgId, projectId, releaseIds: [releaseId], exceptRunId: runId },
+              deploymentRuns
+          )
+        : sql`TRUE`
     const sameTarget = sameRunTarget(evidence, evidence)
     const connected = connection
         ? sql`EXISTS (SELECT 1 FROM connection WHERE id = ${connection.id} AND org_id = ${orgId}
@@ -52,5 +59,6 @@ export const dispatchEvidenceHolds = (evidence: DispatchEvidence, runId: string)
             AND project_id = ${projectId} AND revision = ${releaseRevision}
             AND row_version = ${releaseRowVersion})
         AND ${connected}
+        AND ${deployed}
         AND ${rerunStillAllows(rerun, sql`${runId}`, sameTarget)}`
 }

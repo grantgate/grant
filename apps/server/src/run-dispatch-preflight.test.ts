@@ -201,6 +201,27 @@ describe('a queued run that may be sent', () => {
     })
 })
 
+describe('what the claim is bound to of the release’s other runs', () => {
+    const bound = async (rules: object[]) => {
+        const runId = await queued({ rules })
+        const judged = await judge(runId)
+        if (judged.kind !== 'send') throw new Error(judged.kind)
+        return judged.claim.evidence.deploymentRuns
+    }
+
+    it('is those that count, this one left out, where a rule reads where the release is deployed', async () => {
+        const reads = rule('staged', "release.deployments.staging.status != 'succeeded'", {
+            recommend: 'ship'
+        })
+
+        expect(await bound([reads])).toEqual([])
+    })
+
+    it('is nothing where no condition reads them', async () => {
+        expect(await bound([])).toBeUndefined()
+    })
+})
+
 describe('a run there is nothing to send of', () => {
     it('is not there for this organization', async () => {
         const runId = await queued()

@@ -25,6 +25,7 @@ import {
     type NewJob,
     namesTeamsOnly,
     newWorkBudget,
+    readsDeployments,
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
@@ -123,10 +124,13 @@ const UNDO_MS = 5000
 const MIN_REASON = 10
 /** Room for what redaction adds to a reason of 1,000 characters, so that nothing is cut. */
 const MAX_STORED_REASON = 2000
-/** How often one request is judged, in all, while its calendar window closes before the write. */
+/**
+ * How often one request is judged, in all, while what it was judged from changes before the write: its
+ * calendar window closes, or a run of the release starts or ends where a condition reads that.
+ */
 const MAX_ADMISSIONS = 3
-/** A judgement whose calendar window closed before its write, so that nothing was stored. */
-const WINDOW_CLOSED = 'window_closed'
+/** A judgement that no longer held at its write, so that nothing was stored. */
+const JUDGE_AGAIN = 'judge_again'
 /** How often one judged run is written, in all, while the store finds something busy. */
 const MAX_BUSY_WRITES = 3
 type RunContext = Context<{ Variables: { access: OrgAccess } }>
@@ -188,14 +192,14 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
             })
     })
 
-    /** Judge the request again from the start while the window of each judgement closes before its write. */
+    /** Judge the request again from the start while what each judgement read changes before its write. */
     const retried =
-        (admit: (c: RunContext, last: boolean) => Promise<Response | typeof WINDOW_CLOSED>) =>
+        (admit: (c: RunContext, last: boolean) => Promise<Response | typeof JUDGE_AGAIN>) =>
         async (c: RunContext) => {
             const first = c.get('access')
             for (let attempt = 1; ; attempt++) {
                 const answer = await admit(c, attempt === MAX_ADMISSIONS)
-                if (answer !== WINDOW_CLOSED) return answer
+                if (answer !== JUDGE_AGAIN) return answer
                 let renewed: Awaited<ReturnType<typeof recheckAccess>>
                 try {
                     renewed = await recheckAccess(c, auth, first, sessionChanged)
@@ -983,6 +987,9 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                             createdAt: access.session.session.createdAt,
                             validUntil
                         },
+                        ...(readsDeployments(config, action) && {
+                            deploymentRuns: deploymentRuns.map(({ number, status }) => ({ number, status }))
+                        }),
                         clock,
                         inputs: inputs.inputs,
                         // Free text is where a token gets pasted by mistake, and the reason reaches the
@@ -1049,6 +1056,22 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return (await clockSkewAnswer(c, store, access.session)) ?? problem(c, sessionChanged)
                 if (created.reason === 'key_conflict') return problem(c, keyUsed)
                 if (created.reason === 'stale') return refuseUnlessReplayed(() => stale(c))
+                if (created.reason === 'deployments_changed') {
+                    if (!last) return JUDGE_AGAIN
+
+                    return refuseUnlessReplayed(() =>
+                        problem(
+                            c,
+                            {
+                                status: 503,
+                                code: 'run.snapshot_unavailable',
+                                title: 'The release’s runs kept changing',
+                                detail: 'This attempt created no run: runs of this release started or ended while it was judged. Wait a moment, then send the same request with the same idempotency key again.'
+                            },
+                            { 'retry-after': '1' }
+                        )
+                    )
+                }
                 if (created.reason === 'revision_busy')
                     return refuse({
                         status: 503,
@@ -1080,7 +1103,7 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
                 if (created.reason === 'outside_window') {
                     // Nothing was stored, and what was judged may no longer hold.
-                    if (!last) return WINDOW_CLOSED
+                    if (!last) return JUDGE_AGAIN
                     return refuseUnlessReplayed(() => {
                         log?.error('gave up on a run admission after its calendar window kept closing')
                         return problem(

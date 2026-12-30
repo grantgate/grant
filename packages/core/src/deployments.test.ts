@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { type DeploymentRun, deploymentsOf, succeededEnvironments } from './deployments.ts'
+import { type DeploymentRun, deploymentsOf, readsDeployments, succeededEnvironments } from './deployments.ts'
 
 const action = (id: string) => ({
     id,
@@ -162,5 +162,31 @@ describe('deploymentsOf', () => {
         const runs = [run({ releaseId: 'r2' }), run({ environmentId: 'gone' })]
 
         expect(deploymentsOf(config, release, runs)).toEqual({ staging: nowhere, production: nowhere })
+    })
+})
+
+describe('readsDeployments', () => {
+    const read = 'release.deployments.staging.status != "succeeded"'
+    const plain = config.actions[0] as ProjectConfig['actions'][number]
+    type Input = ProjectConfig['actions'][number]['inputs'][number]
+    const withInput = (input: object) => ({ inputs: [{ visibleWhen: null, ...input } as Input] })
+    const shown = (visibleWhen: string) => ({ availability: { ...plain.availability, visibleWhen } })
+    const rule = (when: string) => [{ when } as ProjectConfig['rules'][number]]
+
+    it.each<[string, Partial<typeof plain>, ProjectConfig['rules']]>([
+        ['a rule names them', {}, rule(read)],
+        ['a rule names where it has succeeded', {}, rule('"staging" in release.succeededEnvironments')],
+        ['the action’s visibleWhen names them', shown(read), []],
+        ['an input’s visibleWhen names them', withInput({ visibleWhen: read }), []],
+        ['an input’s default names them', withInput({ default: { expr: read } }), []]
+    ])('is true where %s', (_, change, rules) => {
+        expect(readsDeployments({ ...config, rules }, { ...plain, ...change })).toBe(true)
+    })
+
+    it('is false where no condition of the run does', () => {
+        const written = withInput({ default: 'release.deployments' })
+
+        expect(readsDeployments({ ...config, rules: rule('release.tag == "v1"') }, plain)).toBe(false)
+        expect(readsDeployments(config, { ...plain, ...written })).toBe(false)
     })
 })

@@ -14,6 +14,7 @@ import type {
     RunEventType,
     RunStatus
 } from '@grantgate/config-model'
+import type { DeploymentRun } from './deployments.ts'
 import type { ReleaseAuthor } from './release-authors.ts'
 import type { KeptChange } from './release-changes.ts'
 import type { FieldValue } from './release-type.ts'
@@ -147,6 +148,11 @@ export interface DispatchEvidence {
     rerun: RerunPolicy
     /** The executor's connection as it was read, or null when the executor has none. */
     connection: { id: string; rowVersion: number } | null
+    /**
+     * The release's runs that counted when it was judged, this one left out, where a condition reads them
+     * (`readsDeployments`): the same ones must count and stand as they did.
+     */
+    deploymentRuns?: readonly Pick<DeploymentRun, 'number' | 'status'>[] | undefined
 }
 
 export interface RunTransition {

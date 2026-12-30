@@ -4,6 +4,7 @@
 import type { DispatchEvidence } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { pgDeploymentRunsStand } from './deployment-runs.ts'
 import { limitWriteWaits } from './pg-callback-result.ts'
 import { lockProjectRuns } from './pg-project-run-lock.ts'
 import type { Tx } from './pg-store.ts'
@@ -49,9 +50,13 @@ export const isDispatchEvidence = (evidence: DispatchEvidence) =>
  * publish, release write or connection change lands between the check and the claim. False when any of it
  * changed already; throws when a writer holds one of them.
  */
-export async function holdDispatchEvidence(tx: Tx, evidence: DispatchEvidence): Promise<boolean> {
+export async function holdDispatchEvidence(
+    tx: Tx,
+    evidence: DispatchEvidence,
+    runId: string
+): Promise<boolean> {
     const { orgId, projectId, releaseId, releaseRevision, releaseRowVersion } = evidence
-    const { publishedRevisionId, connection } = evidence
+    const { publishedRevisionId, connection, deploymentRuns } = evidence
     await lockRunWrites(tx, projectId)
     const project = await tx.execute<{ id: string }>(sql`
         SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
@@ -64,6 +69,14 @@ export async function holdDispatchEvidence(tx: Tx, evidence: DispatchEvidence): 
             AND row_version = ${releaseRowVersion}
         FOR SHARE NOWAIT`)
     if (!release.rows.length) return false
+    // Under the project's run lock, so no run of the release is claimed while this claim commits.
+    if (deploymentRuns) {
+        const query = { orgId, projectId, releaseIds: [releaseId], exceptRunId: runId }
+        const read = await tx.execute<{ stands: boolean }>(
+            sql`SELECT ${pgDeploymentRunsStand(query, deploymentRuns)} AS stands`
+        )
+        if (!read.rows[0]?.stands) return false
+    }
     if (!connection) return true
     const held = await tx.execute<{ id: string }>(sql`
         SELECT id FROM connection WHERE id = ${connection.id}::uuid AND org_id = ${orgId}::uuid
