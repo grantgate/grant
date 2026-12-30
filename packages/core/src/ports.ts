@@ -57,8 +57,13 @@ export type Change =
 export interface ChangeFeed {
     /** Says that a change is committed. Never throws, and is not waited for. */
     tell(change: Change): void
-    /** Hears every change told to this feed. Answers how to stop hearing. */
-    listen(heard: (change: Change) => void): () => void
+    /**
+     * Hears every change told to this feed, by whichever process tells it. `state` is told when that stops
+     * being so and when it is so again. Answers how to stop hearing.
+     */
+    listen(heard: (change: Change) => void, state?: (hearing: boolean) => void): () => void
+    /** False while what is told elsewhere may not arrive here. */
+    hearing(): boolean
 }
 
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────────

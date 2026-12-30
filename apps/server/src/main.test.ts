@@ -15,7 +15,8 @@ const state = vi.hoisted(() => ({
     startSetup: (async () => ({ state: 'done' })) as () => Promise<unknown>,
     app: undefined as unknown,
     auth: undefined as unknown,
-    feed: undefined as unknown
+    feed: undefined as unknown,
+    between: undefined as unknown
 }))
 
 vi.mock('pino', async (original) => {
@@ -32,7 +33,9 @@ vi.mock('pino', async (original) => {
 vi.mock('@grantgate/db', async (original) => ({
     ...(await original<object>()),
     openSqlite: () => state.openSqlite(),
-    openPg: (url: string, options: unknown) => state.openPg(url, options)
+    openPg: (url: string, options: unknown) => state.openPg(url, options),
+    // Stands for PostgreSQL's feed; nothing listens to it here, so nothing connects anywhere.
+    pgChanges: () => state.between
 }))
 vi.mock('@grantgate/auth', async (original) => ({
     ...(await original<object>()),
@@ -84,6 +87,7 @@ beforeEach(() => {
     state.openSqlite = () => store()
     state.startSetup = async () => ({ state: 'done' })
     state.app = undefined
+    state.between = { tell: () => {}, listen: () => () => {}, hearing: () => false, close: async () => {} }
     exits = []
     stop = undefined
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -368,5 +372,28 @@ describe('what pages follow', () => {
             { kind: 'draft', revisionId: 'd1' },
             { kind: 'access', orgId: 'o1', userId: 'u1' }
         ])
+    })
+
+    it('on Postgres goes through its feed, which is closed before the database is', async () => {
+        const done: string[] = []
+        const told: Change[] = []
+        state.between = {
+            tell: (change: Change) => told.push(change),
+            listen: () => () => {},
+            hearing: () => false,
+            close: async () => void done.push('feed')
+        }
+        process.env.GRANT_DATABASE_URL = `postgres://grant:${SECRET}@db.invalid/grant`
+        state.openPg = async () =>
+            store({ discardDraft: async () => true, close: async () => void done.push('database') })
+        await start()
+
+        await (state.app as AppOptions).identity?.projects?.store.discardDraft('d1', 1, new Date())
+        vi.mocked(process.exit).mockImplementation((code) => void exits.push(code) as never)
+        stop?.()
+        await vi.waitFor(() => expect(exits).toEqual([0]))
+
+        expect(done).toEqual(['feed', 'database'])
+        expect(told).toEqual([{ kind: 'draft', revisionId: 'd1' }])
     })
 })

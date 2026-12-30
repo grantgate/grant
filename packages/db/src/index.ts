@@ -50,6 +50,7 @@ export {
 } from './connection-store.ts'
 export type { LegacyShimStore, OrgSecretRow } from './legacy-shim-store.ts'
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
+export { type ListenConnection, type PgChanges, type PgChangesOptions, pgChanges } from './pg-changes.ts'
 export type {
     ProjectAccessPerson,
     ProjectRoleStore,
