@@ -73,6 +73,11 @@ export function fakeAuth(
                 headers: responseHeaders
             }
         },
+        async peekSession(headers) {
+            const person = personOf(headers)
+
+            return person ? { userId: person.id, activeOrganizationId: person.active } : null
+        },
         async organizations(headers) {
             const person = personOf(headers)
 

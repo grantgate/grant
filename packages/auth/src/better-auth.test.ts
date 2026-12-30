@@ -674,6 +674,31 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         ).toBe(true)
     })
 
+    it('says whose a session is without keeping it alive, and nothing once it has ended', async () => {
+        const b = browser()
+        const user = person()
+        await signIn(b, user)
+        const session = await sessionOf(b)
+        const { db, schema } = store.authDatabase as { db: any; schema: Record<string, any> }
+        const table = schema.auth_session
+        const { eq } = await import('drizzle-orm')
+        const expiresAt = new Date(Date.now() + 5 * 86_400_000)
+        const where = eq(table.id, session?.session.id)
+        // Due to be refreshed: the next use of it would slide its end two days on.
+        await db.update(table).set({ expiresAt }).where(where)
+
+        await expect(auth.peekSession(cookieHeader(b))).resolves.toEqual({
+            userId: session?.user.id,
+            activeOrganizationId: session?.session.activeOrganizationId
+        })
+        const [row] = await db.select().from(table).where(where)
+        expect(Math.abs(row.expiresAt.getTime() - expiresAt.getTime())).toBeLessThan(1000)
+
+        await db.delete(table).where(where)
+        await expect(auth.peekSession(cookieHeader(b))).resolves.toBeNull()
+        await expect(auth.peekSession(new Headers())).resolves.toBeNull()
+    })
+
     // `passkey_at` is Grant's own column on Better Auth's table, not one of its fields.
     it('keeps passkey_at through refresh, choosing an organization and revoking, and sends it to nobody', async () => {
         const user = person()
@@ -922,6 +947,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 clock: at(days)
             })
 
+        await expect(later(31).peekSession(cookieHeader(b))).resolves.toBeNull()
         expect((await later(29).getSession(cookieHeader(b))).session).not.toBeNull()
         expect((await later(31).getSession(cookieHeader(b))).session).toBeNull()
 

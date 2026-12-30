@@ -276,6 +276,12 @@ export interface Auth {
      */
     getSession(headers: Headers): Promise<{ session: AuthSession | null; headers: Headers }>
     /**
+     * Whose the session of `headers` is, for a connection that outlives its request: nothing is refreshed, so
+     * asking again and again never keeps an idle session alive, and no cookie comes of it. Null once signed
+     * out, expired or revoked.
+     */
+    peekSession(headers: Headers): Promise<{ userId: string; activeOrganizationId: string | null } | null>
+    /**
      * The organizations the signed-in user is a member of, oldest first; null when the session ended since
      * it was read (signed out in another tab).
      */
@@ -819,6 +825,16 @@ export function createAuth(config: AuthConfig): Auth {
                 session: toSession(found, await passkeyProofOf(await auth.$context, found.session.id)),
                 headers: await keepCookie(headers, result.headers)
             }
+        },
+
+        async peekSession(headers) {
+            const found = (await whileSignedIn(() =>
+                auth.api.getSession({ headers, query: { disableRefresh: true, disableCookieCache: true } })
+            )) as FoundSession | null
+
+            return found && !tooOld(found)
+                ? { userId: found.user.id, activeOrganizationId: found.session.activeOrganizationId ?? null }
+                : null
         },
 
         async organizations(headers) {
