@@ -217,6 +217,29 @@ describe('what the claim is bound to of the release’s other runs', () => {
         expect(await bound([reads])).toEqual([])
     })
 
+    it('are read again when it is sent: a rule that waited for staging lets it go', async () => {
+        const gate = rule(
+            'gate',
+            "environment.id == 'production' && release.deployments.staging.status != 'succeeded'",
+            { disable: ['ship'] }
+        )
+        const availability = { releaseTypes: ['web'], environments: ['staging', 'production'] }
+        const patch = {
+            environments: [{ id: 'production', name: 'Production' }],
+            action: { availability, rerun: 'always' },
+            rules: [gate]
+        }
+        const staged = await queued(patch)
+        exec(
+            "UPDATE run SET status = 'succeeded', callback_token_hash = 'h', finished_at = ? WHERE id = ?",
+            '2026-01-05T09:30:00.000Z',
+            staged
+        )
+        const runId = await queued(patch, requester, { environmentId: 'production' })
+
+        expect(await judge(runId)).toEqual(sends)
+    })
+
     it('is nothing where no condition reads them', async () => {
         expect(await bound([])).toBeUndefined()
     })

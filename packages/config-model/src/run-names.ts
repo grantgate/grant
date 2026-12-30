@@ -8,7 +8,8 @@ import type { Action, ProjectConfig } from './schema.ts'
 /**
  * What a name holds when a run renders it. `value` is a value, or null, which renders as empty. An
  * `unrecorded` fact is one Grant does not record yet: a run has no such name. One `after_sending` is null in
- * what is sent. The names under `fields`, `vars` and `inputs` are the project's own, and `open` takes any.
+ * what is sent. The names under `fields`, `vars`, `deployments` and `inputs` are the project's own
+ * (`deployments` by its environments), and `open` takes any.
  */
 export type RunName =
     | 'value'
@@ -16,6 +17,7 @@ export type RunName =
     | 'after_sending'
     | 'fields'
     | 'vars'
+    | 'deployments'
     | 'inputs'
     | 'open'
     | { keys: Readonly<Record<string, RunName>> }
@@ -29,6 +31,11 @@ const of = (names: string, more: Record<string, RunName> = {}) => ({
 
 const person = of('email name')
 
+/** What stands under `release.deployments` of a project with these environments. */
+export const deploymentNames = (environmentIds: Iterable<string>) => ({
+    keys: Object.fromEntries([...environmentIds].map((id) => [id, of('status runNumber finishedAt')]))
+})
+
 /** By namespace: those a `mapping` may read. */
 export const RUN_NAMES = {
     release: of('id tag type typeName status revision source url buildUrl createdAt changesTruncated', {
@@ -37,7 +44,9 @@ export const RUN_NAMES = {
         fields: 'fields',
         authors: { list: of('name login commits') },
         changes: { list: of('sha shortSha message author pr', { issues: { list: 'value' } }) },
-        ...all('changedPaths pullRequests deployments succeededEnvironments', 'unrecorded')
+        ...all('changedPaths pullRequests', 'unrecorded'),
+        deployments: 'deployments',
+        succeededEnvironments: { list: 'value' }
     }),
     project: of('id slug name timezone', { vars: 'vars' }),
     environment: of('id name order protected frozen freezeReason locked lockReason withinBusinessHours'),

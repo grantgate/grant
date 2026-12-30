@@ -12,26 +12,37 @@ import { offered as offerable } from './template-names.ts'
 const config = configOf((document) => {
     document.variables = [{ key: 'REGION', value: 'eu' }]
 })
+const shipped = release({
+    url: 'https://acme.test/notes',
+    buildUrl: 'https://ci.example.com/builds/1',
+    version: {
+        scheme: 'semver',
+        raw: '1.4.2-rc.1+7',
+        major: 1,
+        minor: 4,
+        patch: 2,
+        prerelease: ['rc', '1'],
+        build: ['7']
+    },
+    authors: [{ name: 'Ann', login: 'ann', commits: 1 }],
+    changes: [keptChange(1)],
+    changesCount: 1
+})
 /** A run that leaves empty only what a card never holds. */
 const facts = factsOf({
     config,
     run: finished({ externalUrl: 'https://ci.example.com/runs/1' }),
-    release: release({
-        url: 'https://acme.test/notes',
-        buildUrl: 'https://ci.example.com/builds/1',
-        version: {
-            scheme: 'semver',
-            raw: '1.4.2-rc.1+7',
-            major: 1,
-            minor: 4,
-            patch: 2,
-            prerelease: ['rc', '1'],
-            build: ['7']
-        },
-        authors: [{ name: 'Ann', login: 'ann', commits: 1 }],
-        changes: [keptChange(1)],
-        changesCount: 1
-    })
+    release: shipped,
+    // Each environment has been deployed to, so that nothing under them is empty.
+    deploymentRuns: config.environments.map(({ id }, at) => ({
+        releaseId: shipped.id,
+        environmentId: id,
+        actionId: config.actions[0]?.id as string,
+        releaseRevision: shipped.revision,
+        number: at + 1,
+        status: 'succeeded' as const,
+        finishedAt: new Date('2026-12-01T10:00:00.000Z')
+    }))
 })
 const scope = runScope(facts)
 const held: Record<string, unknown> = {
@@ -107,8 +118,6 @@ describe('the names a result text is warned of', () => {
     it.each([
         ['release.changedPaths', '`[]`'],
         ['release.pullRequests', '`[]`'],
-        ['release.deployments', 'a map of every environment'],
-        ['release.succeededEnvironments', '`[]`'],
         ['actor.roles', '`[]`'],
         ['actor.groups', '`[]`']
     ])('warns of %s with or without a default, saying what the card shows', (name, shown) => {

@@ -530,14 +530,13 @@ describe('what a finding says of where the condition is read', () => {
 })
 
 describe('a position in a list', () => {
-    it.each([
-        'event.release.changedPaths[0] == "x"',
-        'event.release.succeededEnvironments[0] == "staging"',
-        'event.release.pullRequests[0].title == "x"'
-    ])('is an error where a release event always has the list empty: %s', (route) => {
-        expect(findings({ route })).toEqual(['error EXP-112'])
-        expect(messages({ route })[0]).toContain('A release event always has an empty')
-    })
+    it.each(['event.release.changedPaths[0] == "x"', 'event.release.pullRequests[0].title == "x"'])(
+        'is an error where a release event always has the list empty: %s',
+        (route) => {
+            expect(findings({ route })).toEqual(['error EXP-112'])
+            expect(messages({ route })[0]).toContain('A release event always has an empty')
+        }
+    )
 
     it('is not judged in any other list', () => {
         expect(found({ asked: 'actor.roles[9] == "a" || inputs.tags[9] == "a"' })).toEqual([])
@@ -705,8 +704,7 @@ describe('a route that fails', () => {
 
     it.each([
         'event.release.status == "ready" && "a" in event.release.commit.message',
-        '"a" in event.release.commit.message',
-        '"a" in event.release.deployments.staging.status'
+        '"a" in event.release.commit.message'
     ])('holds back nothing for what Grant does not record: %s', (route) => {
         const said = messages({ route, fallback: true, stop: true }).join()
 
@@ -810,21 +808,42 @@ describe('the changes and build link of a release', () => {
     })
 })
 
+describe('where a release is deployed', () => {
+    it.each([
+        'release.deployments.staging.status != "succeeded"',
+        '"staging" in release.succeededEnvironments',
+        'release.succeededEnvironments[0] == "staging"',
+        'release.deployments.staging.runNumber != null'
+    ])('is judged like any other fact of a release: %s', (rule) => {
+        expect(found({ rule, does: { disable: ['deploy'] } })).toEqual([])
+    })
+
+    it.each([
+        'release.deployments.stagin.status == "x"',
+        'release.deployments.staging.nope == "x"',
+        'event.release.deployments.stagin.status == null'
+    ])('has only the environments of the project, with what each holds: %s', (source) => {
+        const change = source.startsWith('event') ? { route: source } : { rule: source }
+
+        expect(findings(change)).toEqual(['error EXP-112'])
+    })
+})
+
 describe('a fact Grant does not record yet', () => {
     it('has a shape for a release event under each, and no other', () => {
-        expect(Object.keys(factShapes([])).sort()).toEqual([...UNRECORDED_RELEASE_FACTS].sort())
+        expect(Object.keys(factShapes).sort()).toEqual([...UNRECORDED_RELEASE_FACTS].sort())
     })
 
     it('is a warning in a rule, and says what the rule will do', () => {
         const change = {
-            rule: 'release.deployments.staging.status != "succeeded"',
+            rule: 'size(release.changedPaths) == 0',
             does: { disable: ['deploy'], hide: ['notify'], requireApproval: ['deploy'], recommend: 'deploy' }
         }
         const [finding, ...others] = found(change)
 
         expect(others).toEqual([])
         expect(finding).toMatchObject({ severity: 'warning', code: 'EXP-112' })
-        expect(finding?.message).toContain('Grant does not record `release.deployments` yet')
+        expect(finding?.message).toContain('Grant does not record `release.changedPaths` yet')
         expect(finding?.message).toContain('always fails')
         expect(finding?.message).toContain('for every release it applies to')
         expect(finding?.message).toContain('`deploy`, `notify` are disabled')
@@ -855,7 +874,6 @@ describe('a fact Grant does not record yet', () => {
     // The name is right in one and wrong in the other: only the wrong one is for the author to correct.
     it.each([
         ['size(release.pullRequests) > release.nope', ['error EXP-112', 'warning EXP-112']],
-        ['release.deployments.stagin.status == "x"', ['error EXP-112', 'warning EXP-112']],
         ['release.pullRequests.size() == release.fields.nope', ['error CFG-210', 'warning EXP-112']]
     ])('still stops a misspelt name beside it: %s', (rule, expected) => {
         expect(findings({ rule }).sort()).toEqual(expected)

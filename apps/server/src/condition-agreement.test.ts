@@ -3,6 +3,7 @@
 // the code a server runs it with, over a table of releases, environments and inputs, and the two must agree.
 
 import {
+    deploymentNames,
     type ProjectConfig,
     parseConfig,
     RELEASE_STATUSES,
@@ -445,6 +446,7 @@ const inMap = (holder: string, ...keys: string[]): Name[] =>
 /** Every name the catalog has under `prefix`, and one it has not under each of them. */
 function catalog(prefix: string, holds: RunName): Name[] {
     if (holds === 'value') return [{ name: `${prefix}.nope` }]
+    if (holds === 'deployments') return catalog(prefix, deploymentNames(['staging', 'production']))
     if (typeof holds !== 'object') return []
     if ('list' in holds) return [{ name: `${prefix}.nope` }]
 
@@ -653,7 +655,7 @@ describe('what publishing says of a name, and what the server finds', () => {
         ['routing.when', 'event["action"].id == "x"'],
         ['routing.when', '(event).run.status == "x"'],
         ['routing.when', 'event.release.changes[0].sha == "x"'],
-        ['routing.when', 'event.release.succeededEnvironments[0] == "staging"']
+        ['routing.when', 'event.release.commit.message == "ship it"']
     ])('agree in %s on %s', (id, condition) => {
         expect(disagreement(PLACES[id] as Place, condition)).toEqual([])
     })
@@ -812,8 +814,7 @@ describe('what publishing says of a name, and what the server finds', () => {
                 'has(release.pullRequests)',
                 '"pullRequests" in release',
                 'size(release.pullRequests) >= 0',
-                'has(release.commit.message)',
-                'has(release.deployments.staging.status)'
+                'has(release.commit.message)'
             ]) {
                 expect([condition, came(id, condition)]).toEqual([condition, ['failed']])
             }

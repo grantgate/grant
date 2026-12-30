@@ -2117,7 +2117,7 @@ describe('POST /api/v1/runs', () => {
             code: 'run.unavailable'
         })
         await publish({
-            rules: [operation({ hide: ['ship'] }, "release.deployments.staging.status == 'succeeded'")]
+            rules: [operation({ hide: ['ship'] }, 'release.commit.message.startsWith("ship")')]
         })
         expect(await json(await start(owner))).toMatchObject({
             code: 'run.rule_blocked',
@@ -2128,7 +2128,7 @@ describe('POST /api/v1/runs', () => {
 
     it('preserves restrictive rules that test for the presence of unavailable facts', async () => {
         person('admin')
-        await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.deployments)')] })
+        await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.commit.message)')] })
         const response = await start(person('owner'))
         expect(response.status).toBe(201)
         expect(await json(response)).toMatchObject({ run: { status: 'awaiting_approval' } })

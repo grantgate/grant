@@ -46,16 +46,7 @@ export function projectNamespace(project: CardProject, config: ProjectConfig) {
 }
 
 /** What Grant does not record of a release yet, which every release holds as null (07 D-07.16). */
-const unrecordedOf = (config: ProjectConfig) => ({
-    commit: { message: null },
-    // Every environment of the project, with what is not known yet as null.
-    deployments: Object.fromEntries(
-        config.environments.map((environment) => [
-            environment.id,
-            { status: null, runNumber: null, finishedAt: null }
-        ])
-    )
-})
+const UNRECORDED = { commit: { message: null } }
 
 const changeFact = ({ sha, message, authorName, prNumber, issueKeys }: KeptChange) => ({
     sha,
@@ -93,13 +84,13 @@ export const inEvent = <Release extends { changes: unknown[]; changesTruncated: 
 })
 
 /** What every release event holds as null, whatever its release: a publish judges a route by it. */
-export const releaseEventNulls = (config: ProjectConfig) => ({
+export const RELEASE_EVENT_NULLS = {
     environment: null,
     action: null,
     run: null,
     actor: null,
-    release: unrecordedOf(config)
-})
+    release: UNRECORDED
+}
 
 /**
  * The `release` namespace (07 §4.1). Every documented path is there (D-07.2): what the release row does not
@@ -114,7 +105,6 @@ export function releaseNamespace(
 ) {
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const sha = release.commitSha
-    const unrecorded = unrecordedOf(config)
     const deployments = deploymentsOf(config, release, deploymentRuns)
 
     return {
@@ -132,7 +122,7 @@ export function releaseNamespace(
         commit: {
             sha,
             shortSha: sha ? sha.slice(0, 9) : null,
-            message: unrecorded.commit.message,
+            message: UNRECORDED.commit.message,
             branch: branchOf(release.ref, release.tag)
         },
         fields: release.fields,

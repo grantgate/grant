@@ -2,8 +2,8 @@
 // The names to offer someone writing a template of an action: those of a catalogue of run-names.ts that hold
 // something, with the project's own put in. Read of a draft, so nothing is taken to be written as it should be.
 
-import { FORBIDDEN_KEYS, inputKey, varName } from './primitives.ts'
-import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
+import { FORBIDDEN_KEYS, inputKey, slug, varName } from './primitives.ts'
+import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
 
 type Loose = Record<string, unknown>
 
@@ -11,10 +11,10 @@ const record = (value: unknown): Loose =>
     typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Loose) : {}
 const records = (value: unknown) => (Array.isArray(value) ? value.map(record) : [])
 /** The keys of `list` that could be published and that a template can name, each once. */
-const keysOf = (list: Loose[], shape: typeof inputKey | typeof varName) => [
+const keysOf = (list: Loose[], shape: typeof inputKey | typeof varName | typeof slug, member = 'key') => [
     ...new Set(
         list
-            .map(({ key }) => key)
+            .map((each) => each[member])
             .filter(
                 (key): key is string =>
                     shape.safeParse(key).success && !(FORBIDDEN_KEYS as readonly unknown[]).includes(key)
@@ -46,6 +46,7 @@ export function offeredNames(
         inputKey
     )
     const vars = keysOf(records(config.variables), varName)
+    const places = keysOf(records(config.environments), slug, 'id')
     const written = records(record(action).inputs)
     // Of two with one key publishing reads the last.
     const byKey = new Map(written.map((input) => [input.key, input.type]))
@@ -57,6 +58,7 @@ export function offeredNames(
         if (name === 'value') return [path]
         if (name === 'fields') return fields.map((key) => `${path}.${key}`)
         if (name === 'vars') return vars.map((key) => `${path}.${key}`)
+        if (name === 'deployments') return under(deploymentNames(places), path)
         if (name === 'inputs') {
             return inputs.flatMap(({ key, holds }) => (holds ? under(holds, `${path}.${key}`) : []))
         }

@@ -173,7 +173,18 @@ function factsOf({
             archived: false
         },
         release,
-        deploymentRuns: [],
+        // It has been to staging, so that the names of that hold something.
+        deploymentRuns: [
+            {
+                releaseId: release.id,
+                environmentId: 'staging',
+                actionId: 'ship',
+                releaseRevision: release.revision,
+                number: 6,
+                status: 'succeeded' as const,
+                finishedAt: NOW
+            }
+        ],
         calendar: {
             frozen: false,
             freezeReason: null,

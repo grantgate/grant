@@ -185,6 +185,26 @@ describe('the request of a preview', () => {
         )
     })
 
+    it('shows and sends where the release has been deployed', async () => {
+        const mapping = { staged: '{{ release.deployments.staging.status }}' }
+        const action = await publishFor('http', { mapping, rerun: 'always' })
+        const first = await queuedRun(action)
+        exec(
+            "UPDATE run SET status = 'succeeded', callback_token_hash = 'h', finished_at = ? WHERE id = ?",
+            '2026-01-05T09:30:00.000Z',
+            first
+        )
+
+        expect((await tried(onStaging())).request?.body).toBe('{"staged":"succeeded"}')
+
+        await queuedRun(action)
+        // The job of the ended run comes first, and sends nothing.
+        await deliver()
+        await deliver()
+
+        expect(await received[0]?.text()).toBe('{"staged":"succeeded"}')
+    })
+
     it('shows a GitHub workflow dispatch, and asks GitHub nothing', async () => {
         await publishFor('github')
         const shown = await tried(onStaging())

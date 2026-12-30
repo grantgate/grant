@@ -17,7 +17,7 @@
 // (`dyn(environment)`, `size(environment)`, a computed key, a comprehension over it).
 
 import type { Action, ProjectConfig, ReleaseStatus, Rule } from '@grantgate/config-model'
-import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
+import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
 import {
     CONTEXTS,
     compileCel,
@@ -29,7 +29,7 @@ import {
     type PresenceOf,
     type TemplateAst
 } from '@grantgate/expression'
-import { EVENT_PARTS, releaseEventNulls } from './release-card.ts'
+import { EVENT_PARTS, RELEASE_EVENT_NULLS } from './release-card.ts'
 import { defaultFills } from './release-type.ts'
 import {
     type Field,
@@ -56,6 +56,8 @@ interface Scope {
     place: ConditionPlace
     vars: ReadonlySet<string>
     shapes: Readonly<Record<string, RunName>>
+    /** What stands under `release.deployments`, by the project's environments. */
+    deployments: RunName
     /** Of the release types a release here may be of; absent when there is none to judge by. */
     fields?: ReadonlyMap<string, Field>
     /** The statuses it may have besides `ready`, in which a required field may be missing. */
@@ -92,7 +94,7 @@ const NOT_TEXT =
     /^(release\.(revision|createdAt|changesTruncated|authors\.\d+\.commits|changes\.\d+\.pr|version\.(major|minor|patch)|deployments\..+\.(runNumber|finishedAt))|environment\.(order|protected|frozen|locked|withinBusinessHours))$/
 /** The texts that are never null; any other is ruled out as null before it is looked in. */
 const ALWAYS_TEXT =
-    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|authors\.\d+\.name|changes\.\d+\.(sha|shortSha|message|issues\.\d+)|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
+    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|authors\.\d+\.name|succeededEnvironments\.\d+|changes\.\d+\.(sha|shortSha|message|issues\.\d+)|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
 /** The input types whose values are text. */
 const TEXT_INPUTS = new Set(['text', 'textarea', 'select'])
 const IDENTIFIER = /^[A-Za-z_]\w*$/
@@ -102,20 +104,11 @@ const RESERVED = new Set(['true', 'false', 'null', 'in'])
 const ROUTED_UNREADY: readonly ReleaseStatus[] = ['failed']
 
 /** What a release event holds of each fact Grant does not record: null or empty (07 D-07.16). */
-export const factShapes = (environments: ProjectConfig['environments']): Record<string, RunName> => ({
+export const factShapes: Readonly<Record<string, RunName>> = {
     'commit.message': 'value',
     changedPaths: { list: 'value' },
-    pullRequests: { list: 'open' },
-    deployments: {
-        keys: Object.fromEntries(
-            environments.map(({ id }) => [
-                id,
-                { keys: { status: 'value', runNumber: 'value', finishedAt: 'value' } }
-            ])
-        )
-    },
-    succeededEnvironments: { list: 'value' }
-})
+    pullRequests: { list: 'open' }
+}
 
 const unknown = (name: readonly Segment[], meant = '', code: Absent['code'] = 'EXP-112'): Absent => ({
     presence: 'never',
@@ -362,6 +355,7 @@ function noMap(
     for (let at = input ? 1 : 0; node !== undefined && at < rest.length; at++) {
         const segment = rest[at] as Segment
 
+        if (node === 'deployments') node = scope.deployments
         if (node === 'vars') node = 'value'
         else if (typeof node === 'object' && 'list' in node && typeof segment === 'number') node = node.list
         else if (typeof node === 'object' && 'keys' in node) node = node.keys[segment]
@@ -471,6 +465,7 @@ function lookup(
             }
         }
         if (node === 'open') return undefined
+        if (node === 'deployments') node = scope.deployments
         if (node === 'vars') {
             if (typeof segment !== 'string' || !scope.vars.has(segment)) {
                 return unknown(
@@ -593,7 +588,7 @@ const DEFAULT = 'the default channel'
 /** What else gets nothing of an event whose route fails (routeEvent). */
 function heldBack(config: ProjectConfig, route: ProjectConfig['routing'][number]): string[] {
     // Only release events are routed, and they pass over a route that could not match them anyway.
-    if (nullRulesOutTrue(route.when, 'routing.when', { event: releaseEventNulls(config) })) return []
+    if (nullRulesOutTrue(route.when, 'routing.when', { event: RELEASE_EVENT_NULLS })) return []
 
     const followed = config.routing.indexOf(route) < config.routing.length - 1
 
@@ -655,7 +650,7 @@ const UNCARRIED = 'An event carries no change list'
 /** What each condition of a config is judged by; what the project names is read once. */
 function scopes(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
-    const shapes = factShapes(config.environments)
+    const deployments = deploymentNames(config.environments.map(({ id }) => id))
     const searches = { left: MAX_SUGGESTIONS }
     const fields = new Map<string, ReadonlyMap<string, Field>>()
     const fieldsFor = (ids: ReadonlySet<string>) => {
@@ -683,7 +678,8 @@ function scopes(config: ProjectConfig) {
         return {
             place,
             vars,
-            shapes,
+            shapes: factShapes,
+            deployments,
             ...(known && { fields: known }),
             unready: [...new Set(where.flatMap(({ unready }) => unready))],
             environment: without === 0 ? 'always' : without === where.length ? 'never' : 'sometimes',

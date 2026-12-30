@@ -7,11 +7,11 @@ import type { ReleaseRecord } from './ports.ts'
 import {
     cardReleaseNamespace,
     projectNamespace,
+    RELEASE_EVENT_NULLS,
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
     releaseEventNamespace,
-    releaseEventNulls,
     releaseNamespace,
     routeEvent,
     selectCardTemplate
@@ -355,7 +355,10 @@ describe('release cards', () => {
         })
         const event = releaseEventNamespace(full, config, 'release.ready', [])
 
-        expect(nulls(event).sort()).toEqual(nulls(releaseEventNulls(config)).sort())
+        // Where it has been deployed is the release's own to say, and null only where it has not been.
+        const ofEvery = nulls(event).filter((name) => !name.includes('.deployments.'))
+
+        expect(ofEvery.sort()).toEqual(nulls(RELEASE_EVENT_NULLS).sort())
     })
 
     it('passes by a route about another kind of event, whatever else in it failed', () => {
