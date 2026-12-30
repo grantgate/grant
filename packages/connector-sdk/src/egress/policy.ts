@@ -101,7 +101,7 @@ const blocked = (
 }
 
 const PRIVATE_HINT = said('egress.allow_private', {
-    hint: 'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE (13 §7.3).'
+    hint: 'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE.'
 })
 
 const needsHttps = (host: string) =>

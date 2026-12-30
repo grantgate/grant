@@ -9,10 +9,11 @@ import { type RunStatus, resultModeOf } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { checklistTicks, mayWorkOnChecklist, missingForSuccess } from '@grantgate/core'
 import type { EvaluatedRunWork, StoredRunDetail } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { revisionConfig } from './revision-hash.ts'
-import { findRunInOrg, type RunDecisionReads, runNotFound } from './run-decision.ts'
+import { findRunInOrg, invalidConfig, type RunDecisionReads, runNotFound } from './run-decision.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import { mayRunAction, projectRolesOf, runView } from './run-shared.ts'
 
@@ -62,7 +63,10 @@ export function progressOf({ items }: Checklist, run: Pick<StoredRunDetail, 'exe
 }
 
 const refused = (problem: Problem) => ({ kind: 'refused' as const, problem })
-const refusal = (status: 403 | 409 | 422, code: string, title: string, detail: string): Problem => ({
+type Told = { title: string; detail: string; words: Words }
+const refusal = (status: 403 | 409, code: string, answer: Told): Problem => ({ status, code, ...answer })
+/** A refusal only a caller of the API can meet, as a page offers no such tick or finish: it has no id. */
+const forCallers = (status: 409 | 422, code: string, title: string, detail: string): Problem => ({
     status,
     code,
     title,
@@ -72,28 +76,24 @@ const refusal = (status: 403 | 409 | 422, code: string, title: string, detail: s
 export const workSessionChanged = refusal(
     409,
     'auth.session_changed',
-    'The current session changed',
-    'Check that you are signed in with the right account and organization, then send this again.'
+    said('auth.session_changed.work', {
+        title: 'The current session changed',
+        detail: 'Check that you are signed in with the right account and organization, then send this again.'
+    })
 )
-const invalidConfig = refusal(
-    409,
-    'run.invalid_config',
-    'Run configuration could not be verified',
-    'Ask a Grant administrator to check the stored run and its configuration revisions.'
-)
-const noChecklist = refusal(
+const noChecklist = forCallers(
     409,
     'run.not_checklist',
     'Run has no checklist',
     'Only a run of a checklist action has items to tick. Check which run you meant.'
 )
-const unknownItem = refusal(
+const unknownItem = forCallers(
     422,
     'validation.failed',
     'Invalid tick',
     'The checklist of this run has no item with this `itemId`. Use the id of one of its items.'
 )
-const notManual = refusal(
+const notManual = forCallers(
     409,
     'run.not_manual',
     'Run is not finished by hand',
@@ -102,23 +102,44 @@ const notManual = refusal(
 const byRole = 'Ask a project admin for a role that can run this action.'
 /** `awaitsPublish`: all that keeps the person out is that the action is no longer published. */
 function notYours(completedBy: Checklist['completedBy'], awaitsPublish: boolean, manual: boolean): Problem {
-    let title = 'You cannot work on this run'
-    let detail: string
-    // Both are `auth.forbidden`: this tells a page which it is without reading the title.
-    let reason: string | undefined
+    const title = 'You cannot work on this run'
+    const admin = manual ? 'yes' : 'no'
+    const always = manual ? ' A project admin can always finish it as failed.' : ''
+    const forbidden = (answer: Told) => refusal(403, 'auth.forbidden', answer)
     if (Array.isArray(completedBy))
-        detail = `Only someone with the role ${completedBy.join(' or ')} in this project can work on this run. Ask a project admin for one.`
-    else if (awaitsPublish) {
-        reason = 'ACTION_UNPUBLISHED'
-        title = 'Its action is no longer published'
-        detail =
-            'The action of this run is no longer in the published configuration, so nobody may run it now. Ask a project builder to publish it again, or wait for the run to end at its time limit.'
-    } else if (completedBy === 'requester')
-        detail = 'Only the person who asked for this run can work on it, while they may still run its action.'
-    else detail = `Only someone who may run the action of this run can work on it. ${byRole}`
-    if (manual) detail += ' A project admin can always finish it as failed.'
+        return forbidden(
+            said('auth.forbidden.work_roles', {
+                params: { roles: [...completedBy], admin },
+                title,
+                detail: `Only someone with the role ${completedBy.join(' or ')} in this project can work on this run. Ask a project admin for one.${always}`
+            })
+        )
+    if (awaitsPublish) {
+        const unpublished = said('auth.forbidden.work_unpublished', {
+            params: { admin },
+            title: 'Its action is no longer published',
+            detail: `The action of this run is no longer in the published configuration, so nobody may run it now. Ask a project builder to publish it again, or wait for the run to end at its time limit.${always}`
+        })
 
-    return { ...refusal(403, 'auth.forbidden', title, detail), ...(reason && { reason }) }
+        // Both are `auth.forbidden`: this tells a page which it is without reading the title.
+        return { ...forbidden(unpublished), reason: 'ACTION_UNPUBLISHED' }
+    }
+    if (completedBy === 'requester')
+        return forbidden(
+            said('auth.forbidden.work_requester', {
+                params: { admin },
+                title,
+                detail: `Only the person who asked for this run can work on it, while they may still run its action.${always}`
+            })
+        )
+
+    return forbidden(
+        said('auth.forbidden.work_runners', {
+            params: { admin },
+            title,
+            detail: `Only someone who may run the action of this run can work on it. ${byRole}${always}`
+        })
+    )
 }
 
 const over = 'It has ended, so nothing more can be recorded on it.'
@@ -138,12 +159,30 @@ const workStep: Record<RunStatus, string> = {
     timed_out:
         'It ran out of time, so nothing more can be recorded on it. Start a new run if the work is still needed.'
 }
+/** The step of `workStep` that says the same, as `run.invalid_transition.work` words it. */
+const WORK_STEPS = {
+    created: 'starting',
+    awaiting_approval: 'approval',
+    blocked: 'blocked',
+    queued: 'starting',
+    running: 'unconfirmed',
+    succeeded: 'ended',
+    rejected: 'ended',
+    expired: 'ended',
+    cancelled: 'ended',
+    failed: 'ended',
+    dispatch_failed: 'not_started',
+    timed_out: 'timed_out'
+} as const satisfies Record<RunStatus, string>
 const notRunning = (run: StoredRunDetail): Problem => ({
     ...refusal(
         409,
         'run.invalid_transition',
-        'Run is not being worked on',
-        `The run is ${run.status}. ${workStep[run.status]}`
+        said('run.invalid_transition.work', {
+            params: { step: WORK_STEPS[run.status] },
+            title: 'Run is not being worked on',
+            detail: `The run is ${run.status}. ${workStep[run.status]}`
+        })
     ),
     run: runView(run)
 })
@@ -156,8 +195,11 @@ function incomplete(missing: readonly { id: string }[], run: StoredRunDetail): P
         ...refusal(
             409,
             'run.checklist_incomplete',
-            'Required items are not ticked',
-            `The run cannot succeed yet. Tick ${items.map(({ id }) => `\`${id}\``).join(', ')}, or finish it as failed.`
+            said('run.checklist_incomplete', {
+                params: { items: items.map(({ id }) => id) },
+                title: 'Required items are not ticked',
+                detail: `The run cannot succeed yet. Tick ${items.map(({ id }) => `\`${id}\``).join(', ')}, or finish it as failed.`
+            })
         ),
         missing: items
     }

@@ -53,6 +53,17 @@ const cancelSteps = [
     'by_hand'
 ] as const
 
+/** Where a run stands that nothing can be recorded on: `ended` is any end that was reached by running. */
+const workSteps = [
+    'starting',
+    'approval',
+    'blocked',
+    'unconfirmed',
+    'ended',
+    'not_started',
+    'timed_out'
+] as const
+
 const githubOperations = ['installation', 'token', 'start', 'branch', 'run', 'cancel', 'search'] as const
 
 export const SAYINGS = {
@@ -427,5 +438,30 @@ export const SAYINGS = {
     'http.answered_redirect': { fields: message, params: { host: 'string', status: 'number' } },
     'http.answered_not_success': { fields: message, params: { host: 'string', status: 'number' } },
     'http.use_address': { fields: hint, params: {} },
-    'http.add_status': { fields: hint, params: {} }
+    'http.add_status': { fields: hint, params: {} },
+    // Ticking a checklist and finishing a run by hand.
+    'auth.session_changed.work': { fields: titled, params: {} },
+    'auth.forbidden.work_roles': { fields: titled, params: { roles: 'list', admin: ['yes', 'no'] } },
+    'auth.forbidden.work_unpublished': { fields: titled, params: { admin: ['yes', 'no'] } },
+    'auth.forbidden.work_requester': { fields: titled, params: { admin: ['yes', 'no'] } },
+    'auth.forbidden.work_runners': { fields: titled, params: { admin: ['yes', 'no'] } },
+    'run.invalid_transition.work': { fields: titled, params: { step: workSteps } },
+    'run.invalid_transition.work_moved': { fields: title, params: {} },
+    'run.checklist_incomplete': { fields: titled, params: { items: 'list' } },
+    'run.work_recorded': { fields: titled, params: {} },
+    'run.snapshot_unavailable.work': { fields: titled, params: {} },
+    'run.unusable_id.work': { fields: titled, params: {} },
+    'run.work_unconfirmed': { fields: titled, params: {} },
+    'run.busy.work': { fields: titled, params: {} },
+    'rate_limited.run_work': { fields: titled, params: {} },
+    // The run dialog and what a release offers.
+    'request.too_large.run': { fields: titled, params: {} },
+    'not_found.release_actions': { fields: titled, params: {} },
+    'run.snapshot_unavailable.offers': { fields: titled, params: {} },
+    'rate_limited.release_actions': { fields: titled, params: { max: 'number' } },
+    // Why a chat link does not open.
+    'link.invalid': { fields: titled, params: {} },
+    'link.expired': { fields: titled, params: {} },
+    'auth.organization_changed.link': { fields: titled, params: {} },
+    'not_found.link_release': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

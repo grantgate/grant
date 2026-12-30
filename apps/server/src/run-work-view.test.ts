@@ -44,12 +44,21 @@ const action = (config: object = {}) => ({
     result: { mode: 'manual', timeout: '45m' }
 })
 
-const INCOMPLETE = { code: 'run.checklist_incomplete', title: 'Required items are not ticked' }
-const NOT_YOURS = { code: 'auth.forbidden', title: 'You cannot work on this run' }
+const INCOMPLETE = {
+    code: 'run.checklist_incomplete',
+    title: 'Required items are not ticked',
+    words: expect.objectContaining({ id: 'run.checklist_incomplete' })
+}
+const NOT_YOURS = {
+    code: 'auth.forbidden',
+    title: 'You cannot work on this run',
+    words: expect.objectContaining({ id: expect.stringMatching(/^auth\.forbidden\.work_/) })
+}
 const UNPUBLISHED = {
     code: 'auth.forbidden',
     title: 'Its action is no longer published',
-    reason: 'ACTION_UNPUBLISHED'
+    reason: 'ACTION_UNPUBLISHED',
+    words: expect.objectContaining({ id: 'auth.forbidden.work_unpublished' })
 }
 
 /** A checklist run that the dispatch job has started. */

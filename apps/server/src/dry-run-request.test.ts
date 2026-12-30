@@ -329,7 +329,7 @@ describe('where a preview says a request would not go', () => {
 
     const notSent = (why: string) => `Grant would not send this: ${why}`
     const inside =
-        'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE (13 §7.3).'
+        'If Grant must reach this service inside your network, add it to GRANT_EGRESS_ALLOW_PRIVATE.'
 
     it.each([
         ['http://deploy.acme.example', notSent(`deploy.acme.example must be reached over https. ${inside}`)],

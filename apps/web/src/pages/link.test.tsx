@@ -1019,6 +1019,38 @@ describe('confirming a chat link', () => {
         expect(container.textContent).toContain('Action นี้ต้องยืนยันด้วย Passkey และคุณยังไม่มี Passkey')
     })
 
+    it('says in Thai why a link does not open', async () => {
+        await chooseLocale('th')
+        server.link = problem(
+            410,
+            'link.expired',
+            'This link has ended. Press the button on the card again.',
+            {
+                words: { id: 'link.expired' }
+            }
+        )
+
+        await render()
+
+        expect(container.textContent).toContain('ลิงก์นี้หมดอายุแล้ว')
+        expect(container.textContent).not.toContain('This link has ended.')
+    })
+
+    it('says in Thai why a press was refused where the organization changed, and offers the switch', async () => {
+        await chooseLocale('th')
+        server.runs = [problem(409, 'auth.organization_changed', 'This session no longer works there.')]
+        await render()
+        server.link = problem(409, 'auth.organization_changed', 'This link belongs to another one.', {
+            organizationId: 'o-2',
+            words: { id: 'auth.organization_changed.link' }
+        })
+        await press('รัน Ship')
+
+        expect(container.textContent).toContain('ลิงก์นี้เป็นขององค์กรอื่นของคุณที่ไม่ได้เลือกอยู่')
+        expect(container.textContent).not.toContain('This session no longer works there.')
+        expect(button('สลับไปที่ Other')).toBeDefined()
+    })
+
     it('says the link and its refusal in Thai', async () => {
         await chooseLocale('th')
         const stale = view({ outdated: 'release_changed', action: null })

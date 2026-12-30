@@ -4,6 +4,7 @@
 
 import type { Action, ColorToken } from '@grantgate/config-model'
 import { inputSupported } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { describe } from './api-docs.ts'
 import * as api from './link-routes.docs.ts'
@@ -30,8 +31,10 @@ const invalid = (c: Context) =>
     problem(c, {
         status: 404,
         code: 'link.invalid',
-        title: 'Link not valid',
-        detail: 'This link does not open anything for you. Press the button on the card again, and open the link signed in with an account in the organization the card belongs to.'
+        ...said('link.invalid', {
+            title: 'Link not valid',
+            detail: 'This link does not open anything for you. Press the button on the card again, and open the link signed in with an account in the organization the card belongs to.'
+        })
     })
 
 /**
@@ -69,8 +72,10 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
         return problem(c, {
             status: 409,
             code: 'auth.organization_changed',
-            title: 'Working in another organization',
-            detail: 'This link belongs to an organization of yours that you are not working in. Choose it, then open the link again.',
+            ...said('auth.organization_changed.link', {
+                title: 'Working in another organization',
+                detail: 'This link belongs to an organization of yours that you are not working in. Choose it, then open the link again.'
+            }),
             organizationId: orgId
         })
     }
@@ -107,8 +112,10 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
             return problem(c, {
                 status: 410,
                 code: 'link.expired',
-                title: 'Link expired',
-                detail: 'This link has ended. Press the button on the card again for a new one.'
+                ...said('link.expired', {
+                    title: 'Link expired',
+                    detail: 'This link has ended. Press the button on the card again for a new one.'
+                })
             })
         }
 
@@ -121,8 +128,10 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Release not found',
-                detail: 'The release this link was made for is no longer in this organization.'
+                ...said('not_found.link_release', {
+                    title: 'Release not found',
+                    detail: 'The release this link was made for is no longer in this organization.'
+                })
             })
         }
 

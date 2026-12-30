@@ -216,8 +216,10 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Run request too large',
-                detail: 'Send no more than 64 KB of run inputs and metadata.'
+                ...said('request.too_large.run', {
+                    title: 'Run request too large',
+                    detail: 'Send no more than 64 KB of run inputs and metadata.'
+                })
             })
     })
 

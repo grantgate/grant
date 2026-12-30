@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { publishConfig, readyRelease, ship } from './link.fixtures.ts'
@@ -75,8 +76,17 @@ describe('opening a chat link', () => {
             environmentId: 'production',
             ...patch
         })
-    const open = (token: string, headers: Record<string, string>, reads?: Partial<Store>) =>
-        app(reads).request(`${BASE}/api/v1/links/${token}`, { headers })
+    const open = async (token: string, headers: Record<string, string>, reads?: Partial<Store>) => {
+        const response = await app(reads).request(`${BASE}/api/v1/links/${token}`, { headers })
+        // Why a link does not open is read in the page's language. What the sign-in refuses a page's headers
+        // with has no id yet.
+        const paged = 'x-grant-viewer' in headers || 'x-grant-organization' in headers
+        if ([404, 409, 410].includes(response.status) && !paged) {
+            const body = (await response.clone().json()) as { title: string }
+            expect(untold(body)).toEqual([])
+        }
+        return response
+    }
     const rows = (table: string) =>
         // biome-ignore lint/suspicious/noExplicitAny: the store exposes its database as unknown.
         (store.authDatabase.db as any).$client.prepare(`SELECT count(*) AS n FROM ${table}`).get().n
