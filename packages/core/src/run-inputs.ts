@@ -13,6 +13,7 @@ import {
     re2FullMatch,
     type WorkBudget
 } from '@grantgate/expression'
+import { said, type Words } from '@grantgate/words'
 import { TOO_MUCH_TOGETHER, tooLargeSaid, tooLargeToRead } from './action-rules.ts'
 import { newWorkBudget } from './work-budget.ts'
 
@@ -22,6 +23,7 @@ export interface RunInputIssue {
     pointer: string
     code: string
     message: string
+    words?: Words
 }
 
 type InputResult =
@@ -56,11 +58,29 @@ function onStep(value: number, base: number, step: number): boolean {
     return (scaled(v, ve) - scaled(b, be)) % scaled(s, se) === 0n
 }
 
-const UNSEARCHED =
-    'The conditions and input patterns of this configuration together take too much for this release, so this value was not checked. Enter a shorter one, or ask a project builder to simplify them.'
+const UNSEARCHED = said('input.unsearched', {
+    message:
+        'The conditions and input patterns of this configuration together take too much for this release, so this value was not checked. Enter a shorter one, or ask a project builder to simplify them.'
+})
 const UNTOLD = 'So whether this input is shown cannot be told.'
-const UNJUDGED = `${TOO_MUCH_TOGETHER} ${UNTOLD} Ask a project builder to simplify them.`
-const unread = (path: string) => tooLargeSaid(tooLargeToRead(path), UNTOLD)
+const UNJUDGED = said('input.unjudged', {
+    message: `${TOO_MUCH_TOGETHER} ${UNTOLD} Ask a project builder to simplify them.`
+})
+const UNREADABLE_TIME = said('input.timestamp', {
+    message: 'Send an RFC 3339 timestamp with seconds and a time zone, such as 2026-12-31T09:30:00+07:00.'
+})
+
+function unread(path: string) {
+    const tooLarge = tooLargeToRead(path)
+
+    return said(tooLarge.advice ? 'input.too_large_release' : 'input.too_large_given', {
+        params: { field: tooLarge.field },
+        message: tooLargeSaid(tooLarge, UNTOLD)
+    })
+}
+
+/** What is wrong with a value, in Grant's words and by their id. */
+type Wrong = { message: string; words: Words }
 
 /** What compiling a pattern takes, without the share of its units that a check of a config asks at least. */
 const compilingPattern = newPatternCap(0).price
@@ -94,87 +114,134 @@ function searched(value: string, pattern: string, work: WorkBudget): boolean | u
  * `now` is when the run is asked for; without it, what counts from that moment is not judged. The search of a
  * value by its pattern comes out of `work`, where there is one.
  */
-function checkValue(input: Input, value: unknown, now?: Date, work?: WorkBudget): string | undefined {
+function checkValue(input: Input, value: unknown, now?: Date, work?: WorkBudget): Wrong | undefined {
     const v = input.validation
     switch (input.type) {
         case 'text':
         case 'textarea': {
-            if (typeof value !== 'string' || !storable(value)) return 'Enter valid text.'
+            if (typeof value !== 'string' || !storable(value))
+                return said('input.text', { message: 'Enter valid text.' })
             const length = [...value].length
             const max = v.maxLength ?? (input.type === 'text' ? 1000 : 10_000)
             if (length < (v.minLength ?? 0) || length > max) {
-                return `Enter between ${v.minLength ?? 0} and ${max} characters.`
+                const min = v.minLength ?? 0
+
+                return said('input.length', {
+                    params: { min, max },
+                    message: `Enter between ${min} and ${max} characters.`
+                })
             }
             if (v.pattern) {
                 try {
                     const matches = work ? searched(value, v.pattern, work) : re2FullMatch(value, v.pattern)
                     if (matches === undefined) return UNSEARCHED
-                    if (!matches) return 'Enter a value that matches the configured pattern.'
+                    if (!matches) {
+                        return said('input.pattern', {
+                            message: 'Enter a value that matches the configured pattern.'
+                        })
+                    }
                 } catch (error) {
                     if (!(error instanceof ExpressionError)) throw error
-                    return 'The configured pattern is invalid. Ask a project builder to fix it.'
+                    return said('input.pattern_broken', {
+                        message: 'The configured pattern is invalid. Ask a project builder to fix it.'
+                    })
                 }
             }
             return undefined
         }
         case 'number': {
-            if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a finite number.'
-            if (v.min !== undefined && value < v.min) return `Enter a number no smaller than ${v.min}.`
-            if (v.max !== undefined && value > v.max) return `Enter a number no larger than ${v.max}.`
-            if (integerInput(input) && !Number.isSafeInteger(value)) return 'Enter a safe whole number.'
+            if (typeof value !== 'number' || !Number.isFinite(value))
+                return said('input.number', { message: 'Enter a finite number.' })
+            if (v.min !== undefined && value < v.min) {
+                return said('input.min', {
+                    params: { min: v.min },
+                    message: `Enter a number no smaller than ${v.min}.`
+                })
+            }
+            if (v.max !== undefined && value > v.max) {
+                return said('input.max', {
+                    params: { max: v.max },
+                    message: `Enter a number no larger than ${v.max}.`
+                })
+            }
+            if (integerInput(input) && !Number.isSafeInteger(value)) {
+                return said('input.whole', { message: 'Enter a safe whole number.' })
+            }
             const step = v.step ?? 1
             const base = stepBase(input)
             if (!onStep(value, base, step)) {
-                return `Enter a number in increments of ${step} from ${base}.`
+                return said('input.step', {
+                    params: { step, base },
+                    message: `Enter a number in increments of ${step} from ${base}.`
+                })
             }
             return undefined
         }
         case 'boolean':
-            return typeof value === 'boolean' ? undefined : 'Send true or false.'
+            return typeof value === 'boolean'
+                ? undefined
+                : said('input.boolean', { message: 'Send true or false.' })
         case 'select':
         case 'multiselect': {
             const options = input.options?.static
             if (!options?.length || input.options?.remote)
-                return 'Ask a project builder to configure static options.'
+                return said('input.no_options', {
+                    message: 'Ask a project builder to configure static options.'
+                })
             const allowed = new Set(options.map((option) => option.value))
             if (input.type === 'select') {
                 return typeof value === 'string' && storable(value) && allowed.has(value)
                     ? undefined
-                    : 'Choose one of the configured options.'
+                    : said('input.option', { message: 'Choose one of the configured options.' })
             }
             if (
                 !Array.isArray(value) ||
                 value.length > (v.maxItems ?? options.length) ||
                 value.length < (v.minItems ?? 0)
             ) {
-                return `Choose between ${v.minItems ?? 0} and ${v.maxItems ?? options.length} options.`
+                const min = v.minItems ?? 0
+                const max = v.maxItems ?? options.length
+
+                return said('input.option_count', {
+                    params: { min, max },
+                    message: `Choose between ${min} and ${max} options.`
+                })
             }
             return new Set(value).size === value.length &&
                 value.every((item) => typeof item === 'string' && storable(item) && allowed.has(item))
                 ? undefined
-                : 'Choose only configured options, once each.'
+                : said('input.options_once', { message: 'Choose only configured options, once each.' })
         }
         case 'datetime': {
-            const unreadable =
-                'Send an RFC 3339 timestamp with seconds and a time zone, such as 2026-12-31T09:30:00+07:00.'
-            if (typeof value !== 'string' || !rfc3339.safeParse(value).success) return unreadable
+            if (typeof value !== 'string' || !rfc3339.safeParse(value).success) return UNREADABLE_TIME
             const at = parseTimestamp(value)
-            if (!at) return unreadable
+            if (!at) return UNREADABLE_TIME
             if (!now) return undefined
             const offset = at.getTime() - now.getTime()
-            if (v.after && offset < (parseDuration(v.after) ?? Infinity))
-                return `Choose a time at least ${v.after} from now.`
+            if (v.after && offset < (parseDuration(v.after) ?? Infinity)) {
+                return said('input.after', {
+                    params: { after: v.after },
+                    message: `Choose a time at least ${v.after} from now.`
+                })
+            }
             if (v.before) {
                 const maxOffset = parseDuration(v.before) ?? -Infinity
                 // Date truncates fractions to milliseconds but the stored RFC 3339 value retains them.
                 const extra = /\.\d{3}(\d+)/.exec(value)?.[1] ?? ''
-                if (offset > maxOffset || (offset === maxOffset && /[1-9]/.test(extra)))
-                    return `Choose a time at most ${v.before} from now.`
+                if (offset > maxOffset || (offset === maxOffset && /[1-9]/.test(extra))) {
+                    return said('input.before', {
+                        params: { before: v.before },
+                        message: `Choose a time at most ${v.before} from now.`
+                    })
+                }
             }
             return undefined
         }
         default:
-            return 'This input type cannot be submitted yet. Ask a project builder to change the action.'
+            return said('input.type_unsupported', {
+                message:
+                    'This input type cannot be submitted yet. Ask a project builder to change the action.'
+            })
     }
 }
 
@@ -189,7 +256,7 @@ export function defaultRefusal(input: Input): string | undefined {
     if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return undefined
     // An object that is no list is an expression.
     if (typeof value === 'object' && !Array.isArray(value)) return undefined
-    return inputSupported(input) ? checkValue(input, value) : undefined
+    return inputSupported(input) ? checkValue(input, value)?.message : undefined
 }
 
 /**
@@ -221,17 +288,23 @@ export function validateRunInputs(
     work: WorkBudget = newWorkBudget()
 ): InputResult {
     const issues: RunInputIssue[] = []
-    const add = (key: string, message: string) =>
+    const add = (key: string, wrong: Wrong) =>
         issues.push({
             pointer: `/inputs/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`,
             code: 'invalid_input',
-            message
+            ...wrong
         })
     const known = new Map(fields.map((input) => [input.key, input]))
     for (const [key, value] of Object.entries(submitted)) {
         const field = known.get(key)
-        if (!field) add(key, 'Remove this input; the action does not declare it.')
-        else if (value !== null) {
+        if (!field) {
+            add(
+                key,
+                said('input.undeclared', {
+                    message: 'Remove this input; the action does not declare it.'
+                })
+            )
+        } else if (value !== null) {
             const problem = checkValue(field, value, context.now, work)
             if (problem) add(key, problem)
         }
@@ -273,18 +346,30 @@ export function validateRunInputs(
             }
         }
         if (!visible) {
-            if (value !== null) add(input.key, 'Remove this input; it is not shown for these values.')
+            if (value !== null) {
+                add(
+                    input.key,
+                    said('input.hidden', {
+                        message: 'Remove this input; it is not shown for these values.'
+                    })
+                )
+            }
             continue
         }
         if (!inputSupported(input)) {
-            add(input.key, 'This input is not supported yet. Ask a project builder to change the action.')
+            add(
+                input.key,
+                said('input.unsupported', {
+                    message: 'This input is not supported yet. Ask a project builder to change the action.'
+                })
+            )
         } else if (
             input.required &&
             (value === null ||
                 (typeof value === 'string' && value.trim() === '') ||
                 (Array.isArray(value) && !value.length))
         ) {
-            add(input.key, 'Enter a value for this required input.')
+            add(input.key, said('input.required', { message: 'Enter a value for this required input.' }))
         }
     }
     if (issues.length) return { ok: false, issues, ...(untold === issues.length && { untold: true }) }

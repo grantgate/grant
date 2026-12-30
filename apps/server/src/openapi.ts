@@ -15,6 +15,7 @@ import {
     VIEWER_PARAMETER
 } from './api-docs.ts'
 import { ORGANIZATION_HEADER } from './org-access.ts'
+import { words } from './words.docs.ts'
 
 const SECURITY: Record<Caller, Record<string, string[]>[]> = {
     anyone: [],
@@ -125,6 +126,7 @@ const PROBLEM = {
         instance: TEXT,
         code: TEXT,
         hint: TEXT,
+        words: { $ref: '#/components/schemas/Words' },
         errors: { type: 'array', items: { type: 'object' }, description: 'What is wrong, one by one.' }
     }
 }
@@ -270,6 +272,8 @@ export function openapiDocument(routes: Hono['routes'], version: string, session
 
     // Filled as the operations are read, which the paths below do before the components are.
     const shared: Record<string, unknown> = { Problem: PROBLEM }
+    // Problem names it, so it is there whichever routes are.
+    jsonSchema(z.object({ words }), 'output', shared)
 
     return {
         openapi: '3.1.0',
@@ -293,7 +297,8 @@ export function openapiDocument(routes: Hono['routes'], version: string, session
             ])
         ),
         components: {
-            schemas: shared,
+            // As an answer's own shapes are: a client reads on past a field added.
+            schemas: { ...shared, Words: open(shared.Words) },
             responses: {
                 Problem: {
                     description: 'The request was not carried out.',

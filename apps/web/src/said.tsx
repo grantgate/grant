@@ -33,3 +33,13 @@ export function RuleReason({ rule }: { rule: { reason: string; words?: Words | u
 
     return <span lang={reason.lang}>{reason.text}</span>
 }
+
+/** What is wrong with a value: the server's issues have a code, and this page's own are in its language. */
+export function IssueMessage({ issue }: { issue: { code?: string; message: string; words?: Words } }) {
+    useTranslation()
+    if (!issue.code) return issue.message
+
+    const message = shownWords(issue.words, 'message', issue.message)
+
+    return <span lang={message.lang}>{message.text}</span>
+}

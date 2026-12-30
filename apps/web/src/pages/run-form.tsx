@@ -5,6 +5,7 @@
 
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import { Button, Note, WarnIcon } from '@grantgate/ui'
+import type { Words as Said } from '@grantgate/words'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -17,10 +18,11 @@ import {
     type RuleSaid,
     type RunRequest
 } from '../api.ts'
-import { errorWord } from '../error-text.ts'
+import { errorHint, errorHintLang, errorLang, errorWord } from '../error-text.ts'
 import { useFocusBack } from '../focus-back.ts'
 import { i18n } from '../i18n.ts'
-import { RuleReason } from '../said.tsx'
+import { IssueMessage, RuleReason } from '../said.tsx'
+import { titleAndDetail } from '../server-words.ts'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
@@ -186,7 +188,11 @@ interface Worded {
     message: string
     code?: string
     hint?: string | undefined
+    hintLang?: 'en' | undefined
     nothingRan?: boolean
+    /** Said before the message, which may be in another language than the page's. */
+    lead?: string
+    lang?: 'en' | undefined
 }
 
 /** What is said of a refusal: in the page's own words where the API's are written for a program. */
@@ -260,11 +266,13 @@ function shownError(error: Error | null, words: Words, asked: Asked, titled: boo
         return said
     }
 
-    return {
-        code: error.code,
-        hint: error.hint,
-        message: `${error.body.title}. ${errorWord(error) ?? error.message}`
-    }
+    const { text, lang } = titleAndDetail({
+        title: error.body.title,
+        detail: error.terms ? (errorWord(error) ?? error.message) : error.message,
+        words: error.body.words as Said | undefined
+    })
+
+    return { code: error.code, hint: errorHint(error), hintLang: errorHintLang(error), message: text, lang }
 }
 
 /** What is said of the refusal of a check: first that nothing was run, where its own words do not say so. */
@@ -278,8 +286,11 @@ function nothingRun(said: Error | Worded | null): Worded {
     return {
         code: worded?.code ?? (said instanceof ApiError ? said.code : undefined),
         hint: worded?.hint,
+        hintLang: worded?.hintLang,
         nothingRan: true,
-        message: message ? `${t('press.nothingRun')} ${message}` : t('press.nothingRun')
+        ...(message
+            ? { lead: t('press.nothingRun'), message, lang: errorLang(said) }
+            : { message: t('press.nothingRun') })
     }
 }
 
@@ -697,7 +708,7 @@ export function RunForm({
                 )}
                 {elsewhere.map((issue) => (
                     <p key={issue.pointer + issue.message} className="text-sm">
-                        <code>{issue.pointer}</code> {issue.message}
+                        <code>{issue.pointer}</code> <IssueMessage issue={issue} />
                     </p>
                 ))}
                 {confirming && <Note title={t('press.confirmYou')}>{t('press.deviceAsking')}</Note>}

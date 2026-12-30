@@ -5,7 +5,7 @@ import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth
 import { type Action, confirmationAsked, type Environment, type ProjectRole } from '@grantgate/config-model'
 import { type CalendarState, type TOO_MUCH_TOGETHER, type TooLarge, tooLargeSaid } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
@@ -15,13 +15,21 @@ export const mayCancel = 'its requester, a project admin or an organization owne
 
 /**
  * No write takes an account id that is not stored as Grant writes ids, however often it is sent: the person is
- * told so, not that the run is busy. `meanwhile` says what else can end the run.
+ * told so, not that the run is busy. `meanwhile` says what else can end the run, and `id` names the whole.
  */
-export const unusableId = (meanwhile: string): Problem => ({
-    status: 409,
-    code: 'run.unusable_id',
-    title: 'Your account id cannot be used',
-    detail: `Nothing was recorded, and sending it again will not help: the id of your account is not stored the way Grant writes ids, as imported data may not be, so Grant cannot use it. Ask a Grant administrator to correct your account. ${meanwhile}`
+export function unusableId(id: 'run.unusable_id.start' | undefined, meanwhile: string): Problem {
+    const text = {
+        title: 'Your account id cannot be used',
+        detail: `Nothing was recorded, and sending it again will not help: the id of your account is not stored the way Grant writes ids, as imported data may not be, so Grant cannot use it. Ask a Grant administrator to correct your account. ${meanwhile}`
+    }
+
+    return { status: 409, code: 'run.unusable_id', ...(id ? said(id, text) : text) }
+}
+
+/** Who may not run anything in a project, as a button says it and a start does. */
+export const NEEDS_ACTION_RUN = said('auth.forbidden.action_run', {
+    title: 'Needs action.run',
+    detail: 'Ask a project admin for a role that can run actions in this project.'
 })
 
 export function runView(run: Pick<RunRow, 'id' | 'number' | 'status' | 'version'>) {
@@ -147,8 +155,10 @@ export async function clockSkewAnswer(
         {
             status: 503,
             code: 'auth.clock_skew',
-            title: 'The server and database clocks differ',
-            detail: 'Nothing was saved: the database’s clock is behind the server’s, so it has not reached the start of your sign-in. Send the same request again in a few seconds, without signing in again. If this keeps happening, ask an administrator to synchronise the server and database clocks.'
+            ...said('auth.clock_skew', {
+                title: 'The server and database clocks differ',
+                detail: 'Nothing was saved: the database’s clock is behind the server’s, so it has not reached the start of your sign-in. Send the same request again in a few seconds, without signing in again. If this keeps happening, ask an administrator to synchronise the server and database clocks.'
+            })
         },
         { 'retry-after': '5' }
     )
@@ -170,13 +180,12 @@ export function calendarHold(state: CalendarState) {
 }
 
 export const freezeRefusal = (
-    { title, freezeReason, ends }: NonNullable<ReturnType<typeof calendarHold>>,
-    detail: string
+    { freezeReason, ends }: NonNullable<ReturnType<typeof calendarHold>>,
+    answer: { title: string; detail: string; words?: Words }
 ): Problem => ({
     status: 423,
     code: 'run.freeze_active',
-    title,
-    detail,
+    ...answer,
     freezeReason,
     freezeEndsAt: ends?.toISOString() ?? null
 })

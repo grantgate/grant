@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +14,8 @@ import {
 } from '@grantgate/config-model'
 import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
+import type { Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -218,13 +221,29 @@ async function publish(
     rev = id
 }
 
+/**
+ * The refusals without an id: those the run form words itself (a lock, the rerun policy, confirming and the
+ * passkey), those only a program can meet, and what every route refuses a session or a role with.
+ */
+const WITHOUT_WORDS = [
+    'auth.passkey_required',
+    'auth.step_up_required',
+    'auth.unauthenticated',
+    'idempotency.mismatch',
+    'run.confirm_required',
+    'run.lock_conflict',
+    'run.rerun_not_allowed',
+    // Only of a body that no page sends: a reason and inputs are named.
+    'validation.failed'
+]
+
 function start(
     user?: string,
     patch: object = {},
     headers: Record<string, string> = {},
     signal?: AbortSignal
 ) {
-    return app.request(`${BASE}/api/v1/runs`, {
+    const answered = app.request(`${BASE}/api/v1/runs`, {
         method: 'POST',
         signal,
         headers: {
@@ -242,6 +261,17 @@ function start(
             environmentId: 'staging',
             ...patch
         })
+    })
+
+    // Every refusal of these tests: a person reads it in their language, and it says no more than the English.
+    return Promise.resolve(answered).then(async (response) => {
+        if (!response.ok) {
+            const problem = (await response.clone().json()) as { code: string; words?: Words }
+            if (problem.words) expect(untold(problem)).toEqual([])
+            else expect(WITHOUT_WORDS).toContain(problem.code)
+        }
+
+        return response
     })
 }
 

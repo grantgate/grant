@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The dashboard's own error words and hints, said in the language shown now.
 
+import type { Words } from '@grantgate/words'
 import type { TOptions } from 'i18next'
+import { ApiError } from './api.ts'
 import type { ErrorTerms } from './error-words.ts'
 import { i18n } from './i18n.ts'
+import { shownWords } from './server-words.ts'
 
 /** The sentence of error terms, in the namespace they live in. */
 export function termsWord(terms: ErrorTerms): string {
@@ -19,18 +22,41 @@ export function termsHint(terms: ErrorTerms): string | undefined {
     return i18n.getFixedT(null, 'errors')(terms.hintKey, terms.hintValues as TOptions)
 }
 
+/** A field of a refusal that the server wrote, in the language shown; undefined for every other error. */
+function refused(error: unknown, field: 'detail' | 'hint', english: string | undefined) {
+    // The dashboard writes some errors of this class itself: with words of its own, or without a status.
+    if (!(error instanceof ApiError) || error.terms || error.status < 400 || !english) return undefined
+
+    return shownWords(error.body.words as Words | undefined, field, english)
+}
+
 /** What an error says: our own words where it carries them, else the message it has. */
 export function errorWord(error: unknown): string | undefined {
     const { message, terms } = (error ?? {}) as { message?: string; terms?: ErrorTerms }
 
-    return terms ? termsWord(terms) : message
+    return terms ? termsWord(terms) : (refused(error, 'detail', message)?.text ?? message)
+}
+
+/** The language of what an error says, where it is not the page's. */
+export function errorLang(error: unknown): 'en' | undefined {
+    const { message, lang } = (error ?? {}) as { message?: string; lang?: 'en' }
+
+    return lang ?? refused(error, 'detail', message)?.lang
 }
 
 /** What an error says to do, where it says: our own words first, else the hint it has. */
 export function errorHint(error: unknown): string | undefined {
     const { hint, terms } = (error ?? {}) as { hint?: string; terms?: ErrorTerms }
 
-    return (terms && termsHint(terms)) ?? hint
+    return (terms && termsHint(terms)) ?? refused(error, 'hint', hint)?.text ?? hint
+}
+
+/** The language of what it says to do, where it is not the page's: a hint may have words where a detail has none. */
+export function errorHintLang(error: unknown): 'en' | undefined {
+    const { hint, terms, hintLang } = (error ?? {}) as { hint?: string; terms?: ErrorTerms; hintLang?: 'en' }
+    if (terms && termsHint(terms) !== undefined) return undefined
+
+    return hintLang ?? refused(error, 'hint', hint)?.lang
 }
 
 /** What went wrong and, where known, what to do about it. */

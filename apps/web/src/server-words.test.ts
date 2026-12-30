@@ -6,8 +6,10 @@ import { SAYINGS, type Saying } from '@grantgate/words'
 import { IntlMessageFormat } from 'intl-messageformat'
 import { afterEach, describe, expect, it } from 'vitest'
 import words from '../locales/th/words.json' with { type: 'json' }
+import { ApiError } from './api.ts'
+import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
 import { chooseLocale } from './i18n.ts'
-import { shownSentences, shownWords, titled } from './server-words.ts'
+import { shownSentences, shownWords, titleAndDetail } from './server-words.ts'
 
 const sayings: Record<string, Saying> = SAYINGS
 
@@ -127,13 +129,27 @@ describe('what the server says, as a page shows it', () => {
         expect(shownWords(words, 'detail', 'Correct it.')).toMatchObject({ text: 'Correct it.', lang: 'en' })
     })
 
+    it('gives a refusal’s hint its own words, and its own language where it has none', async () => {
+        await chooseLocale('th')
+        const refusal = (id: string) =>
+            new ApiError(503, 'x', 'Try again.', 'If this persists, sign in again.', { words: { id } })
+        const worded = refusal('run.replay_unavailable.existing')
+        const unhinted = refusal('run.snapshot_unavailable.release')
+
+        expect(errorHint(worded)).toContain('ถ้ายังเป็นอยู่')
+        expect([errorLang(worded), errorHintLang(worded)]).toEqual([undefined, undefined])
+        expect(errorWord(unhinted)).not.toBe('Try again.')
+        expect(errorHint(unhinted)).toBe('If this persists, sign in again.')
+        expect([errorLang(unhinted), errorHintLang(unhinted)]).toEqual([undefined, 'en'])
+    })
+
     it('puts no full stop after a Thai title', async () => {
         const blocked = { title: 'Held', detail: 'Wait.', words: lock }
-        expect(titled(blocked).text).toBe('Held. Wait.')
+        expect(titleAndDetail(blocked).text).toBe('Held. Wait.')
 
         await chooseLocale('th')
 
-        expect(titled(blocked).text).toMatch(/^Run อื่นถือ Lock อยู่ Run #12 ถือ Lock อยู่/)
+        expect(titleAndDetail(blocked).text).toMatch(/^Run อื่นถือ Lock อยู่ Run #12 ถือ Lock อยู่/)
     })
 
     it('says joined sentences in Thai only where each has its Thai', async () => {

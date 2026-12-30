@@ -14,6 +14,7 @@ import {
     SESSION_CHANGED
 } from '@grantgate/auth'
 import type { ProjectRoleStore } from '@grantgate/db'
+import type { Words } from '@grantgate/words'
 import type { Context } from 'hono'
 import { passHeaders } from './headers.ts'
 import { type Problem, problem } from './problem.ts'
@@ -213,5 +214,12 @@ export async function stepUpRefusal(
     }
 }
 
-export const forbidden = (c: Context, permission: Permission, detail: string) =>
-    problem(c, { status: 403, code: 'auth.forbidden', title: `Needs ${permission}`, detail, permission })
+export const forbidden = (c: Context, permission: Permission, detail: string, words?: Words) =>
+    problem(c, {
+        status: 403,
+        code: 'auth.forbidden',
+        title: `Needs ${permission}`,
+        detail,
+        permission,
+        ...(words && { words })
+    })

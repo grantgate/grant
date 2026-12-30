@@ -8,7 +8,7 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, apiFor, type NewRelease } from '../api.ts'
-import { errorWord } from '../error-text.ts'
+import { errorLang, errorWord } from '../error-text.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
@@ -434,7 +434,7 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
         'release.unknown_type': t('releases.inBrowserUnknownType')
     }
     const hint = inBrowser[error.code]
-    const said = hint ? { message: errorWord(error) ?? error.message, hint } : error
+    const said = hint ? { message: errorWord(error) ?? error.message, hint, lang: errorLang(error) } : error
 
     return (
         <ErrorNote error={said}>

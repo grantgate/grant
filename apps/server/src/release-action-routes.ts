@@ -40,7 +40,14 @@ import { type RateLimit, rateLimit } from './rate-limit.ts'
 import * as api from './release-action-routes.docs.ts'
 import { type Answer, type Offer, releaseOffers } from './release-offers.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
-import { hasCalendarPolicy, inRunList, liveRoles, mayCancel, projectRolesOf } from './run-shared.ts'
+import {
+    hasCalendarPolicy,
+    inRunList,
+    liveRoles,
+    mayCancel,
+    NEEDS_ACTION_RUN,
+    projectRolesOf
+} from './run-shared.ts'
 import { shortCache } from './short-cache.ts'
 
 export interface ReleaseActionOptions {
@@ -103,10 +110,7 @@ function refusedPerson(action: Action, person: Person): NonNullable<Offer['block
     if (!person.mayRun) {
         return {
             code: 'auth.forbidden',
-            ...said('auth.forbidden.action_run', {
-                title: 'Needs action.run',
-                detail: 'Ask a project admin for a role that can run actions in this project.'
-            }),
+            ...NEEDS_ACTION_RUN,
             permission: 'action.run'
         }
     }
