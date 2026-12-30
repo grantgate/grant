@@ -11,6 +11,7 @@ import {
 } from '@grantgate/connector-sdk'
 import { authenticateRunToken, finishRunByCallback } from '@grantgate/core'
 import { LOCK_SECONDS, runJobKey } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner } from './jobs.ts'
 import {
@@ -224,20 +225,33 @@ describe('a running run on GitHub', () => {
     })
 
     it.each([
-        ['GitHub is down', () => github.failNext('run', { status: 503 }), 'unavailable'],
-        ['the credential is refused', () => github.failNext('run', { status: 401 }), 'auth_failed'],
+        // The connector's own sentences have no id: what Grant says around them does.
+        ['GitHub is down', () => github.failNext('run', { status: 503 }), 'unavailable', undefined],
+        [
+            'the credential is refused',
+            () => github.failNext('run', { status: 401 }),
+            'auth_failed',
+            undefined
+        ],
         [
             'the connection is turned off',
             () => exec("UPDATE connection SET status = 'disabled'"),
-            'turned off'
+            'turned off',
+            'failure.connection_disabled'
         ],
-        ['the connection is gone', () => exec('DELETE FROM connection'), 'no longer exists'],
+        [
+            'the connection is gone',
+            () => exec('DELETE FROM connection'),
+            'no longer exists',
+            'failure.connection_gone'
+        ],
         [
             'its settings cannot be read',
             () => exec("UPDATE config_revision SET document_hash = 'x'"),
-            'settings'
+            'settings',
+            'failure.settings_unread'
         ]
-    ])('keeps its time limit when %s', async (_name, broken, said) => {
+    ])('keeps its time limit when %s', async (_name, broken, said, id) => {
         const runId = await sent('github')
         conclude('success')
         broken()
@@ -248,10 +262,12 @@ describe('a running run on GitHub', () => {
         const [type, payload] = (await eventsOf(runId)).at(-1) ?? []
         expect(type).toBe('error')
         expect(JSON.stringify(payload)).toContain(said)
+        expect((payload as { words?: { id: string } }).words?.id).toBe(id)
 
         makeDue()
         pastTimeLimit()
         await atLimit(runId, broken)
+        expect(untold((await run(runId)).result?.error as never)).toEqual([])
 
         expect(await run(runId)).toMatchObject({
             status: 'timed_out',
@@ -459,7 +475,15 @@ describe('a running run on GitHub', () => {
 
         expect(await run(runId)).toMatchObject({
             status: 'timed_out',
-            result: { error: { message: expect.stringContaining('did not answer in time') } }
+            result: {
+                error: {
+                    message: expect.stringContaining('did not answer in time'),
+                    words: {
+                        message: [{ id: 'failure.status_unread_as' }, { id: 'failure.not_answered' }],
+                        hint: [{ id: 'failure.check_run' }]
+                    }
+                }
+            }
         })
     })
 
@@ -566,6 +590,7 @@ describe('a running run on GitHub', () => {
         expect(JSON.stringify(await eventsOf(runId))).toContain(
             'This Grant cannot ask about a `github.workflow_dispatch` run'
         )
+        expect(JSON.stringify(await eventsOf(runId))).toContain('"id":"failure.connector_missing"')
 
         makeDue()
         await reconcile()
@@ -600,7 +625,12 @@ describe('a running run on GitHub', () => {
 
             expect(await run(runId)).toMatchObject({
                 status: 'timed_out',
-                result: { error: { message: expect.stringContaining('Grant could not read what it needs') } }
+                result: {
+                    error: {
+                        message: expect.stringContaining('Grant could not read what it needs'),
+                        words: { message: [{}, { id: 'failure.reads_failed' }] }
+                    }
+                }
             })
         }
     )
@@ -719,6 +749,7 @@ describe('an uncertain dispatch', () => {
         expect(ended).toMatchObject({ status: 'timed_out', result: { error: { code: 'run_timed_out' } } })
         expect(ended.result?.error?.message).toContain('does not know whether this run was started')
         expect(ended.result?.error?.message.toLowerCase()).toContain(said)
+        expect(untold(ended.result?.error as never)).toEqual([])
     })
 
     it('keeps looking without the connector, and is found by a server that has it', async () => {
@@ -781,7 +812,10 @@ describe('an uncertain dispatch', () => {
 
         expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
         expect((await run(runId)).executorState).toMatchObject({
-            correlationError: { message: expect.stringContaining('is not kept') }
+            correlationError: {
+                message: expect.stringContaining('is not kept'),
+                words: { id: 'failure.unkept_reference' }
+            }
         })
         expect(everythingKept()).not.toContain(found.secret())
     })

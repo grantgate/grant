@@ -678,6 +678,35 @@ describe('the page of a run in Thai', () => {
         expect(hint()?.querySelector('[lang="en"]')?.textContent).toBe('Check at the provider.')
     })
 
+    it('says in Thai each sentence of why a run was ended at its time limit', async () => {
+        await chooseLocale('th')
+        const words = {
+            message: [{ id: 'failure.status_unread_as' }, { id: 'failure.not_answered' }],
+            hint: [{ id: 'failure.check_run' }]
+        }
+        await open({
+            status: 'timed_out',
+            startedAt: at('09:00:10'),
+            finishedAt: at('10:00:00'),
+            result: { error: { message: 'Past its limit.', hint: 'Check the run.', words } }
+        })
+
+        expect(container.querySelector('.said')?.textContent).toContain('ผู้ให้บริการไม่ตอบในเวลา')
+        expect(container.querySelector('.said [lang]')).toBeNull()
+        expect(container.querySelector('.said + p')?.textContent).toContain('ก่อนรัน Action อีกครั้ง')
+    })
+
+    it('marks as English only what a connector said among Grant’s sentences', async () => {
+        await chooseLocale('th')
+        const message = [{ id: 'failure.search_failed_as' }, { english: 'The provider said no.' }]
+        const error = { message: 'Its last search failed.', words: { message } }
+        await open({ status: 'timed_out', finishedAt: at('10:00:00'), result: { error } })
+        const marked = [...container.querySelectorAll('.said [lang="en"]')]
+
+        expect(container.querySelector('.said')?.textContent).toContain('ล้มเหลว: The provider said no.')
+        expect(marked.map((each) => each.textContent)).toEqual(['The provider said no.'])
+    })
+
     it('writes the running station’s since in Thai', async () => {
         await chooseLocale('th')
         await open({ status: 'running', startedAt: at('09:00:10') })

@@ -22,6 +22,7 @@ import {
     reconcileRun
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore, GuardedCallbackResultStore, RunStore } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { errorFields } from './error-text.ts'
@@ -43,9 +44,6 @@ const MAX_LOOKUP_WAIT_MS = 60_000
  */
 const LIMIT_GRACE_MS = 2 * 60_000
 
-const UNKEPT_REFERENCE =
-    'What the provider calls this run is not kept: it may quote a credential, or cannot be stored.'
-
 export interface RunReconcileJobOptions {
     store: Pick<RunStore, 'getRunAdmission' | 'transition' | 'appendRunEvent' | 'listRunEvents'> &
         Pick<ConfigStore, 'getRevision'> &
@@ -59,14 +57,19 @@ export interface RunReconcileJobOptions {
     log: { warn(fields: object, message: string): void }
 }
 
+const LOOK = 'Check the run at the provider before running the action again.'
+
 /** Why a provider could not be asked, as the run keeps it. Its hint says to look first. */
-const unable = (message: string, hint: string) =>
-    new ConnectorError('invalid_request', message, {
-        retryable: false,
-        sentToProvider: 'no',
-        hint,
-        hintLooksFirst: true
-    })
+const unable = ({ message, hint, words }: { message: string; hint: string; words: Words }) =>
+    Object.assign(
+        new ConnectorError('invalid_request', message, {
+            retryable: false,
+            sentToProvider: 'no',
+            hint,
+            hintLooksFirst: true
+        }),
+        { words }
+    )
 
 /** Stopping is no verdict on a run; a job out of time is one on its provider. */
 const stopping = (signal: AbortSignal) =>
@@ -95,11 +98,14 @@ function failed(error: unknown, calls: Calls) {
 
 /** One provider call, cut off with the job's time even if the connector does not heed its signal. */
 async function call<T>(calls: Calls, ask: () => Promise<T>): Promise<T> {
-    const late = () =>
-        new ConnectorError('timeout', 'The provider did not answer in time.', {
-            retryable: true,
-            sentToProvider: 'yes'
+    const late = () => {
+        const { message, words } = said('failure.not_answered', {
+            message: 'The provider did not answer in time.'
         })
+        const options = { retryable: true, sentToProvider: 'yes' as const }
+
+        return Object.assign(new ConnectorError('timeout', message, options), { words })
+    }
     try {
         if (calls.signal.aborted) throw late()
         const overrun = new Promise<never>((_, reject) =>
@@ -152,8 +158,11 @@ export function runReconcileHandler({
         if (!snapshot)
             return blind(
                 unable(
-                    'The settings this run was started with could not be read, so Grant cannot ask its provider.',
-                    'Check the run at the provider before running the action again, and ask a Grant administrator to check the stored configuration revisions.'
+                    said('failure.settings_unread', {
+                        message:
+                            'The settings this run was started with could not be read, so Grant cannot ask its provider.',
+                        hint: 'Check the run at the provider before running the action again, and ask a Grant administrator to check the stored configuration revisions.'
+                    })
                 )
             )
 
@@ -175,13 +184,19 @@ export function runReconcileHandler({
         function open(): Executor {
             if (!connection)
                 throw unable(
-                    'The connection of this run no longer exists, so Grant cannot ask its provider.',
-                    'Check the run at the provider before running the action again. Choose a connection for the action and publish, for later runs.'
+                    said('failure.connection_gone', {
+                        message:
+                            'The connection of this run no longer exists, so Grant cannot ask its provider.',
+                        hint: 'Check the run at the provider before running the action again. Choose a connection for the action and publish, for later runs.'
+                    })
                 )
             if (connection.status === 'disabled')
                 throw unable(
-                    `The connection \`${connection.name}\` is turned off, so Grant cannot ask its provider.`,
-                    'Turn the connection on, or check the run at the provider before running the action again.'
+                    said('failure.connection_disabled', {
+                        params: { name: connection.name },
+                        message: `The connection \`${connection.name}\` is turned off, so Grant cannot ask its provider.`,
+                        hint: 'Turn the connection on, or check the run at the provider before running the action again.'
+                    })
                 )
 
             try {
@@ -193,26 +208,42 @@ export function runReconcileHandler({
                 calls.warn(error)
             }
             throw unable(
-                `This Grant cannot ask about a \`${kind}\` run on the connection \`${connection.name}\`.`,
-                'Check the run at the provider before running the action again.'
+                said('failure.connector_missing', {
+                    params: { kind, name: connection.name },
+                    message: `This Grant cannot ask about a \`${kind}\` run on the connection \`${connection.name}\`.`,
+                    hint: LOOK
+                })
             )
         }
 
-        const lacks = (what: string) =>
+        const cannotLook = () =>
             unable(
-                `This Grant cannot ${what} of \`${kind}\`.`,
-                'Check the run at the provider before running the action again.'
+                said('failure.cannot_look', {
+                    params: { kind },
+                    message: `This Grant cannot look for a run of \`${kind}\`.`,
+                    hint: LOOK
+                })
+            )
+        const cannotAsk = () =>
+            unable(
+                said('failure.cannot_ask', {
+                    params: { kind },
+                    message: `This Grant cannot read the status of a run of \`${kind}\`.`,
+                    hint: LOOK
+                })
             )
         const target: ReconcileTarget = {
             ...(searchable && {
                 async correlate(since) {
                     const executor = open()
-                    if (!executor.correlate) throw lacks('look for a run')
+                    if (!executor.correlate) throw cannotLook()
                     const request = lookedFor(events)
                     if (!request)
                         throw unable(
-                            'Grant did not keep what it needs to look for this run.',
-                            'Check the provider for a run before running the action again.'
+                            said('failure.nothing_to_look_for', {
+                                message: 'Grant did not keep what it needs to look for this run.',
+                                hint: 'Check the provider for a run before running the action again.'
+                            })
                         )
                     const found = await call(calls, async () => executor.correlate?.(request, since))
                     if (!found) return undefined
@@ -221,8 +252,11 @@ export function runReconcileHandler({
                     // A run whose id may not be kept is not taken for "nothing found" either.
                     if (!ref)
                         throw unable(
-                            UNKEPT_REFERENCE,
-                            'Check the provider for the run before running the action again.'
+                            said('failure.unkept_reference', {
+                                message:
+                                    'What the provider calls this run is not kept: it may quote a credential, or cannot be stored.',
+                                hint: 'Check the provider for the run before running the action again.'
+                            })
                         )
                     if (withheld.length)
                         log.warn(
@@ -236,7 +270,7 @@ export function runReconcileHandler({
             ...(followable && {
                 async status(ref, state) {
                     const executor = open()
-                    if (!executor.status) throw lacks('read the status of a run')
+                    if (!executor.status) throw cannotAsk()
 
                     return heard(
                         await call(calls, async () => executor.status?.(ref, state) as Promise<StatusReport>),
@@ -290,8 +324,10 @@ export function runReconcileHandler({
             calls.warn(error)
             binding = blind(
                 unable(
-                    'Grant could not read what it needs to ask the provider.',
-                    'Check the run at the provider, and Grant’s server log and database, before running the action again.'
+                    said('failure.reads_failed', {
+                        message: 'Grant could not read what it needs to ask the provider.',
+                        hint: 'Check the run at the provider, and Grant’s server log and database, before running the action again.'
+                    })
                 )
             )
         }

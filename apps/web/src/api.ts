@@ -17,7 +17,7 @@ import type {
     RunUnstarted
 } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
-import type { Words } from '@grantgate/words'
+import type { Joined, Words } from '@grantgate/words'
 import type { ErrorTerms } from './error-words.ts'
 
 export class ApiError extends Error {
@@ -1112,7 +1112,13 @@ export interface RunDetail extends RunRow {
         providerStatus?: string
         note?: string
         links?: Array<{ label?: string; url?: string }>
-        error?: { code?: string; message?: string; hint?: string; words?: Words; providerStatus?: Scalar }
+        error?: {
+            code?: string
+            message?: string
+            hint?: string
+            words?: Words | Joined
+            providerStatus?: Scalar
+        }
     } | null
     /** Of a run a person finishes: its steps, once it has started. */
     checklist?: {

@@ -253,5 +253,37 @@ export const SAYINGS = {
     'failure.template': {
         fields: message,
         params: { where: 'string', action: 'string', why: templateFaults, not: ['sent', 'started'] }
-    }
+    },
+    // And what keeps Grant from following a run, or ends it at its time limit.
+    'failure.diagnostic_redirected': { fields: message, params: { status: 'number' } },
+    'failure.diagnostic_unexpected': { fields: message, params: { status: 'number' } },
+    'failure.diagnostic_error': { fields: message, params: { status: 'number' } },
+    'failure.searched_none': { fields: message, params: {} },
+    'failure.unknown_searched': { fields: message, params: {} },
+    'failure.check_url_search': { fields: hint, params: {} },
+    'failure.check_run_name': { fields: hint, params: {} },
+    'failure.time_passed': { fields: message, params: {} },
+    'failure.accepted_expired': { fields: message, params: {} },
+    'failure.unknown_expired': { fields: message, params: {} },
+    'failure.search_failed_as': { fields: message, params: {} },
+    'failure.unsearchable': { fields: message, params: {} },
+    'failure.check_url': { fields: hint, params: {} },
+    'failure.cancel_if_not': { fields: hint, params: {} },
+    'failure.check_for_run': { fields: hint, params: {} },
+    'failure.put_run_name': { fields: hint, params: {} },
+    'failure.check_run': { fields: hint, params: {} },
+    'failure.unmarked': { fields: advised, params: {} },
+    'failure.result_missing': { fields: advised, params: {} },
+    'failure.status_unread_as': { fields: message, params: {} },
+    'failure.unfinished': { fields: advised, params: {} },
+    'failure.not_answered': { fields: message, params: {} },
+    'failure.settings_unread': { fields: advised, params: {} },
+    'failure.connection_gone': { fields: advised, params: {} },
+    'failure.connection_disabled': { fields: advised, params: { name: 'string' } },
+    'failure.connector_missing': { fields: advised, params: { kind: 'string', name: 'string' } },
+    'failure.cannot_look': { fields: advised, params: { kind: 'string' } },
+    'failure.cannot_ask': { fields: advised, params: { kind: 'string' } },
+    'failure.nothing_to_look_for': { fields: advised, params: {} },
+    'failure.unkept_reference': { fields: advised, params: {} },
+    'failure.reads_failed': { fields: advised, params: {} }
 } as const satisfies Record<string, Saying>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ResultMode, RunStatus } from '@grantgate/config-model'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { untold } from '@grantgate/words/testing'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CORRELATION_WINDOW_MS, type dispatchRun, TOKEN_GRACE_MS } from './dispatch.ts'
 import {
     LIMIT_RETRIES,
@@ -25,6 +26,14 @@ beforeEach(() => {
     runs = memoryRuns(clock)
     tokens = fakeTokens()
     ports = { runs, tokens, clock: storeClock(clock) }
+})
+
+// Whatever a test here has a run told is read in the reader's language, and says no more there.
+afterEach(() => {
+    for (const { result } of runs.runs.values()) {
+        const error = result?.error
+        if (error?.words) expect(untold(error)).toEqual([])
+    }
 })
 
 const at = (ms: number) => new Date(clock.now().getTime() + ms)
@@ -339,6 +348,7 @@ describe('a running run past its time limit', () => {
         expect(await reconcile({}, 'manual')).toEqual({ kind: 'timed_out' })
 
         expect(run().result?.error).toMatchObject({
+            words: { id: 'failure.unmarked' },
             message: 'Nobody marked this run as done within its time limit, so Grant ended it.',
             hint: expect.stringContaining('Check whether the work was done')
         })
@@ -692,7 +702,11 @@ describe('an uncertain dispatch', () => {
             code: 'correlation_timeout',
             message:
                 'Grant does not know whether the provider started a run: Grant searched for one and found none.',
-            hint: expect.stringContaining('Run the action again only if nothing started.')
+            hint: expect.stringContaining('Run the action again only if nothing started.'),
+            words: {
+                message: [{ id: 'failure.unknown_searched' }],
+                hint: [{ id: 'failure.check_run_name' }]
+            }
         })
     })
 
@@ -724,6 +738,46 @@ describe('an uncertain dispatch', () => {
     })
 
     const unknown = 'does not know whether this run was started'
+    const timedOut = async (target: Parameters<typeof reconcile>[0]) => {
+        uncertain()
+        clock.advance(CORRELATION_WINDOW_MS + HOUR)
+        expect(await reconcile(target)).toEqual({ kind: 'timed_out' })
+
+        return run().result?.error?.words
+    }
+    const rejects = (more: object, words?: object) => ({
+        correlate: () =>
+            Promise.reject(Object.assign(failure('auth_failed', { retryable: false, ...more }), words))
+    })
+
+    it('names each sentence of what it tells, around what a search said', async () => {
+        expect(await timedOut(rejects({}))).toEqual({
+            message: [
+                { id: 'failure.unknown_expired' },
+                { id: 'failure.search_failed_as' },
+                { english: 'auth_failed happened' }
+            ],
+            hint: [{ id: 'failure.check_for_run' }]
+        })
+    })
+
+    it('keeps the id of what a search said in Grant’s own words, after the words that lead into it', async () => {
+        const words = { id: 'failure.cannot_look', params: { kind: 'auth_failed' } }
+        const own = rejects({ hint: 'Look first.', hintLooksFirst: true }, { words })
+
+        expect(await timedOut(own)).toEqual({
+            message: [{ id: 'failure.unknown_expired' }, { id: 'failure.search_failed_as' }, words],
+            hint: [words]
+        })
+    })
+
+    it('quotes a connector’s hint beside Grant’s own advice', async () => {
+        const hint = 'Sign in to the provider again.'
+
+        expect(await timedOut(rejects({ hint }))).toMatchObject({
+            hint: [{ id: 'failure.check_for_run' }, { english: hint }]
+        })
+    })
 
     it.each([
         ['nothing can be searched', {}, 'has no way to look for it'],

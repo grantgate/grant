@@ -723,6 +723,111 @@
         },
         "rerun_not_allowed": {
             "message": "นโยบายรันซ้ำของ Action `{action}` ไม่ให้ Run นี้แล้ว เพราะมี Run อื่นของ Release รุ่นนี้และ Environment นี้ที่สำเร็จหรือยังทำอยู่ จึงยังไม่ได้ส่ง Run ตรวจ Run นั้น"
+        },
+        "diagnostic_redirected": {
+            "message": "ผู้ให้บริการส่งคำขอไปที่อื่น (HTTP {status}) Grant ยืนยันไม่ได้ว่าเริ่ม Run แล้วหรือยัง"
+        },
+        "diagnostic_unexpected": {
+            "message": "ผู้ให้บริการตอบคำขอแบบที่ไม่คาดไว้ (HTTP {status}) Grant ยืนยันไม่ได้ว่าเริ่ม Run แล้วหรือยัง"
+        },
+        "diagnostic_error": {
+            "message": "ผู้ให้บริการตอบคำขอด้วยข้อผิดพลาดที่ยังอาจมี Run เริ่มแล้ว (HTTP {status}) Grant ยืนยันไม่ได้ว่าเริ่ม Run แล้วหรือยัง"
+        },
+        "searched_none": {
+            "message": "Grant ค้นหา Run แล้วไม่พบ"
+        },
+        "unknown_searched": {
+            "message": "Grant ไม่รู้ว่าผู้ให้บริการเริ่ม Run แล้วหรือยัง เพราะค้นหาแล้วไม่พบ"
+        },
+        "check_url_search": {
+            "hint": "ตรวจ API URL ที่ตั้งไว้ และหา Run ที่ผู้ให้บริการก่อนลองอีกครั้ง"
+        },
+        "check_run_name": {
+            "hint": "ตรวจที่ผู้ให้บริการว่ามี Run หรือไม่ และ run-name ของ workflow มี grant:<run id> หรือไม่ รัน Action อีกครั้งเมื่อไม่มีอะไรเริ่มเท่านั้น"
+        },
+        "time_passed": {
+            "message": "Run นี้เลยเวลาที่กำหนดแล้ว"
+        },
+        "accepted_expired": {
+            "message": "ผู้ให้บริการรับคำขอแล้ว แต่ Grant หา Run ที่เริ่มไม่พบ และ Run นี้เลยเวลาที่กำหนดแล้ว"
+        },
+        "unknown_expired": {
+            "message": "Grant ไม่รู้ว่าเริ่ม Run นี้แล้วหรือยัง และ Run นี้เลยเวลาที่กำหนดแล้ว"
+        },
+        "search_failed_as": {
+            "message": "การค้นหา Run ครั้งล่าสุดล้มเหลว:"
+        },
+        "unsearchable": {
+            "message": "executor ของ Run นี้ค้นหา Run ไม่ได้"
+        },
+        "check_url": {
+            "hint": "ตรวจ API URL ที่ตั้งไว้"
+        },
+        "cancel_if_not": {
+            "hint": "ถ้าไม่มีอะไรเริ่ม ให้ยกเลิก Run นี้"
+        },
+        "check_for_run": {
+            "hint": "ตรวจที่ผู้ให้บริการว่ามี Run หรือไม่ก่อนรัน Action อีกครั้ง"
+        },
+        "put_run_name": {
+            "hint": "ใส่ grant:<run id> ใน run-name ของ workflow เพื่อให้ Grant หา Run ครั้งต่อไปพบ"
+        },
+        "check_run": {
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "unmarked": {
+            "message": "ไม่มีใครบันทึกว่า Run นี้เสร็จภายในเวลาที่กำหนด Grant จึงปิด Run",
+            "hint": "ตรวจว่างานเสร็จแล้วหรือยังทำอยู่ก่อนรัน Action อีกครั้ง"
+        },
+        "result_missing": {
+            "message": "ผู้ให้บริการแจ้งว่า Run นี้สำเร็จ แต่ผลมาไม่ถึง Grant ภายในเวลาที่กำหนด",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการ ถ้า workflow ต้องรายงานผลเอง ให้ตรวจขั้นตอนนั้น"
+        },
+        "status_unread_as": {
+            "message": "Run นี้เลยเวลาที่กำหนดแล้ว และ Grant อ่านสถานะไม่ได้:"
+        },
+        "unfinished": {
+            "message": "Run นี้ไม่เสร็จภายในเวลาที่กำหนด Grant จึงปิด Run งานอาจยังทำอยู่",
+            "hint": "ตรวจที่ที่เริ่มงานไว้ก่อนรัน Action อีกครั้ง"
+        },
+        "not_answered": {
+            "message": "ผู้ให้บริการไม่ตอบในเวลา"
+        },
+        "settings_unread": {
+            "message": "อ่านการตั้งค่าตอนเริ่ม Run นี้ไม่ได้ Grant จึงถามผู้ให้บริการไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง และให้ผู้ดูแลระบบ Grant ตรวจรุ่นการตั้งค่าที่บันทึกไว้"
+        },
+        "connection_gone": {
+            "message": "Connection ของ Run นี้ไม่มีแล้ว Grant จึงถามผู้ให้บริการไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง แล้วเลือก Connection ให้ Action และ Publish สำหรับ Run ครั้งต่อไป"
+        },
+        "connection_disabled": {
+            "message": "Connection `{name}` ปิดอยู่ Grant จึงถามผู้ให้บริการไม่ได้",
+            "hint": "เปิด Connection หรือตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "connector_missing": {
+            "message": "Grant นี้ถามสถานะ Run แบบ `{kind}` บน Connection `{name}` ไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "cannot_look": {
+            "message": "Grant นี้ค้นหา Run แบบ `{kind}` ไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "cannot_ask": {
+            "message": "Grant นี้อ่านสถานะ Run แบบ `{kind}` ไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "nothing_to_look_for": {
+            "message": "Grant ไม่ได้เก็บข้อมูลที่ต้องใช้ค้นหา Run นี้ไว้",
+            "hint": "ตรวจที่ผู้ให้บริการว่ามี Run หรือไม่ก่อนรัน Action อีกครั้ง"
+        },
+        "unkept_reference": {
+            "message": "Grant ไม่เก็บชื่อที่ผู้ให้บริการเรียก Run นี้ เพราะอาจมีข้อมูลลับอยู่หรือบันทึกไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
+        },
+        "reads_failed": {
+            "message": "Grant อ่านข้อมูลที่ต้องใช้ถามผู้ให้บริการไม่ได้",
+            "hint": "ตรวจ Run ที่ผู้ให้บริการ และตรวจ server log และฐานข้อมูลของ Grant ก่อนรัน Action อีกครั้ง"
         }
     }
 }

@@ -7,15 +7,18 @@
 // Every time is the database's.
 
 import type { ResultMode } from '@grantgate/config-model'
+import { said } from '@grantgate/words'
 import {
     type DispatchTarget,
     dispatchDiagnostic,
+    joinedError,
     type LookupError,
     lookupError,
     type ReconcilePorts,
     readClock,
     readClockOr,
     reconcileUncertainDispatch,
+    type Sentence,
     STATUS_BACKOFF_MS,
     wasAccepted,
     wasMisaddressed
@@ -317,48 +320,73 @@ async function settle(
 }
 
 /** Grant's own advice to look first, then the lookup's hint: only the hint where it gives that advice. */
-const lookFirst = (own: string, theirs: LookupError | undefined) =>
-    theirs?.hint && theirs.hintLooksFirst ? [theirs.hint] : [own, theirs?.hint]
+function lookFirst(own: Sentence, theirs: LookupError | undefined): Sentence[] {
+    const hint = theirs?.hint ? [{ hint: theirs.hint, words: theirs.words }] : []
+
+    return hint.length && theirs?.hintLooksFirst ? hint : [own, ...hint]
+}
+
+/** A sentence that leads into what a lookup said, which keeps its own id or is quoted. */
+const searchFailed = (lost: LookupError): Sentence[] => [
+    said('failure.search_failed_as', { message: 'Its last search for the run failed:' }),
+    lost
+]
+
+const statusUnread = (lost: LookupError): Sentence[] => [
+    said('failure.status_unread_as', {
+        message: 'This run passed its time limit, and Grant could not read its status:'
+    }),
+    lost
+]
 
 /** What an uncertain dispatch past its time limit is told: nothing says that it did not start. */
 function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
     const diagnostic = dispatchDiagnostic(run)
     const searched = lost
-        ? `Its last search for the run failed: ${lost.message}`
-        : unsearchable && 'Its executor has no way to look for it.'
+        ? searchFailed(lost)
+        : unsearchable
+          ? [said('failure.unsearchable', { message: 'Its executor has no way to look for it.' })]
+          : []
     const accepted = wasAccepted(run)
     // A diagnostic has said already what is not known.
     const unknown = diagnostic
-        ? 'Its time limit has passed.'
-        : 'Grant does not know whether this run was started, and its time limit has passed.'
+        ? said('failure.time_passed', { message: 'Its time limit has passed.' })
+        : said('failure.unknown_expired', {
+              message: 'Grant does not know whether this run was started, and its time limit has passed.'
+          })
+    const lostRun = accepted
+        ? said('failure.accepted_expired', {
+              message:
+                  'The provider accepted this dispatch, but Grant could not find the run it started, and its time limit has passed.'
+          })
+        : unknown
+    const misaddressed = wasMisaddressed(run)
+        ? [said('failure.check_url', { hint: 'Check the configured API URL.' })]
+        : []
+    const named =
+        accepted && !unsearchable && !lost?.hint?.includes('grant:<run id>')
+            ? [
+                  said('failure.put_run_name', {
+                      hint: 'Put grant:<run id> in the workflow’s run-name, so that Grant can find later runs.'
+                  })
+              ]
+            : []
+    const look = said('failure.check_for_run', {
+        hint: 'Check the provider for a run before running the action again.'
+    })
 
     return {
         code: 'run_timed_out',
-        message: [
-            diagnostic,
-            accepted
-                ? 'The provider accepted this dispatch, but Grant could not find the run it started, and its time limit has passed.'
-                : unknown,
-            searched
-        ]
-            .filter(Boolean)
-            .join(' '),
-        hint: [
-            wasMisaddressed(run) && 'Check the configured API URL.',
-            ...lookFirst('Check the provider for a run before running the action again.', lost),
-            accepted &&
-                !unsearchable &&
-                !lost?.hint?.includes('grant:<run id>') &&
-                'Put grant:<run id> in the workflow’s run-name, so that Grant can find later runs.'
-        ]
-            .filter(Boolean)
-            .join(' ')
+        ...joinedError(
+            [...(diagnostic ? [diagnostic] : []), lostRun, ...searched],
+            [...misaddressed, ...lookFirst(look, lost), ...named]
+        )
     }
 }
 
 /** What a run past its time limit is told, by what Grant last learned of it. */
 function timeoutError(run: RunDetail, look: Look) {
-    const { said, failed } = look
+    const { said: heard, failed } = look
     const code = 'run_timed_out'
     const error = failed ?? checkOf(run).error
 
@@ -368,35 +396,40 @@ function timeoutError(run: RunDetail, look: Look) {
     if (look.byHand) {
         return {
             code,
-            message: 'Nobody marked this run as done within its time limit, so Grant ended it.',
-            hint: 'Check whether the work was done, or is still under way, before running the action again.'
+            ...said('failure.unmarked', {
+                message: 'Nobody marked this run as done within its time limit, so Grant ended it.',
+                hint: 'Check whether the work was done, or is still under way, before running the action again.'
+            })
         }
     }
 
-    if (said?.status === 'succeeded') {
+    if (heard?.status === 'succeeded') {
         return {
             code,
             // The provider's own word for it is kept beside this, in `result.providerStatus`.
-            message:
-                'The provider reports that this run succeeded, but its result did not reach Grant within the time limit.',
-            hint: 'Check the run at the provider. If the workflow is meant to report its result, check that step.'
+            ...said('failure.result_missing', {
+                message:
+                    'The provider reports that this run succeeded, but its result did not reach Grant within the time limit.',
+                hint: 'Check the run at the provider. If the workflow is meant to report its result, check that step.'
+            })
         }
     }
 
-    if (!said && error) {
-        return {
-            code,
-            message: `This run passed its time limit, and Grant could not read its status: ${error.message}`,
-            hint: lookFirst('Check the run at the provider before running the action again.', error)
-                .filter(Boolean)
-                .join(' ')
-        }
+    if (!heard && error) {
+        const own = said('failure.check_run', {
+            hint: 'Check the run at the provider before running the action again.'
+        })
+
+        return { code, ...joinedError(statusUnread(error), lookFirst(own, error)) }
     }
 
     return {
         code,
-        message: 'This run did not finish within its time limit, so Grant ended it. It may still be working.',
-        hint: 'Check it where it was started before running the action again.'
+        ...said('failure.unfinished', {
+            message:
+                'This run did not finish within its time limit, so Grant ended it. It may still be working.',
+            hint: 'Check it where it was started before running the action again.'
+        })
     }
 }
 

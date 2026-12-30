@@ -39,6 +39,23 @@ export interface Words {
     params?: Record<string, string | number | string[]>
 }
 
+/** A sentence of a joined string with no id: somebody else's, to be shown as it was written. */
+export interface Quoted {
+    english: string
+}
+
+/** A string that joins several sentences names each of them, so that each is said whole. */
+export interface Joined {
+    message?: (Words | Quoted)[]
+    hint?: (Words | Quoted)[]
+}
+
+/** Whether a saying has a sentence for a field. */
+export const says = (words: Words | undefined, field: Field) =>
+    !!words &&
+    Object.hasOwn(SAYINGS, words.id) &&
+    (SAYINGS[words.id as Id].fields as readonly Field[]).includes(field)
+
 /** What said() takes beside the id: the English, and the parameters where the saying has any. */
 export type Answer<I extends Id> = TextOf<I> &
     (keyof Params<I> extends never ? { params?: never } : { params: ParamsOf<I> })

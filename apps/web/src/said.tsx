@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the server says, drawn: see server-words.ts for which language it is in.
 
-import type { Words } from '@grantgate/words'
+import type { Joined, Words } from '@grantgate/words'
 import { Fragment, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shownWords } from './server-words.ts'
@@ -45,7 +45,20 @@ export function sentenceThen(
 
 /** A field of what the server wrote and kept, marked where it is English in a page of another language. */
 export function kept(words: unknown, field: 'message' | 'hint', english: string): ReactNode {
-    const said = shownWords(words as Words | undefined, field, english)
+    const said = shownWords(words as Words | Joined | undefined, field, english)
+    if (said.parts) {
+        return inLine(
+            ...said.parts.map(({ text, lang }) =>
+                lang ? (
+                    <span key={text} lang={lang}>
+                        {text}
+                    </span>
+                ) : (
+                    text
+                )
+            )
+        )
+    }
 
     return said.lang ? <span lang={said.lang}>{said.text}</span> : said.text
 }

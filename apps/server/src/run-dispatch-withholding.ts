@@ -9,7 +9,7 @@ import {
     type ExternalRef
 } from '@grantgate/connector-sdk'
 import { type DispatchAccepted, isPlainRefusal, isStorableText } from '@grantgate/core'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 
 /** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
 const MAX_DEPTH = 8
@@ -205,9 +205,11 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
         return Object.assign(inPlace, { words: withheldWords(Boolean(message), Boolean(own)) })
     }
 
-    return again === retryable && sentToProvider === error.options.sentToProvider
-        ? error
-        : error.amended({ sentToProvider, retryable: again })
+    if (again === retryable && sentToProvider === error.options.sentToProvider) return error
+    // Of what Grant itself said: the amended error says the same, under the same id.
+    const { words } = error as { words?: Words }
+
+    return Object.assign(error.amended({ sentToProvider, retryable: again }), { words })
 }
 
 /** Cuts what a provider answered down to what may be stored, noting the name of what it leaves out. */
