@@ -5,13 +5,15 @@
 // switch made in another one must not move this page to another organization's projects.
 
 import type { Permission } from '@grantgate/config-model'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, useRouterState } from '@tanstack/react-router'
+import { Button } from '@grantgate/ui'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, Navigate, useRouterState, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type Me } from './api.ts'
 import { TellFrame } from './frame-organization.ts'
 import type { HelpTopic } from './help-topics.ts'
+import { NotFound } from './not-found.tsx'
 import { returnFrom } from './pages/login.tsx'
 import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
@@ -68,6 +70,53 @@ export function organizationStopped(
     return me.workingOrganizationId !== organization.id
 }
 
+/**
+ * The organization a link of Grant's says its page is in (`?org=`), where the address has one. It stays in
+ * the address: a page found by its slug or number would otherwise open another organization's on a reload,
+ * once another one is worked in.
+ */
+export function namedOrganization(search: object) {
+    const { org } = search as { org?: unknown }
+
+    return typeof org === 'string' && org !== '' ? org : undefined
+}
+
+type OtherProps = {
+    organization: { id: string; name: string }
+    /** The name of the one worked in; undefined where none is chosen. */
+    now: string | undefined
+    viewer: string
+}
+
+/** A link to a page of another organization of this person's. Switching is offered, and never done unasked. */
+function OtherOrganization({ organization, now, viewer }: OtherProps) {
+    const { t } = useTranslation()
+    const queryClient = useQueryClient()
+    const askAgain = useAskAgainWhenRefused()
+    const change = useMutation({
+        mutationFn: () => apiFor(undefined, viewer).setActiveOrganization(organization.id),
+        onSuccess: () => queryClient.resetQueries(),
+        onError: askAgain
+    })
+    const { name } = organization
+
+    return (
+        <>
+            <p>
+                {now === undefined
+                    ? t('gate.linkNotChosen', { organization: name })
+                    : t('gate.linkElsewhere', { organization: name, now })}
+            </p>
+            <p>
+                <Button variant="main" disabled={change.isPending} onClick={() => change.mutate()}>
+                    {t('gate.switchTo', { organization: name })}
+                </Button>
+            </p>
+            <ErrorNote error={change.error} />
+        </>
+    )
+}
+
 /** The organization a page opened in, which it keeps working in. */
 export interface PinnedOrganization {
     id: string
@@ -115,7 +164,7 @@ export function OrgGate({
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     // The address the page opened at, read once: by the time of a redirect the address is changing.
     const address = useRouterState({
-        select: ({ location }) => returnFrom(location.pathname, location.search as { intent?: unknown })
+        select: ({ location }) => returnFrom(location.pathname, location.search as object)
     })
     const [returnsTo] = useState(() => address)
     // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
@@ -125,6 +174,8 @@ export function OrgGate({
     const pinned = useRef<{ organization: Omit<PinnedOrganization, 'stopped'>; me: Me } | null>(null)
 
     const tellFrame = useContext(TellFrame)
+    // The search the page itself reads: the address's own moves a moment before it, on a step in the history.
+    const named = namedOrganization(useSearch({ strict: false }))
 
     // The one it pinned, which the object stands for: told again, the frame does not render again.
     useEffect(() => tellFrame(pinned.current?.organization))
@@ -151,6 +202,30 @@ export function OrgGate({
             </Page>
         ) : (
             <Navigate to="/login" search={returnsTo === '/' ? {} : { next: returnsTo }} />
+        )
+    }
+
+    // A step in the history can bring this gate, still mounted, to the address of another organization's
+    // page: it starts over there. Only the address says so, and what is written on a page stays otherwise.
+    if (pinned.current && named !== undefined && named !== pinned.current.organization.id) {
+        pinned.current = null
+    }
+
+    // A link names the organization its page is in. Until the person works there, nothing of the page is
+    // asked for or shown: the same slug and number may be another project's and run's here.
+    if (!pinned.current && named !== undefined && named !== shown.workingOrganizationId) {
+        const theirs = shown.organizations.find((each) => each.id === named)
+
+        if (!theirs) return <NotFound />
+
+        return (
+            <Page title={title}>
+                <OtherOrganization
+                    organization={theirs}
+                    now={shown.organizations.find((each) => each.id === shown.workingOrganizationId)?.name}
+                    viewer={shown.user.id}
+                />
+            </Page>
         )
     }
 

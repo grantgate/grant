@@ -556,6 +556,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             channel,
             revision: context.revision,
             baseUrl: options.baseUrl,
+            orgId: context.project.orgId,
             recommendations,
             ...(buttons && { buttons })
         })

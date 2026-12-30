@@ -116,6 +116,7 @@ export async function readRunCard(
             deploymentRuns: await store.listDeploymentRuns(scope, project.id, [release.id]),
             snapshot: admission?.releaseSnapshot ?? null,
             project: { id: project.id, slug: project.slug, name: project.name },
+            orgId,
             config,
             admitted: admitted ?? config,
             ...(reported && { reported }),

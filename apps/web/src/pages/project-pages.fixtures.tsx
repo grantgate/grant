@@ -1545,6 +1545,15 @@ export async function render(path: string, framed = false, prime?: (client: Quer
     return router
 }
 
+/** As a reload does: what was drawn is gone with all it held, and the next `render` starts anew. */
+export async function closePage() {
+    await act(async () => root.unmount())
+    container.remove()
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+}
+
 /** Stops a helper whose test is over: Vitest does not cancel a test that ran out of time. */
 function stillOn(page: HTMLDivElement) {
     if (!page.isConnected) {

@@ -239,7 +239,7 @@ describe('a member’s message', () => {
                     '• v1.0.0 (Web, 3 days ago)'
                 ].join('\n')
             ].join('\n\n'),
-            link: { label: 'Open releases', url: `${BASE}/projects/${web.id}/releases` }
+            link: { label: 'Open releases', url: `${BASE}/projects/${web.id}/releases?org=${orgId}` }
         })
         expect((await ask({ space: 'spaces/BBBB' })).text).toContain('api\n• v9.0.0 (Web, 5 min ago)')
         expect((await ask({ email: 'ALEX@acme.test' })).text).toContain('v1.2.0')
@@ -256,7 +256,7 @@ describe('a member’s message', () => {
         expect(text).toContain('api\nNothing is ready.')
         expect(text).toContain('• v3 (Web, 3 min ago)\nMore are ready in Grant.')
         expect(text).not.toContain('v4')
-        expect(link).toEqual({ label: 'Open Grant', url: `${BASE}/projects` })
+        expect(link).toEqual({ label: 'Open Grant', url: `${BASE}/projects?org=${orgId}` })
     })
 
     it('says that no project posts to a space, or that none is published', async () => {
@@ -338,7 +338,10 @@ describe('a member’s message', () => {
         const { text, link } = await ask()
 
         expect(text).toBe('Ready to release\n\nweb\n• v1.0.0 (Web, 5 min ago)')
-        expect(link).toEqual({ label: 'Open releases', url: `${BASE}/projects/${web.id}/releases` })
+        expect(link).toEqual({
+            label: 'Open releases',
+            url: `${BASE}/projects/${web.id}/releases?org=${orgId}`
+        })
     })
 
     it('counts only channels that a route, an action or the default channel uses', async () => {
@@ -373,7 +376,7 @@ describe('a member’s message', () => {
         const api = await project('api')
 
         sql('UPDATE config_revision SET document = ? WHERE id = ?').run('{}', api.revisionId)
-        expect((await ask()).link).toEqual({ label: 'Open Grant', url: `${BASE}/projects` })
+        expect((await ask()).link).toEqual({ label: 'Open Grant', url: `${BASE}/projects?org=${orgId}` })
     })
 
     it('breaks every link a name holds, and drops what hides or reorders text', async () => {
@@ -558,7 +561,7 @@ describe('someone who is not known to be a member', () => {
             expect(await ask({ email, user: email })).toEqual({
                 kind: 'ephemeral',
                 text: notMember,
-                link: { label: 'Open Grant', url: `${BASE}/projects` }
+                link: { label: 'Open Grant', url: `${BASE}/projects?org=${orgId}` }
             })
         }
     })

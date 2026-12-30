@@ -40,6 +40,8 @@ export interface Sampled {
     type: Item | undefined
     /** Where the dashboard is, for "Open in Grant". */
     baseUrl: string
+    /** The project's organization, which a card's address names. */
+    orgId: string
     now: Date
     /** A release of the project to draw in the place of the made-up one. */
     release?: ReleaseFacts | undefined
@@ -466,7 +468,7 @@ export function sampleInput(sampled: Omit<Sampled, 'card'>): CardInput {
                 ...((field.type === 'image_ref' || field.type === 'json') && { mono: true })
             }
         })
-    const openInGrant = `${sampled.baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(sampled.project)}/releases/${release.id}`
+    const openInGrant = `${sampled.baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(sampled.project)}/releases/${release.id}?org=${encodeURIComponent(sampled.orgId)}`
     const shared = {
         cardKey: `release:${release.id}`,
         rev: 1,

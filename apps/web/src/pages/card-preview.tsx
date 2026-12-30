@@ -49,7 +49,8 @@ function drawn(sampled: Sampled, platform: Platform) {
 }
 
 export function CardPreview(props: Props) {
-    const { document, project, event, card, channel, type, platform, onPlatform, chosen, onChoose } = props
+    const { document, project, orgId, event, card, channel, type, platform, onPlatform, chosen, onChoose } =
+        props
     const { t } = useTranslation('build')
     const name = useId()
     // One time for as long as the page is open: the times on the card do not move as one reads it.
@@ -64,6 +65,7 @@ export function CardPreview(props: Props) {
                 {
                     document,
                     project,
+                    orgId,
                     event,
                     card,
                     channel,
@@ -74,7 +76,7 @@ export function CardPreview(props: Props) {
                 },
                 platform
             ),
-        [document, project, event, card, channel, type, now, release, platform]
+        [document, project, orgId, event, card, channel, type, now, release, platform]
     )
 
     const noRun = run !== undefined && !run.action

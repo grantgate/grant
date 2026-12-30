@@ -508,6 +508,7 @@ describe('release cards', () => {
             channel: config.channels[0] as ProjectConfig['channels'][0],
             revision: 7,
             baseUrl: 'https://grant.example.com/',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z')
         })
 
@@ -521,7 +522,7 @@ describe('release cards', () => {
             buttons: { auto: [] },
             urls: {
                 openInGrant:
-                    'https://grant.example.com/projects/web/releases/0193d1f2-0000-7000-8000-0000000000r1',
+                    'https://grant.example.com/projects/web/releases/0193d1f2-0000-7000-8000-0000000000r1?org=org-1',
                 releaseNotes: 'https://github.com/acme/web/releases/tag/v1.4.2'
             }
         })
@@ -550,6 +551,7 @@ describe('release cards', () => {
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 7,
                 baseUrl: 'https://grant.example.com',
+                orgId: 'org-1',
                 now: new Date('2026-12-11T10:00:00Z')
             })
         ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
@@ -573,6 +575,7 @@ describe('release cards', () => {
             channel,
             revision: 7,
             baseUrl: 'https://grant.example.com',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z')
         })
         const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
@@ -626,6 +629,7 @@ describe('release cards', () => {
             channel,
             revision: 7,
             baseUrl: 'https://grant.example.com',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z')
         })
         const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
@@ -699,6 +703,7 @@ describe('release cards', () => {
             channel,
             revision: 7,
             baseUrl: 'https://grant.example.com',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z')
         })
         const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
@@ -733,6 +738,7 @@ describe('release cards', () => {
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 7,
                 baseUrl: 'https://grant.example.com',
+                orgId: 'org-1',
                 now: new Date('2026-12-11T10:00:00Z'),
                 recommendations
             })
@@ -787,6 +793,7 @@ describe('release cards', () => {
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 1,
                 baseUrl: 'https://grant.example.com',
+                orgId: 'org-1',
                 now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([])
@@ -820,6 +827,7 @@ describe('release cards', () => {
             channel: config.channels[0] as ProjectConfig['channels'][0],
             revision: 1,
             baseUrl: 'https://grant.example.com',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z')
         })
 
@@ -881,6 +889,7 @@ describe('release cards', () => {
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 1,
                 baseUrl: 'https://grant.example.com',
+                orgId: 'org-1',
                 now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([{ label: 'Note', value: '3' }])
@@ -948,6 +957,7 @@ describe('where a release has been deployed, in cards and routes', () => {
             channel: config.channels[0] as Channel,
             revision: 1,
             baseUrl: 'https://grant.example.com',
+            orgId: 'org-1',
             now: new Date('2026-12-11T10:00:00Z'),
             deploymentRuns: [ran()]
         })

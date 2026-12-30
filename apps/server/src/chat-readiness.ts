@@ -11,7 +11,7 @@
 
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { InteractionReply, NormalizedEvent } from '@grantgate/connector-sdk'
-import type { Clock } from '@grantgate/core'
+import { type Clock, grantPage } from '@grantgate/core'
 import type {
     ConfigStore,
     ConnectionStore,
@@ -287,8 +287,8 @@ export function readiness(options: ReadinessOptions) {
         signal: AbortSignal
     ): Promise<InteractionReply> => {
         const { actor, channel } = event.context
-        const base = options.baseUrl.replace(/\/+$/, '')
-        const all = { label: 'Open Grant', url: `${base}/projects` }
+        const linked = { baseUrl: options.baseUrl, orgId: connection.orgId }
+        const all = { label: 'Open Grant', url: grantPage(linked, '/projects') }
         // In a direct message there is only the person, and no space to tell the projects by.
         const say = (text: string, link: { label: string; url: string } = all): InteractionReply => ({
             kind: event.direct ? 'message' : 'ephemeral',
@@ -336,7 +336,7 @@ export function readiness(options: ReadinessOptions) {
                         ? {
                               label: 'Open releases',
                               // By id: a slug would name another project to who is in another organization.
-                              url: `${base}/projects/${encodeURIComponent(only.id)}/releases`
+                              url: grantPage(linked, `/projects/${encodeURIComponent(only.id)}/releases`)
                           }
                         : all
                 )

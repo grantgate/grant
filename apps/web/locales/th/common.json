@@ -125,6 +125,9 @@
         "workElsewhere": "ตอนนี้คุณทำงานใน {now} ซึ่งเลือกจากแท็บอื่น หน้านี้สำหรับ {organization} จึงหยุดทำงาน เลือก {organization} อีกครั้งที่{link}เพื่อทำต่อ",
         "noOrganizationNow": "ตอนนี้เซสชันไม่ได้ทำงานในองค์กรใด (การเข้าสู่ระบบอีกครั้งจะเริ่มโดยยังไม่เลือกองค์กร) หน้านี้สำหรับ {organization} จึงหยุดทำงาน เลือก {organization} ที่{link}เพื่อทำต่อ",
         "itsOrganization": "องค์กรของหน้านี้",
+        "linkElsewhere": "ลิงก์นี้ไปยังหน้าของ {organization} ตอนนี้คุณทำงานอยู่ใน {now}",
+        "linkNotChosen": "ลิงก์นี้ไปยังหน้าของ {organization} สลับไปที่นั่นเพื่อดูหน้านี้",
+        "switchTo": "สลับไปที่ {organization}",
         "signInAgain": "เข้าสู่ระบบอีกครั้ง",
         "organizationsPage": "หน้าองค์กร"
     },

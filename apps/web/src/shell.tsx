@@ -6,19 +6,18 @@ import { MarkIcon, SwitchIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, type LinkProps, Outlet, useRouterState } from '@tanstack/react-router'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
 import { api, apiFor, type Me, type Project } from './api.ts'
 import { useFocusOnArrival, usePageTitle } from './arrival.ts'
 import { type FrameOrganization, TellFrame } from './frame-organization.ts'
 import { type FramePage, framePages, pagesFor, projectPages } from './frame-pages.ts'
 import { HelpPanel } from './help-panel.tsx'
 import { useLiveState } from './live-state.ts'
-import { organizationStopped } from './org-gate.tsx'
+import { namedOrganization, organizationStopped } from './org-gate.tsx'
 import { PaletteLauncher } from './palette-launcher.tsx'
 import { Person } from './person.tsx'
 import { PhoneMenu } from './phone-menu.tsx'
 import { useProjectPermissions } from './project-access.ts'
-import { Page } from './ui.tsx'
 
 /** The routes that stand on their own. */
 const ALONE = new Set(['/login', '/setup', '/l/$token', '/invitations/$id'])
@@ -30,9 +29,9 @@ export function Frame() {
     const match = useRouterState({ select: (state) => state.matches.at(-1) })
     // An address no page answers to may still begin like one, with a project in it.
     const missing = useRouterState({ select: (state) => state.matches.some((each) => each._notFound) })
-    const route: string = missing ? MISSING : (match?.routeId ?? '')
-    const { project } = ((!missing && match?.params) || {}) as { project?: string }
-    const alone = ALONE.has(route)
+    const own: string = missing ? MISSING : (match?.routeId ?? '')
+    const named = useRouterState({ select: ({ location }) => namedOrganization(location.search) })
+    const alone = ALONE.has(own)
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: !alone })
     const [page, setPage] = useState<FrameOrganization>()
     // As in the gate of a page: a session that ends must not take the frame from around what was typed.
@@ -42,6 +41,13 @@ export function Frame() {
     else if (me.data) known.current = me.data
 
     const shown = alone ? null : (me.data ?? known.current)
+    // A link to a page of another organization: nothing of its address names a project here until the person
+    // works there. To who is no member of it, it is an address no page answers to. A page that has opened in
+    // one stays its, whichever is worked in since.
+    const elsewhere = named !== undefined && named !== (page?.id ?? shown?.workingOrganizationId)
+    const outside = elsewhere && shown && !shown.organizations.some(({ id }) => id === named)
+    const route = outside ? MISSING : elsewhere ? '' : own
+    const { project } = ((!missing && !elsewhere && match?.params) || {}) as { project?: string }
     // Framed while it is read who is signed in, so that the page does not move once that is known.
     const framed = !alone && (shown ? shown.organizations.length > 0 : me.isPending)
     const menu = <Menu me={shown} project={project} />
@@ -90,28 +96,6 @@ export function Frame() {
                 {framed && <HelpPanel />}
             </div>
         </TellFrame>
-    )
-}
-
-/** For an address that no page answers to. */
-export function NotFound() {
-    const { t } = useTranslation()
-
-    return (
-        <Page title={t('notFound.title')}>
-            <p>
-                <Trans
-                    i18nKey="notFound.help"
-                    values={{
-                        link: (
-                            <Link to="/" className="underline">
-                                {t('homePage')}
-                            </Link>
-                        )
-                    }}
-                />
-            </p>
-        </Page>
     )
 }
 

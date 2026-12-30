@@ -185,6 +185,7 @@ export {
 export {
     type CardProject,
     type CardRecommendation,
+    grantPage,
     projectNamespace,
     type RoutedChannels,
     releaseCardEvent,

@@ -100,7 +100,9 @@ export const organizationArea: Area = {
 
             return {
                 user: { ...user, isInstanceAdmin: false },
-                organizations: [organization],
+                organizations: state.second
+                    ? [organization, { id: 'o-2', name: 'Beta', slug: 'beta' }]
+                    : [organization],
                 activeOrganizationId: organization.id,
                 workingOrganizationId: organization.id,
                 permissions: organizationPermissions(state)

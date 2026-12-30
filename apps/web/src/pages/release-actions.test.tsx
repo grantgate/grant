@@ -2092,6 +2092,13 @@ describe('a release page asked to open an action', () => {
         await chooseLocale('en', false)
     })
 
+    it('takes the action out of the address and keeps the organization a card named', async () => {
+        const router = await render(`${asked}&org=o-1`)
+        await settle()
+
+        expect(router.state.location.search).toEqual({ org: 'o-1' })
+    })
+
     it('re-translates the reason an action is missing after a language switch', async () => {
         await chooseLocale('en', false)
         api.actions = offered([place(production, offer('rollback', 'Roll back'))], {

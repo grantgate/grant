@@ -40,6 +40,8 @@ export interface ReleaseSearch {
     /** Statuses separated by commas, or `all`; ready and building when absent (05 §5.2). */
     status?: string
     q?: string
+    /** Of a card's link (`?org=`), which the address keeps: a slug names a project in one organization. */
+    org?: string
 }
 
 const DEFAULT_STATUSES: ReleaseStatus[] = ['ready', 'building']
@@ -57,7 +59,8 @@ export function readReleaseSearch(search: Record<string, unknown>): ReleaseSearc
     return {
         ...(text(search.type) && { type: text(search.type) }),
         ...(text(search.status) && { status: text(search.status) }),
-        ...(text(search.q) && { q: text(search.q) })
+        ...(text(search.q) && { q: text(search.q) }),
+        ...(text(search.org) && { org: text(search.org) })
     }
 }
 
@@ -263,7 +266,7 @@ export function Releases() {
         <OrgGate title={title} wide ownHeading>
             {(me, organization) => (
                 <ReleaseList
-                    key={project}
+                    key={`${organization.id}/${project}`}
                     project={project}
                     title={title}
                     mayMakeTokens={me.permissions.includes('token.manage')}
@@ -292,7 +295,7 @@ function ReleaseList({
     title: string
     mayMakeTokens: boolean
     organization: PinnedOrganization
-    onName: (named: Named) => void
+    onName: (named: Named | undefined) => void
 }) {
     const { t } = useTranslation('operate')
     const { t: common } = useTranslation()
@@ -335,6 +338,9 @@ function ReleaseList({
 
     useEffect(() => {
         if (name) onName({ project, name })
+
+        // The title must not keep the name once the list is gone, as for a switch of organization.
+        return () => onName(undefined)
     }, [name, project, onName])
 
     const types = releaseTypesOf(config.data)
@@ -674,7 +680,7 @@ export function Release() {
         <OrgGate title={t('releases.detailTitle')} wide ownHeading>
             {(me, organization) => (
                 <ReleaseDetail
-                    key={releaseId}
+                    key={`${organization.id}/${releaseId}`}
                     project={project}
                     releaseId={releaseId}
                     user={me.user}
@@ -758,6 +764,7 @@ function ReleaseDetail({
             <Navigate
                 to="/projects/$project/releases/$releaseId"
                 params={{ project: owner.slug, releaseId: release.id }}
+                search={true}
                 replace
             />
         )

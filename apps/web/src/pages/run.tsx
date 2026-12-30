@@ -47,7 +47,7 @@ export function Run() {
         >
             {(_me, organization) => (
                 <RunPage
-                    key={`${project}/${number}`}
+                    key={`${organization.id}/${project}/${number}`}
                     project={project}
                     number={number}
                     organization={organization}

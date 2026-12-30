@@ -280,7 +280,7 @@ describe('a button press', () => {
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         expect(message.text).toContain('out of date')
         expect(message.text).toContain(why)
-        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}?org=${orgId}`)
     })
 
     /** A card of the release as posted to `target`, last sent from the release's `revision`. */
@@ -347,7 +347,7 @@ describe('a button press', () => {
         const message = await addonMessage(await send())
 
         expect(message.text).toContain('has changed')
-        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}?org=${orgId}`)
         expect(message.text).not.toContain(ELSEWHERE)
         expect(lines).toContainEqual(expect.objectContaining({ level: 'warn' }))
     })
@@ -468,7 +468,7 @@ describe('a message to the app', () => {
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         // No channel of the published configuration is this space.
         expect(message.text).toContain('No project posts cards to this space through this connection')
-        expect(linkIn(message)?.url).toBe(`${BASE}/projects`)
+        expect(linkIn(message)?.url).toBe(`${BASE}/projects?org=${orgId}`)
     })
 
     it('answers in a direct message plainly, and keeps a tag’s markup as text', async () => {

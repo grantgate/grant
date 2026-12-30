@@ -14,6 +14,8 @@ export interface State {
     empty?: boolean
     /** Buttons of a release that are refused, with sentences this page has words for and one it has not. */
     refused?: boolean
+    /** A member of a second organization too. */
+    second?: boolean
 }
 
 /** A problem in place of an answer, as the server refuses one. */
