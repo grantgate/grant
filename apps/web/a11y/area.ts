@@ -12,6 +12,8 @@ export interface State {
     readOnly?: boolean
     /** Nothing in any list, and a project with the least a configuration can be. */
     empty?: boolean
+    /** Buttons of a release that are refused, with sentences this page has words for and one it has not. */
+    refused?: boolean
 }
 
 /** A problem in place of an answer, as the server refuses one. */

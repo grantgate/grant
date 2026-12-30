@@ -302,6 +302,9 @@ importers:
       '@grantgate/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../../packages/words
       '@simplewebauthn/browser':
         specifier: 13.3.0
         version: 13.3.0

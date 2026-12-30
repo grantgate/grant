@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the server says, in the language of the page. In English its own text is shown. In another language the
+// sentence its id names is, or else the server's English, marked as English.
+
+import { SAYINGS, type Saying, type Words } from '@grantgate/words'
+import { IntlMessageFormat } from 'intl-messageformat'
+import { currentLocale, i18n } from './i18n.ts'
+import { timeText } from './pages/shown.ts'
+
+export interface Shown {
+    text: string
+    /** Set where the English stands in a page of another language. */
+    lang: 'en' | undefined
+    /** What closes it where it is a title with more after it on the line: Thai has no full stop. */
+    stop: '.' | ''
+}
+
+/** A list as Thai writes it between names that are not Thai, which want a space on each side of "and". */
+const list = (names: string[], locale: string) =>
+    new Intl.ListFormat(locale)
+        .formatToParts(names)
+        .map(({ type, value }) => (type === 'literal' && value.trim() ? ` ${value.trim()} ` : value))
+        .join('')
+
+/** A parameter as the sentence of a language holds it. */
+function written(name: string, value: string | number | string[], locale: string) {
+    if (Array.isArray(value)) return list(value, locale)
+
+    // The registry calls a time, and only a time, what ends in At.
+    return name.endsWith('At') ? timeText(String(value)) : value
+}
+
+/**
+ * Whether each parameter that chooses between words is one the registry lists. A newer server, or an older page,
+ * has others, and the sentence for "other" would say something else.
+ */
+function known({ id, params = {} }: Words) {
+    const saying = (SAYINGS as Record<string, Saying>)[id]
+
+    return Object.entries(saying?.params ?? {}).every(
+        ([name, kind]) => typeof kind === 'string' || kind.includes(String(params[name]))
+    )
+}
+
+/** One field of a saying, or undefined where this language has no whole sentence for it. */
+function translated(words: Words, field: string, locale: string): string | undefined {
+    const { id, params = {} } = words
+    const message: unknown = i18n.getResource(locale, 'words', `${id}.${field}`)
+    if (typeof message !== 'string' || !known(words)) return undefined
+
+    try {
+        const values = Object.fromEntries(
+            Object.entries(params).map(([name, value]) => [name, written(name, value, locale)])
+        )
+
+        return String(new IntlMessageFormat(message, locale, undefined, { ignoreTag: true }).format(values))
+    } catch {
+        // A server that sends less than the sentence names, or what no time can be read from.
+        return undefined
+    }
+}
+
+/** A field of an answer as the page shows it: `english` is that field as the server sent it. */
+export function shownWords(words: Words | undefined, field: string, english: string): Shown {
+    const locale = currentLocale()
+    if (locale === 'en') return { text: english, lang: undefined, stop: '.' }
+
+    const text = words && translated(words, field, locale)
+
+    return text === undefined ? { text: english, lang: 'en', stop: '.' } : { text, lang: undefined, stop: '' }
+}
+
+/** A string that joins several sentences: in this language only where each of them is. */
+export function shownSentences(words: Words[] | undefined, english: string): Omit<Shown, 'stop'> {
+    const locale = currentLocale()
+    if (locale === 'en') return { text: english, lang: undefined }
+
+    const texts = words?.map((each) => translated(each, 'message', locale)) ?? []
+
+    return texts.length && texts.every((text) => text !== undefined)
+        ? { text: texts.join(' '), lang: undefined }
+        : { text: english, lang: 'en' }
+}
+
+/** A title and what follows it as one string, for where only a string goes. */
+export function titled(said: { title: string; detail: string; words?: Words | undefined }) {
+    const title = shownWords(said.words, 'title', said.title)
+    const detail = shownWords(said.words, 'detail', said.detail)
+
+    return { text: `${title.text}${title.stop} ${detail.text}`, lang: detail.lang }
+}

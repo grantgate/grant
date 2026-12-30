@@ -1,0 +1,146 @@
+{
+    "auth": {
+        "forbidden": {
+            "action_run": {
+                "title": "คุณไม่มีสิทธิ์ action.run",
+                "detail": "คุณยังไม่มีสิทธิ์รัน Action ในโปรเจกต์นี้ ขอบทบาทที่รันได้จากผู้ดูแลโปรเจกต์"
+            }
+        }
+    },
+    "run": {
+        "not_in_run_list": {
+            "title": "คุณไม่อยู่ในรายชื่อผู้รัน Action นี้",
+            "detail": "คุณไม่อยู่ในรายชื่อผู้รัน Action นี้ ขอให้ผู้ดูแลโปรเจกต์อนุญาตบทบาทหรืออีเมลที่ยืนยันแล้วของคุณใน run guard ของ Action ส่วน run guard ที่ระบุเฉพาะทีมยังไม่รองรับ"
+        },
+        "lock_conflict": {
+            "wait": {
+                "title": "Run อื่นถือ Lock อยู่",
+                "detail": "Run #{number} ถือ Lock อยู่ รอให้จบก่อน ถ้ายังไม่ได้ส่งไปยังผู้ให้บริการ ผู้ขอ Run ผู้ดูแลโปรเจกต์ หรือเจ้าของหรือผู้ดูแลองค์กรยกเลิกได้"
+            }
+        },
+        "rerun_not_allowed": {
+            "after": {
+                "title": "รันซ้ำไม่ได้",
+                "detail": "นโยบายรันซ้ำของ Action ไม่ให้รันอีกหลัง Run #{number} สำหรับ Release รุ่นนี้และ Environment นี้"
+            }
+        },
+        "rule_blocked": {
+            "ask": {
+                "title": "Rule ของโปรเจกต์กันปุ่มนี้ไว้",
+                "detail": "Action นี้ติด Rule ของโปรเจกต์ เลือก Action อื่น หรือให้ผู้สร้างโปรเจกต์ตรวจ Rule ที่ตรงเงื่อนไข"
+            },
+            "draft": {
+                "title": "Rule ของโปรเจกต์กันปุ่มนี้ไว้",
+                "detail": "Action นี้ติด Rule ในฉบับร่าง ตรวจ Rule ที่ตรงเงื่อนไข"
+            },
+            "too_large_release": {
+                "title": "Rule ของโปรเจกต์กันปุ่มนี้ไว้",
+                "detail": "Action นี้ติด Rule ของโปรเจกต์ เพราะ {field} ใน Release นี้ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้ ให้ส่งข้อมูลน้อยลงตอนประกาศ Release"
+            },
+            "too_large_given": {
+                "title": "Rule ของโปรเจกต์กันปุ่มนี้ไว้",
+                "detail": "Action นี้ติด Rule ของโปรเจกต์ เพราะค่า {field} ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้"
+            }
+        },
+        "unavailable": {
+            "state": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้กับสถานะและ Environment ของ Release ตอนนี้ไม่ได้ โหลด Release ใหม่ หรือเลือก Action อื่น"
+            },
+            "broken": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะตรวจเงื่อนไขไม่ได้ ({code}) ให้ผู้สร้างโปรเจกต์แก้แล้ว Publish"
+            },
+            "broken_draft": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะตรวจเงื่อนไขไม่ได้ ({code}) แก้ในฉบับร่าง"
+            },
+            "too_much": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ให้ผู้สร้างโปรเจกต์ลดความซับซ้อน"
+            },
+            "too_much_draft": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ลดความซับซ้อนในฉบับร่าง"
+            },
+            "too_large_release": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะ {field} ใน Release นี้ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้ ให้ส่งข้อมูลน้อยลงตอนประกาศ Release"
+            },
+            "too_large_given": {
+                "title": "Action นี้ใช้ไม่ได้กับ Release นี้ตอนนี้",
+                "detail": "Action นี้ใช้ไม่ได้ เพราะค่า {field} ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้"
+            }
+        },
+        "freeze_active": {
+            "frozen": {
+                "title": "Environment นี้อยู่ระหว่าง Freeze",
+                "detail": "ตอนนี้อยู่ในช่วง Freeze รันได้หลัง Freeze จบ Grant ยังข้าม Freeze ไม่ได้"
+            },
+            "outside_hours": {
+                "title": "อยู่นอกเวลาทำการ",
+                "detail": "ตอนนี้อยู่นอกเวลาทำการ รันได้ในเวลาทำการของ Environment นี้ Grant ยังข้ามเวลาทำการไม่ได้"
+            }
+        },
+        "policy_unavailable": {
+            "ask": {
+                "title": "อ่านปฏิทินของ Environment ไม่ได้",
+                "detail": "อ่านปฏิทินของ Environment นี้ไม่ได้ ขอให้ผู้ดูแลระบบ Grant ตรวจ แล้วลองอีกครั้ง"
+            },
+            "draft_items": {
+                "title": "อ่านปฏิทินของ Environment ไม่ได้",
+                "detail": "อ่าน Freeze {ids}{hours, select, yes { และเวลาทำการ} other {}} ของ Environment {name} ไม่ได้ แก้ในฉบับร่าง"
+            },
+            "draft_hours": {
+                "title": "อ่านปฏิทินของ Environment ไม่ได้",
+                "detail": "อ่านเวลาทำการของ Environment {name} ไม่ได้ แก้ในฉบับร่าง"
+            },
+            "draft_calendar": {
+                "title": "อ่านปฏิทินของ Environment ไม่ได้",
+                "detail": "อ่านปฏิทินของ Environment {name} ไม่ได้ แก้ในฉบับร่าง"
+            }
+        }
+    },
+    "rule": {
+        "matched": {
+            "reason": "Rule \"{name}\" ตรงเงื่อนไข"
+        },
+        "unevaluable": {
+            "plain": {
+                "reason": "ตรวจ Rule ไม่ได้: {name}"
+            },
+            "too_much": {
+                "reason": "ตรวจ Rule ไม่ได้: {name} เงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้"
+            },
+            "too_large_release": {
+                "reason": "ตรวจ Rule ไม่ได้: {name} {field} ใน Release นี้ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้"
+            },
+            "too_large_given": {
+                "reason": "ตรวจ Rule ไม่ได้: {name} ค่า {field} ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้"
+            }
+        }
+    },
+    "incomplete": {
+        "actions": {
+            "message": "บาง Action ไม่แสดง เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ให้ผู้สร้างโปรเจกต์ลดความซับซ้อน"
+        },
+        "actions_draft": {
+            "message": "บาง Action ไม่แสดง เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ลดความซับซ้อนในฉบับร่าง"
+        },
+        "recommendation": {
+            "message": "คำแนะนำว่าควรกดปุ่มไหนอาจหายไป เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ให้ผู้สร้างโปรเจกต์ลดความซับซ้อน"
+        },
+        "recommendation_draft": {
+            "message": "คำแนะนำว่าควรกดปุ่มไหนอาจหายไป เพราะเงื่อนไขของการตั้งค่านี้รวมกันหนักเกินไปสำหรับ Release นี้ ลดความซับซ้อนในฉบับร่าง"
+        },
+        "unevaluated": {
+            "message": "มี Action ที่ไม่แสดง เพราะตรวจเงื่อนไขไม่ได้ ให้ผู้สร้างโปรเจกต์แก้"
+        },
+        "too_large_release": {
+            "message": "มี Action ที่ไม่แสดง เพราะ {field} ใน Release นี้ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้ ให้ส่งข้อมูลน้อยลงตอนประกาศ Release"
+        },
+        "too_large_given": {
+            "message": "มี Action ที่ไม่แสดง เพราะค่า {field} ใหญ่เกินกว่าที่เงื่อนไขจะอ่านได้"
+        }
+    }
+}

@@ -8,10 +8,19 @@ import { Button, Note, WarnIcon } from '@grantgate/ui'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { ApiError, api, apiFor, type LinkInput, pastClockSkew, type RunRequest } from '../api.ts'
+import {
+    ApiError,
+    api,
+    apiFor,
+    type LinkInput,
+    pastClockSkew,
+    type RuleSaid,
+    type RunRequest
+} from '../api.ts'
 import { errorWord } from '../error-text.ts'
 import { useFocusBack } from '../focus-back.ts'
 import { i18n } from '../i18n.ts'
+import { RuleReason } from '../said.tsx'
 import { runStatusWord, StatusStamp } from '../status.tsx'
 import { ConfirmWithPasskey, ErrorNote, useShown } from '../ui.tsx'
 import {
@@ -35,7 +44,7 @@ export interface Asking {
     confirm: string | undefined
     /** The words to type, and the warnings, where the page knows them before a press. */
     words?: Typed
-    warnings?: Array<{ ruleId: string; reason: string }>
+    warnings?: RuleSaid[]
     /** A reason of at least 10 characters is wanted. */
     reasonRequired?: boolean
     /** The button does not look like the page's main one. */
@@ -59,7 +68,7 @@ export interface Asking {
 interface Typed {
     expected: string
     headerValue: string
-    warnings?: Array<{ ruleId: string; reason: string }>
+    warnings?: RuleSaid[]
 }
 
 /** The shortest reason `POST /runs` takes where one is required. */
@@ -321,6 +330,7 @@ interface Press {
 export function RunForm({
     asking,
     unavailable,
+    unavailableLang,
     mismatch,
     blockedWhy,
     blockedCode,
@@ -339,6 +349,8 @@ export function RunForm({
     asking: Asking
     /** Why nothing can be run any more, shown in place of the form. */
     unavailable: string | undefined
+    /** The language of `unavailable`, where it is not the page's. */
+    unavailableLang?: 'en' | undefined
     /** What is said when the key was used for another request before. */
     mismatch: string
     /** Why it cannot be pressed just now: said above the button, which waits. What was typed stays. */
@@ -566,7 +578,7 @@ export function RunForm({
                 ) : gone ? (
                     <p role="alert" className="note note--care">
                         <WarnIcon />
-                        <span>{unavailable}</span>
+                        <span lang={unavailableLang}>{unavailable}</span>
                     </p>
                 ) : (
                     <form ref={form} id={formId} onSubmit={submit}>
@@ -574,7 +586,13 @@ export function RunForm({
                             {warnings.map(([key, warning]) => (
                                 <p key={key} className="note note--care">
                                     <WarnIcon />
-                                    <span>{t('press.warning', { reason: warning.reason })}</span>
+                                    <span>
+                                        <Trans
+                                            ns="operate"
+                                            i18nKey="press.warning"
+                                            values={{ reason: <RuleReason key="reason" rule={warning} /> }}
+                                        />
+                                    </span>
                                 </p>
                             ))}
                             <InputFields
@@ -632,7 +650,11 @@ export function RunForm({
                                 </p>
                             )}
                             {blockedWhy}
-                            {lost && unavailable && <p role="alert">{unavailable}</p>}
+                            {lost && unavailable && (
+                                <p role="alert" lang={unavailableLang}>
+                                    {unavailable}
+                                </p>
+                            )}
                         </fieldset>
                     </form>
                 )}

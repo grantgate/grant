@@ -11,6 +11,8 @@ export interface GateProps {
     state: 'open' | 'approval' | 'locked' | 'frozen' | 'shut'
     /** What it asks for, in words: the glyph alone says nothing. */
     title: string
+    /** The language of the title, where it is not the page's. */
+    lang?: string | undefined
 }
 
 const GLYPHS = {
@@ -21,11 +23,13 @@ const GLYPHS = {
     shut: <GateIcon state="shut" />
 }
 
-function Said({ state, title }: GateProps) {
+function Said({ state, title, lang }: GateProps) {
     return (
         <>
             {GLYPHS[state]}
-            <span className="sr">{title}</span>
+            <span className="sr" lang={lang}>
+                {title}
+            </span>
         </>
     )
 }

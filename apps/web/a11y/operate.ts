@@ -38,6 +38,33 @@ const offer = (order: number) => ({
     blocked: null
 })
 
+const held = { id: 'run-4', number: 4, status: 'running' as const }
+
+/** A rule refuses in the first place, a lock in the second. */
+const refusal = (order: number) =>
+    order === 0
+        ? {
+              code: 'run.rule_blocked' as const,
+              title: 'A project rule blocks this action',
+              detail: 'Choose another action, or ask a project builder to review the matching rules.',
+              words: { id: 'run.rule_blocked.ask' },
+              reasons: [
+                  { ruleId: 'careful', reason: 'A risky release.' },
+                  {
+                      ruleId: 'quiet',
+                      reason: 'Rule "Quiet hours" matched',
+                      words: { id: 'rule.matched', params: { name: 'Quiet hours' } }
+                  }
+              ]
+          }
+        : {
+              code: 'run.lock_conflict' as const,
+              title: 'Another run holds the lock',
+              detail: 'Wait for run #4 to end.',
+              words: { id: 'run.lock_conflict.wait', params: { number: 4 } },
+              holder: held
+          }
+
 export const operateArea: Area = {
     endpoints: [
         endpoint('GET', 'releases/rel-1', releaseDetail, () => ({
@@ -61,12 +88,13 @@ export const operateArea: Area = {
                 production: { status: null, runNumber: null, finishedAt: null }
             }
         })),
-        endpoint('GET', 'releases/rel-1/actions', releaseActionsAnswer, () => ({
+        endpoint('GET', 'releases/rel-1/actions', releaseActionsAnswer, (state) => ({
             releaseId: release.id,
             releaseRevision: 1,
             configRevisionId: 'r-0',
             draftVersion: null,
-            incomplete: null,
+            // A newer server's, which the page has no words for.
+            incomplete: state.refused ? 'Some actions are not shown.' : null,
             places: ['staging', 'production'].map((id, order) => ({
                 environment: {
                     id,
@@ -77,7 +105,7 @@ export const operateArea: Area = {
                 },
                 lastSucceeded: null,
                 blocked: null,
-                actions: [offer(order)]
+                actions: [state.refused ? { ...offer(order), blocked: refusal(order) } : offer(order)]
             }))
         })),
         endpoint('GET', 'runs', runPage, (state) => ({
@@ -143,6 +171,14 @@ export const operateArea: Area = {
             // The last place is the guarded one, whose form asks for the most.
             act: (page) => page.locator('main .offer button').last().click(),
             after: 'main .place--open form input'
+        },
+        {
+            name: 'release refused',
+            path: '/projects/shop/releases/rel-1',
+            state: { refused: true },
+            ready: 'main .offer button:disabled',
+            // What says that actions are missing is announced as a warning is.
+            expectsError: true
         },
         { name: 'runs', path: '/projects/shop/runs', ready: has('#7') },
         { name: 'runs empty', path: '/projects/shop/runs', state: { empty: true }, ready: 'main .empty' },
