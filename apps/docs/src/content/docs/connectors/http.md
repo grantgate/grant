@@ -105,7 +105,8 @@ Authorization: Bearer <API_TOKEN>
 Use `callback`, `manual` or `fire_and_forget`. Grant cannot read a status from an HTTP target.
 
 A target that reports back reads `X-Grant-Context`, which needs `includeGrantContext`: base64url JSON with
-`v`, `runId`, `runUrl`, `callbackUrl` and `token`. It calls these with `Authorization: Bearer <token>`:
+`v`, `runId`, `runUrl`, `callbackUrl` and `token`. `runUrl` is the run's page in Grant, with its
+organization in the query (`?org=`). It calls these with `Authorization: Bearer <token>`:
 
 - `POST <callbackUrl>/finish` with `{"status": "succeeded"}`, `"failed"` or `"cancelled"`, to say how the run
   ended. Under `callback` this is what ends the run; under `manual` it is only noted.

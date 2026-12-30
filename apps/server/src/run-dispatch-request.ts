@@ -18,6 +18,7 @@ import {
     DEFAULT_RUN_TIMEOUT_MS,
     type DeploymentRun,
     executorFieldPolicy,
+    grantPage,
     inputsActivation,
     isStorableText,
     type ReleaseRecord,
@@ -229,8 +230,12 @@ function mappingOf({ action }: DispatchFacts['snapshot'], activation: Activation
 
 const baseOf = ({ baseUrl }: DispatchFacts) => baseUrl.replace(/\/+$/, '')
 
-const runUrlOf = (facts: DispatchFacts) =>
-    `${baseOf(facts)}/projects/${encodeURIComponent(facts.project.slug)}/runs/${facts.run.number}`
+/** The run's page, as CI and what a template writes are given it: the same address as its cards link to. */
+const runUrlOf = ({ baseUrl, project, run }: DispatchFacts) =>
+    grantPage(
+        { baseUrl, orgId: project.orgId },
+        `/projects/${encodeURIComponent(project.slug)}/runs/${run.number}`
+    )
 
 /** What to say of a template that stopped the run; any other error is not this one's to explain. */
 function templateFailed(error: unknown, actionId: string, not: 'sent' | 'started') {

@@ -19,8 +19,9 @@ export function Projects() {
         <OrgGate title={t('projects.title')} help="projects" wide>
             {(me, organization) => (
                 // The gate says why it stopped; the list and the form belong to the organization it opened in,
-                // and stay (what was typed included) until it works there again.
+                // and stay (what was typed included) until it works there again. Of another one, they start over.
                 <ProjectList
+                    key={organization.id}
                     organization={organization}
                     canCreate={me.permissions.includes('project.create')}
                     canConfigure={me.permissions.includes('project.configure')}
