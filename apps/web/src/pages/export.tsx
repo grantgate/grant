@@ -21,7 +21,7 @@ export function ExportProject() {
     const { project } = useParams({ from: '/projects/$project/export' })
 
     return (
-        <OrgGate title={t('export.title', { project })} wide>
+        <OrgGate title={t('export.title', { project })} help="project.export" wide>
             {(_me, organization) => (
                 <ForConfigurers key={project} project={project} organization={organization} />
             )}

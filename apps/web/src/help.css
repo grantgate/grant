@@ -28,6 +28,17 @@
         vertical-align: middle;
     }
 
+    /* What the draft bar says and its ?, as one: the ? follows the last word, as a heading's does. */
+    .draftbar__said {
+        min-width: 0;
+        padding-inline-end: calc(var(--control-s) + var(--s-2));
+    }
+
+    .draftbar__said > .helpbtn {
+        margin-inline: var(--s-2) calc(-1 * (var(--control-s) + var(--s-2)));
+        vertical-align: middle;
+    }
+
     /* A box with its ? after its words, where they are drawn, and beside the box where they are not. */
     .helpbox {
         display: grid;

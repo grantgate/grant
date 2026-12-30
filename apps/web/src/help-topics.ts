@@ -63,7 +63,16 @@ export const HELP_TOPICS = [
     'access.roles',
     'access.members',
     'access.passkeys',
-    'access.tokens'
+    'access.tokens',
+    'revision.draft',
+    'revision.publish',
+    'revision.approval',
+    'revision.history',
+    'projects',
+    'project.slug',
+    'project.import',
+    'project.export',
+    'project.archive'
 ] as const
 
 export type HelpTopic = (typeof HELP_TOPICS)[number]

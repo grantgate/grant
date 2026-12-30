@@ -11,6 +11,7 @@ import type { ConfigCheck, PublishedConfig } from '../api.ts'
 import type { Conflict } from '../draft-merge.ts'
 import type { DraftState } from '../draft-saver.ts'
 import { whyText } from '../error-text.ts'
+import { HelpButton } from '../help-button.tsx'
 import { currentLocale } from '../i18n.ts'
 import { ErrorNote, Issues } from '../ui.tsx'
 
@@ -107,9 +108,15 @@ function Standing(props: DraftBarProps) {
     if (held === 'pending_approval') {
         return (
             <>
-                <span role="status">
-                    {t('draft.waitingApproval')}
-                    {unsaved && t('draft.waitingUnsaved')}
+                <span className="draftbar__said">
+                    <span role="status">
+                        {t('draft.waitingApproval')}
+                        {unsaved && t('draft.waitingUnsaved')}
+                    </span>
+                    <HelpButton
+                        topic="revision.approval"
+                        name={t('config.waitingHeading', { ns: 'settings' })}
+                    />
                 </span>
                 <span className="draftbar__do">
                     {unsaved && (
@@ -159,31 +166,34 @@ function Standing(props: DraftBarProps) {
                     {t('draft.draftOfRevision', { number: (published?.number ?? 0) + 1 })}
                 </Stamp>
             )}
-            <span role="status">
-                {status === 'failed' ? (
-                    <>
-                        {t('draft.saveFailed', { why: why(state.error) })}{' '}
-                        {state.retrying ? t('draft.retrying') : t('draft.changeOrRetry')}
-                    </>
-                ) : status !== 'saved' ? (
-                    t('draft.saving')
-                ) : props.unfinished ? (
-                    t('draft.notSaved', { why: t(props.unfinished) })
-                ) : (
-                    <>
-                        {published
-                            ? t('draft.unpublishedChange', { count: changes })
-                            : t('draft.nothingPublished')}
-                        {state.savedAt !== null &&
-                            t('draft.savedAt', {
-                                time: new Date(state.savedAt).toLocaleTimeString(currentLocale(), {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                    hourCycle: 'h23'
-                                })
-                            })}
-                    </>
-                )}
+            <span className="draftbar__said">
+                <span role="status">
+                    {status === 'failed' ? (
+                        <>
+                            {t('draft.saveFailed', { why: why(state.error) })}{' '}
+                            {state.retrying ? t('draft.retrying') : t('draft.changeOrRetry')}
+                        </>
+                    ) : status !== 'saved' ? (
+                        t('draft.saving')
+                    ) : props.unfinished ? (
+                        t('draft.notSaved', { why: t(props.unfinished) })
+                    ) : (
+                        <>
+                            {published
+                                ? t('draft.unpublishedChange', { count: changes })
+                                : t('draft.nothingPublished')}
+                            {state.savedAt !== null &&
+                                t('draft.savedAt', {
+                                    time: new Date(state.savedAt).toLocaleTimeString(currentLocale(), {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        hourCycle: 'h23'
+                                    })
+                                })}
+                        </>
+                    )}
+                </span>
+                <HelpButton topic="revision.draft" name={t('config.draftHeading', { ns: 'settings' })} />
             </span>
             <span className="draftbar__do">
                 {status === 'failed' && (

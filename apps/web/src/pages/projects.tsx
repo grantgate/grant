@@ -8,6 +8,7 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { apiFor } from '../api.ts'
+import { HelpBox } from '../help-button.tsx'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
@@ -15,7 +16,7 @@ export function Projects() {
     const { t } = useTranslation('settings')
 
     return (
-        <OrgGate title={t('projects.title')} wide>
+        <OrgGate title={t('projects.title')} help="projects" wide>
             {(me, organization) => (
                 // The gate says why it stopped; the list and the form belong to the organization it opened in,
                 // and stay (what was typed included) until it works there again.
@@ -196,14 +197,16 @@ function ProjectList({
                             onChange={(event) => setName(event.target.value)}
                             placeholder={t('projects.namePlaceholder')}
                         />
-                        <Field
-                            label={t('projects.slug')}
-                            hint={t('projects.slugHint')}
-                            className="font-mono"
-                            value={slug}
-                            onChange={(event) => setSlug(event.target.value)}
-                            placeholder={t('projects.slugPlaceholder')}
-                        />
+                        <HelpBox topic="project.slug" name={t('projects.slug')}>
+                            <Field
+                                label={t('projects.slug')}
+                                hint={t('projects.slugHint')}
+                                className="font-mono"
+                                value={slug}
+                                onChange={(event) => setSlug(event.target.value)}
+                                placeholder={t('projects.slugPlaceholder')}
+                            />
+                        </HelpBox>
                         <Button type="submit" variant="main" disabled={busy || organization.stopped}>
                             {t('projects.create')}
                         </Button>

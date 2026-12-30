@@ -914,7 +914,7 @@
         "denied": "Only project admins of this project and the organization's owners and admins can see and change who holds roles in it.",
         "deniedHelp": "Ask a project admin, or an owner or admin of the organization.",
         "lede": "Who holds which roles here, until when, and who gave them.",
-        "implicit": "Owners and admins of the organization can do everything in this project without being listed here.",
+        "implicit": "Owners and admins of the organization have a Project admin's rights here without being listed. An action or environment that names only people can still leave them out.",
         "changesApply": "Changes here apply at once. They are written to the Audit page, not to the draft.",
         "person": "Person",
         "roles": "Roles here",
@@ -944,8 +944,8 @@
         "everyoneHasRoles": "Everyone in this organization already holds a role here.",
         "rolesLabel": "Roles in this project",
         "roleDescription": {
-            "project_admin": "Can configure and publish this project, give roles, run and approve actions, cancel runs, read and export the audit log, write secrets and manage tokens.",
-            "builder": "Can configure and publish this project, create releases, read the audit log and write secrets.",
+            "project_admin": "Can configure and publish this project, create releases, give roles, run and approve actions, cancel anyone's run and read the audit log.",
+            "builder": "Can configure and publish this project, create releases and read the audit log.",
             "deployer": "Can create releases, run actions and cancel their own runs.",
             "approver": "Can approve runs and read the audit log.",
             "viewer": "Can read this project and change nothing."
@@ -972,7 +972,7 @@
         "removeWarning": "They lose what those roles allow at once.",
         "selfWarning": "You are taking away your own Project admin role. You will no longer be able to see or change who holds roles unless another Project admin, or an organization owner or admin, gives it back.",
         "selfOnlyAdminWarning": "You are taking away your own Project admin role. Afterwards only owners and admins of the organization can give roles here.",
-        "keepThroughOrg": "You keep every right in this project through your organization role.",
+        "keepThroughOrg": "You keep a Project admin's rights in this project through your organization role.",
         "onlyAdminWarning": "Afterwards only owners and admins of the organization can give roles here.",
         "save": "Save changes",
         "taking": "Taking roles away…",

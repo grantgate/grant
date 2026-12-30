@@ -57,7 +57,12 @@ const open = () => {
 }
 const panel = () => window.document.querySelector<HTMLElement>('.helppanel')
 const title = () => panel()?.querySelector('h2')?.textContent
-const mark = () => window.document.querySelector<HTMLElement>('main .helpbtn') as HTMLElement
+/** The `?` of the page itself: the draft bar above each page of the builder has one too. */
+const pageMarks = () =>
+    [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')].filter(
+        (each) => !each.closest('.draftbar')
+    )
+const mark = () => pageMarks()[0] as HTMLElement
 const buttonSaying = (words: string, within: ParentNode = window.document) =>
     [...within.querySelectorAll('button')].find(
         (each) => each.textContent === words || each.getAttribute('aria-label') === words
@@ -482,7 +487,7 @@ describe('the help drawer', () => {
             router.history.push('/projects/web/configure/release-types/release')
         })
         await settle()
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         const headings = [
             'How releases arrive',
             'Which tags',
@@ -522,7 +527,7 @@ describe('the help drawer', () => {
             router.history.push('/projects/web/configure/actions/ship')
         })
         await settle()
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         const headings = [
             'The button',
             'Where the button is offered',
@@ -561,7 +566,7 @@ describe('the help drawer', () => {
             router.history.push('/projects/web/configure/rules/patch')
         })
         await settle()
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         const headings = ['Rules', 'When', 'Where it applies', 'Then', 'Reason']
         expect(marks()).toHaveLength(headings.length)
         for (const [at, heading] of headings.entries()) {
@@ -577,7 +582,7 @@ describe('the help drawer', () => {
             routing: [{ id: 'all', when: 'true', channels: ['team'] }]
         })
         await render('/projects/web/configure/channels', true)
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         const headings = ['Channels', 'Who hears it', 'Anything else goes to', 'Try it']
         expect(marks()).toHaveLength(headings.length)
         for (const [at, heading] of headings.entries()) {
@@ -612,7 +617,7 @@ describe('the help drawer', () => {
             cards: [{ event: 'release.ready', blocks: [{ type: 'divider' }] }]
         })
         await render('/projects/web/configure/cards', true)
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         const headings = ['Cards', 'Which card is used', 'When there is more to say', 'The blocks of a card']
         expect(marks()).toHaveLength(headings.length)
         for (const [at, heading] of headings.entries()) {
@@ -624,7 +629,7 @@ describe('the help drawer', () => {
     it('says what a variable is, what its name may be and where a secret is kept', async () => {
         server.draft = draftAt(1, starterDocument(1, { slug: 'web', name: 'Web' }))
         await render('/projects/web/configure/variables', true)
-        const marks = () => [...window.document.querySelectorAll<HTMLElement>('main .helpbtn')]
+        const marks = () => pageMarks()
         for (const [at, heading] of ['Variables and secrets', 'Secrets'].entries()) {
             await click(marks()[at])
             expect(title()).toBe(heading)
@@ -639,15 +644,68 @@ describe('the help drawer', () => {
         ['/projects/web/access', 'Roles in this project'],
         ['/members', 'Members'],
         ['/account/passkeys', 'Passkeys'],
-        ['/tokens', 'API tokens']
+        ['/tokens', 'API tokens'],
+        ['/projects', 'Projects'],
+        ['/import', 'Importing a project'],
+        // A template that is not there: the page writes its own heading then, as it does for one that is.
+        ['/import?template=gone', 'Importing a project'],
+        ['/projects/web/export', 'Exporting a project']
     ])('says what %s is for, beside its heading', async (path, heading) => {
-        server.permissions = [...server.permissions, 'org.manage', 'token.manage', 'project.access.manage']
+        server.permissions = [
+            ...server.permissions,
+            'org.manage',
+            'token.manage',
+            'project.access.manage',
+            'project.create',
+            'project.configure'
+        ]
         await render(path, true)
 
         expect(mark().closest('.helphead')?.querySelector('h1')).not.toBeNull()
         await click(mark())
         expect(title()).toBe(heading)
     })
+
+    it('says what a slug is, where a project is named', async () => {
+        server.permissions = [...server.permissions, 'project.create']
+        await render('/projects', true)
+
+        await click(window.document.querySelector<HTMLElement>('main [data-help="project.slug"] .helpbtn'))
+        expect(title()).toBe('Slug')
+    })
+
+    it('says what archiving stops, where it asks whether to', async () => {
+        await render('/projects/web', true)
+
+        await click(buttonSaying('Archive project'))
+        await click(window.document.querySelector<HTMLElement>('main [aria-label="Help: Archive project"]'))
+        expect(title()).toBe('Archiving a project')
+    })
+
+    it('says what the draft is, from the bar above every page of the builder', async () => {
+        await open()
+
+        await click(window.document.querySelector<HTMLElement>('.draftbar .helpbtn'))
+        expect(title()).toBe('Draft')
+    })
+
+    it.each([
+        ['draft', 'Draft', 'Publishing'],
+        ['pending_approval', 'Waiting for approval', 'Waiting for approval']
+    ] as const)(
+        'says on the project page what a %s revision is, and the history',
+        async (status, heading, text) => {
+            server.draft = { ...draftAt(1, starterDocument(1, { slug: 'web', name: 'Web' })), status }
+            await render('/projects/web', true)
+
+            await click(window.document.querySelector<HTMLElement>(`main [aria-label="Help: ${heading}"]`))
+            expect(title()).toBe(text)
+            await click(
+                window.document.querySelector<HTMLElement>('main [aria-label="Help: Revision history"]')
+            )
+            expect(title()).toBe('Revision history')
+        }
+    )
 
     it('stands the ? of a box after the last line of its words, where they are drawn', async () => {
         server.draft = draftAt(1, {

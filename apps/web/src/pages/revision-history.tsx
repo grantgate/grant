@@ -5,6 +5,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, apiFor, isRefused } from '../api.ts'
+import { HelpButton } from '../help-button.tsx'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { ErrorNote } from '../ui.tsx'
@@ -81,17 +82,20 @@ export function RevisionHistory({
     const items = refused ? undefined : history.data?.pages.flatMap((page) => page.items)
 
     return (
-        <section aria-label={t('history.aria')} className="space-y-2">
-            <Button
-                size="s"
-                aria-expanded={expanded}
-                onClick={() => {
-                    setExpanded(!expanded)
-                    select(null)
-                }}
-            >
-                {expanded ? t('history.hide') : t('history.show')}
-            </Button>
+        <section aria-label={t('history.aria')} className="space-y-2" data-help="revision.history">
+            <div className="helphead">
+                <Button
+                    size="s"
+                    aria-expanded={expanded}
+                    onClick={() => {
+                        setExpanded(!expanded)
+                        select(null)
+                    }}
+                >
+                    {expanded ? t('history.hide') : t('history.show')}
+                </Button>
+                <HelpButton topic="revision.history" name={t('history.aria')} />
+            </div>
             {expanded && (
                 <>
                     {history.isPending && <p>{t('history.loading')}</p>}

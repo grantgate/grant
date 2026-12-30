@@ -130,7 +130,7 @@ describe('the access page', () => {
         ]
         await render('/projects/web/access')
         expect(container.querySelector('h1')?.textContent).toBe('Access')
-        expect(text()).toContain('Owners and admins of the organization can do everything')
+        expect(text()).toContain("Owners and admins of the organization have a Project admin's rights here")
         expect(text()).toContain('Changes here apply at once.')
         expect(text()).toContain('Kim Duarte')
         expect(text()).toContain('kim@acme.test')
@@ -479,7 +479,7 @@ describe('the access page', () => {
         expect(document.activeElement?.textContent).toBe('Change roles Priya Raman')
     })
 
-    it('tells an organization admin they keep every right when they drop their own Project admin role', async () => {
+    it('tells an organization admin they keep a Project admin’s rights when they drop their own Project admin role', async () => {
         server.permissions = ['org.manage', 'project.access.manage']
         server.projectPermissions = ['project.access.manage']
         server.projectAccess = [person('u-owner', ['project_admin'])]
@@ -487,7 +487,9 @@ describe('the access page', () => {
         await press('Change roles Alice Moreau')
         await tick('Viewer')
         await tick('Project admin')
-        expect(dialogText()).toContain('You keep every right in this project through your organization role.')
+        expect(dialogText()).toContain(
+            "You keep a Project admin's rights in this project through your organization role."
+        )
         expect(dialogText()).not.toContain('You are taking away')
         expect(button('Save changes')?.disabled).toBe(false)
     })

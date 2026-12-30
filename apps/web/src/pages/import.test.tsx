@@ -344,7 +344,7 @@ describe('importing a project', () => {
         })
         expect(router.state.location.pathname).toBe('/projects/shop')
         expect(container.textContent).toContain(
-            'Imported Shop as a draft. Publishing it reports the connections still to bind. Grant cannot store the secrets it names yet, so actions that use them fail when run. Review it, then publish it.'
+            'Imported Shop as a draft. Publishing it reports the connections still to bind. Add the secrets it names to the connections that use them: what needs a missing one fails. Review it, then publish it.'
         )
     })
 
@@ -369,7 +369,7 @@ describe('importing a project', () => {
         expect(container.textContent).toContain(
             'This organization has no github connection yet: leave it for later.'
         )
-        expect(container.textContent).toContain("Grant cannot store a project's secret values yet.")
+        expect(container.textContent).toContain('The file holds only the names of these secrets.')
     })
 
     it('does not check an export containing a number that would be sent as null', async () => {

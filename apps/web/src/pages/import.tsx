@@ -20,6 +20,7 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import type { SettingsErrorWord } from '../error-words.ts'
+import { HelpButton } from '../help-button.tsx'
 import { Markdown } from '../markdown.tsx'
 import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -49,6 +50,7 @@ export function ImportProject() {
     return (
         <OrgGate
             title={t('import.title')}
+            help="project.import"
             permission="project.create"
             wide
             ownHeading={templateId !== undefined}
@@ -78,13 +80,23 @@ export function ImportProject() {
                         <Importer key={templateId ?? 'plain'} organization={organization} />
                     ) : (
                         <>
-                            {templateId !== undefined && <h1 className="title">{t('import.title')}</h1>}
+                            {templateId !== undefined && <Heading words={t('import.title')} />}
                             <p>{t('import.plainRole')}</p>
                         </>
                     )}
                 </>
             )}
         </OrgGate>
+    )
+}
+
+/** The heading of a page opened on a template, which writes its own: with the page's `?`, as the gate's has. */
+function Heading({ words }: { words: string }) {
+    return (
+        <div className="helphead">
+            <h1 className="title">{words}</h1>
+            <HelpButton topic="project.import" name={words} />
+        </div>
     )
 }
 
@@ -399,7 +411,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     if (templateId !== undefined && template.isError && template.data === undefined) {
         return (
             <>
-                <h1 className="title">{t('import.title')}</h1>
+                <Heading words={t('import.title')} />
                 <section className="sections" aria-label={t('import.template')}>
                     <ImportErrorNote error={template.error} />
                     <button type="button" className="underline" onClick={() => void template.refetch()}>
@@ -427,11 +439,11 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     return (
         <>
             {templateId && (
-                <h1 className="title">
-                    {t('import.newFrom', {
+                <Heading
+                    words={t('import.newFrom', {
                         template: template.data?.metadata?.name ?? t('import.aTemplate')
                     })}
-                </h1>
+                />
             )}
             <div className="sections">
                 {templateId && (
