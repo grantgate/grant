@@ -175,6 +175,32 @@ describe('which tags', () => {
         expect(page()).toContain('This pattern cannot be used: missing closing )')
     })
 
+    it('says in Thai why a pattern that Grant itself refuses cannot be read', async () => {
+        await chooseLocale('th', false)
+        const value = '(?:abcdefg){1000}'.repeat(15)
+        await open({ ...base, matching: { tagPattern: { syntax: 'regex', value } } })
+
+        expect(page()).toContain('ใช้ pattern นี้ไม่ได้: regex นี้ใหญ่เกินไป')
+        expect(page()).not.toContain('Regex is too large')
+        await chooseLocale('en', false)
+    })
+
+    it('says in Thai why a branch or a version pattern cannot be read', async () => {
+        await chooseLocale('th', false)
+        await open({
+            ...base,
+            matching: { ...base.matching, branches: ['release/['] },
+            // One Grant refuses itself: of what RE2 refuses, only RE2's own reason is said.
+            version: { scheme: 'regex', pattern: '(?:abcdefg){1000}'.repeat(15) }
+        })
+
+        expect(page()).toContain('ใช้ pattern นี้ไม่ได้: `release/[` ไม่ใช่ glob ที่ถูกต้อง')
+        expect(page()).toContain('ใช้ pattern นี้ไม่ได้: regex นี้ใหญ่เกินไป')
+        expect(page()).not.toContain('Regex is too large')
+        expect(page()).not.toContain('is not a valid')
+        await chooseLocale('en', false)
+    })
+
     it('holds one that takes every tag, and keeps what was there before it was typed', async () => {
         await open()
         const input = field('Tags that are releases')

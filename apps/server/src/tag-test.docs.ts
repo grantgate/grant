@@ -2,8 +2,14 @@
 
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { joinedWords } from './words.docs.ts'
 
-const refusal = z.strictObject({ code: z.string(), message: z.string(), hint: z.string().optional() })
+const refusal = z.strictObject({
+    code: z.string(),
+    message: z.string(),
+    words: joinedWords.optional(),
+    hint: z.string().optional()
+})
 
 const version = z.strictObject({
     scheme: z.enum(['semver', 'calver', 'regex', 'none']),

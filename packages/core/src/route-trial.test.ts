@@ -236,6 +236,21 @@ describe('trying where an event would go', () => {
         expect(results([{ when: "event.release.status == 'ready'" }], picked)).toEqual(['matched'])
     })
 
+    it('carries what names why a route failed, unless something was taken out of the sentence', () => {
+        const why = (pattern: string) =>
+            tried([{ when: `event.release.tag.matches('${pattern}')` }]).routes[0]
+
+        expect(why('(')).toMatchObject({
+            result: 'failed',
+            words: { id: 'EXP-130.regex_reason', params: { pattern: '(' } }
+        })
+        // A name would show what the sentence no longer does.
+        const hidden = why(`ghp_${'a1B2'.repeat(9)}(`)
+        expect(hidden).toMatchObject({ result: 'failed' })
+        expect(hidden?.message).not.toContain('a1B2a1B2')
+        expect(hidden).not.toHaveProperty('words')
+    })
+
     it('says a route fails as it would, and then gives the default channel nothing', () => {
         const routes = [{ when: "event.release.type.matches('(')", stop: true }, { when: 'true' }]
         const { routes: read, channels } = tried(routes)

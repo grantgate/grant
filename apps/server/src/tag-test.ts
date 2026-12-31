@@ -103,7 +103,12 @@ function asSent(asked: Asked['source']): { source: Asked['source']; warning?: st
     return { source, ...(said.length > 0 && { warning: said.join(' ') }) }
 }
 
-const refusalOf = ({ code, message, hint }: AnnounceError) => ({ code, message, ...(hint && { hint }) })
+const refusalOf = ({ code, message, words, hint }: AnnounceError) => ({
+    code,
+    message,
+    ...(words && { words }),
+    ...(hint && { hint })
+})
 
 const versionOf = ({ scheme, raw, major, minor, patch, prerelease, build }: ReleaseVersion) => ({
     scheme,

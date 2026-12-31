@@ -209,6 +209,19 @@ describe('trying where an event would go', () => {
         expect(answer()).toContain('Failures: cannot be judged, so it sends nothingToo much.')
     })
 
+    it('says why a route could not be judged in Thai', async () => {
+        const words = { id: 'EXP-200.int' }
+        const message = 'int() needs a whole number, such as "42"'
+        server.routeTest = () =>
+            json(200, { routes: [{ id: 'failures', result: 'failed', message, words }], channels: [] })
+        await chooseLocale('th', false)
+        await open()
+        await go()
+
+        expect(section().textContent).toContain('int() ต้องรับจำนวนเต็ม เช่น "42"')
+        expect(section().textContent).not.toContain(message)
+    })
+
     it('says that it ran out, and claims nothing of who gets it', async () => {
         server.routeTest = () =>
             json(200, { routes: [{ id: 'failures', result: 'not_tried' }], channels: [] })

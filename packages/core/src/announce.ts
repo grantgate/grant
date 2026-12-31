@@ -13,6 +13,7 @@ import {
     type ReleaseType,
     takesSent
 } from '@grantgate/config-model'
+import { type Joined, said } from '@grantgate/words'
 import type {
     Clock,
     IdGenerator,
@@ -27,6 +28,7 @@ import { keptAuthors, sameAuthors } from './release-authors.ts'
 import { changeEntry, keptBuildUrl, keptChanges, sameChanges } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import {
+    type BrokenType,
     decideMatch,
     type FieldIssue,
     type FieldValue,
@@ -107,6 +109,8 @@ export interface AnnounceError {
         | 'release.contended'
     status: 409 | 422 | 503
     message: string
+    /** Of `message`, where it joins sentences that have ids. */
+    words?: Joined
     hint?: string
     details?: unknown
 }
@@ -320,20 +324,33 @@ function matchError(input: TagRead, match: Exclude<TypeMatch, { ok: true }>): An
                 hint: 'Make the tag patterns of these release types not overlap, or pass the type.',
                 details: { types: match.types }
             }
-        case 'invalid_pattern':
+        case 'invalid_pattern': {
+            const each = match.types.map(unusable)
+
             return {
                 ...base,
                 code: 'release.invalid_pattern',
-                message: match.types
-                    .map(
-                        (type) =>
-                            `The ${type.part} of release type ${type.type} cannot be used: ${type.message}`
-                    )
-                    .join('; '),
+                message: each.map(({ message }) => message).join('; '),
+                words: { message: each.flatMap(({ words }) => words) },
                 hint: `Fix the ${[...new Set(match.types.map((type) => type.part))].join(' and ')} in the release type settings and publish.`,
-                details: { types: match.types }
+                details: { types: match.types.map(({ words, ...type }) => type) }
             }
+        }
     }
+}
+
+/** The parts as the saying picks among them. */
+const PART_WORDS = { 'tag pattern': 'tag', 'version format': 'version', branches: 'branches' } as const
+
+/** One type that cannot be used: which part of it, and then why, in the sentence that names that. */
+function unusable({ type, part, message, words }: BrokenType) {
+    const lead = `The ${part} of release type ${type} cannot be used:`
+    const { words: named } = said('release.unusable_part', {
+        params: { part: PART_WORDS[part], type },
+        message: lead
+    })
+
+    return { message: [lead, message].join(' '), words: [named, words ?? { english: message }] }
 }
 
 type TagMatch = { ok: true; type: ReleaseType; version: ReleaseVersion } | { ok: false; error: AnnounceError }

@@ -10,7 +10,8 @@ import { emptied } from '../action-facts.ts'
 import { isItemList, isObject, keyOf, member, type Path, strings } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
 import { sourcesOf } from '../release-type-facts.ts'
-import { readPattern } from '../tag-pattern.ts'
+import { shownWords } from '../server-words.ts'
+import { type PatternReading, readPattern } from '../tag-pattern.ts'
 import { neverMatches } from '../tag-verdict.ts'
 import { useUnfinished } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
@@ -29,6 +30,9 @@ export interface TypeForm {
     found: (...path: string[]) => Located[]
     put: (path: Path, value: unknown, kind?: 'typing' | 'choice') => void
 }
+
+/** Why a pattern cannot be read, in the page's language where Grant wrote the sentence. */
+const reasonOf = ({ wrong, words }: PatternReading) => wrong && shownWords(words, 'message', wrong).text
 
 /** Whether a member is one a field can write into: an object, or nothing yet. */
 const holds = (value: unknown) => value === undefined || isObject(value)
@@ -179,6 +183,7 @@ function Pattern({ type, live, found, put }: TypeForm) {
     const now = { syntax: (syntax ?? 'glob') as Syntax, value: (value ?? '') as string }
     const shown = held ?? now
     const reading = readPattern(shown.syntax, shown.value)
+    const why = reasonOf(reading)
     // While one is held, what was there before it stays the earlier one.
     const come = () => {
         if (!held) setEarlier(now)
@@ -208,7 +213,7 @@ function Pattern({ type, live, found, put }: TypeForm) {
             <Labelled
                 label={t('releaseTypes.pattern')}
                 help={t(shown.syntax === 'glob' ? 'releaseTypes.patternStars' : 'releaseTypes.patternRegex')}
-                error={reading.wrong ? t('releaseTypes.patternWrong', { why: reading.wrong }) : undefined}
+                error={why ? t('releaseTypes.patternWrong', { why }) : undefined}
                 found={found('matching', 'tagPattern')}
             >
                 {(tied) => (
@@ -295,7 +300,7 @@ function Branches({ type, live, found, put }: TypeForm) {
     if (!(value === undefined || (Array.isArray(value) && list.length === value.length))) {
         return <Unwritable what={t('releaseTypes.branches')} />
     }
-    const wrong = list.map((glob) => readPattern('glob', glob).wrong).find(Boolean)
+    const wrong = list.map((glob) => reasonOf(readPattern('glob', glob))).find(Boolean)
     // The server matches a branch as it is written: one that no branch's name can be is said to match none.
     const dead = list.find(neverMatches)
 
@@ -394,7 +399,9 @@ export function Version({ type, live, found, put }: TypeForm) {
 
         if (!written(value)) return <Unwritable what={t(label)} />
         const wrong =
-            name === 'pattern' && typeof value === 'string' ? readPattern('regex', value).wrong : undefined
+            name === 'pattern' && typeof value === 'string'
+                ? reasonOf(readPattern('regex', value))
+                : undefined
 
         return (
             <Labelled

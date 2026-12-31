@@ -84,6 +84,25 @@ const failed = { event: 'run.finished', status: 'failed', releaseType: 'web', en
 const ready = { event: 'release.ready', releaseType: 'web' }
 
 describe('trying the routes of a draft', () => {
+    it('answers what names why a route cannot be judged', async () => {
+        const document = await published()
+        const routing = [{ id: 'bad', when: "event.status.matches('(')", channels: ['oncall'] }]
+
+        const { body } = await tried({ document: { ...document, routing }, ...ready })
+
+        expect(body.routes).toEqual([
+            {
+                id: 'bad',
+                result: 'failed',
+                message: expect.stringContaining('RE2'),
+                words: {
+                    id: 'EXP-130.regex_reason',
+                    params: { pattern: '(', reason: 'missing closing )' }
+                }
+            }
+        ])
+    })
+
     it('says which routes match and who gets the card', async () => {
         const document = await published()
 

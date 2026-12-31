@@ -157,6 +157,7 @@ export interface RouteTest {
         id: string
         result: 'matched' | 'not_matched' | 'depends' | 'failed' | 'not_reached' | 'not_tried'
         message?: string
+        words?: Words
     }[]
     channels: { id: string; sure: boolean; routes: string[]; default: boolean; actions: string[] }[]
 }
@@ -172,7 +173,7 @@ export interface RuleTest {
 /** What one release type makes of a tag: the version it reads, or why it does not take it. */
 export interface TagRead {
     version: TagVersion | null
-    refusal: { code: string; message: string } | null
+    refusal: { code: string; message: string; words?: Joined } | null
 }
 
 export interface TagVersion {

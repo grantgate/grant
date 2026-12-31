@@ -160,14 +160,14 @@ export function TagTester({ type }: { type: Item }) {
     const ownWhy = ({ own }: Read) => {
         const words = own.refusal && REASONS[own.refusal.code as keyof typeof REASONS]
 
-        return words ? t(words) : own.refusal?.message
+        return words ? t(words) : own.refusal && <Finding issue={own.refusal} />
     }
     /** Why a row is not taken: what the answer refuses it for, else what this type makes of it. */
     const why = (read: Read) => {
         if (read.verdict !== 'refused') {
             return read.own.refusal ? ownWhy(read) : read.split && splitWords(read.split)
         }
-        if (!read.twice || read.own.refusal) return read.refusal?.message
+        if (!read.twice || read.own.refusal) return read.refusal && <Finding issue={read.refusal} />
 
         return t('releaseTypes.twice', { count: read.others.length, names: listOf(read.others.map(named)) })
     }
@@ -234,7 +234,7 @@ export function TagTester({ type }: { type: Item }) {
                             {/* The answer first; what this type alone would say comes after it. */}
                             {typedRead.verdict === 'refused' &&
                                 (!typedRead.twice || typedRead.own.refusal) && (
-                                    <p>{typedRead.refusal?.message}</p>
+                                    <p>{typedRead.refusal && <Finding issue={typedRead.refusal} />}</p>
                                 )}
                             {typedRead.own.refusal && <p>{ownWhy(typedRead)}</p>}
                             {typedRead.split ? (

@@ -1242,5 +1242,10 @@ export const SAYINGS = {
     'CARD-208.no_label': { fields: message, params: {} },
     'CARD-208.no_alt': { fields: message, params: {} },
     'CARD-209': { fields: message, params: { zone: 'string' } },
-    'CARD-301': { fields: message, params: {} }
+    'CARD-301': { fields: message, params: {} },
+    // Which part of a release type cannot be used, before why (packages/core/src/announce.ts).
+    'release.unusable_part': {
+        fields: message,
+        params: { part: ['tag', 'version', 'branches'], type: 'string' }
+    }
 } as const satisfies Record<string, Saying>
