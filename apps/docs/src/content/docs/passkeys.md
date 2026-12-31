@@ -15,7 +15,9 @@ Some changes need you to confirm that it is you, now, with a passkey. This is ca
   (`PUT /api/v1/projects/{project}/access/{userId}`). Another role, or taking roles away, needs none;
 - setting or deleting a [secret a project keeps](/connectors/http/#secrets-a-project-keeps) under a name
   that can reach a protected environment;
-- setting the secret of the [older release route](/older-release-route/).
+- setting the secret of the [older release route](/older-release-route/);
+- loosening who may use a [connection](/connections/#changing-a-limit): every project, one project more, or
+  protected environments only turned off.
 
 Cancelling a run needs none: whoever asked for it, a project admin or an organization owner or admin can stop
 one that waits for approval without a passkey.
@@ -49,7 +51,8 @@ ask each new member to add a passkey.
 Passkeys are off with `GRANT_AUTH_PASSKEY=false`, and browsers refuse them where `GRANT_BASE_URL` is plain
 `http` (other than `localhost`) or an IP address. There is no other way to step up, so on such a server every
 change listed above is refused: no protected environment can be published, nobody can be made an owner or
-admin, and nobody can be made `project_admin` over the access route. Grant says so when it starts.
+admin, nobody can be made `project_admin` over the access route, and no limit of a connection can be
+loosened. Grant says so when it starts.
 Serve Grant over `https` on a host name, with passkeys on.
 
 ## A lost passkey

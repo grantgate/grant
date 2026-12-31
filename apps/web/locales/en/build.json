@@ -1207,6 +1207,14 @@
         "resultMode": "the result mode {mode}",
         "clearedJoin": "; "
     },
+    "through": {
+        "shutChoice": "{name} (not for this project)",
+        "protectedChoice": "{name} (protected environments only)",
+        "shutChosen": "This project may not use the connection chosen, so nothing would go through it. An owner or admin of the organization can add the project on the connection’s page.",
+        "shutHelp": "A connection marked “not for this project” is limited to other projects. An owner or admin of the organization can add this one on the connection’s page.",
+        "someNotSent": "This connection sends only to protected environments, so nothing is sent through it for {places}.",
+        "noneSent": "This connection sends only to protected environments, and this action has none, so it would not be sent at all."
+    },
     "mapping": {
         "notShown": "What it sends is not written as the builder can show it. Correct it in the JSON.",
         "sentNothing": "{name} is sent nothing.",

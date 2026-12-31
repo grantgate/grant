@@ -17,4 +17,6 @@ Grant tests each connection again every 15 minutes, and soon after it is added o
 
 One that the published configuration of a project uses cannot be deleted. A draft that uses it does not keep it.
 
+An owner or admin can limit one on its page: to chosen projects, to sending only to protected environments, or both. A project created later is not in the list until it is added. Where staging and production need different limits, use two connections.
+
 **Example:** `GitHub (acme)` for the workflows of the organization's repositories, chosen by the actions of several projects.

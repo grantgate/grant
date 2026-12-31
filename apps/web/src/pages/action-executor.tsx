@@ -8,11 +8,12 @@ import { Link } from '@tanstack/react-router'
 import type { TFunction } from 'i18next'
 import { useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { actionsOf, capital } from '../action-facts.ts'
+import { actionsOf, capital, environmentsOf } from '../action-facts.ts'
 import type { ExecutorKindView } from '../api.ts'
 import { joinAnd } from '../builder-words.ts'
+import { choiceHelp, choiceName, shut } from '../connection-choice.ts'
 import { Dialog } from '../dialog.tsx'
-import { isObject, member, type Step } from '../draft-document.ts'
+import { isObject, member, type Step, strings } from '../draft-document.ts'
 import { ErrorNote } from '../ui.tsx'
 import type { SectionForm } from './action-basics.tsx'
 import { useExecutors } from './actions.tsx'
@@ -109,11 +110,12 @@ function retargeted(action: Item, live: Item | undefined, to: Target, back: Left
 export function ExecutorSection({ action, published, document, canEdit, found, put }: SectionForm) {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { client, organization } = builder
+    const { client, organization, project } = builder
     const { kinds } = useExecutors(builder)
+    // By this project, so that each says whether it may use it.
     const connections = useQuery({
-        queryKey: ['connections', organization],
-        queryFn: () => client.connections()
+        queryKey: ['connections', organization, project],
+        queryFn: () => client.connections(project)
     })
     const [asked, setAsked] = useState<{ to: Target; cleared: string[] }>()
     const left = useRef(new Map<string, Left>())
@@ -156,6 +158,16 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
     const row = rows.find((each) => each.id === connection)
     const unset = !connection && capabilitiesOf(kind)?.connection === true
     const live = actionsOf(published).find((each) => each.id === action.id)
+    const on = strings(member(action.availability, 'environments'))
+    const places = environmentsOf(document).filter((place) => on.includes(place.id))
+    // What is published through one the project has since lost can be gone back to: it only warns.
+    const publishedThrough = member(live?.executor, 'connection')
+    const limits = choiceHelp(
+        rows.filter((each) => offeredBy(each.id).length),
+        row,
+        t,
+        places
+    )
     // Left in this visit and not offered here: still to be chosen, as the question said it could.
     const had = [...left.current.keys()].filter(
         (each) => each !== kind && !offered.some((executor) => executor.kind === each)
@@ -207,7 +219,7 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
         <fieldset className="actform edits" disabled={!canEdit}>
             <Labelled
                 label={t('executor.connection')}
-                help={status}
+                help={[status, limits].filter(Boolean).join(' ') || undefined}
                 found={found(['executor', 'connection'])}
             >
                 {(tied) => (
@@ -226,8 +238,14 @@ export function ExecutorSection({ action, published, document, canEdit, found, p
                         {rows
                             .filter((each) => offeredBy(each.id).length)
                             .map((each) => (
-                                <option key={each.id} value={each.id}>
-                                    {each.name}
+                                <option
+                                    key={each.id}
+                                    value={each.id}
+                                    disabled={
+                                        shut(each) && each.id !== connection && each.id !== publishedThrough
+                                    }
+                                >
+                                    {choiceName(each.name, each, t, places)}
                                 </option>
                             ))}
                         {connection && !offeredBy(connection).length && (
