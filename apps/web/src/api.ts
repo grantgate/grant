@@ -676,6 +676,27 @@ export interface ConnectionWrite {
     /** The projects that may use it, null for every project. */
     projectIds?: string[] | null
     protectedOnly?: boolean
+    /** With tighter limits: the code of what the refusal before said they stop. */
+    confirmStoppedUses?: string
+}
+
+/** One place of a published configuration that tighter limits would stop. */
+export interface StoppedUse {
+    kind: 'source' | 'health' | 'input' | 'action' | 'channel'
+    /** Of the source, environment, action or channel; an input's is its action's. */
+    id: string
+    input?: string
+    /** The environments lost, where others still go through. */
+    environments?: string[]
+}
+
+/** What the refusal `connection.limits_stop_uses` says would stop. */
+export interface ConnectionStops {
+    projects: Array<{ id: string; slug: string; name: string; uses: StoppedUse[] }>
+    /** Projects that use the connection past the most looked into for one answer. */
+    unread: number
+    /** Projects newly not allowed that keep secrets for it. */
+    keptSecretProjects: number
 }
 
 export interface Imported {
