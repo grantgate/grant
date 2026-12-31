@@ -60,7 +60,10 @@ describe('a wrong condition', () => {
         [
             `release.tag.matches("${'(?:abcdefg){1000}'.repeat(15)}")`,
             /ลดจำนวนการซ้ำ หรือตรวจความยาวด้วย size\(\) \(EXP-130\)$/
-        ]
+        ],
+        // And two of the library's own sentences.
+        ['1 +', 'เงื่อนไขยังเขียนไม่จบ (EXP-101)'],
+        ['release.tag == 1 && !1', 'ใช้ตัวดำเนินการกับค่าชนิดนี้ไม่ได้: !int (EXP-121)']
     ])('is said in Thai: %s', async (source, said) => {
         const found = compileCel(source, 'rule.when').issues[0] as Issue
 

@@ -15,8 +15,9 @@ import { golden } from './golden.ts'
 // of types and templates, and from 97 KB, of compiled patterns (re2-library.ts), which left almost no room
 // under 98 KB. Raised from 99 KB for what tells which names a condition takes for true or false
 // (comparisons.ts), which did not fit in the 46 bytes left. Raised from 100 KB for the ids and parameters that
-// name each refusal, so that a page can say it in another language: about 2 KB of it.
-const GZIP_BUDGET = 102 * 1024
+// name each refusal, so that a page can say it in another language, and from 102 KB for the shapes that name
+// the library's own sentences: about 3 KB of it.
+const GZIP_BUDGET = 104 * 1024
 
 async function bundle(entry: string): Promise<string> {
     const output = await build({

@@ -50,6 +50,7 @@ import {
     withinLargest
 } from './functions.ts'
 import { ExpressionError, type Issue, issue, type Written } from './issues.ts'
+import { libraryWords } from './library-words.ts'
 import { checkPattern, MAX_PATTERN } from './re2-library.ts'
 import { CONVERSIONS, LITERALS, ownMethod, registerStrict, STRICT_NAMES } from './strict.ts'
 
@@ -833,7 +834,12 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     const text = told.startsWith("found no matching overload for 'grant_paths_changed(")
         ? ONE_GLOB
         : told.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
-    const written = typeof text === 'string' ? short(text) : text
+    let written: Written = text
+
+    if (typeof text === 'string') {
+        const { message: whole, words } = libraryWords(text)
+        written = cutDown(whole, words)
+    }
 
     return issue(mapped, written, original && where ? { start: where.start, end: where.end } : undefined)
 }
