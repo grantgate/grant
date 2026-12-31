@@ -45,6 +45,14 @@ export function errorLang(error: unknown): 'en' | undefined {
     return lang ?? refused(error, 'detail', message)?.lang
 }
 
+/** The refusal to draw in parts, where somebody else's English stands inside this language's sentence. */
+export function errorQuoting(error: unknown): { words: unknown; english: string } | undefined {
+    const { message } = (error ?? {}) as { message?: string }
+    if (!refused(error, 'detail', message)?.parts) return undefined
+
+    return { words: (error as ApiError).body.words, english: message as string }
+}
+
 /** What an error says to do, where it says: our own words first, else the hint it has. */
 export function errorHint(error: unknown): string | undefined {
     const { hint, terms } = (error ?? {}) as { hint?: string; terms?: ErrorTerms }

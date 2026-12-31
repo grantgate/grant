@@ -44,7 +44,7 @@ export function sentenceThen(
 }
 
 /** A field of what the server wrote and kept, marked where it is English in a page of another language. */
-export function kept(words: unknown, field: 'message' | 'hint', english: string): ReactNode {
+export function kept(words: unknown, field: 'message' | 'detail' | 'hint', english: string): ReactNode {
     const said = shownWords(words as Words | Joined | undefined, field, english)
     if (said.parts) {
         return inLine(

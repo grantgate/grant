@@ -934,29 +934,32 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 422,
                     code: 'config.invalid',
-                    title: 'The configuration has errors',
-                    detail: 'The draft cannot be read as a configuration, so it cannot be compared. Fix these errors first.',
+                    ...said('config.invalid.compare', {
+                        title: 'The configuration has errors',
+                        detail: 'The draft cannot be read as a configuration, so it cannot be compared. Fix these errors first.'
+                    }),
                     errors: issues
                 })
             }
         }
 
         const newer = issues.find(({ code }) => code === 'CFG-107')
+        const title = 'The revision cannot be read'
+        // A newer Grant adds fields without a new schemaVersion (03 §20), which looks like damage here.
+        const text = newer
+            ? said('config.unreadable.compare_newer', {
+                  params: newer.params as ParamsOf<'config.unreadable.compare_newer'>,
+                  title,
+                  detail: newer.message,
+                  hint: 'Upgrade Grant, or compare other revisions.'
+              })
+            : said('config.unreadable.compare', {
+                  title,
+                  detail: 'This server cannot read what is stored for this revision as a project configuration, so it cannot be compared.',
+                  hint: 'A newer Grant may have written it: upgrade Grant. If not, ask a Grant administrator to check the stored revision.'
+              })
 
-        return {
-            response: problem(c, {
-                status: 409,
-                code: 'config.unreadable',
-                title: 'The revision cannot be read',
-                detail:
-                    newer?.message ??
-                    'This server cannot read what is stored for this revision as a project configuration, so it cannot be compared.',
-                // A newer Grant adds fields without a new schemaVersion (03 §20), which looks like damage here.
-                hint: newer
-                    ? 'Upgrade Grant, or compare other revisions.'
-                    : 'A newer Grant may have written it: upgrade Grant. If not, ask a Grant administrator to check the stored revision.'
-            })
-        }
+        return { response: problem(c, { status: 409, code: 'config.unreadable', ...text }) }
     }
 
     // What changes from one configuration to another, field by field (03 §19.4): by default, what publishing
@@ -994,8 +997,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 503,
                 code: 'config.revision_unavailable',
-                title: 'Could not load what to compare',
-                detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+                ...said('config.compare_unavailable', {
+                    title: 'Could not load what to compare',
+                    detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+                })
             })
         }
 
@@ -1020,8 +1025,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             problem(c, {
                 status: 503,
                 code: 'config.history_unavailable',
-                title: 'Could not load configuration history',
-                detail: 'Try again with the same page parameters.'
+                ...said('config.history_unavailable', {
+                    title: 'Could not load configuration history',
+                    detail: 'Try again with the same page parameters.'
+                })
             })
         let found: Awaited<ReturnType<typeof projectFor>>
         try {

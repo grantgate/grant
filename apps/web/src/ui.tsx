@@ -6,11 +6,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
-import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
+import { errorHint, errorHintLang, errorLang, errorQuoting, errorWord } from './error-text.ts'
 import { HelpButton } from './help-button.tsx'
 import type { HelpTopic } from './help-topics.ts'
 import { signInWithPasskey } from './passkey.ts'
-import { Finding } from './said.tsx'
+import { Finding, kept } from './said.tsx'
 
 export function Page({
     title,
@@ -176,7 +176,14 @@ export function ErrorNote({
     const beside = errorHint(error)
     // What the dashboard says before the server's words, which may be in another language than its own.
     const { lead } = error as { lead?: string }
-    const said = lang ? <span lang={lang}>{word}</span> : (word ?? t('unexpected'))
+    const quoting = errorQuoting(error)
+    const said = quoting ? (
+        kept(quoting.words, 'detail', quoting.english)
+    ) : lang ? (
+        <span lang={lang}>{word}</span>
+    ) : (
+        (word ?? t('unexpected'))
+    )
 
     return (
         <Note

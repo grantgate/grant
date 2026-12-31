@@ -1028,6 +1028,30 @@ describe('a project configuration', () => {
         await settle()
     })
 
+    it("marks the server's own reason as English inside the Thai of a publish it cannot confirm", async () => {
+        const why = 'passkeys cannot work at http://grant.lan: serve Grant over https'
+        const detail = `Publishing needs a passkey, and this server cannot take one: ${why}.`
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.once = {
+            status: 403,
+            body: {
+                code: 'auth.passkey_unavailable',
+                detail,
+                words: { id: 'auth.passkey_unavailable.config', params: { minutes: 10, why } }
+            }
+        }
+        await press('Publish')
+        expect(container.textContent).toContain(detail)
+
+        await chooseLocale('th')
+        await settle()
+        const quoted = [...container.querySelectorAll('[lang="en"]')].find((each) => each.textContent === why)
+        expect(quoted?.parentElement?.textContent).toContain(`รับ Passkey ไม่ได้: ${why} ให้ผู้ดูแลระบบ Grant แก้`)
+        await chooseLocale('en', false)
+        await settle()
+    })
+
     it('offers no confirmation once what was ticked has changed since the refusal', async () => {
         server.draft = draftAt(1)
         server.passkey = true

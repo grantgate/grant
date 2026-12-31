@@ -934,7 +934,10 @@ describe('projects and their configuration over HTTP', () => {
                 })
                 const response = await call(owner, 'GET', path)
                 expect(response.status).toBe(503)
-                expect(await response.json()).toMatchObject({ code: 'config.history_unavailable' })
+                expect(await response.json()).toMatchObject({
+                    code: 'config.history_unavailable',
+                    words: { id: 'config.history_unavailable' }
+                })
             }
         )
         it('refuses unreadable stored revision dates', async () => {
@@ -953,7 +956,10 @@ describe('projects and their configuration over HTTP', () => {
             const response = await call(owner, 'GET', path)
             expect(response.status).toBe(503)
             expect(response.headers.get('cache-control')).toBe('no-store')
-            expect(await response.json()).toMatchObject({ code: 'config.history_unavailable' })
+            expect(await response.json()).toMatchObject({
+                code: 'config.history_unavailable',
+                words: { id: 'config.history_unavailable' }
+            })
         })
     })
 
@@ -1752,6 +1758,7 @@ describe('projects and their configuration over HTTP', () => {
             expect(unread.status).toBe(422)
             expect(await unread.json()).toMatchObject({
                 code: 'config.invalid',
+                words: { id: 'config.invalid.compare' },
                 errors: expect.arrayContaining([expect.objectContaining({ path: 'environments' })])
             })
         })
@@ -1825,10 +1832,15 @@ describe('projects and their configuration over HTTP', () => {
             expect(await unread({ schemaVersion: 999 })).toMatchObject({
                 code: 'config.unreadable',
                 detail: expect.stringContaining('schemaVersion 999 is newer'),
-                hint: 'Upgrade Grant, or compare other revisions.'
+                hint: 'Upgrade Grant, or compare other revisions.',
+                words: {
+                    id: 'config.unreadable.compare_newer',
+                    params: { version: 999, supported: SCHEMA_VERSION }
+                }
             })
             const mayBe = {
                 code: 'config.unreadable',
+                words: { id: 'config.unreadable.compare' },
                 detail: expect.stringContaining('This server cannot read what is stored'),
                 hint: expect.stringMatching(/A newer Grant may have written it.*administrator/)
             }
@@ -1864,7 +1876,8 @@ describe('projects and their configuration over HTTP', () => {
             expect(failed.status).toBe(503)
             expect(await failed.json()).toMatchObject({
                 code: 'config.revision_unavailable',
-                title: 'Could not load what to compare'
+                title: 'Could not load what to compare',
+                words: { id: 'config.compare_unavailable' }
             })
             expect(logged).toEqual([[expect.any(Object), 'what to compare could not be read']])
             expect(JSON.stringify(logged)).not.toContain('the-test')
