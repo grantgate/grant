@@ -55,6 +55,28 @@ describe("PostgreSQL writers of a connection's row and of what is kept for it", 
         expect(taken).toEqual(['connection for no key update'])
     })
 
+    it("writeProjectSecret then holds the project's row for share, so it is not archived meanwhile", async () => {
+        const stopped = new Error('the second lock was asked for')
+        const taken: string[] = []
+        const tx = {
+            select: () => ({
+                from: (table: Table) => ({
+                    where: () => ({
+                        for: async (strength: string) => {
+                            taken.push(`${getTableName(table)} for ${strength}`)
+                            if (taken.length > 1) throw stopped
+
+                            return [{ rowVersion: 1 }]
+                        }
+                    })
+                })
+            })
+        }
+
+        await expect(writers[1]?.[1](database(tx))).rejects.toBe(stopped)
+        expect(taken).toEqual(['connection for no key update', 'project for share'])
+    })
+
     it('tells of the values a confirmed move deleted, not of those it read before', async () => {
         const value = (name: string) => ({
             scope: projectSecretScope(id, id),

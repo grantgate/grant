@@ -121,6 +121,7 @@ export {
     type ChangeSummary,
     type Projections,
     projectConfig,
+    protectedScope,
     resultModeOf,
     summarizeChanges
 } from './projections.ts'

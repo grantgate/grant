@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// Who reads a secret, and whether that reaches a protected environment.
+
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: templates and placeholders are what is read
+
+import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { describe, expect, it } from 'vitest'
+import { secretUse } from './secret-uses.ts'
+
+const HERE = '0193d1f2-7a00-7000-8000-00000000000a'
+const OTHER = '0193d1f2-7a00-7000-8000-00000000000b'
+
+const action = (over: { environments?: string[]; connection?: string | null; config?: object } = {}) => ({
+    id: 'deploy',
+    label: 'Deploy',
+    availability: { releaseTypes: ['web'], environments: over.environments ?? ['production'] },
+    executor: {
+        kind: 'http.request',
+        ...(over.connection !== null && { connection: over.connection ?? HERE }),
+        config: over.config ?? { auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' } }
+    }
+})
+
+const document = (actions: object[] = [action()], protectedProduction = true) => ({
+    schemaVersion: SCHEMA_VERSION,
+    project: { slug: 'web', name: 'Web' },
+    environments: [
+        { id: 'production', name: 'Production', protected: protectedProduction },
+        { id: 'staging', name: 'Staging' }
+    ],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web',
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ],
+    actions
+})
+
+const use = (documents: unknown[], name = 'API_TOKEN', connection = HERE) =>
+    secretUse(documents, connection, name)
+
+const guarded = { read: true, protected: true }
+const open = { read: true, protected: false }
+const unread = { read: false, protected: false }
+
+describe('what actions read of a secret', () => {
+    it.each<[string, object]>([
+        ['auth.secret', { auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' } }],
+        [
+            'auth.username',
+            { auth: { type: 'basic', username: '{{secrets.API_TOKEN}}', secret: '{{ secrets.P }}' } }
+        ],
+        [
+            'a header, between other text',
+            { headers: { 'X-Key': 'Key {{ actor.name }} {{ secrets.API_TOKEN }}' } }
+        ],
+        ['a setting that a run would refuse', { path: '/{{ secrets.API_TOKEN }}' }],
+        ['a template that cannot be read', { headers: { 'X-Key': '{{ secrets.API_TOKEN | ' } }]
+    ])('finds it in %s', (_where, config) => {
+        expect(use([document([action({ config })])])).toEqual(guarded)
+    })
+
+    it.each<[string, object]>([
+        ['another name', { headers: { 'X-Key': '{{ secrets.API_TOKEN_2 }}' } }],
+        ['braces written as text', { headers: { 'X-Key': '\\{{ secrets.API_TOKEN }}' } }],
+        ['the name outside braces', { headers: { 'X-Key': 'secrets.API_TOKEN' } }],
+        ['a broken template that speaks of no secret', { headers: { 'X-Key': '{{ actor.name' } }]
+    ])('finds none in %s', (_where, config) => {
+        expect(use([document([action({ config })])])).toEqual(unread)
+    })
+
+    it('counts an action only through its connection, or one that may still be this one', () => {
+        expect(use([document()], 'API_TOKEN', OTHER)).toEqual(unread)
+        expect(use([document()], 'API_TOKEN', HERE.toUpperCase())).toEqual(guarded)
+        expect(use([document([action({ connection: null })])], 'API_TOKEN', OTHER)).toEqual(guarded)
+        expect(use([document([action({ connection: '${CONNECTION_HTTP}' })])], 'API_TOKEN', OTHER)).toEqual(
+            guarded
+        )
+    })
+
+    it('is protected only when a reading action is there for a protected environment', () => {
+        expect(use([document([action({ environments: ['staging'] })])])).toEqual(open)
+        expect(use([document([action({ environments: [] })])])).toEqual(open)
+        expect(use([document([action()], false)])).toEqual(open)
+        expect(use([document([action({ environments: ['staging', 'production'] })])])).toEqual(guarded)
+        expect(use([document([])])).toEqual(unread)
+        expect(use([])).toEqual(unread)
+    })
+
+    it('takes the documents together, so that a draft cannot unprotect what is published', () => {
+        const published = document()
+
+        // The draft takes the protection away, or points the published action elsewhere.
+        expect(use([published, document([action()], false)])).toEqual(guarded)
+        expect(use([published, document([])])).toEqual(guarded)
+        // A draft's action for an environment only the published document protects.
+        expect(use([document([], false), document([action()], false)])).toEqual(open)
+        expect(use([document([]), document([action()], false)])).toEqual(guarded)
+    })
+
+    it('takes a document it cannot read for one that reads it in a protected environment', () => {
+        for (const broken of [null, 'text', {}, { ...document(), actions: {} }]) {
+            expect(use([document([]), broken])).toEqual(guarded)
+        }
+    })
+})

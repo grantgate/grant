@@ -305,6 +305,7 @@ export {
     runReleaseSnapshotText
 } from './run-release-snapshot.ts'
 export { runUnstarted, type StoredRunStart } from './run-unstarted.ts'
+export { type SecretUse, secretUse } from './secret-uses.ts'
 export {
     type CompleteSetupInput,
     checkSetupToken,

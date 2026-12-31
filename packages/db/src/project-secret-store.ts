@@ -53,8 +53,11 @@ export interface ProjectSecretWrite extends ProjectSecretPlace {
     now: Date
 }
 
-/** `stale`: the value or the connection changed since it was read. `full`: MAX_PROJECT_SECRETS are kept. */
-export type ProjectSecretWriteResult = 'written' | 'stale' | 'not_found' | 'full'
+/**
+ * `stale`: the value or the connection changed since it was read. `full`: MAX_PROJECT_SECRETS are kept.
+ * `archived`: the project is, and takes no change.
+ */
+export type ProjectSecretWriteResult = 'written' | 'stale' | 'not_found' | 'full' | 'archived'
 export type ProjectSecretDeleteResult = 'deleted' | 'stale' | 'not_found'
 
 /**

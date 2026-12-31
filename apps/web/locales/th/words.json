@@ -28,6 +28,10 @@
             "work_runners": {
                 "title": "คุณทำ Run นี้ไม่ได้",
                 "detail": "เฉพาะผู้ที่รัน Action ของ Run นี้ได้เท่านั้นที่ทำ Run นี้ได้ ขอบทบาทที่รัน Action นี้ได้จากผู้ดูแลโปรเจกต์{admin, select, yes { ผู้ดูแลโปรเจกต์ปิดเป็นไม่สำเร็จได้เสมอ} other {}}"
+            },
+            "secrets": {
+                "title": "ต้องมีสิทธิ์ secret.write",
+                "detail": "เฉพาะ project admin และ builder ของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
             }
         },
         "session_changed": {
@@ -60,6 +64,10 @@
             "start": {
                 "title": "ยืนยันด้วย Passkey",
                 "detail": "การรัน Action นี้ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งคำขอเดิมอีกครั้ง"
+            },
+            "secret": {
+                "title": "ยืนยันด้วย Passkey",
+                "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "passkey_required": {
@@ -70,6 +78,10 @@
             "start": {
                 "title": "เพิ่ม Passkey ก่อน",
                 "detail": "การรัน Action นี้ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และคุณยังไม่มี Passkey ให้เพิ่มที่หน้า Passkeys (/account/passkeys) ยืนยัน แล้วส่งคำขอเดิมอีกครั้ง"
+            },
+            "secret": {
+                "title": "เพิ่ม Passkey ก่อน",
+                "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "organization_changed": {
@@ -491,6 +503,10 @@
         "link_release": {
             "title": "ไม่พบ Release",
             "detail": "Release ที่ลิงก์นี้ชี้ไปไม่อยู่ในองค์กรนี้แล้ว"
+        },
+        "secret_project": {
+            "title": "ไม่พบโปรเจกต์",
+            "detail": "ไม่มีโปรเจกต์นี้ในองค์กร"
         }
     },
     "validation": {

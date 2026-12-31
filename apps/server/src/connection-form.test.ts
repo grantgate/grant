@@ -4,7 +4,8 @@
 
 import type { ConnectionManifest } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
-import { checkConfig, checkSecrets } from './connection-form.ts'
+import { checkConfig, checkSecrets, keepsProjectSecrets } from './connection-form.ts'
+import { CONNECTORS } from './connectors.ts'
 
 const bare: ConnectionManifest = { fields: [], secrets: [], setup: { kind: 'form' } }
 
@@ -27,5 +28,20 @@ describe('the connection form check', () => {
         expect(checkConfig('Foo', manifest, { mode: 'a' }).issues[0]?.message).toBe(
             'Mode: This connector offers no choices for it'
         )
+    })
+})
+
+describe('which connections a project keeps values for', () => {
+    it('takes a connector with secrets of any name and a setting every secret is sent to', () => {
+        const http = CONNECTORS.get('http')
+
+        if (!http?.connection) throw new Error('expected the HTTP connector')
+
+        const { connection } = http
+        const fields = connection.fields.map((field) => ({ ...field, sendsSecrets: [] }))
+
+        expect([...CONNECTORS.values()].filter(keepsProjectSecrets).map(({ id }) => id)).toEqual(['http'])
+        expect(keepsProjectSecrets({ ...http, connection: { ...connection, fields } })).toBe(false)
+        expect(keepsProjectSecrets({ ...http, executors: [] })).toBe(false)
     })
 })

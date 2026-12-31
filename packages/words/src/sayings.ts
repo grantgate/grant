@@ -465,5 +465,9 @@ export const SAYINGS = {
     'auth.organization_changed.link': { fields: titled, params: {} },
     'not_found.link_release': { fields: titled, params: {} },
     // A project's own secrets.
+    'auth.step_up_required.secret': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.secret': { fields: titled, params: { minutes: 'number' } },
+    'auth.forbidden.secrets': { fields: titled, params: {} },
+    'not_found.secret_project': { fields: titled, params: {} },
     'connection.project_secrets': { fields: hinted, params: { projects: 'number', values: 'number' } }
 } as const satisfies Record<string, Saying>

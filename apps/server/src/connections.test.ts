@@ -124,8 +124,7 @@ describe('connections over HTTP', () => {
                     ids,
                     ...(connections.test && { test: connections.test }),
                     ...(connections.registry && { registry: connections.registry }),
-                    onEvent: (event) =>
-                        event.type === 'secret.deleted' ? removed.push(event) : events.push(event)
+                    onEvent: (event) => ('secretId' in event ? removed.push(event) : events.push(event))
                 }
             }
         })

@@ -5,7 +5,7 @@
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, exists, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, isNotNull, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import {
     MAX_PROJECT_SECRETS,
@@ -28,6 +28,16 @@ export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSec
                 .where(and(eq(project.id, projectId), eq(project.orgId, orgId)))
         )
 
+    /** Whether the project is there and archived: asked only of a write that changed nothing. */
+    async function archived(orgId: string, projectId: string) {
+        const [row] = await db
+            .select({ id: project.id })
+            .from(project)
+            .where(and(eq(project.id, projectId), eq(project.orgId, orgId), isNotNull(project.archivedAt)))
+
+        return row !== undefined
+    }
+
     /** The connection, when both it and the project are of the organization. */
     const connectionOf = (orgId: string, { projectId, connectionId }: ProjectSecretPlace) =>
         and(
@@ -44,6 +54,10 @@ export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSec
 
         if (!held) {
             return 'not_found' as const
+        }
+
+        if (await archived(orgId, sameId(write.projectId))) {
+            return 'archived' as const
         }
 
         if (held.rowVersion !== write.connectionRowVersion || write.secret.version !== 1) {
@@ -103,7 +117,8 @@ export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSec
             const under = projectSecretScope(write.projectId, write.connectionId)
             const at = iso(write.now)
             const allowed = sql`
-                EXISTS (SELECT 1 FROM project WHERE id = ${sameId(write.projectId)} AND org_id = ${orgId})
+                EXISTS (SELECT 1 FROM project WHERE id = ${sameId(write.projectId)} AND org_id = ${orgId}
+                        AND archived_at IS NULL)
                 AND EXISTS (SELECT 1 FROM connection WHERE id = ${sameId(write.connectionId)}
                             AND org_id = ${orgId} AND row_version = ${write.connectionRowVersion})`
             const [written] = await driver.atomic([

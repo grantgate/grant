@@ -49,6 +49,7 @@ import { type ProjectAccessOptions, projectAccessRoutes } from './project-access
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
 import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
+import { type ProjectSecretOptions, projectSecretRoutes } from './project-secrets.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
 import { type ReleaseActionOptions, releaseActionRoutes } from './release-action-routes.ts'
@@ -96,6 +97,7 @@ export interface AppOptions {
                 ConfigRouteOptions['roles'] &
                 ProjectRouteOptions['projects'] &
                 ProjectAccessOptions['store'] &
+                ProjectSecretOptions['store'] &
                 Pick<ConnectionStore, 'listConnectionKinds'>
             clock: Clock
             ids: IdGenerator
@@ -393,6 +395,11 @@ export function createApp(options: AppOptions): Hono {
                     log
                 })
             )
+
+            // Offered where connections are: a value is kept for one of them.
+            if (identity.connections) {
+                app.route('/api/v1/projects', projectSecretRoutes({ auth: identity.auth, store, clock }))
+            }
 
             const configTools = { auth: identity.auth, store, roles: store, clock }
             app.route('/api/v1/projects', tagTestRoutes(configTools))
