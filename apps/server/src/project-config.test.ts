@@ -1438,6 +1438,14 @@ describe('projects and their configuration over HTTP', () => {
             ])
             // As announcing does, a type that cannot be read refuses the tag whatever else takes it.
             expect(both?.refusal?.code).toBe('release.invalid_pattern')
+            expect(both?.refusal).toMatchObject({
+                words: {
+                    message: [
+                        { id: 'release.unusable_part', params: { part: 'tag', type: 'broken' } },
+                        { id: 'EXP-130.regex_reason' }
+                    ]
+                }
+            })
             expect(unread?.types[0]?.refusal?.code).toBe('release.version_unreadable')
 
             const narrowed = await results(await test(owner, { tags: ['v1.0.0'], type: 'two' }))

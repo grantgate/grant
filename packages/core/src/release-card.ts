@@ -12,6 +12,7 @@ import {
     nullRulesOutTrue,
     type WorkBudget
 } from '@grantgate/expression'
+import type { Words } from '@grantgate/words'
 import { type TooLarge, tooLargeToRead } from './action-rules.ts'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
@@ -212,6 +213,8 @@ export interface RoutedChannels {
         /** What is to be said where it is the release that is at fault, and not the route. */
         tooLarge?: TooLarge
         message: string
+        /** Of `message`, where it is the engine's sentence as it is. */
+        words?: Words | undefined
     }>
 }
 
@@ -361,7 +364,7 @@ export function routeEvent(
                               tooLarge: tooLargeToRead(refusal.oversized)
                           }),
                           // The engine can quote the values the condition read.
-                          message: cardText(refusal.message)
+                          ...engineSaid(refusal)
                       }
                     : // Not the engine's words: whatever it is, only its class is kept.
                       {
@@ -400,6 +403,13 @@ export function routeEvent(
         channels: ids.flatMap((id) => config.channels.filter((channel) => channel.id === id)),
         failed
     }
+}
+
+/** The engine's message as it may be shown: what names it goes with it only where nothing was taken out. */
+function engineSaid({ message, words }: ExpressionError) {
+    const text = cardText(message)
+
+    return { message: text, ...(words && text === message && { words }) }
 }
 
 /** The engine's own error, or undefined. `instanceof` asks for the prototype, which a value can refuse. */

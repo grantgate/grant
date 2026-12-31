@@ -12,6 +12,7 @@ import {
     type PresenceOf,
     type WorkBudget
 } from '@grantgate/expression'
+import type { Words } from '@grantgate/words'
 import { matchesActionTarget } from './action-rules.ts'
 import {
     type CardProject,
@@ -51,7 +52,7 @@ export type RouteTried = 'matched' | 'not_matched' | 'depends' | 'failed' | 'not
 
 export interface RouteTrialResult {
     /** Every route, in the order they are read. */
-    routes: Array<{ id: string; result: RouteTried; message?: string }>
+    routes: Array<{ id: string; result: RouteTried; message?: string; words?: Words | undefined }>
     /** Who gets the card, as sending lists them; `sure` is false where that depends on what is not known. */
     channels: Array<{ id: string; sure: boolean; routes: string[]; default: boolean; actions: string[] }>
 }
@@ -236,7 +237,12 @@ export function tryRoutes(
         if (first.failed) {
             return first.hangs
                 ? { id, result: 'depends' }
-                : { id, result: 'failed', message: first.failed.message }
+                : {
+                      id,
+                      result: 'failed',
+                      message: first.failed.message,
+                      ...(first.failed.words && { words: first.failed.words })
+                  }
         }
         if (first.matched) return { id, result: 'matched' }
         if (!couldHang(when, unknown, never) || nullRulesOutTrue(when, 'routing.when', activation)) {

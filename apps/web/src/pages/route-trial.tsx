@@ -15,6 +15,7 @@ import { textOf } from '../environment-facts.ts'
 import { HelpButton } from '../help-button.tsx'
 import { EVENT_STATUSES, routeItems } from '../route-words.ts'
 import { eventWord, statusWord } from '../rule-words.ts'
+import { Finding } from '../said.tsx'
 import { ErrorNote } from '../ui.tsx'
 import type { Builder } from './configure.tsx'
 import { type Found, Problems } from './problems.tsx'
@@ -303,7 +304,11 @@ function Answer({
                             <li key={route.id}>
                                 <span className="routes__name">{called(route.id)}</span>:{' '}
                                 {t(RESULTS[route.result])}
-                                {route.message && <p className="soft">{route.message}</p>}
+                                {route.message && (
+                                    <p className="soft">
+                                        <Finding issue={{ message: route.message, words: route.words }} />
+                                    </p>
+                                )}
                             </li>
                         ))}
                     </ul>

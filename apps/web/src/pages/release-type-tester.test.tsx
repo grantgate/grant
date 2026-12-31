@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
 // Tags tried on a release type (04 §8.2), with the answers of a scripted tester.
+import type { Joined } from '@grantgate/words'
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TestedTag } from '../api.ts'
@@ -546,6 +547,54 @@ describe('the tag tester', () => {
 
         expect(tester()).toBeNull()
         expect(asked()).toEqual([])
+    })
+
+    it('says why a type cannot be used in Thai, in the words the answer names', async () => {
+        await chooseLocale('th', false)
+        releases(['mobile-v2', 'mobile'])
+        const message = 'The tag pattern of release type web cannot be used: `(` is not a valid RE2 regex'
+        const words: Joined = {
+            message: [
+                { id: 'release.unusable_part', params: { part: 'tag', type: 'web' } },
+                { id: 'EXP-130.regex', params: { pattern: '(' } }
+            ]
+        }
+        const refusal = { ...refused('release.invalid_pattern', message), words }
+        answers((tag) => ({ ...alone(tag), type: null, version: null, refusal }))
+        await open()
+        await tryTag('mobile-v3')
+
+        const thai = 'tag pattern ของ Release type web ใช้ไม่ได้: `(` ไม่ใช่ regex ของ RE2 ที่ถูกต้อง'
+        expect(typedSaid()).toContain(thai)
+        expect(said()).not.toContain('cannot be used')
+        await chooseLocale('en', false)
+    })
+
+    it("says in Thai why this type's own settings cannot judge a tag", async () => {
+        await chooseLocale('th', false)
+        releases(['mobile-v2', 'mobile'])
+        const message = 'The tag pattern of release type mobile cannot be used: `(` is not a valid RE2 regex'
+        const words: Joined = {
+            message: [
+                { id: 'release.unusable_part', params: { part: 'tag', type: 'mobile' } },
+                { id: 'EXP-130.regex', params: { pattern: '(' } }
+            ]
+        }
+        const refusal = { ...refused('release.invalid_pattern', message), words }
+        answers((tag) =>
+            answered(
+                tag,
+                alone(tag).types.map((each) =>
+                    each.type === 'mobile' ? { ...each, version: null, refusal } : each
+                )
+            )
+        )
+        await open()
+        await tryTag('mobile-v3')
+
+        expect(typedSaid()).toContain('tag pattern ของ Release type mobile ใช้ไม่ได้: `(` ไม่ใช่ regex')
+        expect(typedSaid()).not.toContain('cannot be used')
+        await chooseLocale('en', false)
     })
 
     it('says the first error of a draft that cannot be tried in Thai', async () => {

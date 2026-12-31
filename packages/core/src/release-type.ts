@@ -12,6 +12,7 @@ import {
     re2FullMatch,
     render
 } from '@grantgate/expression'
+import type { Words } from '@grantgate/words'
 import { parseVersion, type ReleaseVersion, VersionFormatError } from './release-version.ts'
 
 /** Tags longer than this are refused before any pattern runs on them. */
@@ -105,7 +106,7 @@ export type TypeMatch =
     | {
           ok: false
           reason: 'invalid_pattern'
-          types: Array<{ type: string; part: TypePart; message: string }>
+          types: BrokenType[]
       }
 
 const takesSource = (type: ReleaseType, source: TagSource) =>
@@ -120,6 +121,14 @@ const takesSource = (type: ReleaseType, source: TagSource) =>
 /** The part of a release type that could not be used, for the error that sends the user to it. */
 export type TypePart = 'tag pattern' | 'version format' | 'branches'
 
+export interface BrokenType {
+    type: string
+    part: TypePart
+    message: string
+    /** What names the message, where the engine wrote it. */
+    words?: Words | undefined
+}
+
 /**
  * Runs one step on a part of the type, turning an error the settings cause (a pattern RE2 refuses, a
  * version format that cannot be used) into a report of that part. Any other error is a bug, not the
@@ -128,12 +137,14 @@ export type TypePart = 'tag pattern' | 'version format' | 'branches'
 function checkPart<T>(
     part: TypePart,
     step: () => T
-): { ok: true; value: T } | { ok: false; part: TypePart; message: string } {
+): { ok: true; value: T } | { ok: false; part: TypePart; message: string; words?: Words | undefined } {
     try {
         return { ok: true, value: step() }
     } catch (error) {
         if (error instanceof ExpressionError || error instanceof VersionFormatError) {
-            return { ok: false, part, message: error.message }
+            const words = error instanceof ExpressionError ? error.words : undefined
+
+            return { ok: false, part, message: error.message, ...(words && { words }) }
         }
 
         throw error
@@ -171,14 +182,14 @@ function readType(type: ReleaseType, { tag, source, branch }: TagInput): TypeMat
         }
     }
 
-    const broken = (part: TypePart, message: string): TypeMatch => ({
+    const broken = ({ part, message, words }: Omit<BrokenType, 'type'>): TypeMatch => ({
         ok: false,
         reason: 'invalid_pattern',
-        types: [{ type: type.id, part, message }]
+        types: [{ type: type.id, part, message, ...(words && { words }) }]
     })
     const pattern = checkPart('tag pattern', () => patternMatches(tag, type))
 
-    if (!pattern.ok) return broken(pattern.part, pattern.message)
+    if (!pattern.ok) return broken(pattern)
 
     if (!pattern.value) {
         return {
@@ -190,7 +201,7 @@ function readType(type: ReleaseType, { tag, source, branch }: TagInput): TypeMat
 
     const version = checkPart('version format', () => parseVersion(tag, type.version))
 
-    if (!version.ok) return broken(version.part, version.message)
+    if (!version.ok) return broken(version)
 
     if (!version.value) {
         return {
@@ -206,7 +217,7 @@ function readType(type: ReleaseType, { tag, source, branch }: TagInput): TypeMat
         () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
     )
 
-    if (!allowed.ok) return broken(allowed.part, allowed.message)
+    if (!allowed.ok) return broken(allowed)
 
     return allowed.value
         ? { ok: true, type, version: version.value }

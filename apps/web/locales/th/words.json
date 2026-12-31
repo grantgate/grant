@@ -3461,5 +3461,10 @@
     },
     "CARD-301": {
         "message": "โหมด webhook ใช้ปุ่มที่กดสั่งงานไม่ได้ ปุ่มจะเปิดหน้า Grant แทน"
+    },
+    "release": {
+        "unusable_part": {
+            "message": "{part, select, tag {tag pattern} version {version pattern} other {รายการ branch}} ของ Release type {type} ใช้ไม่ได้:"
+        }
     }
 }

@@ -4,6 +4,7 @@ import { slug } from '@grantgate/config-model'
 import { TRIED_EVENTS, type TriedEvent } from '@grantgate/core'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { words } from './words.docs.ts'
 
 const events = Object.keys(TRIED_EVENTS) as [TriedEvent, ...TriedEvent[]]
 const statuses = [...new Set(Object.values(TRIED_EVENTS).flat())] as [string, ...string[]]
@@ -41,7 +42,8 @@ export const routesTested = z.strictObject({
                     .describe(
                         '`depends`: the answer hangs on something of the event that is not picked, such as who ran it or a field of the release. `failed`: the condition could not be judged, so the route sends nothing. `not_reached`: a route before it said to read no further. `not_tried`: the conditions took more work than one trial has, so it could not be told.'
                     ),
-                message: z.string().optional().describe('Of `failed`: why.')
+                message: z.string().optional().describe('Of `failed`: why.'),
+                words: words.optional()
             })
         )
         .describe('Every route of the document, in the order they are read.'),

@@ -314,6 +314,23 @@ describe('a first announce', () => {
         expect(s.releases.writes).toEqual([])
     })
 
+    it('names which part of a type cannot be used, and the engine’s sentence of why', async () => {
+        const types = [releaseType('mobile', { syntax: 'regex', pattern: 'mobile-(' })]
+        const result = await setup().announce({ releaseTypes: types })
+        if (result.ok) throw new Error('The announcement was taken.')
+
+        expect(result.error.words).toEqual({
+            message: [
+                { id: 'release.unusable_part', params: { part: 'tag', type: 'mobile' } },
+                { id: 'EXP-130.regex_reason', params: { pattern: 'mobile-(', reason: 'missing closing )' } }
+            ]
+        })
+        // The details are as they were: what names the sentences is beside the message only.
+        expect(result.error.details).toEqual({
+            types: [{ type: 'mobile', part: 'tag pattern', message: expect.stringContaining('RE2') }]
+        })
+    })
+
     // An announcement says `api` and a release made by hand says `manual`, with no repository or workflow.
     it.each([
         ['api', { source: 'web' }],
