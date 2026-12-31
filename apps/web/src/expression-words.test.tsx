@@ -3,7 +3,7 @@
 // What the engines refuse is drawn in the page's language: the words are the engine's own, as a check of the
 // server carries them.
 
-import { checkTemplate, type Issue, parseTemplate } from '@grantgate/expression'
+import { checkTemplate, compileCel, type Issue, parseTemplate } from '@grantgate/expression'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -50,6 +50,26 @@ const template = (source: string) => {
 
     return (ast ? checkTemplate(ast, 'rule.reason', 'text') : issues)[0] as Issue
 }
+
+describe('a wrong condition', () => {
+    it.each([
+        ['actor.login == ""', 'ใช้ `actor` ตรงนี้ไม่ได้ (EXP-111)'],
+        ['release.tag.startWith("v")', 'ไม่มี `.startWith()` หมายถึง `.startsWith()` หรือไม่ (EXP-121)'],
+        ['release.tag.matches("(")', '`(` ไม่ใช่ regex ของ RE2 ที่ถูกต้อง: missing closing ) (EXP-130)'],
+        ['duration("2d") > duration("1s")', 'duration() ไม่รับหน่วยวัน ให้เขียน `48h` แทน `2d` (EXP-121)'],
+        [
+            `release.tag.matches("${'(?:abcdefg){1000}'.repeat(15)}")`,
+            /ลดจำนวนการซ้ำ หรือตรวจความยาวด้วย size\(\) \(EXP-130\)$/
+        ]
+    ])('is said in Thai: %s', async (source, said) => {
+        const found = compileCel(source, 'rule.when').issues[0] as Issue
+
+        expect(await drawn(found)).toEqual(
+            typeof said === 'string' ? `rules[one].reason ${said}` : expect.stringMatching(said)
+        )
+        expect(english()).toEqual([])
+    })
+})
 
 describe('a wrong template', () => {
     it.each([

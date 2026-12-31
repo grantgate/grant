@@ -285,13 +285,15 @@ describe('a pattern too large for any hand', () => {
                 code: 'EXP-130',
                 // Counted from the text, which takes nothing off what alternatives share: not what it comes to.
                 message: expect.stringMatching(/counts as more than 100,000 steps.*use smaller counts$/),
-                wasAllowed: true
+                wasAllowed: true,
+                words: { id: 'EXP-130.too_large' }
             })
         )
 
         const advice = expect.objectContaining({
             code: 'EXP-130',
-            message: expect.stringContaining('use smaller counts, or check the length with size()')
+            message: expect.stringContaining('use smaller counts, or check the length with size()'),
+            words: { id: 'EXP-130.too_large_condition' }
         })
 
         expect(compileCel(`release.tag.matches("${large}")`, 'rule.when').issues).toEqual([advice])

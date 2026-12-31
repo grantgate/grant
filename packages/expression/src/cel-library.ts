@@ -32,10 +32,11 @@
 // - a regex, the one thing whose cost grows faster than what it reads, still only runs in Grant's functions.
 // cel.ts relies on two things more: `argTypes` on a checked call, and `start` and `end` on a node.
 
+import { said } from '@grantgate/words'
 import { type ASTNode, type Environment, evaluate } from '@marcbachmann/cel-js'
 import type { PatternCap } from './compile-cap.ts'
 import { MAX_STRING } from './functions.ts'
-import { ExpressionError } from './issues.ts'
+import { ExpressionError, type Written } from './issues.ts'
 import {
     isKept,
     keptShare,
@@ -143,7 +144,7 @@ const hasMacro = ({ args }: { args: Node[] }) => ({
         }
 
         if (names.length === 0 || node.op !== 'id') {
-            throw new ExpressionError('EXP-120', 'has() invalid argument')
+            throw new ExpressionError('EXP-120', said('EXP-120.has', { message: 'has() invalid argument' }))
         }
 
         checker.check(node, context)
@@ -160,7 +161,7 @@ const hasMacro = ({ args }: { args: Node[] }) => ({
 
             // All but the last have to be there, as the library has it.
             if (value === undefined && at < macro.names.length - 1) {
-                throw new ExpressionError('EXP-200', `No such key: ${name}`)
+                throw noKey(name)
             }
         }
 
@@ -201,9 +202,15 @@ let listed: WeakMap<object, [keys: number, first: unknown]> | undefined
 /** What is looked for by `in`, under the node it is looked for in. */
 let sought: WeakMap<object, unknown> | undefined
 
+const noKey = (name: string) => {
+    const message = `No such key: ${name}`
+
+    return new ExpressionError('EXP-200', said('EXP-200.key', { params: { name }, message }))
+}
+
 /** `why` says what is wrong and what to do about it; `together`, that the unit of work is what is spent. */
 function refuse(why: string, together?: true): never {
-    over ??= Object.assign(new ExpressionError('EXP-203', `Cost budget exceeded: ${why}`), { together })
+    over ??= Object.assign(new ExpressionError('EXP-203', NAMED.get(why) ?? exceeded(why)), { together })
 
     throw over
 }
@@ -218,6 +225,18 @@ const RANGE = 'a value is too large or nested too deeply to work with; use a sma
 const LIST = `a list would be longer than ${MAX_ITEMS} items; build a shorter one`
 const TEXT = `a string would be longer than ${MAX_STRING} characters; build a shorter one`
 const BYTES = `a bytes value would be longer than ${4 * MAX_STRING} bytes; build a shorter one`
+
+const exceeded = (why: string) => `Cost budget exceeded: ${why}`
+/** The reasons above as they are said. A unit of work's own reason has no words: no page shows it. */
+const NAMED = new Map<string, Written>([
+    [WORK, said('EXP-203.work', { message: exceeded(WORK) })],
+    [SEARCH, said('EXP-203.search', { message: exceeded(SEARCH) })],
+    [NESTED, said('EXP-203.nested', { params: { max: MAX_DEPTH }, message: exceeded(NESTED) })],
+    [RANGE, said('EXP-203.range', { message: exceeded(RANGE) })],
+    [LIST, said('EXP-203.list', { params: { max: MAX_ITEMS }, message: exceeded(LIST) })],
+    [TEXT, said('EXP-203.text', { params: { max: MAX_STRING }, message: exceeded(TEXT) })],
+    [BYTES, said('EXP-203.bytes', { params: { max: 4 * MAX_STRING }, message: exceeded(BYTES) })]
+])
 
 /**
  * What all the conditions of one unit of work may take together, in the units that each has a budget of its own
@@ -339,8 +358,13 @@ export function inCondition<Result>(compile: () => Result): Result {
     try {
         return compile()
     } catch (error) {
-        if ((error as Error).message === TOO_LARGE) {
-            ;(error as Error).message += ', or check the length with size()'
+        const refusal = error as ExpressionError
+        if (refusal.message === TOO_LARGE) {
+            const { message, words } = said('EXP-130.too_large_condition', {
+                message: `${TOO_LARGE}, or check the length with size()`
+            })
+            refusal.message = message
+            refusal.words = words
         }
 
         throw error
@@ -578,14 +602,16 @@ const UINT: object = Object.getPrototypeOf(evaluate('1u'))
 /** The kinds a key may be of. A list reads as the text of its items, `["__proto__"]` as that name. */
 function checkKey(key: unknown): void {
     if (key === '__proto__') {
-        throw new ExpressionError('EXP-200', 'No such key: __proto__')
+        throw noKey('__proto__')
     }
 
     // A `uint` is the one number the library holds as an object.
     const uint = typeof key === 'object' && key !== null && Object.getPrototypeOf(key) === UINT
 
     if (!uint && !['string', 'number', 'bigint', 'boolean'].includes(typeof key)) {
-        throw new ExpressionError('EXP-121', 'A key is text, a number or a bool')
+        const message = 'A key is text, a number or a bool'
+
+        throw new ExpressionError('EXP-121', said('EXP-121.key', { message }))
     }
 }
 
@@ -674,9 +700,10 @@ function keepNoTypes(registry: Registry): void {
 
         if (room < 0) {
             // Such a one was taken once, at what it cost.
-            const why = 'The types in this expression are too long to check; nest fewer lists and maps'
+            const message = 'The types in this expression are too long to check; nest fewer lists and maps'
+            const error = new ExpressionError('EXP-141', said('EXP-141.types', { message }))
 
-            throw Object.assign(new ExpressionError('EXP-141', why), { wasAllowed: true as const })
+            throw Object.assign(error, { wasAllowed: true as const })
         }
 
         const made = new Type({ kind: kept.kind, type: kept.kind, name, valueType, keyType })
@@ -1011,10 +1038,10 @@ export function guarded<T>(root: ASTNode, evaluate: () => T): T {
         const unseen = seen === before && [(root as Node).args].flat(2).some(isNode)
 
         if (unseen || value instanceof Promise) {
-            throw new ExpressionError(
-                'EXP-203',
+            const message =
                 'The expression could not be held to its limits, so it is refused; write it more simply'
-            )
+
+            throw new ExpressionError('EXP-203', said('EXP-203.held', { message }))
         }
 
         if (parsers.has(root)) parsed(value)

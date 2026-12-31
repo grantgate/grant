@@ -33,17 +33,18 @@ function attempt<T>(run: () => T): Attempt<T> {
 const unreadable = (detail: string) => `This pattern can't be read: ${detail}.`
 
 /** A refusal that says why in the compiler's own words, or that a regex is too large, which Grant says. */
-function itSays(detail: string): Refusal {
+function itSays({ message: detail, words: why }: ExpressionError): Refusal {
     if (detail === TOO_LARGE) return said('CFG-306.too_large', { message: unreadable(detail) })
     const { words } = said('CFG-306.unreadable', { message: "This pattern can't be read:" })
 
-    return { message: unreadable(detail), words: { message: [words, { english: `${detail}.` }] } }
+    return { message: unreadable(detail), words: { message: [words, why ?? { english: `${detail}.` }] } }
 }
 
 /** What to do about a regex that is refused, by RE2's own reason where it has one. */
-function regexRefusal(pattern: string, { message, reason }: ExpressionError): Refusal {
+function regexRefusal(pattern: string, error: ExpressionError): Refusal {
+    const { reason } = error
     // A refusal without a reason, such as of a size, says why itself.
-    if (reason === undefined) return itSays(message)
+    if (reason === undefined) return itSays(error)
 
     // The reason ends with the part RE2 stopped at, unless that is the whole pattern. Reading from left to
     // right, it has told the escapes and the sets apart.
@@ -93,7 +94,8 @@ function regexRefusal(pattern: string, { message, reason }: ExpressionError): Re
     })
 }
 
-function globRefusal({ code, message, reason }: ExpressionError): Refusal {
+function globRefusal(error: ExpressionError): Refusal {
+    const { code, message, reason } = error
     // Only a bracket that is not closed is refused before the regex of a glob is compiled.
     if (code === 'EXP-403') {
         return said('CFG-306.bracket', {
@@ -116,7 +118,7 @@ function globRefusal({ code, message, reason }: ExpressionError): Refusal {
         })
     }
 
-    return itSays(message)
+    return itSays(error)
 }
 
 /** `requireBound` is false where placeholders may still be bound: a pattern that is one is left unread. */
