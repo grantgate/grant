@@ -89,6 +89,33 @@ export function RuleReason({ rule }: { rule: { reason: string; words?: Words | u
     return <span lang={reason.lang}>{reason.text}</span>
 }
 
+/**
+ * What a check found, the one way a page words it: in its own language where Grant names the sentence, and
+ * marked as English where it does not. `show` draws each sentence.
+ */
+export function Finding({
+    issue,
+    show = (text) => text
+}: {
+    issue: { message: string; words?: Words | Joined | undefined }
+    show?: (text: string) => ReactNode
+}) {
+    useTranslation()
+    const said = shownWords(issue.words, 'message', issue.message)
+
+    return inLine(
+        ...(said.parts ?? [said]).map(({ text, lang }) =>
+            lang ? (
+                <span key={text} lang={lang}>
+                    {show(text)}
+                </span>
+            ) : (
+                show(text)
+            )
+        )
+    )
+}
+
 /** What is wrong with a value: the server's issues have a code, and this page's own are in its language. */
 export function IssueMessage({ issue }: { issue: { code?: string; message: string; words?: Words } }) {
     useTranslation()

@@ -39,7 +39,13 @@ describe('parseConfig', () => {
                 pointer: ['actions', 0, 'executor', 'config', 'headers'],
                 message: expect.stringMatching(
                     /^Header 2 of headers \(a name of 18 characters\): Use a finite/
-                )
+                ),
+                words: {
+                    message: [
+                        { id: 'config.header_at', params: { at: 2, length: 18 } },
+                        { id: 'CFG-103.number' }
+                    ]
+                }
             }
         ])
     })

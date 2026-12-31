@@ -329,6 +329,37 @@ describe('importing a project over HTTP', () => {
         expect(created).toEqual([])
     })
 
+    // A finding about the document is copied to its place in the export, with what names its sentence.
+    it('names what is wrong with the structure of the document it previews', async () => {
+        const envelope = exported((file) => {
+            file.document.project.colour = 'red'
+        })
+        const preview = await post('/import/check', person('owner').headers, { envelope })
+
+        expect((await json(preview)).errors).toContainEqual(
+            expect.objectContaining({
+                path: 'document.project.colour',
+                words: { id: 'CFG-101', params: { key: 'colour' } }
+            })
+        )
+    })
+
+    // The finding is said again at its place in the export: what names its sentence goes with it.
+    it('names what a chosen value breaks in the document', async () => {
+        const repo = `${'a'.repeat(300)}/shop`
+        const bindings = { REPO: repo, RUNNERS: ['a@acme.test'] }
+        const answer = await post('/import', person('owner').headers, importing({ bindings }))
+
+        expect(answer.status).toBe(422)
+        expect((await json(answer)).errors).toMatchObject([
+            {
+                code: 'CFG-113',
+                path: 'document.sources[repo].repo',
+                words: { id: 'CFG-113.characters', params: { max: 255 } }
+            }
+        ])
+    })
+
     it('refuses a slug the organization has, and a body too large', async () => {
         const owner = person('owner')
 
@@ -440,7 +471,8 @@ describe('importing a project over HTTP', () => {
             {
                 code: 'CFG-103',
                 path: 'document.variables[A].value',
-                message: expect.stringContaining('U+0000')
+                message: expect.stringContaining('U+0000'),
+                words: { id: 'CFG-103.unstorable_import' }
             }
         ])
         expect((await post('/import', owner.headers, importing({ envelope: withNull }))).status).toBe(422)

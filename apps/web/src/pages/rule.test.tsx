@@ -84,6 +84,48 @@ describe('the page of a rule in Thai', () => {
     })
 })
 
+describe('the page of a rule in Thai, after a check', () => {
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
+    // What the page says of a condition that is not written yet is in its language already.
+    it('marks no English on what the page says itself', async () => {
+        await chooseLocale('th')
+        await open({ ...document_, rules: [{ ...patch, when: '' }] })
+
+        const faults = [...main().querySelectorAll('.fault')]
+        expect(faults).not.toEqual([])
+        expect(faults.flatMap((each) => [...each.querySelectorAll('[lang="en"]')])).toEqual([])
+    })
+
+    // The list a narrow screen shows is put together from what the fields say.
+    it('says what the server names, on a narrow screen too', async () => {
+        server.check = {
+            valid: false,
+            errors: [
+                {
+                    code: 'CFG-102',
+                    severity: 'error',
+                    path: 'rules[patch].name',
+                    pointer: ['rules', 0, 'name'],
+                    message: 'Missing required field',
+                    words: { id: 'CFG-102.required' }
+                }
+            ],
+            warnings: []
+        }
+        await open()
+        await press('Check')
+        await chooseLocale('th')
+        await settle()
+
+        const narrow = [...main().querySelectorAll('.phone-only')].map((each) => each.textContent).join()
+        expect(narrow).toContain('ยังไม่ได้ใส่ค่าที่ต้องมี')
+        expect(narrow).not.toContain('Missing required')
+    })
+})
+
 describe('the page of a rule', () => {
     it('says the rule and holds what it is made of', async () => {
         await open()

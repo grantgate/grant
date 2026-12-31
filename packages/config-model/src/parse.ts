@@ -3,6 +3,7 @@
 // Cross-references (§14) are checked separately by validateReferences(); CEL and templates by the
 // publish pipeline in core, which also has @grantgate/expression.
 
+import { type collections, documentTypes, said } from '@grantgate/words'
 import type { z } from 'zod'
 import {
     type ConfigIssue,
@@ -10,7 +11,8 @@ import {
     headerNameHider,
     identityOf,
     type Segment,
-    valueAt
+    valueAt,
+    type Written
 } from './issues.ts'
 import { utf8, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
@@ -25,7 +27,9 @@ import {
 } from './primitives.ts'
 import { EXECUTOR_CONFIG_KEYS, LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
 
-const ARRAY_LIMIT_CODES: Record<string, string> = {
+type ArrayLimit = 'CFG-400' | 'CFG-401' | 'CFG-403' | 'CFG-404' | 'CFG-405' | 'CFG-406' | 'CFG-408'
+
+const ARRAY_LIMIT_CODES: Record<string, ArrayLimit> = {
     actions: 'CFG-400',
     inputs: 'CFG-401',
     rules: 'CFG-403',
@@ -36,80 +40,161 @@ const ARRAY_LIMIT_CODES: Record<string, string> = {
     routing: 'CFG-408'
 }
 
-const PATTERN_CODES: [RegExp, string, string][] = [
-    [SLUG, 'CFG-104', 'Invalid id: use lower-case letters, digits and `-`, starting with a letter'],
-    [INPUT_KEY, 'CFG-104', 'Invalid key: use lower-case letters, digits and `_`, starting with a letter'],
-    [VAR_NAME, 'CFG-104', 'Invalid name: use upper-case letters, digits and `_`, starting with a letter'],
-    [DURATION, 'CFG-108', 'Invalid duration: write it like `90s`, `2h` or `1h30m`']
+const PATTERN_CODES: [RegExp, string, Written][] = [
+    [
+        SLUG,
+        'CFG-104',
+        said('CFG-104.id', {
+            message: 'Invalid id: use lower-case letters, digits and `-`, starting with a letter'
+        })
+    ],
+    [
+        INPUT_KEY,
+        'CFG-104',
+        said('CFG-104.key', {
+            message: 'Invalid key: use lower-case letters, digits and `_`, starting with a letter'
+        })
+    ],
+    [
+        VAR_NAME,
+        'CFG-104',
+        said('CFG-104.name', {
+            message: 'Invalid name: use upper-case letters, digits and `_`, starting with a letter'
+        })
+    ],
+    [
+        DURATION,
+        'CFG-108',
+        said('CFG-108.format', { message: 'Invalid duration: write it like `90s`, `2h` or `1h30m`' })
+    ]
 ]
 
 type ZodIssue = z.core.$ZodIssue
 
+/** What zod calls the type it wanted, where Grant has words for it. */
+function wrongType(expected: string): Written {
+    const message = `Expected ${expected}`
+    const known = documentTypes.find((type) => type === expected)
+
+    return known ? said('CFG-103.type', { params: { expected: known }, message }) : message
+}
+
+/** The schema's own words for what zod would say: the one that is no member of a choice, in zod's words. */
+function noMember(zodIssue: Extract<ZodIssue, { code: 'invalid_union' }>): Written {
+    const { message } = zodIssue
+    if (message === 'Invalid input') return said('CFG-106.invalid', { message })
+
+    const options = 'options' in zodIssue ? zodIssue.options : undefined
+    if (!options || !message.startsWith('Invalid discriminator value.')) return message
+
+    return said('CFG-106.one_of', { params: { allowed: options.map(String) }, message })
+}
+
+/** How many a list or a text may hold at most. */
+function tooMany(pointer: readonly Segment[], max: number): [string, Written] {
+    const key = [...pointer].reverse().find((segment) => typeof segment === 'string') as string | undefined
+    const code = ARRAY_LIMIT_CODES[key ?? ''] ?? 'CFG-113'
+    const answer = { params: { max }, message: `Too many items (max ${max})` }
+
+    return [code, said(`${code}.items`, answer)]
+}
+
 /** A schema error as configuration issues, rooted at `raw`. */
 export function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
     const pointer = zodIssue.path as Segment[]
-    const at = (code: string, message: string, params?: Record<string, unknown>) =>
+    const at = (code: string, message: Written, params?: Record<string, unknown>) =>
         configIssue(raw, code, pointer, message, params)
 
     switch (zodIssue.code) {
         case 'unrecognized_keys':
-            return zodIssue.keys.map((key) =>
-                configIssue(raw, 'CFG-101', [...pointer, key], `Unknown field \`${key}\``, { key })
-            )
+            return zodIssue.keys.map((key) => {
+                const message = said('CFG-101', { params: { key }, message: `Unknown field \`${key}\`` })
+
+                return configIssue(raw, 'CFG-101', [...pointer, key], message, { key })
+            })
         case 'invalid_type':
             return valueAt(raw, pointer) === undefined
-                ? [at('CFG-102', 'Missing required field')]
-                : [at('CFG-103', `Expected ${zodIssue.expected}`, { expected: zodIssue.expected })]
-        case 'invalid_value':
+                ? [at('CFG-102', said('CFG-102.required', { message: 'Missing required field' }))]
+                : [at('CFG-103', wrongType(zodIssue.expected), { expected: zodIssue.expected })]
+        case 'invalid_value': {
+            const allowed = zodIssue.values.map(String)
+            const message = `Expected one of ${allowed.map((value) => `\`${value}\``).join(', ')}`
+
             return [
-                at(
-                    'CFG-106',
-                    `Expected one of ${zodIssue.values.map((value) => `\`${String(value)}\``).join(', ')}`,
-                    {
-                        allowed: zodIssue.values
-                    }
-                )
+                at('CFG-106', said('CFG-106.one_of', { params: { allowed }, message }), {
+                    allowed: zodIssue.values
+                })
             ]
+        }
         case 'invalid_union':
-            return [at('CFG-106', zodIssue.message)]
+            return [at('CFG-106', noMember(zodIssue))]
+        case 'invalid_key': {
+            const { message } = zodIssue
+
+            return [at('CFG-103', said('CFG-103.record_key', { message }))]
+        }
         case 'invalid_format': {
             const source = 'pattern' in zodIssue ? String(zodIssue.pattern) : ''
-            if (source === String(BUSINESS_HOURS_START))
-                return [at('CFG-103', 'Use a start time from 00:00 through 23:59; 24:00 is only an end time')]
-            if (source === String(BUSINESS_HOURS_END))
-                return [at('CFG-103', 'Use an end time in HH:mm format, or 24:00 to end at midnight')]
+            if (source === String(BUSINESS_HOURS_START)) {
+                const message = 'Use a start time from 00:00 through 23:59; 24:00 is only an end time'
+                return [at('CFG-103', said('CFG-103.start_time', { message }))]
+            }
+            if (source === String(BUSINESS_HOURS_END)) {
+                const message = 'Use an end time in HH:mm format, or 24:00 to end at midnight'
+                return [at('CFG-103', said('CFG-103.end_time', { message }))]
+            }
             const match = PATTERN_CODES.find(([pattern]) => String(pattern) === source)
+            if (match) return [at(match[1], match[2], { value: valueAt(raw, pointer) })]
+
+            const { format } = zodIssue
             return [
-                match
-                    ? at(match[1], match[2], { value: valueAt(raw, pointer) })
-                    : at(
-                          'CFG-103',
-                          `Expected ${zodIssue.format === 'regex' ? 'a different format' : zodIssue.format}`
-                      )
+                at(
+                    'CFG-103',
+                    format === 'regex'
+                        ? said('CFG-103.pattern', { message: 'Expected a different format' })
+                        : said('CFG-103.format', { params: { format }, message: `Expected ${format}` })
+                )
             ]
         }
         case 'too_big': {
             const max = Number(zodIssue.maximum)
-            if (zodIssue.origin === 'array') {
-                const key = [...pointer].reverse().find((segment) => typeof segment === 'string') as
-                    | string
-                    | undefined
-                return [at(ARRAY_LIMIT_CODES[key ?? ''] ?? 'CFG-113', `Too many items (max ${max})`, { max })]
-            }
+            if (zodIssue.origin === 'array') return [at(...tooMany(pointer, max), { max })]
+
+            const params = { max }
             return zodIssue.origin === 'string'
-                ? [at('CFG-113', `Longer than ${max} characters`, { max })]
-                : [at('CFG-103', `Must be at most ${max}`, { max })]
+                ? [
+                      at(
+                          'CFG-113',
+                          said('CFG-113.characters', { params, message: `Longer than ${max} characters` }),
+                          { max }
+                      )
+                  ]
+                : [
+                      at('CFG-103', said('CFG-103.most', { params, message: `Must be at most ${max}` }), {
+                          max
+                      })
+                  ]
         }
         case 'too_small': {
             const min = Number(zodIssue.minimum)
-            if (zodIssue.origin === 'string' || zodIssue.origin === 'array') {
-                return [at('CFG-102', min === 1 ? 'Cannot be empty' : `Needs at least ${min}`, { min })]
+            const params = { min }
+            if (zodIssue.origin !== 'string' && zodIssue.origin !== 'array') {
+                const message = `Must be at least ${min}`
+                return [at('CFG-103', said('CFG-103.least', { params, message }), { min })]
             }
-            return [at('CFG-103', `Must be at least ${min}`, { min })]
+
+            const message =
+                min === 1
+                    ? said('CFG-102.empty', { message: 'Cannot be empty' })
+                    : said('CFG-102.least', { params, message: `Needs at least ${min}` })
+
+            return [at('CFG-102', message, { min })]
         }
         case 'custom': {
-            const code = (zodIssue.params as { cfg?: string } | undefined)?.cfg ?? 'CFG-103'
-            return [at(code, zodIssue.message)]
+            const { cfg, words } = (zodIssue.params ?? {}) as { cfg?: string; words?: ConfigIssue['words'] }
+            const { message } = zodIssue
+
+            return [at(cfg ?? 'CFG-103', words ? { message, words } : message)]
         }
         default:
             return [at('CFG-103', zodIssue.message)]
@@ -145,12 +230,7 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
             (typeof value === 'string' ? value.length + 2 : container ? 2 : String(value).length)
 
         if (bytes > LIMITS.documentBytes) {
-            refused = configIssue(
-                null,
-                'CFG-407',
-                [],
-                `Document is larger than ${LIMITS.documentBytes / 1024} KB`
-            )
+            refused = configIssue(null, 'CFG-407', [], tooLarge())
             return 'stop'
         }
 
@@ -159,7 +239,10 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
                 raw,
                 'CFG-407',
                 path.slice(0, LIMITS.depth),
-                `Document is nested more than ${LIMITS.depth} levels deep`,
+                said('CFG-407.depth', {
+                    params: { max: LIMITS.depth },
+                    message: `Document is nested more than ${LIMITS.depth} levels deep`
+                }),
                 { max: LIMITS.depth }
             )
             return 'stop'
@@ -167,14 +250,17 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
 
         if (!hasNonFinite && typeof value === 'number' && !Number.isFinite(value)) {
             hasNonFinite = true
-            issues.push(
-                configIssue(raw, 'CFG-103', path, 'Use a finite number within the supported JSON range')
-            )
+            const message = 'Use a finite number within the supported JSON range'
+            issues.push(configIssue(raw, 'CFG-103', path, said('CFG-103.number', { message })))
         }
 
         // Reported, and still walked: what is under it counts towards the size like the rest.
         if (typeof key === 'string' && (FORBIDDEN_KEYS as readonly string[]).includes(key)) {
-            issues.push(configIssue(raw, 'CFG-114', [...path], `Reserved key \`${key}\``, { key }))
+            const message = said('CFG-114.reserved_key', {
+                params: { key },
+                message: `Reserved key \`${key}\``
+            })
+            issues.push(configIssue(raw, 'CFG-114', [...path], message, { key }))
         }
 
         return undefined
@@ -183,8 +269,18 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
     return refused ? [refused] : issues
 }
 
+/** A document over the limit of its size, whether it came as text or as a value. */
+function tooLarge(): Written {
+    const kb = LIMITS.documentBytes / 1024
+
+    return said('CFG-407.size', { params: { kb }, message: `Document is larger than ${kb} KB` })
+}
+
 /** Arrays whose items must have distinct ids (§3.2, CFG-105). */
-const UNIQUE: [string, (config: ProjectConfig) => [Segment[], unknown[]][]][] = [
+const UNIQUE: [
+    Exclude<(typeof collections)[number], 'checklist_items'> | 'checklist items',
+    (config: ProjectConfig) => [Segment[], unknown[]][]
+][] = [
     ['sources', (c) => [[['sources'], c.sources]]],
     ['environments', (c) => [[['environments'], c.environments]]],
     ['releaseTypes', (c) => [[['releaseTypes'], c.releaseTypes]]],
@@ -227,17 +323,16 @@ function duplicates(config: ProjectConfig): ConfigIssue[] {
                 const id = identityOf(item)
 
                 if (id !== undefined && seen.has(id)) {
+                    const list = collection === 'checklist items' ? 'checklist_items' : collection
+                    const message = said('CFG-105', {
+                        params: { id, collection: list },
+                        message: `Duplicate id \`${id}\` in ${collection}`
+                    })
                     issues.push(
-                        configIssue(
-                            config,
-                            'CFG-105',
-                            [...pointer, index],
-                            `Duplicate id \`${id}\` in ${collection}`,
-                            {
-                                value: id,
-                                collection
-                            }
-                        )
+                        configIssue(config, 'CFG-105', [...pointer, index], message, {
+                            value: id,
+                            collection
+                        })
                     )
                 }
 
@@ -292,36 +387,26 @@ export function parseConfig(input: unknown): ParseResult {
         // A loose guard before parsing: formatting whitespace does not count against the real limit, which
         // is checked on compact JSON below.
         if (input.length > LIMITS.documentBytes * 4) {
-            return {
-                issues: [
-                    configIssue(
-                        null,
-                        'CFG-407',
-                        [],
-                        `Document is larger than ${LIMITS.documentBytes / 1024} KB`
-                    )
-                ]
-            }
+            return { issues: [configIssue(null, 'CFG-407', [], tooLarge())] }
         }
 
         try {
             raw = JSON.parse(input)
-        } catch (error) {
-            return {
-                issues: [
-                    configIssue(
-                        null,
-                        'CFG-100',
-                        [],
-                        `Document is not valid JSON: ${(error as Error).message}`
-                    )
-                ]
-            }
+        } catch (caught) {
+            const { message: error } = caught as Error
+            const message = said('CFG-100.json', {
+                params: { error },
+                message: `Document is not valid JSON: ${error}`
+            })
+
+            return { issues: [configIssue(null, 'CFG-100', [], message)] }
         }
     }
 
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-        return { issues: [configIssue(raw, 'CFG-100', [], 'Document must be a JSON object')] }
+        const message = said('CFG-100.object', { message: 'Document must be a JSON object' })
+
+        return { issues: [configIssue(raw, 'CFG-100', [], message)] }
     }
 
     const structural = inspectRaw(raw)
@@ -332,11 +417,7 @@ export function parseConfig(input: unknown): ParseResult {
     }
 
     if (utf8(JSON.stringify(raw)).length > LIMITS.documentBytes) {
-        return {
-            issues: [
-                configIssue(raw, 'CFG-407', [], `Document is larger than ${LIMITS.documentBytes / 1024} KB`)
-            ]
-        }
+        return { issues: [configIssue(raw, 'CFG-407', [], tooLarge())] }
     }
 
     const migrated = migrate(raw as Record<string, unknown>)

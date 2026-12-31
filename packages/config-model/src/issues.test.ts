@@ -20,7 +20,14 @@ describe('headerNameHider', () => {
             path: 'actions[hook].executor.config.headers',
             pointer: HEADERS,
             message: 'Header 2 of headers (a name of 18 characters): Not a header value',
-            params: { max: 1 }
+            params: { max: 1 },
+            // What was said already has no id of its own here: it is quoted after the lead.
+            words: {
+                message: [
+                    { id: 'config.header_at', params: { at: 2, length: 18 } },
+                    { english: 'Not a header value' }
+                ]
+            }
         })
     })
 

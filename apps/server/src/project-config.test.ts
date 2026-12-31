@@ -9,6 +9,7 @@ import { SESSION } from '@grantgate/auth'
 import { documentHash, SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
@@ -2062,7 +2063,13 @@ describe('projects and their configuration over HTTP', () => {
             expect(result.status).toBe(200)
             expect(await result.json()).toMatchObject({
                 valid: false,
-                errors: [{ code: 'CFG-103', pointer: ['project', 'name'] }]
+                errors: [
+                    {
+                        code: 'CFG-103',
+                        pointer: ['project', 'name'],
+                        words: { id: 'CFG-103.unstorable' }
+                    }
+                ]
             })
             expect((await write(owner, document)).status).toBe(422)
             expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
@@ -2078,8 +2085,30 @@ describe('projects and their configuration over HTTP', () => {
             expect(response.status).toBe(200)
             expect(await response.json()).toMatchObject({
                 valid: false,
-                errors: [{ code: 'CFG-103', pointer: ['actions', 0, 'executor', 'config'] }]
+                errors: [
+                    {
+                        code: 'CFG-103',
+                        pointer: ['actions', 0, 'executor', 'config'],
+                        words: { id: 'CFG-103.unstorable_key' }
+                    }
+                ]
             })
+        })
+
+        // Beside each English sentence, what names it, so that a page can say it in another language.
+        it('names what a check finds in the structure of a document', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.project.colour = 'red'
+            })
+            const response = await call(owner, 'POST', '/web/config/validate', { document })
+            const { errors } = (await response.json()) as { errors: Parameters<typeof untold>[0][] }
+
+            expect(errors).toEqual([
+                expect.objectContaining({ words: { id: 'CFG-101', params: { key: 'colour' } } })
+            ])
+            expect(errors.flatMap(untold)).toEqual([])
         })
 
         // The name may be a token pasted where it belongs, and a check's answer is passed on.

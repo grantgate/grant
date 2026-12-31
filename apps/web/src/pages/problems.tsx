@@ -4,14 +4,21 @@
 // never get the button to show the place: ranges come from the tester's `rules[].problems`.
 
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
+import type { Joined, Words } from '@grantgate/words'
 import { useId } from 'react'
 import { i18n, useLocale } from '../i18n.ts'
+import { Finding } from '../said.tsx'
 
 export interface Found {
     code: string
     severity: 'error' | 'warning'
     /** Says how to mend it; what stands between two backticks is shown as code. */
     message: string
+    words?: Words | Joined | undefined
+    /** The message is the page's own, in its language already. */
+    own?: true
+    /** Where it was found, as the page says it: written before the message. */
+    lead?: string
     /** Offsets in the control's text, where the check could tell. */
     range?: { start: number; end: number }
 }
@@ -43,7 +50,8 @@ export function Problems({
     // Nothing announces them as they come: they change while a name is half typed.
     return (
         <div id={id}>
-            {found.map(({ code, severity, message, range }, at) => {
+            {found.map((each, at) => {
+                const { code, severity, message, range, lead } = each
                 const error = severity === 'error'
 
                 return (
@@ -60,7 +68,8 @@ export function Problems({
                                         ? i18n.t('errors:problems.error')
                                         : i18n.t('errors:problems.warning')}{' '}
                                 </span>
-                                {coded(message)}
+                                {lead && <>{coded(lead)}: </>}
+                                {each.own ? coded(message) : <Finding issue={each} show={coded} />}
                             </span>
                             {/* Under the sentence: beside it, a small screen has no room for both. */}
                             {onShow && range && range.start < range.end && (

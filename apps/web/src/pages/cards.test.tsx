@@ -3,7 +3,7 @@
 // The Cards page: which card Grant uses for each message, against a scripted server.
 import { defaultCards, howToApprove, STATUS_ICONS } from '@grantgate/card-model'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { starterDocument } from '../draft-data.ts'
 import { TYPING_MS } from '../draft-saver.ts'
 import { chooseLocale } from '../i18n.ts'
@@ -801,6 +801,11 @@ describe('a card of one’s own', () => {
 })
 
 describe('the blocks of a card of one’s own', () => {
+    // However a test ends: the next one reads English.
+    afterEach(async () => {
+        await chooseLocale('en', false)
+    })
+
     const own = (blocks: unknown[], event = 'release.ready') => ({
         ...starter,
         variables: [{ key: 'TEAM', value: 'payments' }],
@@ -1025,6 +1030,30 @@ describe('the blocks of a card of one’s own', () => {
         expect(opener(1).querySelector('.fault')).not.toBeNull()
         expect(opener(0).querySelector('.fault')).toBeNull()
         expect(form(1).textContent).toContain('There is no variable named nothing.')
+    })
+
+    // What the server names goes with the finding to the block and to the section it is listed under.
+    it('say what the server names in the language of the page', async () => {
+        const found = { code: 'CFG-102', severity: 'error', message: 'Missing required field' }
+        const words = { id: 'CFG-102.required' }
+        server.check = {
+            valid: false,
+            errors: [
+                { ...found, words, path: 'cards', pointer: ['cards', 0, 'blocks', 1, 'text'] },
+                { ...found, words, path: 'cards', pointer: ['cards'] }
+            ],
+            warnings: []
+        }
+        await open(own([header, { type: 'text', text: 'Read this' }]))
+        await press('Check')
+        await act(() => chooseLocale('th'))
+        await settle()
+
+        const thai = 'ยังไม่ได้ใส่ค่าที่ต้องมี'
+        expect(form(1).textContent).toContain(thai)
+        const whole = [...main().querySelectorAll('.fault')].map((each) => each.textContent)
+        expect(whole).toContain(thai)
+        expect(main().textContent).not.toContain(found.message)
     })
 
     it('name the arrows of two blocks of a kind by their places', async () => {

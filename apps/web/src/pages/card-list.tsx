@@ -3,6 +3,7 @@
 // What is in each is the form's that is given.
 
 import type { BlockKind, CardIssue, LinkKind } from '@grantgate/card-model'
+import type { ConfigIssue } from '@grantgate/config-model'
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -58,10 +59,13 @@ export const kindOf = (block: unknown): BlockKind | undefined => {
     return typeof type === 'string' && Object.hasOwn(BLOCK_WORDS, type) ? (type as BlockKind) : undefined
 }
 
-export const found = (issues: CardIssue[], at: string) =>
+/** A card's finding, with what names its sentence where the server's check named it. */
+export type Told = CardIssue & { words?: ConfigIssue['words'] }
+
+export const found = (issues: Told[], at: string) =>
     issues
         .filter((issue) => issue.path === at)
-        .map(({ code, message, severity }) => ({ code, message, severity: severity ?? ('error' as const) }))
+        .map(({ path: _, severity, ...issue }) => ({ ...issue, severity: severity ?? ('error' as const) }))
 
 /** What a block says first, as written, for its line while it is closed. */
 function saysOf(

@@ -2,6 +2,8 @@
 // Validation issues (.plan/03 §15). `path` names array items by id so people can read it
 // (`actions[ota].label`); `pointer` keeps the raw segments so the builder can focus the field.
 
+import { type Joined, joined, said, type Words } from '@grantgate/words'
+
 export type Severity = 'error' | 'warning'
 export type Segment = string | number
 
@@ -12,7 +14,12 @@ export interface ConfigIssue {
     pointer: Segment[]
     message: string
     params?: Record<string, unknown>
+    /** Which sentence the message is, where Grant has an id for it. */
+    words?: Words | Joined
 }
+
+/** A message as it was written, or with what names it: what said() gives, or another issue. */
+export type Written = string | { message: string; words?: Words | Joined | undefined }
 
 /** Keys that identify an item in each kind of array, in order of preference. */
 const IDENTITY_KEYS = ['id', 'key', 'name'] as const
@@ -95,16 +102,19 @@ export function configIssue(
     document: unknown,
     code: string,
     pointer: readonly Segment[],
-    message: string,
+    written: Written,
     params?: Record<string, unknown>,
     severity: Severity = code.startsWith('CFG-7') ? 'warning' : 'error'
 ): ConfigIssue {
+    const { message, words } = typeof written === 'string' ? { message: written, words: undefined } : written
+
     return {
         code,
         severity,
         path: formatPath(document, pointer),
         pointer: [...pointer],
         message,
+        ...(words && { words }),
         ...(params ? { params } : {})
     }
 }
@@ -138,13 +148,20 @@ export function headerNameHider(document: unknown) {
             listed.set(action, places)
         }
 
-        const told = `Header ${places.get(name)} of headers (a name of ${name.length} characters)`
+        const at = places.get(name) as number
+        const length = name.length
+        const lead = said('config.header_at', {
+            params: { at, length },
+            message: `Header ${at} of headers (a name of ${length} characters):`
+        })
+        const { message, words } = joined([lead, issue], [])
 
         return {
             ...issue,
             path: formatPath(document, pointer),
             pointer,
-            message: `${told}: ${issue.message}`
+            message,
+            ...(words && { words })
         }
     }
 }

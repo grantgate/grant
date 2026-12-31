@@ -4,6 +4,7 @@
 
 import { SAYINGS } from './sayings.ts'
 
+export { collections, documentTypes } from './sayings.ts'
 export { SAYINGS }
 
 /** A part of a saying, named as the field of the answer that carries it. */
