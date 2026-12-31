@@ -11,7 +11,7 @@
     "apps/server/src/connection-form.ts": 8,
     "apps/server/src/connection-lookups.ts": 26,
     "apps/server/src/connections.ts": 32,
-    "apps/server/src/connector-runtime.ts": 3,
+    "apps/server/src/connector-runtime.ts": 2,
     "apps/server/src/dry-run.ts": 6,
     "apps/server/src/hooks.ts": 13,
     "apps/server/src/invitations.ts": 31,
@@ -52,14 +52,9 @@
     "packages/core/src/action-rules.ts": 1,
     "packages/core/src/announce.ts": 45,
     "packages/core/src/api-tokens.ts": 9,
-    "packages/core/src/condition-names.ts": 3,
-    "packages/core/src/condition-types.ts": 1,
-    "packages/core/src/pattern-check.ts": 1,
     "packages/core/src/release-card.ts": 1,
     "packages/core/src/release-type.ts": 18,
     "packages/core/src/run-callback.ts": 15,
     "packages/core/src/run-card-input.ts": 2,
-    "packages/core/src/setup.ts": 11,
-    "packages/core/src/template-names.ts": 5,
-    "packages/core/src/variable-names.ts": 1
+    "packages/core/src/setup.ts": 11
 }

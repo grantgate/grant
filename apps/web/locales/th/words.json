@@ -1546,6 +1546,12 @@
         },
         "object": {
             "message": "เอกสารต้องเป็น JSON object"
+        },
+        "export": {
+            "message": "ไฟล์ส่งออกต้องเป็น JSON object"
+        },
+        "export_document": {
+            "message": "เอกสารต้องเป็น JSON object คือ '{' \"schemaVersion\": …, \"project\": … '}'"
         }
     },
     "CFG-101": {
@@ -1581,6 +1587,9 @@
         },
         "unused": {
             "message": "อินพุตชนิด `{type}` นี้ไม่มีตัวเลือก จึงเลือกอะไรไม่ได้ ใส่ตัวเลือกใน `options.static` หรือลบอินพุตนี้"
+        },
+        "metadata": {
+            "message": "Template ต้องมี `metadata` ที่บอก id ชื่อ เวอร์ชัน และคำอธิบาย"
         }
     },
     "CFG-103": {
@@ -1667,6 +1676,12 @@
         },
         "default_refused": {
             "message": "Run ที่ใช้ค่าเริ่มต้นนี้จะถูกปฏิเสธ"
+        },
+        "grant_version": {
+            "message": "ใส่เวอร์ชัน เช่น 0.1.0"
+        },
+        "template_release": {
+            "message": "ใส่เวอร์ชัน เช่น 1.2.0"
         }
     },
     "CFG-104": {
@@ -1678,6 +1693,9 @@
         },
         "name": {
             "message": "ชื่อไม่ถูกต้อง ใช้อักษรอังกฤษพิมพ์ใหญ่ ตัวเลข และ `_` โดยขึ้นต้นด้วยตัวอักษร"
+        },
+        "placeholder": {
+            "message": "ใส่ชื่อช่องว่าง เช่น REPO ใช้ตัวพิมพ์ใหญ่ ตัวเลข และ _"
         }
     },
     "CFG-105": {
@@ -1694,6 +1712,12 @@
     "CFG-107": {
         "schema": {
             "message": "schemaVersion {version} ใหม่กว่าที่เซิร์ฟเวอร์นี้รองรับ ({supported}) อัปเกรด Grant จึงจะอ่านได้"
+        },
+        "export": {
+            "message": "exportVersion {n} ใหม่กว่าที่เซิร์ฟเวอร์นี้อ่านได้ ให้อัปเกรด Grant แล้วนำเข้า"
+        },
+        "grant": {
+            "message": "ไฟล์ส่งออกนี้ต้องใช้ Grant {needs} ขึ้นไป"
         }
     },
     "CFG-108": {
@@ -1713,6 +1737,9 @@
         },
         "characters": {
             "message": "ยาวเกินไป ใส่ได้ไม่เกิน {max} อักขระ"
+        },
+        "placeholders": {
+            "message": "มีช่องว่างได้ไม่เกิน {max} ช่อง"
         }
     },
     "CFG-114": {
@@ -1765,6 +1792,9 @@
         },
         "normalized": {
             "message": "การตั้งค่าเมื่อเติมค่าเริ่มต้นแล้วใหญ่เกิน {kb} KiB ย่อให้สั้นลงก่อน Publish"
+        },
+        "envelope": {
+            "message": "ช่องว่าง Secret และเอกสารประกอบของไฟล์ส่งออกใหญ่เกิน {kb} KB"
         }
     },
     "CFG-408": {
@@ -2543,5 +2573,76 @@
                 }
             }
         }
+    },
+    "CFG-605": {
+        "message": "ช่องว่าง `{name}` ใช้ตรงนี้ไม่ได้ ใช้ได้เฉพาะที่ Connection, channels[].target, guards.*.users[], environments[].policies.approvals.approvers.users[], variables[].value, sources[].repo หรือ actions[].executor.config.repo"
+    },
+    "CFG-606": {
+        "undeclared": {
+            "message": "ช่องว่าง `{name}` ไม่ได้ประกาศไว้ใน `placeholders`"
+        },
+        "unknown": {
+            "message": "ไม่มีช่องว่าง `{name}` ให้เติม"
+        }
+    },
+    "CFG-607": {
+        "type": {
+            "message": "ช่องว่าง `{name}` {type, select, connection {เป็นช่องของ Connection} other {เป็นช่องของค่า}} จึงเติมตรงนี้ไม่ได้"
+        },
+        "several": {
+            "message": "ช่องว่าง `{name}` รับได้หลายค่า จึงใช้ได้เฉพาะใน guards.*.users[] หรือผู้อนุมัติของ Environment"
+        },
+        "optional": {
+            "message": "ช่องว่าง `{name}` ไม่บังคับและไม่มีค่าเริ่มต้น แต่ field นี้ต้องมีค่า ให้ใส่ค่าเริ่มต้น หรือทำให้บังคับ"
+        }
+    },
+    "CFG-608": {
+        "default": {
+            "message": "ค่าเริ่มต้นใช้ไม่ได้:"
+        },
+        "line": {
+            "message": "ช่องว่าง `{name}` รับข้อความบรรทัดเดียวไม่เกิน 1000 อักขระ และต้องไม่เป็นช่องว่างอีกช่อง"
+        },
+        "option": {
+            "message": "ช่องว่าง `{name}` ต้องเป็นค่าใดค่าหนึ่งใน {options}"
+        },
+        "email": {
+            "message": "ช่องว่าง `{name}` ต้องเป็นอีเมล"
+        },
+        "unbindable": {
+            "message": "เติมช่องว่าง Connection `{name}` ตรงนี้ไม่ได้ ให้เว้นว่างไว้ แล้วตอน Publish จะแจ้งจนกว่าจะเติม"
+        },
+        "one_connection": {
+            "message": "ช่องว่าง `{name}` รับ Connection ได้หนึ่งรายการ"
+        },
+        "not_one": {
+            "message": "ช่องว่าง `{name}` ต้องใช้ Connection ขององค์กรนี้ แต่ `{id}` ไม่ใช่"
+        },
+        "limited": {
+            "message": "ช่องว่าง `{name}` ต้องใช้ Connection ที่ทุกโปรเจกต์ใช้ได้ เพราะโปรเจกต์ใหม่ยังไม่อยู่ในรายชื่อใด แต่ `{connection}` ใช้ได้เฉพาะบางโปรเจกต์ ให้เลือกอันอื่น หรือเว้นว่างไว้ แล้วเมื่อสร้างโปรเจกต์แล้วให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์"
+        },
+        "kind": {
+            "message": "ช่องว่าง `{name}` ต้องใช้ Connection ชนิด `{wanted}` ไม่ใช่ `{found}`"
+        },
+        "capability": {
+            "message": "ช่องว่าง `{name}` ต้องใช้ Connection ที่ใช้เป็น {use, select, executor {executor} notifier {notifier} other {source}} ได้ แต่ Connection ชนิด `{found}` ใช้แบบนั้นไม่ได้"
+        },
+        "one_value": {
+            "message": "ช่องว่าง `{name}` รับได้ค่าเดียว"
+        },
+        "webhook": {
+            "message": "ช่องว่าง `{name}` คือชื่อ Secret ที่เก็บ webhook URL ของ Channel `{channel}` ให้ใส่ชื่อของ Secret เช่น RELEASE_HOOK_URL อย่าใส่ URL"
+        }
+    },
+    "CFG-706": {
+        "placeholder": {
+            "message": "ประกาศช่องว่าง `{name}` ไว้แต่ไม่ได้ใช้"
+        }
+    },
+    "CFG-609": {
+        "message": "Template ไม่เก็บที่อยู่ของใคร {fix, select, without {ให้เขียนโดยไม่ใส่ที่อยู่} variable_out {ให้เลือกเว้นค่าของ Variable `{name}` ไว้ด้วยในหน้าส่งออก} variable_change {ให้แก้ค่าของ Variable `{name}` ในฉบับร่างให้ไม่มีที่อยู่ แล้ว Publish} group {ให้ระบุกลุ่มด้วย team slug ในฉบับร่าง แล้ว Publish} other {ให้เขียนโดยไม่ใส่ที่อยู่ในฉบับร่าง แล้ว Publish หรือส่งออกเป็นโปรเจกต์}}"
+    },
+    "CFG-610": {
+        "message": "ยังมีชื่อ repository `{repo}` ที่เลือกเว้นไว้ อยู่ตรงนี้ {fix, select, without {ให้เขียนโดยไม่ใส่ชื่อนี้} source {ให้เลือกเว้น repository ของ source `{name}` ไว้ด้วย} variable_out {ให้เลือกเว้นค่าของ Variable `{name}` ไว้ด้วยในหน้าส่งออก} variable_change {ให้แก้ค่าของ Variable `{name}` ในฉบับร่าง แล้ว Publish} project_var {ให้เขียน `'{{ project.vars.NAME }}'` แทน โดย NAME เป็น Variable ที่เลือกเว้นไว้ แล้ว Publish} other {ให้เขียนโดยไม่ใส่ชื่อนี้ เช่น ย้ายไปไว้ใน Variable ที่เลือกเว้นไว้ แล้ว Publish}} หรือไม่ต้องเว้น repository นี้ไว้"
     }
 }

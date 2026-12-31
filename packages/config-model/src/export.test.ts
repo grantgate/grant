@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
-import { bindExport, findPlaceholders, isNewerVersion, placeholderSlot, readExport } from './export.ts'
+import * as exports from './export.ts'
+import { findPlaceholders, isNewerVersion, placeholderSlot } from './export.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
 import type { OrgConnection } from './references.ts'
+
+/** Every finding any of these tests is given is named, and told nothing its English does not say. */
+function told<Answer extends { issues: { words?: unknown }[] }>(answer: Answer) {
+    expect(answer.issues.flatMap((issue) => untold(issue as Parameters<typeof untold>[0]))).toEqual([])
+
+    return answer
+}
+const readExport: typeof exports.readExport = (...args) => told(exports.readExport(...args))
+const bindExport: typeof exports.bindExport = (...args) => told(exports.bindExport(...args))
 
 const envelope = (overrides: Record<string, unknown> = {}, document: unknown = minimal) => ({
     kind: 'grant.project',
@@ -191,6 +202,11 @@ describe('readExport', () => {
             'CFG-706 placeholders.UNUSED'
         ])
         expect(read.issues.find((issue) => issue.code === 'CFG-706')?.severity).toBe('warning')
+        // Each says which way it is wrong, and of which type the placeholder is.
+        expect(read.issues.filter((issue) => issue.code === 'CFG-607').map((issue) => issue.words)).toEqual([
+            { id: 'CFG-607.type', params: { name: 'CONNECTION_GITHUB', type: 'connection' } },
+            { id: 'CFG-607.several', params: { name: 'MANY' } }
+        ])
     })
 
     it('takes an email or a placeholder for a guard’s users, and says which when neither', () => {
@@ -328,6 +344,13 @@ describe('readExport', () => {
             'CFG-608 placeholders.PICK.default',
             'CFG-608 placeholders.NESTED.default'
         ])
+        // That it is the default that is wrong, and then why.
+        expect(read.issues[1]?.words).toEqual({
+            message: [
+                { id: 'CFG-608.default' },
+                { id: 'CFG-608.option', params: { name: 'PICK', options: ['`a`', '`b`'] } }
+            ]
+        })
     })
 
     it('refuses a huge envelope before reading it item by item, and lists at most 100 of its issues', () => {
@@ -608,6 +631,12 @@ describe('bindExport', () => {
         expect(refused({ CONNECTION_CHAT: GITHUB })).toEqual([
             'Placeholder `CONNECTION_CHAT` needs a connection that can be used as notifier: a github connection cannot'
         ])
+        expect(
+            bindExport(read, { ...values, CONNECTION_CHAT: GITHUB }, { connections }).issues[0]?.words
+        ).toEqual({
+            id: 'CFG-608.capability',
+            params: { name: 'CONNECTION_CHAT', use: 'notifier', found: 'github' }
+        })
         expect(refused({ CONNECTION_CHAT: 'nope' })).toEqual([
             "Placeholder `CONNECTION_CHAT` needs one of this organization's connections: `nope` is not one"
         ])
