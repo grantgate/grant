@@ -13,6 +13,7 @@ import {
     runApprovalRequirement,
     type Segment
 } from '@grantgate/config-model'
+import { said } from '@grantgate/words'
 import type { ConfigMembers } from './ports.ts'
 import { namesTeamsOnly } from './unavailable.ts'
 
@@ -51,39 +52,40 @@ export function* memberIssues(config: ProjectConfig, members: ConfigMembers): Ge
             if (namesTeamsOnly(action.guards.run)) continue
             const { roles, users, groups } = action.guards.run
             // A list names who of those able to run may: naming alone lets nobody run.
-            const listed =
-                roles.length || users.length || groups.length
-                    ? ', and then see that who may run it names them, by a role or a verified email'
-                    : ''
+            const listed = roles.length || users.length || groups.length
+            const then = listed
+                ? ', and then see that who may run it names them, by a role or a verified email'
+                : ''
+            const why = said('CFG-700', {
+                params: { action: action.id, listed: listed ? 'yes' : 'no' },
+                message: `Nobody can run \`${action.id}\` with the current members. Give a member the deployer or project admin role in this project, or the organization owner or admin role${then}.`
+            })
 
-            yield configIssue(
-                config,
-                'CFG-700',
-                at('run'),
-                `Nobody can run \`${action.id}\` with the current members. Give a member the deployer or project admin role in this project, or the organization owner or admin role${listed}.`,
-                { action: action.id }
-            )
+            yield configIssue(config, 'CFG-700', at('run'), why, { action: action.id })
         } else {
             const { environment, required, eligible } = short
             const list = approverList(action, environment)
             if (list && namesTeamsOnly(list)) continue
             const where = environment ? ` in \`${environment.id}\`` : ''
-            const without = members.preventsSelfApproval(action, environment)
-                ? ', not counting who asks for the run'
-                : ''
-
-            yield configIssue(
-                config,
-                'CFG-713',
-                at('approvals'),
-                `\`${action.id}\` needs ${required} ${required === 1 ? 'approval' : 'approvals'}${where} but only ${eligible} ${eligible === 1 ? 'member' : 'members'} can approve${without}. Allow more members to approve it, or lower what is required.`,
-                {
+            const others = members.preventsSelfApproval(action, environment)
+            const why = said('CFG-713', {
+                params: {
                     action: action.id,
                     n: required,
                     m: eligible,
-                    ...(environment && { environment: environment.id })
-                }
-            )
+                    env: environment?.id ?? '',
+                    where: environment ? 'here' : 'anywhere',
+                    without: others ? 'yes' : 'no'
+                },
+                message: `\`${action.id}\` needs ${required} ${required === 1 ? 'approval' : 'approvals'}${where} but only ${eligible} ${eligible === 1 ? 'member' : 'members'} can approve${others ? ', not counting who asks for the run' : ''}. Allow more members to approve it, or lower what is required.`
+            })
+
+            yield configIssue(config, 'CFG-713', at('approvals'), why, {
+                action: action.id,
+                n: required,
+                m: eligible,
+                ...(environment && { environment: environment.id })
+            })
         }
     }
 }

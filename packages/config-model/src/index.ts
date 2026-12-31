@@ -93,7 +93,8 @@ export {
     headerNameHider,
     identityOf,
     type Segment,
-    type Severity
+    type Severity,
+    type Written
 } from './issues.ts'
 export { cloneJson, jsonByteLength, type WalkStep, walkJson } from './json.ts'
 export {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 import type { ConfigMembers } from './ports.ts'
@@ -55,6 +56,8 @@ function said(
     }
     const { errors, warnings } = checkConfig(document, { ...context, members })
     const ofMembers = warnings.filter(({ code }) => code === 'CFG-700' || code === 'CFG-713')
+    // All of them are named, and told nothing their English does not say.
+    expect(ofMembers.flatMap(untold)).toEqual([])
 
     return { asked, errors, warnings: ofMembers }
 }
@@ -128,12 +131,17 @@ describe('what the members allow', () => {
         expect(warnings[0]?.message).toContain(
             '`ship` needs 1 approval in `production` but only 0 members can approve, not counting who asks for the run.'
         )
+        expect(warnings[0]?.words).toEqual({
+            id: 'CFG-713',
+            params: { action: 'ship', n: 1, m: 0, env: 'production', where: 'here', without: 'yes' }
+        })
     })
 
     it('leaves who asks out of the words where they may approve their own run', () => {
         const { warnings } = said(documentWith(), { ownExcluded: false })
 
         expect(warnings[0]?.message).toContain('but only 0 members can approve. Allow more')
+        expect(warnings[0]?.words).toMatchObject({ params: { without: 'no' } })
     })
 
     it('counts for each environment what the action asks there', () => {
@@ -154,6 +162,7 @@ describe('what the members allow', () => {
         const nowhere = said(documentWith({ guards }, { environments: [] }))
 
         expect(nowhere.asked).toEqual([null])
+        expect(nowhere.warnings[0]?.words).toMatchObject({ params: { where: 'anywhere' } })
         expect(nowhere.warnings.map(({ message }) => message)).toEqual([
             expect.stringContaining('`ship` needs 1 approval but only 0 members can approve')
         ])

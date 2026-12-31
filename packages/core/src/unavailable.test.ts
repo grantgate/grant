@@ -6,6 +6,7 @@ import {
     parseConfig,
     SCHEMA_VERSION
 } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 import { validateRunInputs } from './run-inputs.ts'
@@ -49,7 +50,13 @@ const choices = { options: { static: [{ value: 'a', label: 'A' }] } }
 const remote = { url: '/regions', itemsPath: 'items', valueField: 'id', labelField: 'name' }
 
 type Issues = ReturnType<typeof checkConfig>['errors']
-const unavailable = (issues: Issues) => issues.filter(({ code }) => code === 'CFG-506')
+const unavailable = (issues: Issues) => {
+    const found = issues.filter(({ code }) => code === 'CFG-506')
+    // All of them are named, and told nothing their English does not say.
+    expect(found.flatMap(untold)).toEqual([])
+
+    return found
+}
 const at = (issues: Issues) => unavailable(issues).map(({ path }) => path)
 
 describe('what this version cannot run (CFG-506)', () => {

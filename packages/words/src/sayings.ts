@@ -831,5 +831,43 @@ export const SAYINGS = {
     'CFG-306.groups': { fields: message, params: {} },
     'CFG-409.patterns': { fields: message, params: {} },
     'CFG-409.matching': { fields: message, params: {} },
-    'CFG-407.normalized': { fields: message, params: { kb: 'number' } }
+    'CFG-407.normalized': { fields: message, params: { kb: 'number' } },
+    // Whether the members there are can run and approve (CFG-700, CFG-713).
+    'CFG-700': { fields: message, params: { action: 'string', listed: ['yes', 'no'] } },
+    'CFG-713': {
+        fields: message,
+        params: {
+            action: 'string',
+            n: 'number',
+            m: 'number',
+            env: 'string',
+            where: ['here', 'anywhere'],
+            without: ['yes', 'no']
+        }
+    },
+    // What this version cannot run (CFG-506).
+    'CFG-506.team_approvers': { fields: message, params: { never: ['yes', 'no'] } },
+    'CFG-506.team_run': { fields: message, params: {} },
+    'CFG-506.executor': { fields: message, params: { kind: 'string', kinds: 'list' } },
+    'CFG-506.options_remote': { fields: message, params: { some: ['yes', 'no'] } },
+    'CFG-506.options_untaken': { fields: message, params: { some: ['yes', 'no'], type: 'string' } },
+    'CFG-506.input_secret': { fields: message, params: { some: ['yes', 'no'], type: 'string' } },
+    'CFG-506.input_type': { fields: message, params: { some: ['yes', 'no'], type: 'string', types: 'list' } },
+    // What publishing says of secrets, choices and defaults.
+    'CFG-208': { fields: message, params: { name: 'string' } },
+    'CFG-102.unanswered': { fields: message, params: { type: 'string' } },
+    'CFG-102.unused': { fields: message, params: { type: 'string' } },
+    'CFG-600': { fields: message, params: {} },
+    'CFG-103.default_refused': { fields: message, params: {} },
+    // A project’s own value that would be newly sent to production (CFG-719), and who set it.
+    'CFG-719.value': {
+        fields: message,
+        params: { name: 'string', connection: 'string', once: ['yes', 'no'] }
+    },
+    'CFG-719.set_at': { fields: message, params: { setAt: 'time', fingerprint: 'string' } },
+    'setter.email_name': { fields: message, params: { email: 'string', name: 'string' } },
+    'setter.name': { fields: message, params: { name: 'string' } },
+    'setter.email': { fields: message, params: { email: 'string' } },
+    'setter.no_name': { fields: message, params: {} },
+    'setter.gone': { fields: message, params: {} }
 } as const satisfies Record<string, Saying>

@@ -250,13 +250,13 @@ function checkValue(input: Input, value: unknown, now?: Date, work?: WorkBudget)
  * empty default (nothing is sent for it), or of a field that cannot be submitted at all. A moment's `after`
  * and `before` count from the run, so they are not judged here.
  */
-export function defaultRefusal(input: Input): string | undefined {
+export function defaultRefusal(input: Input): Wrong | undefined {
     const value = input.default
 
     if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return undefined
     // An object that is no list is an expression.
     if (typeof value === 'object' && !Array.isArray(value)) return undefined
-    return inputSupported(input) ? checkValue(input, value)?.message : undefined
+    return inputSupported(input) ? checkValue(input, value) : undefined
 }
 
 /**

@@ -24,7 +24,8 @@ import {
     protectedScope,
     type Segment,
     summarizeChanges,
-    validateReferences
+    validateReferences,
+    type Written
 } from '@grantgate/config-model'
 import {
     type ContextId,
@@ -34,7 +35,7 @@ import {
     parseTemplate,
     type Target
 } from '@grantgate/expression'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import { conditionListCheck } from './condition-lists.ts'
 import { type ConditionPlace, conditionNameCheck, reasonNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
@@ -49,7 +50,7 @@ import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { named, secretReads } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
-import type { Found } from './told.ts'
+import { type Found, piece, told, worded } from './told.ts'
 import { unavailableIssues } from './unavailable.ts'
 import { variableNameCheck } from './variable-names.ts'
 
@@ -60,7 +61,7 @@ export interface OwnSecret {
     /** The name of the connection it goes through. */
     connection: string
     /** Who set it, as a sentence names them before “set it on”, where the account can still be named. */
-    setBy: string | undefined
+    setBy: { message: string; words: Words } | undefined
     setAt: Date
     fingerprint: string
 }
@@ -493,7 +494,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
         judge(expression, (found, forDraft) => add(pointer, found, forDraft))
         for (const name of unkept(expression, kept)) {
             // A warning, never a refusal: the value can be set after publishing, and before a run.
-            const why = `Neither this project nor the action’s connection has a secret \`${name}\`, so a send would fail. Set it on the project’s Secrets page or the connection’s page.`
+            const why = said('CFG-208', {
+                params: { name },
+                message: `Neither this project nor the action’s connection has a secret \`${name}\`, so a send would fail. Set it on the project’s Secrets page or the connection’s page.`
+            })
             report(configIssue(config, 'CFG-208', pointer, why, undefined, 'warning'))
         }
         if (expression.target === undefined) cap.checked(pointer)
@@ -517,7 +521,7 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
         for (const [i, input] of action.inputs.entries()) {
             // A choice with nothing to choose from. Options loaded from a URL are told of as such (CFG-506).
             const bare = takesOptions(input.type) && !input.options?.static && !input.options?.remote
-            const noOptions = (message: string, severity?: 'warning') =>
+            const noOptions = (message: Written, severity?: 'warning') =>
                 configIssue(
                     config,
                     'CFG-102',
@@ -527,7 +531,11 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
                     severity
                 )
 
-            const unanswered = `A required \`${input.type}\` with no options can never be answered, so a run that shows it is refused. List the choices in \`options.static\`, or remove the input.`
+            const params = { type: input.type }
+            const unanswered = said('CFG-102.unanswered', {
+                params,
+                message: `A required \`${input.type}\` with no options can never be answered, so a run that shows it is refused. List the choices in \`options.static\`, or remove the input.`
+            })
 
             // Shown to every run, it stops every run. With a condition it may stop only some, as below.
             if (bare && input.required && input.visibleWhen === null) {
@@ -537,13 +545,16 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
             }
 
             // Both are for a draft to repair: a document published before these checks may hold one.
-            const wrong = (code: string, message: string) =>
+            const wrong = (code: string, message: Written) =>
                 report(configIssue(config, code, ['actions', a, 'inputs', i, 'default'], message), true)
 
             if (holdsSecretDefault(input)) {
                 wrong(
                     'CFG-600',
-                    'A secret input takes no default: it would be kept in the configuration, which every member can read. Remove it: the input is for a value given when the action is run, which Grant cannot take yet. A value that is always the same belongs in a named secret of the project.'
+                    said('CFG-600', {
+                        message:
+                            'A secret input takes no default: it would be kept in the configuration, which every member can read. Remove it: the input is for a value given when the action is run, which Grant cannot take yet. A value that is always the same belongs in a named secret of the project.'
+                    })
                 )
                 continue
             }
@@ -553,9 +564,16 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
             const judged = patterns.unread.has(`${a}.${i}`) ? { ...input, validation: rest } : input
             const refusal = cap.field(['actions', a, 'inputs', i, 'default'], () => defaultRefusal(judged))
 
-            if (refusal) wrong('CFG-103', `A run that keeps this default would be refused. ${refusal}`)
-            else if (bare) {
-                const unused = `This \`${input.type}\` has no options, so nothing can be chosen. List the choices in \`options.static\`, or remove the input.`
+            if (refusal) {
+                const lead = said('CFG-103.default_refused', {
+                    message: 'A run that keeps this default would be refused.'
+                })
+                wrong('CFG-103', worded(told`${piece(lead)} ${piece(refusal)}`))
+            } else if (bare) {
+                const unused = said('CFG-102.unused', {
+                    params,
+                    message: `This \`${input.type}\` has no options, so nothing can be chosen. List the choices in \`options.static\`, or remove the input.`
+                })
                 report(noOptions(input.required ? unanswered : unused, 'warning'))
             }
         }
@@ -657,8 +675,17 @@ function newlySent(
             if (!value || was?.of(through, name).protected) continue
 
             const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
-            const by = value.setBy ?? 'An account that can no longer be named'
-            const why = `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`${once}. ${by} set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
+            const by =
+                value.setBy ?? said('setter.gone', { message: 'An account that can no longer be named' })
+            const sends = said('CFG-719.value', {
+                params: { name, connection: value.connection, once: once ? 'yes' : 'no' },
+                message: `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`${once}.`
+            })
+            const set = said('CFG-719.set_at', {
+                params: { setAt: value.setAt.toISOString(), fingerprint: value.fingerprint },
+                message: `set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
+            })
+            const why = worded(told`${piece(sends)} ${piece(by)} ${piece(set)}`)
 
             found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))
         }

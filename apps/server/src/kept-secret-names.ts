@@ -4,6 +4,7 @@
 
 import type { OwnSecret } from '@grantgate/core'
 import type { ConnectionStore, ProjectSecretStore, RunReadStore } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { accountName } from './account-name.ts'
 import { keepsProjectSecrets } from './connection-form.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
@@ -50,19 +51,21 @@ export type OwnSecretValues = (
 type Identity = Awaited<ReturnType<RunReadStore['listUserIdentities']>>[number]
 
 /** What “set it on …” begins with; undefined where nothing names the account. */
-function whoSet(identity: Identity | undefined, addresses: boolean) {
+function whoSet(identity: Identity | undefined, addresses: boolean): OwnSecret['setBy'] {
     const { name, email } = accountName(identity, addresses)
-    const chosen = name && `“${name}”`
 
-    if (chosen) {
-        return email
-            ? `The account ${email}, which calls itself ${chosen},`
-            : `An account that calls itself ${chosen}`
+    if (name && email) {
+        return said('setter.email_name', {
+            params: { email, name },
+            message: `The account ${email}, which calls itself “${name}”,`
+        })
     }
+    if (name) {
+        return said('setter.name', { params: { name }, message: `An account that calls itself “${name}”` })
+    }
+    if (email) return said('setter.email', { params: { email }, message: `The account ${email}` })
 
-    if (email) return `The account ${email}`
-
-    return identity && 'An account with no name'
+    return identity && said('setter.no_name', { message: 'An account with no name' })
 }
 
 /** The values the project keeps of its own: who set each and when, and its fingerprint. Never a value. */
