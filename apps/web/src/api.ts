@@ -718,7 +718,7 @@ export interface Imported {
 /** What publishing or approving did: published now, or waiting for someone else's approval. */
 export type PublishOutcome =
     | { status: 'published'; revisionId: string; number: number }
-    | { status: 'pending_approval'; revisionId: string; detail: string }
+    | { status: 'pending_approval'; revisionId: string; detail: string; words?: Words }
 
 export interface LoginProvider {
     id: string

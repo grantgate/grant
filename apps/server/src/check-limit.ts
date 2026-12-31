@@ -3,6 +3,7 @@
 // under the limit on them takes seconds. What runs that check for a person takes from one limit of theirs.
 
 import type { Clock } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import type { Context } from 'hono'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
@@ -24,8 +25,11 @@ export const tooManyChecks = (c: Context) =>
         {
             status: 429,
             code: 'rate_limited',
-            title: 'Too many checks',
-            detail: `Validating, publishing, approving, trying a draft, exporting, checking or importing an export, and the setup checklist after a change share ${CHECKS_PER_MINUTE} calls a minute. Wait a minute, then try again.`
+            ...said('rate_limited.checks', {
+                params: { max: CHECKS_PER_MINUTE },
+                title: 'Too many checks',
+                detail: `Validating, publishing, approving, trying a draft, exporting, checking or importing an export, and the setup checklist after a change share ${CHECKS_PER_MINUTE} calls a minute. Wait a minute, then try again.`
+            })
         },
         { 'retry-after': '60' }
     )

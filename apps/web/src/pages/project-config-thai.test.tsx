@@ -129,6 +129,46 @@ describe('the configuration page in Thai', () => {
         expect(alert()).toContain('ตัวเลขอยู่นอกช่วง JSON ที่รองรับ')
     })
 
+    it('says the server’s sentences among its own in Thai', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        server.approve = {
+            status: 422,
+            body: {
+                code: 'config.invalid',
+                detail: '1 error must be fixed before it can be published.',
+                words: { id: 'config.invalid.publish', params: { n: 1 } },
+                errors: [],
+                warnings: []
+            }
+        }
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+        await press('อนุมัติและ Publish')
+
+        expect(alert()).toContain('ต้องแก้ข้อผิดพลาด 1 ข้อก่อนจึงจะ Publish ได้ ยังอนุมัติไม่ได้')
+    })
+
+    it('says in Thai why a published revision waits for approval', async () => {
+        server.draft = draftAt(2, { v: 2 })
+        server.publish = {
+            status: 202,
+            body: {
+                status: 'pending_approval',
+                revisionId: 'r-2',
+                detail: 'Someone who can publish must approve it.',
+                words: { id: 'config.submitted.publisher' }
+            }
+        }
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+        await press('Publish')
+
+        expect(container.textContent).toContain('ส่งขออนุมัติแล้ว ต้องให้คนที่ Publish ได้เป็นผู้อนุมัติ')
+    })
+
     it('passes the page words of a refusal in Thai', async () => {
         server.draft = draftAt(2, { v: 2 })
         server.once = {

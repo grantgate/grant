@@ -5,6 +5,7 @@
 // first published configuration until then.
 
 import { Note, Button as UiButton } from '@grantgate/ui'
+import type { Words } from '@grantgate/words'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
     type HistoryState,
@@ -35,6 +36,7 @@ import { currentLocale } from '../i18n.ts'
 import { type Notice, noticeText, said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
+import { shownWords } from '../server-words.ts'
 import { type Confirmation, ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
@@ -218,6 +220,12 @@ function ConfigErrorNote({ error, confirm }: { error: unknown; confirm?: Confirm
             saidValues.notice = noticeText(saidValues.notice as Notice)
         }
         if (said.detailTerms) saidValues.detail = termsWord(said.detailTerms)
+        // The server's sentence among the page's own is said in the page's language where it is named.
+        if (typeof saidValues.message === 'string') {
+            const words = said.body.words as Words | undefined
+
+            saidValues.message = shownWords(words, 'detail', saidValues.message).text
+        }
         if (typeof saidValues.actionKey === 'string') {
             saidValues.action = String(t(saidValues.actionKey as SettingsErrorWord))
             delete saidValues.actionKey
@@ -878,7 +886,7 @@ function ConfigEditor({
                                     notice: {
                                         parts: [
                                             { key: 'settings:config.sentForApproval' },
-                                            { text: outcome.detail }
+                                            { text: outcome.detail, words: outcome.words }
                                         ]
                                     }
                                 })
@@ -941,7 +949,7 @@ function ConfigEditor({
                                 await published_(draft.document, outcome.number)
                             } else {
                                 // It still waits, on someone else: show it as the server has it now.
-                                await reload({ notice: { text: outcome.detail } })
+                                await reload({ notice: { text: outcome.detail, words: outcome.words } })
                             }
                         })
                     }

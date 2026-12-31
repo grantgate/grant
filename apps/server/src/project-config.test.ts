@@ -137,18 +137,27 @@ describe('projects and their configuration over HTTP', () => {
         rmSync(dir, { recursive: true, force: true })
     })
 
-    const call = (
+    const call = async (
         who: { headers: Record<string, string> },
         method: string,
         path: string,
         body?: unknown,
         headers: Record<string, string> = {}
-    ) =>
-        app.request(`${BASE}/api/v1/projects${path}`, {
+    ) => {
+        const response = await app.request(`${BASE}/api/v1/projects${path}`, {
             method,
             headers: { ...who.headers, 'content-type': 'application/json', ...headers },
             ...(body !== undefined && { body: JSON.stringify(body) })
         })
+        // Whatever any of these tests is refused with words is told nothing its English does not say.
+        if (response.status >= 202 && response.status !== 204 && response.status !== 304) {
+            const told = (await response.clone().json()) as Parameters<typeof untold>[0]
+
+            if (told.words) expect([told.words, untold(told)]).toEqual([told.words, []])
+        }
+
+        return response
+    }
 
     /** Creating a project takes a membership in the database, not only in the session. */
     const create = (who: { id?: string; headers: Record<string, string> }, slug = 'web') => {
@@ -2973,6 +2982,98 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('what names the sentences of a refusal', () => {
+        it('names what is refused of a revision that waits, and of one that is not there', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const idOf = async (response: Response) =>
+                ((await response.json()) as { words?: { id: string } }).words?.id
+
+            expect(await idOf(await decide(admin, ids.next(), 'approve', etag))).toBe(
+                'not_found.nothing_to_approve'
+            )
+            const garbled = { acknowledgeWarnings: 'yes' }
+            expect(await idOf(await decide(admin, revisionId, 'approve', etag, garbled))).toBe(
+                'validation.failed.publish_body'
+            )
+            expect(await idOf(await decide(owner, revisionId, 'approve', etag))).toBe(
+                'approval.self_approval.config'
+            )
+        })
+
+        /** The sentences an answer names. */
+        const wordsOf = async (response: Response) => ((await response.json()) as { words?: unknown }).words
+
+        it.each([
+            ['slug_taken', 'project.slug_taken'],
+            ['connection_missing', 'config.connection_missing']
+        ] as const)('tells the author and the approver each their way out of %s', async (reason, id) => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            await write(owner, documentOf())
+            app = build({ publish: async () => ({ published: false, reason }) })
+
+            expect(await wordsOf(await publish(owner, await tagOf(owner)))).toMatchObject({
+                id: `${id}.publish`
+            })
+            const { revisionId, etag } = await submit(owner, withProduction())
+            expect(
+                await wordsOf(await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true }))
+            ).toMatchObject({ id: `${id}.approve` })
+        })
+
+        it('says that a change waits because of the protected environment', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await write(owner, withProduction())
+
+            expect(await wordsOf(await publish(owner, await tagOf(owner)))).toEqual({
+                id: 'config.submitted.protected'
+            })
+        })
+
+        it('names what someone may not do, and asks an approver who changed to reload', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+
+            expect(await wordsOf(await decide(person('member'), revisionId, 'approve', etag))).toEqual({
+                id: 'auth.forbidden.config_publish',
+                params: { project: 'web' }
+            })
+
+            // Signed in as someone else while the body was on its way.
+            const found = people.get(admin.id)
+            if (!found) throw new Error('the person is missing')
+            const another = person('admin').id
+            const body = new ReadableStream(
+                {
+                    pull(controller) {
+                        found.id = another
+                        controller.enqueue(new TextEncoder().encode('{"acknowledgeWarnings":true}'))
+                        controller.close()
+                    }
+                },
+                { highWaterMark: 0 }
+            )
+            const changed = await app.request(
+                `${BASE}/api/v1/projects/web/config/revisions/${revisionId}/approve`,
+                {
+                    method: 'POST',
+                    headers: { ...admin.headers, 'content-type': 'application/json', 'if-match': etag },
+                    body,
+                    duplex: 'half'
+                } as RequestInit
+            )
+
+            expect(await wordsOf(changed)).toEqual({ id: 'auth.forbidden.config_before_approve' })
+        })
+    })
+
     describe('approval of protected changes', () => {
         it('holds a protected change for someone else who can publish', async () => {
             const owner = person('owner')
@@ -3855,7 +3956,8 @@ describe('projects and their configuration over HTTP', () => {
             expect(refused.status).toBe(409)
             expect(await refused.json()).toMatchObject({
                 code: 'config.unreadable',
-                detail: expect.stringContaining('newer than this server supports')
+                detail: expect.stringContaining('newer than this server supports'),
+                words: { id: 'config.unreadable.newer' }
             })
             expect(await hasDraft(owner)).toBe(false)
         })
@@ -4001,7 +4103,15 @@ describe('projects and their configuration over HTTP', () => {
                 const refused = await decide(admin, revisionId, 'approve', etag, yes)
 
                 expect(refused.status).toBe(403)
-                expect(await refused.json()).toMatchObject({ code, detail: expect.stringContaining(said) })
+                const answer = (await refused.json()) as { words?: unknown }
+                expect(answer).toMatchObject({ code, detail: expect.stringContaining(said) })
+                // How fresh the confirmation has to be is said in the page's language too.
+                if (code === 'auth.passkey_required') {
+                    expect(answer.words).toEqual({
+                        id: 'auth.passkey_required.config',
+                        params: { minutes: 5 }
+                    })
+                }
                 expect(await state(owner)).toEqual(before)
             }
         )
