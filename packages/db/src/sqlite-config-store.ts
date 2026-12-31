@@ -868,7 +868,11 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             }
         },
 
-        async connectionChannels(scope, connectionId, limit) {
+        async connectionChannels(scope, connectionId, limit, projectIds) {
+            const theirs =
+                projectIds &&
+                sql`${projectChannel.projectId} IN (SELECT value FROM json_each(${JSON.stringify(projectIds.map(sameId))}))`
+
             return db
                 .select({
                     projectSlug: project.slug,
@@ -882,7 +886,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                     and(
                         eq(project.orgId, sameId(scope.orgId)),
                         isNull(project.archivedAt),
-                        eq(projectChannel.connectionId, sameId(connectionId))
+                        eq(projectChannel.connectionId, sameId(connectionId)),
+                        theirs ?? undefined
                     )
                 )
                 .orderBy(asc(project.slug), asc(projectChannel.channelId))

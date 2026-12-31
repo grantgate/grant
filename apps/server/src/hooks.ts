@@ -4,6 +4,7 @@
 // privately with a link to confirm in Grant (D-12.23), as Google Chat does not sign what was pressed. A
 // message is answered with what is ready to release (chat-readiness.ts).
 
+import { connectionRefusal } from '@grantgate/config-model'
 import {
     ConnectorError,
     type ConnectorModule,
@@ -54,7 +55,7 @@ interface HookLog {
 }
 
 export interface HookOptions extends Pick<ReadinessOptions, 'auth' | 'readinessTimeoutMs'> {
-    store: Pick<ConnectionStore, 'getInboundConnection'> &
+    store: Pick<ConnectionStore, 'getInboundConnection' | 'getConnection'> &
         Pick<CardMessageStore, 'listCardMessages'> &
         PressedReads &
         ReadinessReads
@@ -188,6 +189,13 @@ async function answerPress(
     }
 
     const { release, project, action, environment, outdated } = pressed
+    const limits = await store.getConnection({ orgId: connection.orgId }, connection.id)
+
+    // The connection may have been limited since the card was posted: a project that may no longer use it is
+    // told nothing of its release through it, whatever else is true of the press.
+    if (!limits || connectionRefusal(limits, project.id, 'not_judged')) {
+        return only('This card is no longer connected here. Open Grant instead.')
+    }
 
     if (outdated || !action) {
         const elsewhere =

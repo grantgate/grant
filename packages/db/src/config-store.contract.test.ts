@@ -1234,6 +1234,15 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await listed(ids.next())).toEqual([])
         expect(await listed(org, 10, 'not-an-id')).toEqual([])
         const first = await store.findProject(org, `a-${tail}`)
+        // Of the projects named only, before the limit is counted.
+        const second = await store.findProject(org, `b-${tail}`)
+        const theirs = async (projectIds: string[]) =>
+            (await store.connectionChannels({ orgId: org }, chat, 2, projectIds)).map(
+                (row) => row.projectSlug
+            )
+        expect(await theirs([second?.id.toUpperCase() ?? ''])).toEqual([`b-${tail}`, `b-${tail}`])
+        expect(await theirs([first?.id ?? '', second?.id ?? ''])).toEqual([`a-${tail}`, `a-${tail}`])
+        expect(await theirs([])).toEqual([])
         await store.setProjectArchived(org, first?.id ?? '', true, clock.now())
         expect(await listed(org)).toEqual(of('b'))
     })

@@ -17,7 +17,7 @@ import {
     type Logger,
     type SafeFetch
 } from '@grantgate/connector-sdk'
-import type { ConfigStore, ConnectionStore, ProjectSecretStore } from '@grantgate/db'
+import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectSecretStore } from '@grantgate/db'
 import { said } from '@grantgate/words'
 import { keepsProjectSecrets } from './connection-form.ts'
 import { grantText, logFields, withCode } from './error-text.ts'
@@ -358,7 +358,8 @@ const CHANNELS_READ = 500
 export async function testConnection(
     options: ConnectorRuntimeOptions,
     module: ConnectorModule | undefined,
-    connection: ReadConnection,
+    /** With the projects that may use it: the channels of the others are not the test's to ask about. */
+    connection: ReadConnection & Pick<ConnectionRow, 'projectIds'>,
     /** The caller's own limit, such as a job's: the test stops at whichever comes first. */
     signal?: AbortSignal,
     /** Where the channels of a chat connection are read from, for its test to check them. */
@@ -370,7 +371,12 @@ export async function testConnection(
     // Read before the test: a database that cannot be read says nothing about the connection.
     const channels =
         module.manifest.notifier && store
-            ? await store.connectionChannels({ orgId: connection.orgId }, connection.id, CHANNELS_READ + 1)
+            ? await store.connectionChannels(
+                  { orgId: connection.orgId },
+                  connection.id,
+                  CHANNELS_READ + 1,
+                  connection.projectIds
+              )
             : []
     const uses = {
         channels: channels.slice(0, CHANNELS_READ).map(({ projectSlug, channelId, mode, target }) => ({

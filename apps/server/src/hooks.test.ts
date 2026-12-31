@@ -283,6 +283,41 @@ describe('a button press', () => {
         expect(linkIn(message)?.url).toBe(`${BASE}/projects/web/releases/${releaseId}?org=${orgId}`)
     })
 
+    const limit = (projectIds: string[]) =>
+        store.updateConnection(
+            { orgId },
+            { id: connectionId, expectedRowVersion: 1, projectIds, by: ids.next(), now: clock.now() }
+        )
+
+    it.each<[string, () => Promise<unknown>, Record<string, string>]>([
+        ['as it was posted', async () => {}, {}],
+        ['for a release that changed', async () => sql('UPDATE release SET revision = 2').run(), {}],
+        ['for an action that is gone', async () => {}, { actionId: 'other' }],
+        [
+            'in an archived project',
+            async () => store.setProjectArchived(orgId, projectId, true, clock.now()),
+            {}
+        ]
+    ])(
+        'tells a project that may no longer use the connection nothing of a card %s',
+        async (_, change, patch) => {
+            await change()
+            expect(await limit([ids.next()])).toMatchObject({ status: 'updated' })
+
+            const message = await addonMessage(await send({ body: pressed(button(patch)) }))
+
+            expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+            expect(message.text).toBe('This card is no longer connected here. Open Grant instead.')
+            expect(linkIn(message)).toBeUndefined()
+        }
+    )
+
+    it('is answered as before for a project the connection lists', async () => {
+        await limit([projectId])
+
+        expect(linkIn(await addonMessage(await send()))?.url).toContain('/l/')
+    })
+
     /** A card of the release as posted to `target`, last sent from the release's `revision`. */
     async function cardPosted(target: string, revision: number, message: string) {
         const scope = { orgId }

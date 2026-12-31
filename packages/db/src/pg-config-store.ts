@@ -818,10 +818,14 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             }
         },
 
-        async connectionChannels(scope, connectionId, limit) {
+        async connectionChannels(scope, connectionId, limit, projectIds) {
             if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
                 return []
             }
+
+            const theirs =
+                projectIds &&
+                sql`${projectChannel.projectId} IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(projectIds.filter(isUuid))}::jsonb))`
 
             return db
                 .select({
@@ -836,7 +840,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     and(
                         eq(project.orgId, scope.orgId),
                         isNull(project.archivedAt),
-                        eq(projectChannel.connectionId, connectionId)
+                        eq(projectChannel.connectionId, connectionId),
+                        theirs ?? undefined
                     )
                 )
                 .orderBy(sql`${project.slug} COLLATE "C"`, sql`${projectChannel.channelId} COLLATE "C"`)
