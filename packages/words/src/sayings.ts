@@ -66,6 +66,34 @@ const workSteps = [
 
 const githubOperations = ['installation', 'token', 'start', 'branch', 'run', 'cancel', 'search'] as const
 
+/** The types a field of a document may have to be. */
+export const documentTypes = [
+    'string',
+    'number',
+    'int',
+    'boolean',
+    'object',
+    'record',
+    'array',
+    'tuple'
+] as const
+/** The lists of a document whose items have ids of their own. */
+export const collections = [
+    'sources',
+    'environments',
+    'releaseTypes',
+    'actions',
+    'rules',
+    'channels',
+    'routing',
+    'variables',
+    'secrets',
+    'inputs',
+    'fields',
+    'freeze',
+    'checklist_items'
+] as const
+
 export const SAYINGS = {
     // Why a button cannot be pressed.
     'auth.forbidden.action_run': { fields: titled, params: {} },
@@ -504,5 +532,46 @@ export const SAYINGS = {
     'validation.failed.connection_project': { fields: message, params: { id: 'string' } },
     'auth.step_up_required.limits': { fields: titled, params: { minutes: 'number' } },
     'auth.passkey_required.limits': { fields: titled, params: { minutes: 'number' } },
-    'config.unconfirmed_values': { fields: hinted, params: { confirm: 'string' } }
+    'config.unconfirmed_values': { fields: hinted, params: { confirm: 'string' } },
+    // What a check finds in a document: its structure.
+    'config.header_at': { fields: message, params: { at: 'number', length: 'number' } },
+    'CFG-100.json': { fields: message, params: { error: 'string' } },
+    'CFG-100.object': { fields: message, params: {} },
+    'CFG-101': { fields: message, params: { key: 'string' } },
+    'CFG-102.required': { fields: message, params: {} },
+    'CFG-102.empty': { fields: message, params: {} },
+    'CFG-102.least': { fields: message, params: { min: 'number' } },
+    'CFG-103.type': { fields: message, params: { expected: documentTypes } },
+    'CFG-103.start_time': { fields: message, params: {} },
+    'CFG-103.end_time': { fields: message, params: {} },
+    'CFG-103.pattern': { fields: message, params: {} },
+    'CFG-103.format': { fields: message, params: { format: 'string' } },
+    'CFG-103.most': { fields: message, params: { max: 'number' } },
+    'CFG-103.least': { fields: message, params: { min: 'number' } },
+    'CFG-103.number': { fields: message, params: {} },
+    'CFG-103.schema_version': { fields: message, params: {} },
+    'CFG-103.record_key': { fields: message, params: {} },
+    'CFG-103.unstorable': { fields: message, params: {} },
+    'CFG-103.unstorable_key': { fields: message, params: {} },
+    'CFG-103.unstorable_import': { fields: message, params: {} },
+    'CFG-104.id': { fields: message, params: {} },
+    'CFG-104.key': { fields: message, params: {} },
+    'CFG-104.name': { fields: message, params: {} },
+    'CFG-105': { fields: message, params: { id: 'string', collection: collections } },
+    'CFG-106.one_of': { fields: message, params: { allowed: 'list' } },
+    'CFG-106.invalid': { fields: message, params: {} },
+    'CFG-107.schema': { fields: message, params: { version: 'number', supported: 'number' } },
+    'CFG-108.format': { fields: message, params: {} },
+    'CFG-113.items': { fields: message, params: { max: 'number' } },
+    'CFG-113.characters': { fields: message, params: { max: 'number' } },
+    'CFG-114.reserved_key': { fields: message, params: { key: 'string' } },
+    'CFG-400.items': { fields: message, params: { max: 'number' } },
+    'CFG-401.items': { fields: message, params: { max: 'number' } },
+    'CFG-403.items': { fields: message, params: { max: 'number' } },
+    'CFG-404.items': { fields: message, params: { max: 'number' } },
+    'CFG-405.items': { fields: message, params: { max: 'number' } },
+    'CFG-406.items': { fields: message, params: { max: 'number' } },
+    'CFG-407.size': { fields: message, params: { kb: 'number' } },
+    'CFG-407.depth': { fields: message, params: { max: 'number' } },
+    'CFG-408.items': { fields: message, params: { max: 'number' } }
 } as const satisfies Record<string, Saying>

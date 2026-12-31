@@ -3,6 +3,7 @@
 import { REVISION_STATUSES } from '@grantgate/db'
 import { z } from 'zod'
 import { type Errors, ifMatch, merged, paging, type RefusalHeader, type RouteDoc } from './api-docs.ts'
+import { joinedWords, words } from './words.docs.ts'
 
 /** A configuration document: its own shape is the JSON Schema at /api/v1/schema/project-config.json. */
 export const document = z
@@ -15,7 +16,8 @@ export const issue = z.strictObject({
     path: z.string(),
     pointer: z.array(z.union([z.string(), z.number()])),
     message: z.string(),
-    params: z.record(z.string(), z.unknown()).optional()
+    params: z.record(z.string(), z.unknown()).optional(),
+    words: z.union([words, joinedWords]).optional()
 })
 
 export const issues = z.array(issue)

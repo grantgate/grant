@@ -200,7 +200,9 @@ function Refusal({ document, error }: { document: unknown; error: unknown }) {
                   {
                       code: textOf(member(each, 'code')),
                       severity: 'error' as const,
-                      message: `${place(member(each, 'pointer') as unknown[])}: ${textOf(member(each, 'message'))}`
+                      lead: place(member(each, 'pointer') as unknown[]),
+                      message: textOf(member(each, 'message')),
+                      words: member(each, 'words') as Found['words']
                   }
               ]
     )

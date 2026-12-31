@@ -175,9 +175,8 @@ export function BlockForm(props: FormProps) {
             {kind === 'links' && <Links {...props} />}
             {kind === 'actions' && <Buttons {...props} />}
             <Problems
-                found={elsewhere.map(({ code, message, severity }) => ({
-                    code,
-                    message,
+                found={elsewhere.map(({ severity, ...issue }) => ({
+                    ...issue,
                     severity: severity ?? ('error' as const)
                 }))}
             />

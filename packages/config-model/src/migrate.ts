@@ -2,6 +2,7 @@
 // schemaVersion migration (.plan/03 §20): documents are stored with the version they were written in and
 // migrated on read by pure steps m1to2, m2to3, … Old revisions are never rewritten in the database.
 
+import { said } from '@grantgate/words'
 import { type ConfigIssue, configIssue } from './issues.ts'
 import { cloneJson } from './json.ts'
 import { SCHEMA_VERSION } from './schema.ts'
@@ -36,7 +37,12 @@ export function createMigrator(steps: Readonly<Record<number, MigrationStep>>, c
         if (version === undefined) {
             return {
                 document: raw,
-                issue: configIssue(raw, 'CFG-102', ['schemaVersion'], 'Missing required field')
+                issue: configIssue(
+                    raw,
+                    'CFG-102',
+                    ['schemaVersion'],
+                    said('CFG-102.required', { message: 'Missing required field' })
+                )
             }
         }
 
@@ -47,7 +53,9 @@ export function createMigrator(steps: Readonly<Record<number, MigrationStep>>, c
                     raw,
                     'CFG-103',
                     ['schemaVersion'],
-                    'schemaVersion must be a whole number of 1 or more'
+                    said('CFG-103.schema_version', {
+                        message: 'schemaVersion must be a whole number of 1 or more'
+                    })
                 )
             }
         }
@@ -60,7 +68,10 @@ export function createMigrator(steps: Readonly<Record<number, MigrationStep>>, c
                     raw,
                     'CFG-107',
                     ['schemaVersion'],
-                    `schemaVersion ${version} is newer than this server supports (${current}); upgrade Grant to read it`,
+                    said('CFG-107.schema', {
+                        params: { version, supported: current },
+                        message: `schemaVersion ${version} is newer than this server supports (${current}); upgrade Grant to read it`
+                    }),
                     { version, supported: current }
                 )
             }

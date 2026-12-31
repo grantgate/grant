@@ -1457,6 +1457,9 @@
             "title": "ต้องยืนยันค่าที่จะถูกส่ง",
             "detail": "การเปลี่ยนนี้จะส่งค่าที่โปรเจกต์ตั้งเองไปยัง Environment แบบ Protected เป็นครั้งแรก (CFG-719) จึงยังไม่ได้ทำอะไร อ่านคำเตือนเหล่านั้นแล้วส่งคำขออีกครั้ง",
             "hint": "ส่ง \"confirmProductionValues\": \"{confirm}\" มาด้วย"
+        },
+        "header_at": {
+            "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ):"
         }
     },
     "connection": {
@@ -1523,6 +1526,157 @@
         "in_use": {
             "title": "Secret ยังใช้อยู่",
             "detail": "การตั้งค่าที่ Publish อยู่อ่าน {name} ผ่าน Connection นี้ และ Connection ไม่ได้เก็บชื่อนี้ Run จะล้มเหลว ให้ Publish โดยไม่ใช้ชื่อนี้ หรือใส่ Secret นี้ที่ Connection ก่อน แล้วจึงลบ"
+        }
+    },
+    "CFG-100": {
+        "json": {
+            "message": "เอกสารไม่ใช่ JSON ที่ถูกต้อง: {error}"
+        },
+        "object": {
+            "message": "เอกสารต้องเป็น JSON object"
+        }
+    },
+    "CFG-101": {
+        "message": "ไม่รู้จักฟิลด์ `{key}` ลบออกหรือแก้ชื่อให้ถูก"
+    },
+    "CFG-102": {
+        "required": {
+            "message": "ยังไม่ได้ใส่ค่าที่ต้องมี"
+        },
+        "empty": {
+            "message": "เว้นว่างไม่ได้"
+        },
+        "least": {
+            "message": "ต้องมีอย่างน้อย {min}"
+        }
+    },
+    "CFG-103": {
+        "type": {
+            "message": "{expected, select, string {ต้องเป็นข้อความ} number {ต้องเป็นตัวเลข} int {ต้องเป็นจำนวนเต็ม} boolean {ต้องเป็น true หรือ false} object {ต้องเป็น object} record {ต้องเป็น object} array {ต้องเป็นรายการ} tuple {ต้องเป็นรายการ} other {ชนิดของค่าไม่ถูกต้อง}}"
+        },
+        "start_time": {
+            "message": "ใส่เวลาเริ่มตั้งแต่ 00:00 ถึง 23:59 ส่วน 24:00 ใช้ได้เฉพาะเวลาสิ้นสุด"
+        },
+        "end_time": {
+            "message": "ใส่เวลาสิ้นสุดแบบ HH:mm หรือ 24:00 ถ้าจบตอนเที่ยงคืน"
+        },
+        "pattern": {
+            "message": "รูปแบบไม่ถูกต้อง"
+        },
+        "format": {
+            "message": "ต้องอยู่ในรูปแบบ {format}"
+        },
+        "most": {
+            "message": "ต้องไม่เกิน {max}"
+        },
+        "least": {
+            "message": "ต้องไม่น้อยกว่า {min}"
+        },
+        "number": {
+            "message": "ใช้ตัวเลขที่อยู่ในช่วงที่ JSON รองรับ"
+        },
+        "schema_version": {
+            "message": "schemaVersion ต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป"
+        },
+        "record_key": {
+            "message": "ชื่อคีย์นี้ใช้ไม่ได้ ใช้ชื่อที่สั้นลง"
+        },
+        "unstorable": {
+            "message": "ข้อความมี U+0000 หรือ surrogate ที่ไม่ครบคู่ ซึ่งบันทึกไม่ได้ ลบออกแล้วลองอีกครั้ง"
+        },
+        "unstorable_key": {
+            "message": "object นี้มีคีย์ที่มี U+0000 หรือ surrogate ที่ไม่ครบคู่ เปลี่ยนชื่อคีย์แล้วลองอีกครั้ง"
+        },
+        "unstorable_import": {
+            "message": "ข้อความมีอักขระ U+0000 หรือ surrogate pair เพียงครึ่งเดียว ซึ่งบันทึกไม่ได้ ให้ลบออก"
+        }
+    },
+    "CFG-104": {
+        "id": {
+            "message": "id ไม่ถูกต้อง ใช้อักษรอังกฤษพิมพ์เล็ก ตัวเลข และ `-` โดยขึ้นต้นด้วยตัวอักษร"
+        },
+        "key": {
+            "message": "key ไม่ถูกต้อง ใช้อักษรอังกฤษพิมพ์เล็ก ตัวเลข และ `_` โดยขึ้นต้นด้วยตัวอักษร"
+        },
+        "name": {
+            "message": "ชื่อไม่ถูกต้อง ใช้อักษรอังกฤษพิมพ์ใหญ่ ตัวเลข และ `_` โดยขึ้นต้นด้วยตัวอักษร"
+        }
+    },
+    "CFG-105": {
+        "message": "มี id `{id}` ซ้ำ{collection, select, sources {ใน source} environments {ใน Environment} releaseTypes {ใน Release type} actions {ใน Action} rules {ใน Rule} channels {ใน Channel} routing {ใน Route} variables {ใน Variable} secrets {ใน Secret} inputs {ในอินพุต} fields {ในฟิลด์} freeze {ในช่วง Freeze} checklist_items {ในรายการเช็กลิสต์} other {}}"
+    },
+    "CFG-106": {
+        "one_of": {
+            "message": "ใช้ได้เฉพาะ {allowed}"
+        },
+        "invalid": {
+            "message": "ค่าไม่ถูกต้อง"
+        }
+    },
+    "CFG-107": {
+        "schema": {
+            "message": "schemaVersion {version} ใหม่กว่าที่เซิร์ฟเวอร์นี้รองรับ ({supported}) อัปเกรด Grant จึงจะอ่านได้"
+        }
+    },
+    "CFG-108": {
+        "format": {
+            "message": "ระยะเวลาไม่ถูกต้อง เขียนแบบ `90s` `2h` หรือ `1h30m`"
+        }
+    },
+    "CFG-113": {
+        "items": {
+            "message": "มีรายการมากเกินไป ใส่ได้ไม่เกิน {max}"
+        },
+        "characters": {
+            "message": "ยาวเกินไป ใส่ได้ไม่เกิน {max} อักขระ"
+        }
+    },
+    "CFG-114": {
+        "reserved_key": {
+            "message": "คีย์ `{key}` สงวนไว้ ใช้ชื่ออื่น"
+        }
+    },
+    "CFG-400": {
+        "items": {
+            "message": "Action มากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-401": {
+        "items": {
+            "message": "อินพุตมากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-403": {
+        "items": {
+            "message": "Rule มากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-404": {
+        "items": {
+            "message": "Environment มากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-405": {
+        "items": {
+            "message": "Release type มากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-406": {
+        "items": {
+            "message": "ฟิลด์มากเกินไป มีได้ไม่เกิน {max}"
+        }
+    },
+    "CFG-407": {
+        "size": {
+            "message": "เอกสารใหญ่เกิน {kb} KB"
+        },
+        "depth": {
+            "message": "เอกสารซ้อนกันลึกเกิน {max} ชั้น"
+        }
+    },
+    "CFG-408": {
+        "items": {
+            "message": "Channel หรือ Route มากเกินไป มีได้ไม่เกิน {max}"
         }
     }
 }

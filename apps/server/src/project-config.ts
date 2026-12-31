@@ -1448,8 +1448,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 'CFG-103',
                 pointer,
                 badKey < 0
-                    ? 'Text has U+0000 or an unpaired surrogate, which cannot be stored. Remove it and try again.'
-                    : 'This object contains a key with U+0000 or an unpaired surrogate. Rename the key and try again.'
+                    ? said('CFG-103.unstorable', {
+                          message:
+                              'Text has U+0000 or an unpaired surrogate, which cannot be stored. Remove it and try again.'
+                      })
+                    : said('CFG-103.unstorable_key', {
+                          message:
+                              'This object contains a key with U+0000 or an unpaired surrogate. Rename the key and try again.'
+                      })
             )
             const errors = prepared.ok ? [] : prepared.errors
             if (!errors.some(({ code, params }) => code === 'CFG-407' && params?.normalized !== true)) {

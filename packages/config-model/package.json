@@ -29,6 +29,7 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
+        "@grantgate/words": "workspace:*",
         "zod": "4.6.7"
     },
     "publishConfig": {

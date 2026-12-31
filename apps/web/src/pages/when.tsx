@@ -18,7 +18,9 @@ import { useFocusNext } from './order-buttons.tsx'
 import { type Found, messageIds, Problems } from './problems.tsx'
 
 /** The shape of a configuration allows no condition at all, and the server's words for it say little. */
-const none = (message: string): Found[] => [{ code: 'condition.empty', severity: 'error', message }]
+const none = (message: string): Found[] => [
+    { code: 'condition.empty', severity: 'error', message, own: true }
+]
 
 /** The words for a condition that takes everything, which of a route is every event. */
 const EVERY = {

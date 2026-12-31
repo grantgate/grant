@@ -10,6 +10,7 @@ import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
 import { HelpButton } from './help-button.tsx'
 import type { HelpTopic } from './help-topics.ts'
 import { signInWithPasskey } from './passkey.ts'
+import { Finding } from './said.tsx'
 
 export function Page({
     title,
@@ -261,7 +262,8 @@ export function Issues({
                     <li key={index}>
                         <Mark />
                         <span>
-                            <code>{issue.path || whole}</code> {issue.message} <span>({issue.code})</span>
+                            <code>{issue.path || whole}</code> <Finding issue={issue} />{' '}
+                            <span>({issue.code})</span>
                         </span>
                     </li>
                 ))}

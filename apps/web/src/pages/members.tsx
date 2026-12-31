@@ -53,7 +53,9 @@ const toFound = (issues: readonly Issue[]): Found[] => {
     return issues.map((issue, at) => ({
         code: issue.code ?? `invalid-${at}`,
         severity: 'error',
-        message: issue.message ?? t('people.checkThisValue')
+        ...(issue.message
+            ? { message: issue.message }
+            : { message: t('people.checkThisValue'), own: true as const })
     }))
 }
 

@@ -21,6 +21,7 @@ import {
 } from '@grantgate/config-model'
 import { type Clock, checkConfig, type IdGenerator, importRisks } from '@grantgate/core'
 import { type ConfigStore, isSlugClash } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -114,7 +115,10 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
                       envelope,
                       'CFG-103',
                       ['document', ...cannot.pointer],
-                      'Text has the character U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+                      said('CFG-103.unstorable_import', {
+                          message:
+                              'Text has the character U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+                      })
                   )
               ]
             : []
@@ -150,14 +154,7 @@ export function readImport(
           })
         : { errors: [], warnings: [] }
     const rooted = [...checked.errors, ...checked.warnings].map((issue) =>
-        configIssue(
-            envelope,
-            issue.code,
-            ['document', ...issue.pointer],
-            issue.message,
-            issue.params,
-            issue.severity
-        )
+        configIssue(envelope, issue.code, ['document', ...issue.pointer], issue, issue.params, issue.severity)
     )
     const known = new Set(read.issues.map((issue) => `${issue.code} ${issue.path}`))
 
@@ -339,13 +336,7 @@ export function importRoutes(options: ImportRouteOptions) {
             ...parseConfig(document)
                 .issues.filter((issue) => issue.severity === 'error')
                 .map((issue) =>
-                    configIssue(
-                        rooted,
-                        issue.code,
-                        ['document', ...issue.pointer],
-                        issue.message,
-                        issue.params
-                    )
+                    configIssue(rooted, issue.code, ['document', ...issue.pointer], issue, issue.params)
                 ),
             ...storable(rooted, document),
             // A connection bound where it cannot serve (a GitHub one for a Google Chat channel, say), checked
@@ -359,13 +350,7 @@ export function importRoutes(options: ImportRouteOptions) {
                         (issue.code === 'CFG-407' && issue.params?.normalized === true)
                 )
                 .map((issue) =>
-                    configIssue(
-                        rooted,
-                        issue.code,
-                        ['document', ...issue.pointer],
-                        issue.message,
-                        issue.params
-                    )
+                    configIssue(rooted, issue.code, ['document', ...issue.pointer], issue, issue.params)
                 )
         ]
 

@@ -15,7 +15,7 @@ import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { HelpButton } from '../help-button.tsx'
 import { BlockForm } from './card-form.tsx'
-import { BlockList } from './card-list.tsx'
+import { BlockList, type Told } from './card-list.tsx'
 import { useBuilder } from './configure.tsx'
 
 type Item = Record<string, unknown>
@@ -24,10 +24,10 @@ type Item = Record<string, unknown>
  * What the draft's check says of the card's blocks and the page's own does not, by the places the blocks have
  * now. The server's check knows more than the page: a variable the project has none of, say.
  */
-function checked(issues: readonly Located[], card: Item, own: readonly CardIssue[]): CardIssue[] {
+function checked(issues: readonly Located[], card: Item, own: readonly CardIssue[]): Told[] {
     const path: Path = ['cards', { key: keyOf(card) as string }, 'blocks']
 
-    return issuesAt(issues, path).flatMap(({ at, code, message, severity }) => {
+    return issuesAt(issues, path).flatMap(({ at, code, message, words, severity }) => {
         let here: unknown = card
         let where = ''
 
@@ -51,7 +51,7 @@ function checked(issues: readonly Located[], card: Item, own: readonly CardIssue
 
         const care = severity === 'warning' ? { severity } : {}
 
-        return said ? [] : [{ code, message, path: where, ...care }]
+        return said ? [] : [{ code, message, words, path: where, ...care }]
     })
 }
 

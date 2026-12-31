@@ -4,7 +4,7 @@
 // decides who may import and stores the result as a draft, never published straight away (04 D-04.8).
 
 import { z } from 'zod'
-import { type ConfigIssue, configIssue, headerNameHider, type Segment } from './issues.ts'
+import { type ConfigIssue, configIssue, headerNameHider, type Segment, type Written } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
@@ -378,7 +378,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         }
     }
 
-    const at = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
+    const at = (code: string, pointer: Segment[], message: Written, params?: Record<string, unknown>) =>
         configIssue(input, code, pointer, message, params)
     const refused = (issue: ConfigIssue): ReadExport => ({ placeholders: [], issues: [issue] })
 
@@ -474,7 +474,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     const parsed = parseConfig(envelope.document)
 
     for (const issue of parsed.issues) {
-        issues.push(at(issue.code, ['document', ...issue.pointer], issue.message, issue.params))
+        issues.push(at(issue.code, ['document', ...issue.pointer], issue, issue.params))
     }
 
     // Only a document read within its limits, with no reserved key: anything else is refused anyway, and

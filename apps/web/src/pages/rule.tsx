@@ -235,7 +235,7 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                         ...found('appliesTo'),
                         ...found('then'),
                         ...reasonFound
-                    ].map(({ code, severity, message }) => ({ code, severity, message }))}
+                    ].map(({ code, severity, message, words }) => ({ code, severity, message, words }))}
                 />
             </div>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: hears which of its fields has the focus */}

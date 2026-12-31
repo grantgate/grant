@@ -28,6 +28,7 @@ import { issuesAt, type Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
 import { HelpButton } from '../help-button.tsx'
+import { Finding } from '../said.tsx'
 import { CardBlocks, jumpTo } from './card-blocks.tsx'
 import { CardMode } from './card-mode.tsx'
 import { RemoveCard, WriteCard } from './card-own.tsx'
@@ -527,7 +528,9 @@ function Problems({ issues }: { issues: Located[] }) {
             className={issue.severity === 'error' ? 'fault' : 'fault fault--care'}
         >
             {issue.severity === 'error' ? <ErrorIcon /> : <WarnIcon />}
-            <span lang="en">{issue.message}</span>
+            <span>
+                <Finding issue={issue} />
+            </span>
         </p>
     ))
 }

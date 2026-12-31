@@ -24,6 +24,7 @@ import type { DraftWord } from '../draft-saver.ts'
 import { HelpButton } from '../help-button.tsx'
 import type { HelpTopic } from '../help-topics.ts'
 import { PlaceFlag } from '../place-flag.tsx'
+import { Finding } from '../said.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { Availability, saidByAvailability } from './action-availability.tsx'
 import { Basics, type SectionForm, saidByBasics } from './action-basics.tsx'
@@ -669,7 +670,7 @@ function ToFix({ found, onShow }: { found: readonly Located[]; onShow: (name: Se
                 <Trans
                     i18nKey="action.fixLine"
                     ns="build"
-                    values={{ said: <>{many}</>, message: <>{first.message}</> }}
+                    values={{ said: <>{many}</>, message: <Finding issue={first} /> }}
                 />
             </button>
         </p>
