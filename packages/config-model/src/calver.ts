@@ -2,6 +2,8 @@
 // The tokens of a calverFormat (.plan/03 §7.4). Shared by publish-time validation and by core, which builds
 // the RE2 pattern a tag is read with, so a format that publishes is a format core can read unambiguously.
 
+import { said, type Words } from '@grantgate/words'
+
 /** What a token stands for. A format has each role at most once; versions sort by role in this order. */
 export const CALVER_ROLES = ['year', 'month', 'day', 'minor', 'micro'] as const
 export type CalverRole = (typeof CALVER_ROLES)[number]
@@ -31,7 +33,7 @@ const FIXED_WIDTH: Readonly<Record<string, string>> = { MM: '0M', DD: '0D' }
 
 export type CalverPart = { token: CalverToken } | { literal: string }
 
-export type CalverFormat = { ok: true; parts: CalverPart[] } | { ok: false; message: string }
+export type CalverFormat = { ok: true; parts: CalverPart[] } | { ok: false; message: string; words: Words }
 
 const isDigit = (part: CalverPart | undefined) =>
     part !== undefined && ('token' in part || /^\d/.test(part.literal))
@@ -63,14 +65,19 @@ export function parseCalverFormat(format: string): CalverFormat {
     if (stray && 'literal' in stray) {
         return {
             ok: false,
-            message: `has "${stray.literal}" outside a token: use YYYY, YY, MM, 0M, DD, 0D, MINOR or MICRO, with separators such as "." or "-" between them`
+            ...said('CFG-103.calver_stray', {
+                params: { literal: stray.literal },
+                message: `has "${stray.literal}" outside a token: use YYYY, YY, MM, 0M, DD, 0D, MINOR or MICRO, with separators such as "." or "-" between them`
+            })
         }
     }
 
     const tokens = parts.flatMap((part) => ('token' in part ? [part.token] : []))
 
     if (tokens.length === 0) {
-        return { ok: false, message: 'has no token: use YYYY, YY, MM, 0M, DD, 0D, MINOR or MICRO' }
+        const message = 'has no token: use YYYY, YY, MM, 0M, DD, 0D, MINOR or MICRO'
+
+        return { ok: false, ...said('CFG-103.calver_none', { message }) }
     }
 
     const twice = tokens.find(
@@ -78,7 +85,12 @@ export function parseCalverFormat(format: string): CalverFormat {
     )
 
     if (twice) {
-        return { ok: false, message: `gives the ${twice.role} twice` }
+        const { role } = twice
+
+        return {
+            ok: false,
+            ...said('CFG-103.calver_twice', { params: { role }, message: `gives the ${role} twice` })
+        }
     }
 
     for (const [index, part] of parts.entries()) {
@@ -87,14 +99,17 @@ export function parseCalverFormat(format: string): CalverFormat {
             !part.token.fixed &&
             (isDigit(parts[index - 1]) || isDigit(parts[index + 1]))
         ) {
-            return {
-                ok: false,
-                message: `needs a separator such as "." next to ${part.token.name}${
-                    FIXED_WIDTH[part.token.name]
-                        ? `, or ${FIXED_WIDTH[part.token.name]} for a two-digit one`
-                        : ''
-                }`
-            }
+            const { name } = part.token
+            const fixed = FIXED_WIDTH[name]
+            const message = `needs a separator such as "." next to ${name}`
+            const named = fixed
+                ? said('CFG-103.calver_separator_fixed', {
+                      params: { token: name, fixed },
+                      message: `${message}, or ${fixed} for a two-digit one`
+                  })
+                : said('CFG-103.calver_separator', { params: { token: name }, message })
+
+            return { ok: false, ...named }
         }
     }
 

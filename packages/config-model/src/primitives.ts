@@ -2,6 +2,7 @@
 // Primitive formats of the project config document (.plan/03 §3). Each check that has its own CFG code
 // carries it in `params.cfg`, so issues can name the code without guessing from the message.
 
+import { said, type Words } from '@grantgate/words'
 import { z } from 'zod'
 import { COLOR_TOKENS } from './enums.ts'
 
@@ -19,7 +20,11 @@ export const RESERVED_SLUGS = ['grant', 'system', 'all', 'none'] as const
 export const FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'] as const
 export const GRANT_CONTEXT = 'grant_context'
 
-const cfg = (code: string, message: string) => ({ message, params: { cfg: code } })
+/** What a refinement says: the message, and what names it where Grant has an id for it. */
+export const cfg = (code: string, { message, words }: { message: string; words: Words }) => ({
+    message,
+    params: { cfg: code, words }
+})
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f]/
@@ -35,7 +40,12 @@ export const line = (max: number, min = 0) =>
         .max(max)
         .refine(
             (value) => !CONTROL.test(value),
-            cfg('CFG-103', 'Expected single-line text without control characters')
+            cfg(
+                'CFG-103',
+                said('CFG-103.single_line', {
+                    message: 'Expected single-line text without control characters'
+                })
+            )
         )
 
 /** Multi-line text (`description`, `help`, card text): newlines and tabs allowed. */
@@ -46,19 +56,28 @@ export const text = (max: number) =>
         .max(max)
         .refine(
             (value) => !CONTROL_EXCEPT_NEWLINE.test(value),
-            cfg('CFG-103', 'Text contains control characters')
+            cfg('CFG-103', said('CFG-103.control', { message: 'Text contains control characters' }))
         )
 
 export const slug = z.string().regex(SLUG)
 /** A slug that names something the UI and routing also use: action, environment, channel. */
 export const ownSlug = slug.refine(
     (value) => !(RESERVED_SLUGS as readonly string[]).includes(value),
-    cfg('CFG-114', `Reserved id; do not use ${RESERVED_SLUGS.join(', ')}`)
+    cfg(
+        'CFG-114',
+        said('CFG-114.reserved_id', {
+            params: { ids: [...RESERVED_SLUGS] },
+            message: `Reserved id; do not use ${RESERVED_SLUGS.join(', ')}`
+        })
+    )
 )
 export const inputKey = z
     .string()
     .regex(INPUT_KEY)
-    .refine((value) => value !== GRANT_CONTEXT, cfg('CFG-114', '`grant_context` is added by Grant itself'))
+    .refine(
+        (value) => value !== GRANT_CONTEXT,
+        cfg('CFG-114', said('CFG-114.grant_context', { message: '`grant_context` is added by Grant itself' }))
+    )
 export const varName = z.string().regex(VAR_NAME)
 export const label = line(60, 1)
 
@@ -79,6 +98,14 @@ export function parseDuration(value: string): number | undefined {
     return total
 }
 
+function durationRange(min: string, max: string | undefined) {
+    const message = `Duration must be between ${min} and ${max ?? 'unlimited'}`
+
+    return max === undefined
+        ? said('CFG-108.least', { params: { min }, message })
+        : said('CFG-108.range', { params: { min, max }, message })
+}
+
 export const duration = (min?: string, max?: string) => {
     const low = min ? (parseDuration(min) ?? 0) : 0
     const high = max ? (parseDuration(max) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY
@@ -91,7 +118,7 @@ export const duration = (min?: string, max?: string) => {
                 const ms = parseDuration(value) ?? -1
                 return ms >= low && ms <= high
             },
-            cfg('CFG-108', `Duration must be between ${min ?? '0s'} and ${max ?? 'unlimited'}`)
+            cfg('CFG-108', durationRange(min ?? '0s', max))
         )
 }
 
@@ -230,7 +257,10 @@ export function compileCron(value: string): CronMatcher | undefined {
 
 export const cron = z
     .string()
-    .refine(isCron, cfg('CFG-109', 'Expected a 5-field cron such as `0 18 * * FRI`'))
+    .refine(
+        isCron,
+        cfg('CFG-109', said('CFG-109.cron', { message: 'Expected a 5-field cron such as `0 18 * * FRI`' }))
+    )
 
 /** IANA names only: offsets such as `GMT+7` are refused even where Intl would accept them. */
 export function isTimeZone(value: string): boolean {
@@ -248,26 +278,36 @@ export function isTimeZone(value: string): boolean {
 
 export const timeZone = z
     .string()
-    .refine(isTimeZone, cfg('CFG-110', 'Expected an IANA time zone such as `Asia/Bangkok`'))
-
-export const colorToken = z
-    .string()
     .refine(
-        (value) => (COLOR_TOKENS as readonly string[]).includes(value),
-        cfg('CFG-111', `Expected a color token: ${COLOR_TOKENS.join(', ')}`)
+        isTimeZone,
+        cfg('CFG-110', said('CFG-110', { message: 'Expected an IANA time zone such as `Asia/Bangkok`' }))
     )
+
+export const colorToken = z.string().refine(
+    (value) => (COLOR_TOKENS as readonly string[]).includes(value),
+    cfg(
+        'CFG-111',
+        said('CFG-111', {
+            params: { colors: [...COLOR_TOKENS] },
+            message: `Expected a color token: ${COLOR_TOKENS.join(', ')}`
+        })
+    )
+)
 
 /** Lucide icon names are kebab-case; the allowlist itself lives in @grantgate/ui and is checked at publish. */
 export const iconName = z
     .string()
-    .refine((value) => ICON.test(value), cfg('CFG-112', 'Expected an icon name such as `rocket`'))
+    .refine(
+        (value) => ICON.test(value),
+        cfg('CFG-112', said('CFG-112', { message: 'Expected an icon name such as `rocket`' }))
+    )
 
 /** An organization connection id, or a `${NAME}` placeholder in exports and templates (D-03.9). */
 export const connectionRef = z
     .string()
     .refine(
         (value) => UUID.test(value) || PLACEHOLDER.test(value),
-        cfg('CFG-103', 'Expected a connection id')
+        cfg('CFG-103', said('CFG-103.connection_id', { message: 'Expected a connection id' }))
     )
 
 export const email = z.email().toLowerCase()
@@ -277,7 +317,7 @@ export const userRef = z
     .string()
     .refine(
         (value) => PLACEHOLDER.test(value) || z.email().safeParse(value).success,
-        cfg('CFG-103', 'Expected an email address')
+        cfg('CFG-103', said('CFG-103.email', { message: 'Expected an email address' }))
     )
     .transform((value) => (PLACEHOLDER.test(value) ? value : value.toLowerCase()))
 
