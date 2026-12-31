@@ -14,6 +14,8 @@ export interface Problem {
 
 /** The dashboard's confirm page and its API hold a chat link in the path (08 §10.2). */
 const LINK_PATH = /^(\/api\/v1\/links|\/l)\/.*/s
+/** What was typed as the project, the connection or the name of a project's secrets may be a value. */
+const SECRETS_PATH = /^\/api\/v1\/projects\/.+?\/secrets(\/.*)?$/is
 
 export function problem(c: Context, { status, code, title, detail, ...extensions }: Problem, headers = {}) {
     return c.body(
@@ -22,8 +24,11 @@ export function problem(c: Context, { status, code, title, detail, ...extensions
             title,
             status,
             detail,
-            // Every problem, whoever answers it: a path that holds a link is named without it.
-            instance: c.req.path.replace(LINK_PATH, '$1'),
+            // Every problem, whoever answers it: a path that holds a link, or may hold a secret, is named
+            // without it.
+            instance: c.req.path
+                .replace(LINK_PATH, '$1')
+                .replace(SECRETS_PATH, '/api/v1/projects/{project}/secrets'),
             code,
             ...extensions
         }),

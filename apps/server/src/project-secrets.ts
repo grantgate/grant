@@ -16,7 +16,7 @@ import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
-import { problem } from './problem.ts'
+import { noProject } from './project-secret-refusals.ts'
 import * as api from './project-secrets.docs.ts'
 
 export interface ProjectSecretOptions {
@@ -27,16 +27,6 @@ export interface ProjectSecretOptions {
         Pick<RunReadStore, 'listUserNames'>
     clock: Clock
 }
-
-const noProject = (c: Context) =>
-    problem(c, {
-        status: 404,
-        code: 'not_found',
-        ...said('not_found.secret_project', {
-            title: 'Project not found',
-            detail: 'There is no such project in this organization.'
-        })
-    })
 
 export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
     const { auth, store, clock } = options
