@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-// Setting who may use a connection over HTTP, on SQLite: who may set it, who may loosen it, and who is told
-// what of it.
+// Setting who may use a connection over HTTP, on SQLite: who may set it, who may loosen it, who is told what
+// of it, and what is told before it is tightened.
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { openSqlite, type ProjectRow, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
+import { PROJECTS_READ, stoppedUses } from './connection-limit-writes.ts'
 import type { ConnectionEvent, ConnectionLimitEvent } from './connections.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import type { ProjectSecretEvent } from './project-secret-event.ts'
@@ -21,11 +30,49 @@ const ids = uuidv7Generator(clock)
 const vault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
 const MINUTES = 60_000
 
+/** A project whose actions and channel go through `connection`: one to both environments, one to staging. */
+const documentOf = (slug: string, connection: string, actions = ['deploy', 'cleanup']) => ({
+    schemaVersion: SCHEMA_VERSION,
+    project: { slug, name: slug, defaultChannel: 'team' },
+    environments: [
+        { id: 'staging', name: 'Staging' },
+        { id: 'production', name: 'Production', protected: true }
+    ],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web',
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ],
+    channels: [{ id: 'team', kind: 'google_chat', connection, target: 'spaces/AAAA' }],
+    actions: actions.map((id) => ({
+        id,
+        label: id,
+        availability: {
+            releaseTypes: ['web'],
+            environments: id === 'cleanup' ? ['staging'] : ['staging', 'production']
+        },
+        executor: { kind: 'http.request', connection, config: { path: '/run' } }
+    }))
+})
+
 interface View {
     id: string
     rowVersion: number
     projectIds?: string[] | null
     protectedOnly: boolean
+}
+
+interface Told {
+    code: string
+    confirm: string
+    stops: {
+        projects: { slug: string; uses: { kind: string; id: string; environments?: string[] }[] }[]
+        unread: number
+        keptSecretProjects: number
+    }
 }
 
 describe('who may use a connection, over HTTP', () => {
@@ -145,6 +192,72 @@ describe('who may use a connection, over HTTP', () => {
             { type: 'connection.limited', protectedOnly: { before: true, after: false } }
         ])
     })
+
+    const publish = async (projectId: string, document: object) => {
+        const { config, issues } = parseConfig(document)
+
+        if (!config) throw new Error(JSON.stringify(issues))
+        const id = ids.next()
+        const published = await store.getPublished(projectId)
+
+        await store.openDraft({
+            id,
+            orgId: org,
+            projectId,
+            document,
+            baseRevisionId: published?.id ?? null,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: owner.id,
+            now
+        })
+        expect(
+            await store.publish({
+                id,
+                expectedStatus: 'draft',
+                expectedVersion: 1,
+                document: config,
+                documentHash: await documentHash(config),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+                projections: projectConfig(config),
+                project: {
+                    slug: config.project.slug,
+                    name: config.project.name,
+                    icon: null,
+                    color: null,
+                    description: null
+                },
+                publishedBy: owner.id,
+                now
+            })
+        ).toMatchObject({ published: true })
+    }
+
+    /** A connection that the published configurations of `web` and `api` use. */
+    const inUse = async () => {
+        const { id } = await created()
+        const web = await project('web')
+        const api = await project('api')
+
+        await publish(web, documentOf('web', id))
+        await publish(api, documentOf('api', id, ['deploy']))
+        events = []
+
+        return { id, web, api }
+    }
+
+    const told = async (response: Response) => {
+        expect(response.status).toBe(409)
+        const body = (await response.json()) as Told
+
+        expect(body.code).toBe('connection.limits_stop_uses')
+        return body
+    }
+    const listed = (body: Told) =>
+        body.stops.projects.map(({ slug, uses }) => [
+            slug,
+            uses.map(({ kind, id, environments }) => [kind, id, ...(environments ? [environments] : [])])
+        ])
 
     it('creates one with limits, kept once each in small letters, and records them', async () => {
         const web = await project('web')
@@ -351,5 +464,258 @@ describe('who may use a connection, over HTTP', () => {
             'connection.updated',
             'secret.deleted'
         ])
+    })
+
+    it('tells what leaving a project out stops of what is published, and saves once that is said', async () => {
+        const { id, web, api } = await inUse()
+
+        const body = await told(await patch(owner, id, { projectIds: [api] }))
+
+        expect(listed(body)).toEqual([
+            [
+                'web',
+                [
+                    ['action', 'deploy'],
+                    ['action', 'cleanup'],
+                    ['channel', 'team']
+                ]
+            ]
+        ])
+        expect(body.stops).toMatchObject({ unread: 0, keptSecretProjects: 0 })
+        expect(await stored(id)).toMatchObject({ projectIds: null, v: 1 })
+        expect(events).toEqual([])
+
+        const saved = await patch(owner, id, { projectIds: [api], confirmStoppedUses: body.confirm })
+
+        expect(saved.status).toBe(200)
+        expect(await stored(id)).toMatchObject({ projectIds: [api], v: 2 })
+        expect(events).toEqual([
+            expect.objectContaining({
+                type: 'connection.limited',
+                projects: { before: null, after: [{ id: api, slug: 'api' }] }
+            })
+        ])
+        expect(events[0]).not.toHaveProperty('protectedOnly')
+
+        // What is stopped already is not told of again: only what `api` still sends.
+        expect(listed(await told(await patch(owner, id, { projectIds: [] })))).toEqual([
+            [
+                'api',
+                [
+                    ['action', 'deploy'],
+                    ['channel', 'team']
+                ]
+            ]
+        ])
+        expect(web).toBeDefined()
+    })
+
+    it('counts the projects that keep a secret value which would be sent nowhere', async () => {
+        const { id, web, api } = await inUse()
+        for (const projectId of [web, api]) {
+            await store.writeProjectSecret(
+                { orgId: org },
+                {
+                    projectId,
+                    connectionId: id,
+                    connectionRowVersion: 1,
+                    secret: {
+                        id: ids.next(),
+                        name: 'TOKEN',
+                        version: 1,
+                        ciphertext: 'v1.nonce.value',
+                        wrappedDek: 'v1.nonce.dek',
+                        kekId: 'a1b2c3d4e5f60718',
+                        fingerprint: '0a1b2c3d'
+                    },
+                    by: owner.id,
+                    now
+                }
+            )
+        }
+
+        expect((await told(await patch(owner, id, { projectIds: [api] }))).stops.keptSecretProjects).toBe(1)
+        expect((await told(await patch(owner, id, { projectIds: [] }))).stops.keptSecretProjects).toBe(2)
+        // Protected only sends a kept value still, to a protected environment.
+        expect((await told(await patch(owner, id, { protectedOnly: true }))).stops.keptSecretProjects).toBe(0)
+    })
+
+    it('tells what turning protected only on stops: actions, and never channels', async () => {
+        const { id } = await inUse()
+
+        const body = await told(await patch(owner, id, { protectedOnly: true }))
+
+        expect(listed(body)).toEqual([
+            ['api', [['action', 'deploy', ['staging']]]],
+            [
+                'web',
+                [
+                    ['action', 'deploy', ['staging']],
+                    ['action', 'cleanup']
+                ]
+            ]
+        ])
+        expect(
+            (await patch(owner, id, { protectedOnly: true, confirmStoppedUses: body.confirm })).status
+        ).toBe(200)
+    })
+
+    it('tells only of what went through until now, and of a use that is left nowhere as a whole', async () => {
+        const { id, api } = await inUse()
+        const document = documentOf('api', id, ['deploy'])
+        const deploy = document.actions[0]
+        if (deploy) deploy.executor.connection = (await created()).id
+        await publish(api, document)
+        const only = await told(await patch(owner, id, { protectedOnly: true }))
+        await patch(owner, id, { protectedOnly: true, confirmStoppedUses: only.confirm })
+
+        // `cleanup` and `deploy` on staging were lost already, so what stops now of `deploy` is all that was
+        // left; the action of `api` goes through another connection.
+        expect(listed(await told(await patch(owner, id, { projectIds: [] })))).toEqual([
+            ['api', [['channel', 'team']]],
+            [
+                'web',
+                [
+                    ['action', 'deploy'],
+                    ['channel', 'team']
+                ]
+            ]
+        ])
+    })
+
+    it('asks again where what would stop is something else than was told', async () => {
+        const { id, api } = await inUse()
+        const first = await told(await patch(owner, id, { projectIds: [] }))
+
+        await publish(api, documentOf('api', id, ['deploy', 'cleanup']))
+        const second = await told(
+            await patch(owner, id, { projectIds: [], confirmStoppedUses: first.confirm })
+        )
+
+        expect(second.confirm).not.toBe(first.confirm)
+        expect(await stored(id)).toMatchObject({ projectIds: null, v: 1 })
+        expect((await patch(owner, id, { projectIds: [], confirmStoppedUses: second.confirm })).status).toBe(
+            200
+        )
+    })
+
+    it('tells nothing of archived projects, drafts, or a connection nothing published uses', async () => {
+        const { id, web, api } = await inUse()
+        // `web` moved off it; `api` is archived; `draft` was never published.
+        await publish(web, documentOf('web', (await created()).id))
+        await store.setProjectArchived(org, api, true, now)
+        const draft = await project('draft')
+        await store.openDraft({
+            id: ids.next(),
+            orgId: org,
+            projectId: draft,
+            document: documentOf('draft', id),
+            baseRevisionId: null,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: owner.id,
+            now
+        })
+
+        expect((await patch(owner, id, { projectIds: [], protectedOnly: true })).status).toBe(200)
+    })
+
+    it('refuses a yes given to the connection as it was before another change', async () => {
+        const { id } = await inUse()
+        const body = await told(await patch(owner, id, { projectIds: [] }))
+        expect((await patch(owner, id, { name: 'renamed' })).status).toBe(200)
+
+        const late = await call(owner, 'PATCH', `/${id}`, {
+            rowVersion: 1,
+            projectIds: [],
+            confirmStoppedUses: body.confirm
+        })
+
+        expect(late.status).toBe(409)
+        expect(await codeOf(late)).toBe('connection.changed')
+        expect(await stored(id)).toMatchObject({ projectIds: null })
+    })
+
+    it('asks a yes to what a new address removes, and one to what tighter limits stop', async () => {
+        const { id, web } = await inUse()
+        await store.writeProjectSecret(
+            { orgId: org },
+            {
+                projectId: web,
+                connectionId: id,
+                connectionRowVersion: 1,
+                secret: {
+                    id: ids.next(),
+                    name: 'TOKEN',
+                    version: 1,
+                    ciphertext: 'v1.nonce.value',
+                    wrappedDek: 'v1.nonce.dek',
+                    kekId: 'a1b2c3d4e5f60718',
+                    fingerprint: '0a1b2c3d'
+                },
+                by: owner.id,
+                now
+            }
+        )
+        const change = { config: { baseUrl: 'https://moved.example.com' }, projectIds: [] }
+
+        const limits = await told(await patch(owner, id, { ...change, confirmRemovedProjectSecrets: 1 }))
+        const address = await patch(owner, id, { ...change, confirmStoppedUses: limits.confirm })
+
+        expect(await codeOf(address)).toBe('connection.project_secrets')
+        expect(await stored(id)).toMatchObject({ projectIds: null, v: 1 })
+
+        events = []
+        const both = { ...change, confirmStoppedUses: limits.confirm, confirmRemovedProjectSecrets: 1 }
+        expect((await patch(owner, id, both)).status).toBe(200)
+        expect(events.map((event) => event.type).sort()).toEqual([
+            'connection.limited',
+            'connection.updated',
+            'secret.deleted'
+        ])
+    })
+
+    // The bound on the work: what is past it is counted, and still asked about.
+    it('reads so many published configurations for one answer, and counts the rest', async () => {
+        const connectionId = ids.next()
+        const projects: ProjectRow[] = Array.from({ length: PROJECTS_READ + 3 }, (_, at) => ({
+            id: ids.next(),
+            orgId: org,
+            slug: `p${String(at).padStart(3, '0')}`,
+            name: 'P',
+            publishedRevisionId: `r-${at}`,
+            revisionSeq: 1,
+            archived: false
+        }))
+        const using = [...projects]
+        let through = connectionId
+        let read = 0
+        const reads = {
+            connectionUsages: async () => using.map(({ id }) => ({ projectId: id, path: '' })),
+            getPublished: async () => {
+                read += 1
+                return { document: documentOf('web', through, ['deploy']) } as never
+            },
+            projectsKeeping: async () => []
+        }
+        const open = { projectIds: null, protectedOnly: false }
+        const shut = { projectIds: [], protectedOnly: false }
+        const of = (all: ProjectRow[]) => stoppedUses(reads, { orgId: org }, connectionId, all, open, shut)
+
+        const found = await of(projects)
+
+        expect(read).toBe(PROJECTS_READ)
+        expect(found?.stops.projects).toHaveLength(PROJECTS_READ)
+        expect(found?.stops.unread).toBe(3)
+        // A publish of one that was not read asks again too.
+        const published = projects.map((each, at) =>
+            at === PROJECTS_READ + 1 ? { ...each, publishedRevisionId: 'r-new' } : each
+        )
+        expect((await of(published))?.confirm).not.toBe(found?.confirm)
+        // One that does not use the connection is not looked at, nor counted.
+        const another = { ...(projects[0] as ProjectRow), id: ids.next(), slug: 'zz' }
+        expect((await of([...projects, another]))?.stops.unread).toBe(3)
+        // Nothing found in what was read says nothing of what was not.
+        through = ids.next()
+        expect((await of(projects))?.stops).toMatchObject({ projects: [], unread: 3 })
     })
 })
