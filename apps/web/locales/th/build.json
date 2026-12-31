@@ -1207,6 +1207,14 @@
         "resultMode": "โหมดผลลัพธ์ {mode}",
         "clearedJoin": " และ"
     },
+    "through": {
+        "shutChoice": "{name} (โปรเจกต์นี้ใช้ไม่ได้)",
+        "protectedChoice": "{name} (เฉพาะ Environment แบบ Protected)",
+        "shutChosen": "โปรเจกต์นี้ใช้ Connection ที่เลือกไว้ไม่ได้ จึงจะไม่มีอะไรผ่าน Connection นี้ เจ้าของหรือผู้ดูแลองค์กรเพิ่มโปรเจกต์นี้ได้ที่หน้าของ Connection",
+        "shutHelp": "Connection ที่ระบุว่าโปรเจกต์นี้ใช้ไม่ได้ถูกจำกัดไว้ให้โปรเจกต์อื่น เจ้าของหรือผู้ดูแลองค์กรเพิ่มโปรเจกต์นี้ได้ที่หน้าของ Connection",
+        "someNotSent": "Connection นี้ส่งเฉพาะไปยัง Environment แบบ Protected จึงไม่ส่งสำหรับ {places}",
+        "noneSent": "Connection นี้ส่งเฉพาะไปยัง Environment แบบ Protected และ Action นี้ไม่มี Environment แบบนั้น จึงจะไม่ถูกส่งเลย"
+    },
     "mapping": {
         "notShown": "สิ่งที่ Action นี้ส่งเขียนไว้เป็นรูปแบบที่ตัวสร้างแสดงไม่ได้ แก้ใน JSON",
         "sentNothing": "{name} ไม่รับค่าใดๆ",

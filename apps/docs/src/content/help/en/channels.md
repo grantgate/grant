@@ -15,4 +15,6 @@ A channel gets news in three ways:
 
 With none of these nothing is posted there.
 
+A connection limited to other projects cannot be chosen, and no card goes through it.
+
 **Example:** a channel "Releases" for the whole team, as the default, and a channel "On call" that the rollback action notifies.

@@ -79,9 +79,9 @@ export function ProjectChannels() {
     const routed = chooses || (Array.isArray(routing) ? routing.length > 0 : routing !== undefined)
     const changing = items.find((each) => keyOf(each) === open)
     const called = (each: Item) => textOf(each.name) || textOf(each.id) || t('channels.unnamed')
+    const before = changing && channelItems(published).find((each) => each.id === changing.id)
     const save = (held: Held, opened: Held) => {
         if (!changing) return edit(['channels'], [...items, newChannel(held, items)], 'choice')
-        const before = channelItems(published).find((each) => each.id === changing.id)
 
         return edit(['channels', { key: open as string }], changed(changing, opened, held, before), 'choice')
     }
@@ -206,6 +206,7 @@ export function ProjectChannels() {
                     channel={changing}
                     others={items.filter((each) => each !== changing).map((each) => textOf(each.name))}
                     connections={known.connections}
+                    published={textOf(before?.connection)}
                     senders={known.senders}
                     zone={textOf(member(member(draft, 'project'), 'timezone')) || 'UTC'}
                     found={changing && issuesAt(issues, ['channels', { key: open as string }])}

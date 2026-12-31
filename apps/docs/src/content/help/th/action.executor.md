@@ -11,4 +11,6 @@ related: [action.executor.config.ref, action.mapping, actions]
 
 Connection เก็บที่อยู่และค่าลับ เป็นของทั้งองค์กร ส่วน Action อ้างถึงด้วยชื่อเท่านั้น ถ้าเป็น Connection แบบ HTTP โปรเจกต์ตั้งค่าลับของตัวเองได้ด้วย
 
+Connection อาจถูกจำกัดไว้ ตัวที่โปรเจกต์นี้ใช้ไม่ได้จะเลือกไม่ได้ ตัวที่ส่งเฉพาะไปยัง Environment แบบ Protected จะไม่ส่ง Run ของ Environment อื่น และช่องเลือกจะบอกว่า Environment ไหนของ Action ที่ไม่ถูกส่ง
+
 **ตัวอย่าง:** GitHub workflow ของ repository `acme/web` ไฟล์ `deploy.yml` บน branch `main`

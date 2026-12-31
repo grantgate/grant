@@ -11,4 +11,6 @@ related: [action.executor.config.ref, action.mapping, actions]
 
 The connection holds the address and the secrets. It belongs to the organization, and an action only names it. For an HTTP connection, a project may keep secret values of its own.
 
+A connection may be limited. One the project may not use cannot be chosen. One that sends only to protected environments does not send a run for any other, and the choice says which of the action’s that leaves out.
+
 **Example:** a GitHub workflow with the repository `acme/web`, the workflow `deploy.yml` and the branch `main`.

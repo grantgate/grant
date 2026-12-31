@@ -17,6 +17,7 @@ import {
 } from '../action-facts.ts'
 import { asked, choicesOf, initial, newAction, readSetting, type Setting } from '../action-new.ts'
 import { askText } from '../builder-words.ts'
+import { choiceHelp, choiceName, shut } from '../connection-choice.ts'
 import { Dialog } from '../dialog.tsx'
 import type { DraftWord } from '../draft-saver.ts'
 import { ErrorNote } from '../ui.tsx'
@@ -36,12 +37,12 @@ export function NewAction({
     onMade: () => void
 }) {
     const { t } = useTranslation('build')
-    const { client, organization, document: draft, published, canEdit, edit } = builder
+    const { client, organization, project, document: draft, published, canEdit, edit } = builder
     const form = useId()
     const kinds = useQuery({ queryKey: ['executor-kinds', organization], queryFn: client.executorKinds })
     const connections = useQuery({
-        queryKey: ['connections', organization],
-        queryFn: () => client.connections()
+        queryKey: ['connections', organization, project],
+        queryFn: () => client.connections(project)
     })
     const types = releaseTypesOf(draft)
     const environments = environmentsOf(draft)
@@ -60,6 +61,14 @@ export function NewAction({
         kinds.data?.localExecutors ?? []
     )
     const choice = choices.find((each) => each.key === runs)
+    const rowOf = (id: string | undefined) => connections.data?.find((each) => each.id === id)
+    const at = environments.filter((place) => places.includes(place.id))
+    const limits = choiceHelp(
+        choices.flatMap((each) => rowOf(each.connection) ?? []),
+        rowOf(choice?.connection),
+        t,
+        at
+    )
     const settings = choice ? asked(choice.settings, answers, draft) : []
     const read = settings.map((setting) => ({
         setting,
@@ -136,7 +145,11 @@ export function NewAction({
                     chosen={places}
                     onChoose={setPlaces}
                 />
-                <Labelled label={t('newAction.runsLabel')} error={tried ? missing.runs : undefined}>
+                <Labelled
+                    label={t('newAction.runsLabel')}
+                    help={limits}
+                    error={tried ? missing.runs : undefined}
+                >
                     {(tied) => (
                         <select
                             {...tied}
@@ -149,8 +162,12 @@ export function NewAction({
                         >
                             <option value="">{t('newAction.chooseOne')}</option>
                             {choices.map((each) => (
-                                <option key={each.key} value={each.key}>
-                                    {each.label}
+                                <option
+                                    key={each.key}
+                                    value={each.key}
+                                    disabled={shut(rowOf(each.connection))}
+                                >
+                                    {choiceName(each.label, rowOf(each.connection), t, at)}
                                 </option>
                             ))}
                         </select>

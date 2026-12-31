@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import type { ConnectionView } from '../api.ts'
 import { type Held, heldOf, type Mode, targetProblem } from '../channel-edits.ts'
 import { connectionOf } from '../channel-facts.ts'
+import { choiceHelp, choiceName, shut } from '../connection-choice.ts'
 import { Dialog } from '../dialog.tsx'
 import type { Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
@@ -27,6 +28,7 @@ export function ChannelForm({
     channel,
     others,
     connections,
+    published,
     senders,
     zone,
     found = [],
@@ -38,6 +40,8 @@ export function ChannelForm({
     /** The names taken by the others. */
     others: readonly string[]
     connections: readonly ConnectionView[]
+    /** The connection the published channel posts through, where there is one. */
+    published?: string | undefined
     senders: ReadonlySet<string>
     /** The project's time zone, which holds where the channel names none. */
     zone: string
@@ -63,6 +67,7 @@ export function ChannelForm({
     const listed = offered.some((each) => each.id === row?.id)
     // The one written stays in the list though nothing can be posted with it, or it is not there.
     const wrote = connectionOf({ connection: opened.connection }, connections)
+    const live = connectionOf({ connection: published }, connections)
     const kept = opened.connection !== '' && !offered.some((each) => each.id === wrote?.id)
     const choose = (id: string) => {
         // What was written comes back with its kind, which only a connection of another kind changes.
@@ -143,6 +148,7 @@ export function ChannelForm({
                 <Problems found={at('name')} />
                 <Labelled
                     label={t('channels.form.connection')}
+                    help={choiceHelp(offered, row, t)}
                     error={tried ? connectionError : undefined}
                     found={at('connection')}
                 >
@@ -160,8 +166,13 @@ export function ChannelForm({
                                 </option>
                             )}
                             {offered.map((each) => (
-                                <option key={each.id} value={each.id}>
-                                    {each.name}
+                                <option
+                                    key={each.id}
+                                    value={each.id}
+                                    // The one it was written with can be gone back to.
+                                    disabled={shut(each) && ![row?.id, wrote?.id, live?.id].includes(each.id)}
+                                >
+                                    {choiceName(each.name, each, t)}
                                 </option>
                             ))}
                             {kept && (

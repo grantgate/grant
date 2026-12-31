@@ -72,11 +72,12 @@ function askTaken(
 export function MappingSection({ action, published, document, canEdit, found, put }: SectionForm) {
     const { t } = useTranslation('build')
     const builder = useBuilder()
-    const { client, organization } = builder
+    const { client, organization, project } = builder
     const { kinds, executors } = useExecutors(builder)
+    // The read the settings above make, asked once.
     const connections = useQuery({
-        queryKey: ['connections', organization],
-        queryFn: () => client.connections()
+        queryKey: ['connections', organization, project],
+        queryFn: () => client.connections(project)
     })
     const executor = executors.get(String(member(action.executor, 'kind')))
     // `null` is something else too: only a mapping left out is one with no rows.
