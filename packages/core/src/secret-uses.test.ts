@@ -5,8 +5,15 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: templates and placeholders are what is read
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
-import { describe, expect, it } from 'vitest'
-import { secretUse } from './secret-uses.ts'
+import { parseTemplate } from '@grantgate/expression'
+import { describe, expect, it, vi } from 'vitest'
+import { secretReads, secretUse } from './secret-uses.ts'
+
+vi.mock('@grantgate/expression', async (original) => {
+    const real = await original<typeof import('@grantgate/expression')>()
+
+    return { ...real, parseTemplate: vi.fn(real.parseTemplate) }
+})
 
 const HERE = '0193d1f2-7a00-7000-8000-00000000000a'
 const OTHER = '0193d1f2-7a00-7000-8000-00000000000b'
@@ -106,5 +113,41 @@ describe('what actions read of a secret', () => {
         for (const broken of [null, 'text', {}, { ...document(), actions: {} }]) {
             expect(use([document([]), broken])).toEqual(guarded)
         }
+    })
+})
+
+describe('the places an action reads at', () => {
+    it('are each connection and name once, and none of a connection not yet chosen', () => {
+        const headers = { 'X-Key': '{{ secrets.API_TOKEN }} {{ secrets.OTHER }}' }
+        const named = (id: string, over?: Parameters<typeof action>[0]) => ({ ...action(over), id })
+        const { places } = secretReads([
+            document([named('one'), named('two', { config: { headers } })]),
+            document([
+                named('one', { connection: OTHER }),
+                named('two', { connection: '${CONNECTION_HTTP}' }),
+                named('three', { connection: null })
+            ]),
+            'not a document'
+        ])
+
+        expect(places).toEqual([
+            { connectionId: HERE, name: 'API_TOKEN' },
+            { connectionId: HERE, name: 'OTHER' },
+            { connectionId: OTHER, name: 'API_TOKEN' }
+        ])
+    })
+
+    it('reads each action’s settings once, however many places are asked about', () => {
+        const actions = Array.from({ length: 20 }, (_, index) => ({ ...action(), id: `a-${index}` }))
+        vi.mocked(parseTemplate).mockClear()
+        const reads = secretReads([document(actions)])
+        const once = vi.mocked(parseTemplate).mock.calls.length
+
+        expect(once).toBe(actions.length)
+        for (let asked = 0; asked < 100; asked += 1) {
+            expect(reads.of(HERE, `NAME_${asked}`)).toEqual(unread)
+        }
+        expect(reads.of(HERE, 'API_TOKEN')).toEqual(guarded)
+        expect(vi.mocked(parseTemplate).mock.calls.length).toBe(once)
     })
 })

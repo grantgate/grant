@@ -6,7 +6,7 @@
 // passkey.
 
 import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
-import { type Clock, type IdGenerator, secretUse } from '@grantgate/core'
+import { type Clock, type IdGenerator, secretReads, secretUse } from '@grantgate/core'
 import {
     type ConfigStore,
     type ConnectionRow,
@@ -58,7 +58,7 @@ export interface ProjectSecretOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'findProject' | 'getPublished' | 'getOpenRevision'> &
         Pick<ProjectRoleStore, 'projectRolesOf'> &
-        Pick<ConnectionStore, 'getConnection'> &
+        Pick<ConnectionStore, 'getConnection' | 'listConnections'> &
         ProjectSecretStore &
         Pick<RunReadStore, 'listUserNames'>
     vault: ProjectSecretVault
@@ -151,6 +151,21 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }
     }
 
+    /** The documents whose reads protect a name. */
+    async function readingDocuments(orgId: string, projectId: string): Promise<unknown[]> {
+        // The open draft first: published between the two reads, it is then the published one. Read the other
+        // way round, a draft published in between would be seen in neither. The runs not sent yet last: each
+        // goes by the document it was started with, and one started just before a publish is found here.
+        const draft = await store.getOpenRevision(projectId)
+        const published = await store.getPublished(projectId)
+        const waiting = await store.unsentRunDocuments({ orgId }, projectId)
+
+        return [
+            ...[draft, published].flatMap((revision) => (revision ? [revision.document] : [])),
+            ...waiting
+        ]
+    }
+
     /**
      * What a change is made to, after every check of who may make it: against the published configuration,
      * the open draft and what runs not sent yet go by, so that none unprotects what another protects.
@@ -182,22 +197,13 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return refused(noConnection(c))
         }
 
-        // The open draft first: published between the two reads, it is then the published one. Read the other
-        // way round, a draft published in between would be seen in neither. The runs not sent yet last: each
-        // goes by the document it was started with, and one started just before a publish is found here.
-        const draft = await store.getOpenRevision(project.id)
-        const published = await store.getPublished(project.id)
-        const waiting = await store.unsentRunDocuments({ orgId: access.orgId }, project.id)
-        const documents = [
-            ...[draft, published].flatMap((revision) => (revision ? [revision.document] : [])),
-            ...waiting
-        ]
+        const documents = await readingDocuments(access.orgId, project.id)
 
         if (secretUse(documents, connection.id, name).protected) {
             if (!admin) {
                 const text = said('auth.forbidden.secret_protected', {
                     title: 'Needs a project admin',
-                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. A run still waiting counts too: it keeps the configuration it was started with, until it is finished or cancelled. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
+                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. A run still waiting counts too: it keeps the configuration it was started with, until it is sent or ends. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
                 })
 
                 return refused(forbidden(c, 'secret.write', text.detail, text.words))
@@ -234,6 +240,36 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }))
     }
 
+    /** Each place a value is kept or read at, and whether the caller may change it: advice, not the check. */
+    async function places(
+        access: OrgAccess,
+        projectId: string,
+        admin: boolean,
+        connections: readonly { id: string }[],
+        kept: readonly ProjectSecretMeta[]
+    ) {
+        const reads = secretReads(await readingDocuments(access.orgId, projectId))
+        const offered = new Set(connections.map((connection) => connection.id))
+        const read = reads.places.filter(
+            (place) => offered.has(place.connectionId) && SECRET_NAME.test(place.name)
+        )
+        const all = new Map(
+            [...kept, ...read].map(({ connectionId, name }) => [
+                `${connectionId} ${name}`,
+                { connectionId, name }
+            ])
+        )
+        const fresh = isFresh(access.session, clock.now())
+
+        return [...all.values()].map((place) => {
+            const guarded = reads.of(place.connectionId, place.name).protected
+            const change: 'allowed' | 'step_up' | 'protected' =
+                !guarded || (admin && fresh) ? 'allowed' : admin ? 'step_up' : 'protected'
+
+            return { ...place, change }
+        })
+    }
+
     function tell(
         c: Context,
         type: ProjectSecretEvent['type'],
@@ -262,11 +298,31 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return writer.response
         }
 
-        const { access, project } = writer.value
+        const { access, project, admin } = writer.value
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
+        const connections = (await store.listConnections({ orgId: access.orgId })).flatMap((connection) => {
+            const manifest = registry.get(connection.kind)
+            if (!manifest || !keepsProjectSecrets(manifest)) return []
+            const to = manifest.connection?.fields.find((field) => field.sendsSecrets?.includes('*'))
+            const address = connection.config[to?.key ?? '']
+
+            return [
+                {
+                    id: connection.id,
+                    name: connection.name,
+                    address: typeof address === 'string' ? address : null,
+                    rowVersion: connection.rowVersion,
+                    secrets: connection.secrets.map((each) => each.name)
+                }
+            ]
+        })
 
         c.header('cache-control', 'no-store')
-        return c.json({ items: await views(kept) } satisfies z.infer<typeof api.secrets>)
+        return c.json({
+            items: await views(kept),
+            connections,
+            places: await places(access, project.id, admin, connections, kept)
+        } satisfies z.infer<typeof api.secrets>)
     })
 
     const limit = bodyLimit({ maxSize: BODY_LIMIT, onError: tooLarge })

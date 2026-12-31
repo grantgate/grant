@@ -317,9 +317,47 @@ describe("a project's secrets over HTTP", () => {
                     updatedBy: owner.id,
                     updatedByName: 'owner'
                 }
-            ]
+            ],
+            connections: [
+                { id: api, name: 'api', address: 'https://api.example.com', rowVersion: 1, secrets: [] }
+            ],
+            places: [{ connectionId: api, name: 'API_TOKEN', change: 'allowed' }]
         })
         expect(listed).not.toContain(MARK)
+    })
+
+    it('lists where a value is read, and whether the caller may change it', async () => {
+        await publish()
+        await connect('chat', 'google_chat')
+        const cdn = await connect('cdn')
+        await seed('UNREAD')
+        const builder = await holding('builder')
+        const admin = await holding('project_admin')
+        const seen = async (who: Who) => {
+            const { connections, places } = (await (await list(who)).json()) as {
+                connections: { name: string }[]
+                places: { connectionId: string; name: string; change: string }[]
+            }
+
+            // Only a connection that takes a secret of any name, and sends it to its address.
+            expect(connections.map((each) => each.name)).toEqual(['api', 'cdn'])
+            expect(places.every((place) => place.connectionId === api)).toBe(true)
+            expect(places.some((place) => place.connectionId === cdn)).toBe(false)
+
+            return Object.fromEntries(places.map((place) => [place.name, place.change]))
+        }
+        const free = { UNREAD: 'allowed', STAGING_TOKEN: 'allowed' }
+
+        expect(await seen(builder)).toEqual({ ...free, PROD_TOKEN: 'protected' })
+        expect(await seen(admin)).toEqual({ ...free, PROD_TOKEN: 'allowed' })
+
+        const record = people.get(admin.id) as Person
+        record.signedInAt = stale()
+        expect(await seen(admin)).toEqual({ ...free, PROD_TOKEN: 'step_up' })
+
+        // What cannot be read may protect any name.
+        await draft({ actions: 'not a list' })
+        expect(Object.values(await seen(builder))).toEqual(['protected', 'protected', 'protected'])
     })
 
     it("is listed for project admins and builders, and the organization's owners and admins", async () => {
@@ -366,7 +404,7 @@ describe("a project's secrets over HTTP", () => {
 
         const listed = await (await list(owner)).text()
 
-        expect(JSON.parse(listed)).toEqual({ items: [JSON.parse(written)] })
+        expect(JSON.parse(listed).items).toEqual([JSON.parse(written)])
 
         const place = { projectId: project, connectionId: api, name: 'API_TOKEN' }
         const sealed = (await store.readProjectSecret({ orgId: org }, place))?.secret

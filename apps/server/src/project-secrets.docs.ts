@@ -16,7 +16,32 @@ export const secret = z.strictObject({
     updatedByName: z.string().nullable()
 })
 
-export const secrets = z.strictObject({ items: z.array(secret) })
+/** A connection a project may keep values for, as the values would be sent from it now. */
+const connection = z.strictObject({
+    id: z.string(),
+    name: z.string(),
+    address: z.string().nullable().describe('Where its secrets are sent.'),
+    rowVersion: z.int().describe('Send it back with a value: the value goes to the address shown here.'),
+    secrets: z.array(z.string()).describe('The names the connection keeps a secret of itself.')
+})
+
+const place = z.strictObject({
+    connectionId: z.string(),
+    name: z.string(),
+    change: z
+        .enum(['allowed', 'step_up', 'protected'])
+        .describe(
+            'Whether you may set or delete the value here: `step_up` after a passkey confirmation; `protected` not at all, as it takes a project admin.'
+        )
+})
+
+export const secrets = z.strictObject({
+    items: z.array(secret),
+    connections: z.array(connection),
+    places: z
+        .array(place)
+        .describe('Each connection and name that a value is kept of, or that an action reads.')
+})
 
 const WRITE_REFUSALS = [
     'auth.forbidden',
@@ -28,7 +53,7 @@ const WRITE_REFUSALS = [
 export const list: RouteDoc = {
     id: 'listProjectSecrets',
     summary:
-        'The secret values a project keeps, without the values: for each, its connection, version, fingerprint and who set it when.',
+        'The secret values a project keeps, without the values: for each, its connection, version, fingerprint and who set it when. With the connections they can be kept for, and whether you may change them.',
     caller: 'member',
     answers: { 200: secrets },
     answerHeaders: ['cache-control'],
