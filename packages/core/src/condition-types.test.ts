@@ -4,6 +4,7 @@
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { evaluateCondition } from '@grantgate/expression'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 
@@ -66,8 +67,18 @@ function documentOf(place: Place, condition: string) {
     }
 }
 
-const checked = (condition: string, place: Place = 'rule') =>
-    checkConfig(documentOf(place, condition), { connections: new Map(), guardrails: DEFAULT_GUARDRAILS })
+const checked = (condition: string, place: Place = 'rule') => {
+    const all = checkConfig(documentOf(place, condition), {
+        connections: new Map(),
+        guardrails: DEFAULT_GUARDRAILS
+    })
+    // Whatever a finding here is told beside its English, the English says too.
+    expect([...all.errors, ...all.warnings].filter(({ words }) => words).flatMap(untold)).toEqual([])
+    // And every comparison of two types is named.
+    expect(all.warnings.filter(({ code }) => code === 'CFG-302').flatMap(untold)).toEqual([])
+
+    return all
+}
 /** What publishing says of the types a condition compares. */
 const said = (condition: string, place: Place = 'rule') =>
     checked(condition, place)

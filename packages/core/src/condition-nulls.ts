@@ -4,17 +4,12 @@
 
 import type { ProjectConfig } from '@grantgate/config-model'
 import { UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
-import {
-    bareUses,
-    type Held,
-    type Issue,
-    mentionedNames,
-    nullRulesOutTrue,
-    orSides
-} from '@grantgate/expression'
+import { bareUses, type Held, mentionedNames, nullRulesOutTrue, orSides } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
 import { RELEASE_EVENT_NULLS } from './release-card.ts'
 import { RUN_EVENT_NULLS } from './run-card.ts'
+import { type Found, piece, type Told, told, worded } from './told.ts'
 
 /** Whether a name holds null whatever happens, or only sometimes. */
 type Null = 'always' | 'sometimes'
@@ -47,7 +42,7 @@ const TOLD_BY = new Map([
 ])
 
 export function conditionNullCheck(config: ProjectConfig) {
-    return (place: ConditionPlace, source: string): Issue[] => {
+    return (place: ConditionPlace, source: string): Found[] => {
         const where = whereOf(config, place)
 
         if (where.length === 0) return []
@@ -111,7 +106,7 @@ export function conditionNullCheck(config: ProjectConfig) {
         const partAsked = mentions.some(({ path, asked }) =>
             /^(environment|action|run|actor)$/.test(short(path.slice(0, asked ? 2 : undefined)))
         )
-        const told = (names: readonly string[] = []) => names.some((name) => mentioned.has(name))
+        const looked = (names: readonly string[] = []) => names.some((name) => mentioned.has(name))
         // A release event passes over a route it could never make true (`routeEvent`).
         const reachable = routed && !nullRulesOutTrue(source, place.context, { event: RELEASE_EVENT_NULLS })
 
@@ -129,14 +124,18 @@ export function conditionNullCheck(config: ProjectConfig) {
         const uses = bareUses(source, place.context, fixed, holds)
         /** The lists a finding is of already, which what is read under them need not say again. */
         const bare = new Set(uses.map(({ path }) => short(path)))
-        const said = uses.flatMap(({ path, by }): string[] => {
+        const guardWith = (check: string) =>
+            piece(
+                said('condition.guard', { params: { code: check }, message: `Guard it with \`${check}\`.` })
+            )
+        const stops = uses.flatMap(({ path, by }): Told[] => {
             const [namespace] = split(path)
             const held = nullOf(path)
             // What stands over it is missing on a release event, which the event's type may rule out.
             const part = path[0] === 'event' && /^(environment|run|actor)$/.test(namespace)
-            const over = part && reachable && !partAsked && !told(['type', 'status'])
+            const over = part && reachable && !partAsked && !looked(['type', 'status'])
 
-            if (told(TOLD_BY.get(short(path))) || (!held && !over)) return []
+            if (looked(TOLD_BY.get(short(path))) || (!held && !over)) return []
 
             const under = holds(path) === 'entry'
             const list = path.slice(0, 2)
@@ -152,12 +151,17 @@ export function conditionNullCheck(config: ProjectConfig) {
             const taken = by ? `\`${by}\`` : 'the condition'
             const fails =
                 under && !itself
-                    ? `\`${code(list)}\` may be null here, and reading \`${code(path)}\` fails when it is`
-                    : `\`${code(path)}\` may be null here, and ${taken} fails when it is null`
+                    ? said('nulls.under', {
+                          params: { list: code(list), name: code(path) },
+                          message: `\`${code(list)}\` may be null here, and reading \`${code(path)}\` fails when it is`
+                      })
+                    : said('nulls.taken', {
+                          params: { name: code(path), by: by || '', named: by ? 'yes' : 'no' },
+                          message: `\`${code(path)}\` may be null here, and ${taken} fails when it is null`
+                      })
+            const then = consequences(config, place)[1]
 
-            return [
-                `${fails}, ${consequences(config, place)[1].message}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
-            ]
+            return [told`${piece(fails)}, ${then}. ${guardWith(guard.filter(Boolean).join(' && '))}`]
         })
 
         const alternatives = routed ? [] : orSides(source, place.context)
@@ -169,12 +173,20 @@ export function conditionNullCheck(config: ProjectConfig) {
             alternatives.some(({ notNull }) => notNull.some((path) => names(path) === 'release.changes')) &&
             !alternatives.some(({ isNull }) => /^release\.changes(Truncated)?$/.test(names(isNull)))
         ) {
-            said.push(
-                `\`release.changesTruncated\` may be null here, and \`||\` fails when it is null, ${consequences(config, place)[1].message}. Guard it with \`release.changes != null && (… || release.changesTruncated)\`.`
-            )
+            const fails = said('nulls.or', {
+                message: '`release.changesTruncated` may be null here, and `||` fails when it is null'
+            })
+            const then = consequences(config, place)[1]
+            const check = 'release.changes != null && (… || release.changesTruncated)'
+
+            stops.push(told`${piece(fails)}, ${then}. ${guardWith(check)}`)
         }
 
         // Two reads under one list fail for one reason.
-        return [...new Set(said)].map((message) => ({ code: 'EXP-121', severity: 'warning', message }))
+        return [...new Map(stops.map((why) => [why.message, why])).values()].map((why) => ({
+            code: 'EXP-121',
+            severity: 'warning',
+            ...worded(why)
+        }))
     }
 }

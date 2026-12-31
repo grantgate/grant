@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import { configOf } from './run-card.fixtures.ts'
@@ -24,7 +25,11 @@ function messages(of: { rule?: string; asked?: string; route?: string; scheme?: 
         guardrails: DEFAULT_GUARDRAILS
     })
 
-    return [...errors, ...warnings].filter(({ code }) => code === 'EXP-121').map(({ message }) => message)
+    const found = [...errors, ...warnings].filter(({ code }) => code === 'EXP-121')
+    // All of them are named, and told nothing their English does not say.
+    expect(found.flatMap(untold)).toEqual([])
+
+    return found.map(({ message }) => message)
 }
 
 describe('a value that may be null, given straight to what fails on one', () => {

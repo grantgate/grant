@@ -8,9 +8,11 @@
 import type { ProjectConfig } from '@grantgate/config-model'
 import { FIELD_VALUE_TYPES, NAMESPACE_TYPES, RUN_INPUT_TYPES, type ValueType } from '@grantgate/config-model'
 import { type Comparison, comparisonsOf, type Issue, type Operand, yesOrNoNames } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { type ConditionPlace, code, whereOf } from './condition-names.ts'
 import { hasHiddenChars } from './release-type.ts'
 import { MAX_NAME } from './template-names.ts'
+import { type Found, piece, type Told, told, worded } from './told.ts'
 
 type Kind = 'string' | 'number' | 'bool' | 'timestamp' | 'duration' | 'list' | 'map' | 'null'
 
@@ -53,7 +55,7 @@ const CALLS: Readonly<Record<string, Kind>> = {
     semverCompare: 'number',
     timeOfDay: 'string'
 }
-const SAME = 'Compare values of the same type.'
+const same = () => piece(said('types.same', { message: 'Compare values of the same type.' }))
 /** A text that is a whole number, plainly written. */
 const WHOLE = /^-?(0|[1-9]\d{0,14})$/
 
@@ -127,39 +129,63 @@ function sideOf(operand: Operand, types: Types): Side {
     }
 }
 
-const said = (side: Side) =>
+const named = (side: Side) =>
     side.code !== undefined ? `\`${side.code}\`` : side.kind === 'list' ? 'the list' : 'the other side'
 
-/** `x` is text, `y` is a list of numbers. */
-const described = (side: Side) =>
-    `${said(side)} is ${side.items ? `a list of ${WORDS[side.items][1]}` : WORDS[side.kind as Kind][0]}`
+/** Which of the three `named` wrote, for a sentence of another language. */
+const namedAs = (side: Side) =>
+    ({
+        code: side.code ?? '',
+        what: side.code !== undefined ? 'code' : side.kind === 'list' ? 'list' : 'other'
+    }) as const
+
+/** `x` is text, `y` is a list of numbers. `lead` is `and` for the second of two. */
+const described = (side: Side, lead: 'none' | 'and' = 'none') => {
+    const kind = side.kind as Kind
+    const holds = side.items ? `a list of ${WORDS[side.items][1]}` : WORDS[kind][0]
+
+    return piece(
+        said('types.side', {
+            params: { ...namedAs(side), kind, items: side.items ?? 'none', lead },
+            message: `${named(side)} is ${holds}`
+        })
+    )
+}
 
 /** The one comparison sure to be what was meant: a number, written without quotes. */
-function unquoted(op: Comparison['op'], left: Side, right: Side): string | undefined {
+function unquoted(op: Comparison['op'], left: Side, right: Side): Told | undefined {
     const [name, other] = left.name ? [left, right] : [right, left]
 
     if (!name.name || name.kind !== 'number' || !WHOLE.test(other.text ?? '')) return undefined
 
     const [first, second] = name === left ? [name.code, other.text] : [other.text, name.code]
+    const compared = `${first} ${op} ${second}`
 
-    return `Write \`${first} ${op} ${second}\`.`
+    return piece(said('types.write', { params: { code: compared }, message: `Write \`${compared}\`.` }))
 }
 
-function judge(op: Comparison['op'], left: Side, right: Side): string | undefined {
+function judge(op: Comparison['op'], left: Side, right: Side): Told | undefined {
     // Two written values are the compiler's to refuse.
     if (!left.named && !right.named) return undefined
     if (left.kind === 'null' || right.kind === 'null') return undefined
 
-    const since = left.stored || right.stored ? ' on releases announced from now on' : ''
-    const says = (what: string, follows: string, fix = SAME) => `${what}, ${follows}${since}. ${fix}`
+    const since =
+        left.stored || right.stored
+            ? piece(said('types.since', { message: ' on releases announced from now on' }))
+            : ''
+    const says = (what: Told, follows: Told, fix = same()) => told`${what}, ${follows}${since}. ${fix}`
+    const neverIn = () => piece(said('types.never_in', { message: 'so this `in` is never true' }))
 
     if (op === 'in') {
         // A map finds a key by how a value is spelled, as `true`, `["a"]` or a null can spell one, and no
         // number can. A name may be null, so only of a written number or a call is this sure.
         if (right.kind === 'map' && left.kind === 'number' && !left.name) {
-            const what = `${described(left)} and the keys of ${said(right)} are text`
+            const keys = said('types.and_keys', {
+                params: namedAs(right),
+                message: `and the keys of ${named(right)} are text`
+            })
 
-            return says(what, 'so this `in` is never true')
+            return says(told`${described(left)} ${piece(keys)}`, neverIn())
         }
 
         const { items } = right
@@ -171,22 +197,34 @@ function judge(op: Comparison['op'], left: Side, right: Side): string | undefine
         // Two names may both be unset, which the list then holds: only of their values is this so.
         const never =
             left.named && right.written && right.named
-                ? `so no value of ${said(left)} is found there`
-                : 'so this `in` is never true'
+                ? piece(
+                      said('types.not_found', {
+                          params: namedAs(left),
+                          message: `so no value of ${named(left)} is found there`
+                      })
+                  )
+                : neverIn()
+        const holds = said('types.holds', {
+            params: { ...namedAs(right), items },
+            message: `and ${named(right)} holds ${WORDS[items][1]}`
+        })
 
-        return says(`${described(left)} and ${said(right)} holds ${WORDS[items][1]}`, never)
+        return says(told`${described(left)} ${piece(holds)}`, never)
     }
 
-    const both = left.kind && right.kind && `${described(left)} and ${described(right)}`
+    const both = left.kind && right.kind ? told`${described(left)} and ${described(right, 'and')}` : undefined
 
     if (op !== '==' && op !== '!=') {
         const unordered = [left, right].find(({ kind }) => kind === 'list' || kind === 'map')
 
         if (!unordered && (!both || left.kind === right.kind)) return undefined
 
-        const follows = `which CEL cannot order, so this \`${op}\` always fails`
+        const follows = said('types.unordered', {
+            params: { op },
+            message: `which CEL cannot order, so this \`${op}\` always fails`
+        })
 
-        return says(both || described(unordered as Side), follows, unquoted(op, left, right))
+        return says(both ?? described(unordered as Side), piece(follows), unquoted(op, left, right))
     }
 
     // Two lists of different items are still equal where both are empty, or both unset.
@@ -201,10 +239,14 @@ function judge(op: Comparison['op'], left: Side, right: Side): string | undefine
     if (!both || (left.kind === right.kind && !items)) return undefined
 
     // Two names may both be unset, and are then equal.
-    const unset = left.named && right.named ? ' where either has a value' : ''
-    const follows = `so this \`${op}\` is never ${op === '==' ? 'true' : 'false'}${unset}`
+    const unset = left.named && right.named
+    const answer = op === '==' ? 'true' : 'false'
+    const follows = said('types.never', {
+        params: { op, answer, unset: unset ? 'yes' : 'no' },
+        message: `so this \`${op}\` is never ${answer}${unset ? ' where either has a value' : ''}`
+    })
 
-    return says(both, follows, unquoted(op, left, right))
+    return says(both, piece(follows), unquoted(op, left, right))
 }
 
 /**
@@ -253,7 +295,7 @@ function typesAt(config: ProjectConfig, place: ConditionPlace): Types {
 const SUCCEEDED = /^(?:event\.)?release\.succeededEnvironments(\.\d+)?$/
 
 /** A written text looked for where a release has succeeded that no environment has as its id. */
-function noEnvironment({ op, left, right }: Comparison, ids: ReadonlySet<string>): string | undefined {
+function noEnvironment({ op, left, right }: Comparison, ids: ReadonlySet<string>): Told | undefined {
     const [held, other] = 'name' in left ? [left, right] : [right, left]
 
     if (!('name' in held) || !('literal' in other)) return undefined
@@ -264,29 +306,40 @@ function noEnvironment({ op, left, right }: Comparison, ids: ReadonlySet<string>
 
     if (!asked || typeof literal !== 'string' || ids.has(literal)) return undefined
 
-    return `No environment has the id ${shown(literal) ? `\`${shown(literal)}\`` : 'written here'}, so \`release.succeededEnvironments\` never holds it. Write the id of an environment.`
+    const id = shown(literal)
+
+    return piece(
+        said('EXP-120.no_environment', {
+            params: { id: id ?? '', shown: id ? 'yes' : 'no' },
+            message: `No environment has the id ${id ? `\`${id}\`` : 'written here'}, so \`release.succeededEnvironments\` never holds it. Write the id of an environment.`
+        })
+    )
 }
 
 /** What is wrong with the types a condition that compiles compares. */
 export function conditionTypeCheck(config: ProjectConfig) {
     const ids = new Set(config.environments.map(({ id }) => id))
 
-    return (place: ConditionPlace, source: string): Issue[] => {
+    return (place: ConditionPlace, source: string): Found[] => {
         const comparisons = comparisonsOf(source, place.context)
 
         if (comparisons.length === 0) return []
 
         const types = typesAt(config, place)
         const found = comparisons.flatMap(({ op, left, right }) => {
-            const message =
+            const why =
                 noEnvironment({ op, left, right }, ids) ??
                 judge(op, sideOf(left, types), sideOf(right, types))
 
-            return message ? [message] : []
+            return why ? [why] : []
         })
 
         // A comparison written twice is said once.
-        return [...new Set(found)].map((message) => ({ code: 'EXP-120', severity: 'warning', message }))
+        return [...new Map(found.map((why) => [why.message, why])).values()].map((why) => ({
+            code: 'EXP-120',
+            severity: 'warning',
+            ...worded(why)
+        }))
     }
 }
 
@@ -295,6 +348,7 @@ const INSTEAD: Partial<Record<Kind, string>> = {
     list: 'Say what is to hold of it, such as how many it has with `size()`.',
     map: 'Compare a value under it.'
 }
+const insteadOf = (kind: Kind) => (kind === 'list' || kind === 'map' ? kind : 'other')
 
 /**
  * The names that a condition takes for true or false and that hold something else (CFG-302): an error where
@@ -303,7 +357,7 @@ const INSTEAD: Partial<Record<Kind, string>> = {
  * only on releases announced since, so it is only warned of.
  */
 export function conditionResultCheck(config: ProjectConfig) {
-    return (place: ConditionPlace, source: string): Issue[] => {
+    return (place: ConditionPlace, source: string): Found[] => {
         let types: Types | undefined
         /** What is known of a name that holds something else than true or false. */
         const other = (path: (string | number)[]) => {
@@ -313,22 +367,31 @@ export function conditionResultCheck(config: ProjectConfig) {
             return side.kind && side.kind !== 'bool' ? { ...side, kind: side.kind } : undefined
         }
         const names = yesOrNoNames(source, place.context, (path) => other(path)?.stored === false)
-        const found = new Map<string | undefined, Issue>()
+        const found = new Map<string | undefined, Found & Pick<Issue, 'severity'>>()
 
         for (const { name, fails } of names) {
             const side = other(name)
 
             if (!side) continue
 
-            const { kind, code: named, stored } = side
+            const { kind, code: written = '', stored } = side
             const since = stored ? ' on releases announced from now on' : ''
-            const so =
-                fails || stored ? '' : ', so the condition fails wherever the rest of it does not decide'
-            const message = `\`${named}\` is ${WORDS[kind][0]}${since}, and is used here where only true or false will do${so}. ${INSTEAD[kind] ?? 'Compare it with a value of its type.'}`
+            const undecided = !fails && !stored
+            const so = undecided ? ', so the condition fails wherever the rest of it does not decide' : ''
+            const why = said('CFG-302', {
+                params: {
+                    name: written,
+                    kind,
+                    since: stored ? 'yes' : 'no',
+                    rest: undecided ? 'yes' : 'no',
+                    instead: insteadOf(kind)
+                },
+                message: `\`${written}\` is ${WORDS[kind][0]}${since}, and is used here where only true or false will do${so}. ${INSTEAD[kind] ?? 'Compare it with a value of its type.'}`
+            })
 
             // A name used twice is said once, as an error if a use of it is one.
-            if (fails || !found.has(named)) {
-                found.set(named, { code: 'CFG-302', severity: fails ? 'error' : 'warning', message })
+            if (fails || !found.has(written)) {
+                found.set(written, { code: 'CFG-302', severity: fails ? 'error' : 'warning', ...why })
             }
         }
 

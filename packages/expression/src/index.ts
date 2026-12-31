@@ -41,7 +41,7 @@ export { type Mention, mentionedNames } from './mentioned.ts'
 export { judgeNames, type NameJudgement, type NameRead, type Presence, type PresenceOf } from './names.ts'
 export { nearestName } from './nearest.ts'
 export { nullRulesOutTrue } from './over-null.ts'
-export { keptShare } from './re2-library.ts'
+export { keptShare, TOO_LARGE } from './re2-library.ts'
 export {
     type ConfigNode,
     checkTemplate,

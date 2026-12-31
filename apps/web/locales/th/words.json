@@ -1753,6 +1753,9 @@
         },
         "depth": {
             "message": "เอกสารซ้อนกันลึกเกิน {max} ชั้น"
+        },
+        "normalized": {
+            "message": "การตั้งค่าเมื่อเติมค่าเริ่มต้นแล้วใหญ่เกิน {kb} KiB ย่อให้สั้นลงก่อน Publish"
         }
     },
     "CFG-408": {
@@ -2153,6 +2156,122 @@
         },
         "reason_so": {
             "message": "{written, select, default {ตรงนั้นจึงเขียนได้แค่ค่า `default`} other {ตรงนั้นจึงไม่มีอะไรเขียน}}"
+        }
+    },
+    "types": {
+        "side": {
+            "message": "{lead, select, and {แต่ } other {}}{what, select, code {`{code}` } list {รายการนั้น} other {อีกฝั่ง}}เป็น{items, select, none {{kind, select, string {ข้อความ} number {ตัวเลข} bool { true หรือ false} timestamp {เวลา} duration {ระยะเวลา} list {รายการ} map { map} other { null}}} other {รายการของ{items, select, string {ข้อความ} number {ตัวเลข} bool { true หรือ false} timestamp {เวลา} duration {ระยะเวลา} list {รายการ} map { map} other { null}}}}"
+        },
+        "and_keys": {
+            "message": "และ key ของ {what, select, code {`{code}` } list {รายการนั้น} other {อีกฝั่ง}}เป็นข้อความ"
+        },
+        "holds": {
+            "message": "แต่ {what, select, code {`{code}`} list {รายการนั้น} other {อีกฝั่ง}} เก็บ{items, select, string {ข้อความ} number {ตัวเลข} bool { true หรือ false} timestamp {เวลา} duration {ระยะเวลา} list {รายการ} map { map} other { null}}"
+        },
+        "never_in": {
+            "message": "`in` นี้จึงไม่มีทางเป็นจริง"
+        },
+        "not_found": {
+            "message": "จึงไม่พบค่าใดของ {what, select, code {`{code}`} list {รายการนั้น} other {อีกฝั่ง}} ในนั้น"
+        },
+        "unordered": {
+            "message": "ซึ่ง CEL เรียงลำดับไม่ได้ `{op}` นี้จึงล้มเหลวเสมอ"
+        },
+        "never": {
+            "message": "`{op}` นี้จึงไม่มีทางเป็น {answer, select, true {true} other {false}}{unset, select, yes { เมื่อฝั่งใดฝั่งหนึ่งมีค่า} other {}}"
+        },
+        "since": {
+            "message": "สำหรับ Release ที่แจ้งมาตั้งแต่นี้ไป"
+        },
+        "same": {
+            "message": "เปรียบเทียบค่าชนิดเดียวกัน"
+        },
+        "write": {
+            "message": "เขียน `{code}`"
+        }
+    },
+    "EXP-120": {
+        "no_environment": {
+            "message": "ไม่มี Environment ใดมี id {shown, select, yes {`{id}`} other {ที่เขียนตรงนี้}} `release.succeededEnvironments` จึงไม่มีค่านี้เลย เขียน id ของ Environment"
+        }
+    },
+    "CFG-302": {
+        "message": "`{name}` เป็น{kind, select, string {ข้อความ} number {ตัวเลข} bool { true หรือ false} timestamp {เวลา} duration {ระยะเวลา} list {รายการ} map { map} other { null}}{since, select, yes { สำหรับ Release ที่แจ้งมาตั้งแต่นี้ไป} other {}} แต่ตรงนี้ใช้ได้เฉพาะ true หรือ false{rest, select, yes { เงื่อนไขจึงล้มเหลวเมื่อส่วนอื่นตัดสินไม่ได้} other {}} {instead, select, list {ระบุว่าต้องเป็นอย่างไร เช่นดูจำนวนด้วย `size()`} map {เปรียบเทียบค่าที่อยู่ข้างใต้} other {เปรียบเทียบกับค่าชนิดเดียวกัน}}"
+    },
+    "nulls": {
+        "under": {
+            "message": "`{list}` อาจเป็น null ตรงนี้ และการอ่าน `{name}` จะล้มเหลวเมื่อเป็นแบบนั้น"
+        },
+        "taken": {
+            "message": "`{name}` อาจเป็น null ตรงนี้ และ{named, select, yes { `{by}` } other {เงื่อนไข}}จะล้มเหลวเมื่อเป็น null"
+        },
+        "or": {
+            "message": "`release.changesTruncated` อาจเป็น null ตรงนี้ และ `||` ล้มเหลวเมื่อเป็น null"
+        }
+    },
+    "EXP-123": {
+        "compared": {
+            "message": "`release.{fact}` เป็น null สำหรับ Release ที่ไม่ได้รับรายการ{list, select, authors {ผู้เขียน} other {การเปลี่ยนแปลง}} แต่ `{op}` ก็ยังให้คำตอบ ระบุว่าให้ถืออย่างไรในกรณีนั้น คือ `release.{fact} == null || …` ถ้าเงื่อนไขต้องเป็นจริงในกรณีนั้น หรือ `release.{fact} != null && …` ถ้าต้องไม่เป็นจริง"
+        },
+        "present": {
+            "message": "`release.{fact}` เป็น null สำหรับ Release ที่ไม่ได้รับรายการ{list, select, authors {ผู้เขียน} other {การเปลี่ยนแปลง}} แต่ `has()` หรือ `in` ก็ยังเป็นจริง ให้ถามด้วย `release.{fact} != null`"
+        },
+        "missed": {
+            "message": "เงื่อนไขได้รับการเปลี่ยนแปลงล่าสุด {max} รายการ จึงอาจพลาดรายการที่เก่ากว่า"
+        },
+        "past": {
+            "message": "เงื่อนไขได้รับการเปลี่ยนแปลงไม่เกิน {max} รายการ การเทียบ `size(release.changes)` แบบนี้จึงตอบผิดเมื่อรายการยาวกว่านั้น"
+        }
+    },
+    "lists": {
+        "guard_rule": {
+            "message": "ถ้าต้องการให้ใช้กับรายการที่ยาวกว่าด้วย เติม `|| release.changesTruncated` ถ้ามีการตรวจ `!= null` อยู่ข้างกัน ให้ใส่ไว้ข้างในนั้น คือ `release.changes != null && (… || release.changesTruncated)`"
+        },
+        "guard_shown": {
+            "message": "ถ้าต้องการให้ซ่อนต่อเมื่อรายการยาวกว่า เติม `&& !release.changesTruncated` ที่ทั้งนิพจน์ แบบ `(…) && !release.changesTruncated` ถ้ามีการตรวจ `== null` อยู่ข้างกัน ให้ใส่ไว้ข้างในนั้น คือ `release.changes == null || (… && !release.changesTruncated)`"
+        }
+    },
+    "CFG-306": {
+        "unreadable": {
+            "message": "อ่านรูปแบบนี้ไม่ได้"
+        },
+        "too_large": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ regex นี้ใหญ่เกินไป เมื่อนับการซ้ำตามจำนวน เช่น '{1000}' แล้วได้เกิน 100,000 ขั้น โดยทางเลือกที่ขึ้นต้นเหมือนกันนับเต็มทุกอัน ลดจำนวนการซ้ำ"
+        },
+        "lookaround": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ RE2 ไม่มี lookahead และ lookbehind เช่น `(?=…)` เขียนรูปแบบโดยไม่ใช้"
+        },
+        "named_backreference": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ RE2 ไม่มี backreference เช่น `\\k<name>` เขียนส่วนที่ต้องการจับซ้ำอีกครั้ง"
+        },
+        "backreference": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ RE2 ไม่มี backreference เขียนส่วนที่ต้องการจับซ้ำแทน `\\{n}` ถ้าหมายถึงอักขระหมายเลขนั้น เช่นใน set ให้เขียน `\\x0{n}`"
+        },
+        "repeats": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ `{count}` ให้ซ้ำมากเกินไป RE2 รับได้ไม่เกิน 1000 โดยคูณการซ้ำที่ซ้อนกัน"
+        },
+        "re2": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ RE2 แจ้งว่า {reason} แก้รูปแบบให้ถูก"
+        },
+        "bracket": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ มี `[` ที่ไม่มี `]` ตามหลัง ปิดให้ครบ หรือเขียน `[[]` ถ้าหมายถึง `[`"
+        },
+        "set": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ สิ่งที่อยู่ระหว่าง `[` กับ `]` ไม่ใช่ชุดอักขระ เช่น `[a-z]` หรือ `[!0-9]`"
+        },
+        "glob_long": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ glob นี้ยาวเกินไป regex ที่ได้ยาวได้ไม่เกิน 512 อักขระ เขียนให้สั้นลง"
+        },
+        "groups": {
+            "message": "อ่านรูปแบบนี้ไม่ได้ RE2 ไม่พบ group ชื่อ `major` หรือ `value` จึงไม่มี Tag ใดได้ version เขียน group เช่น `(?P<major>\\d+)`"
+        }
+    },
+    "CFG-409": {
+        "patterns": {
+            "message": "รูปแบบในการตั้งค่านี้รวมกันมีมากหรือใหญ่เกินไป จึงตรวจได้ไม่ครบ รวมถึงบางตัวที่อยู่ก่อนหน้านี้ก็อาจไม่ได้ตรวจ ลดหรือเอาออกบางตัว โดยเริ่มจากตัวที่มี `(?i)` ช่วงกว้าง หรือจำนวนมากเช่น `'{1000}'` ถ้าตรงนี้เป็นค่าเริ่มต้น ให้ย่อค่านั้นหรือรูปแบบของมัน"
+        },
+        "matching": {
+            "message": "รูปแบบของ Tag branch และ version ที่นี่รวมกันมีมากหรือใหญ่เกินกว่าจะจับคู่ Tag ได้ ลดหรือเอาออกบางตัว โดยเริ่มจากตัวที่มี `(?i)` ช่วงกว้าง หรือจำนวนมากเช่น `'{1000}'`"
         }
     }
 }

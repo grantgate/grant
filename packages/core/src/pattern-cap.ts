@@ -5,6 +5,7 @@
 
 import type { Segment } from '@grantgate/config-model'
 import { compilingWithin, newPatternCap, OverCap } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 
 /**
  * Units of the evaluation budget, about 100 ns each at the worst: some 6 s at that, and 3 s for the slowest
@@ -14,8 +15,10 @@ import { compilingWithin, newPatternCap, OverCap } from '@grantgate/expression'
  */
 export const PATTERN_UNITS = 60_000_000
 
-export const PATTERNS_TOO_LARGE =
-    'The patterns of this configuration are too many or too large together, so not all of them were judged, some earlier in it perhaps too. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first. Where this names a default, shorten it or its pattern.'
+export const PATTERNS_TOO_LARGE = said('CFG-409.patterns', {
+    message:
+        'The patterns of this configuration are too many or too large together, so not all of them were judged, some earlier in it perhaps too. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first. Where this names a default, shorten it or its pattern.'
+})
 
 /** One to a check. */
 export function patternCap(units = PATTERN_UNITS) {
