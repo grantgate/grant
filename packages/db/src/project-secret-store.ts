@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// A project's own secrets. Each value belongs to one project and one connection, is kept
+// under that scope and is sent only to that connection's address. The store never sees a value: what it
+// keeps was sealed before it came here.
+
+import type { OrgScope } from '@grantgate/core'
+import { sameId } from './config-store.ts'
+import type { SealedSecretRow, SecretMeta } from './connection-store.ts'
+
+/** The most values one project keeps for one connection. */
+export const MAX_PROJECT_SECRETS = 50
+
+/** The scope one project's values for one connection are kept under. */
+export const projectSecretScope = (projectId: string, connectionId: string) =>
+    `project:${sameId(projectId)}${projectScopeEnding(connectionId)}`
+
+/** How every project's scope for a connection ends. */
+export const projectScopeEnding = (connectionId: string) => `:connection:${sameId(connectionId)}`
+
+export interface ProjectSecretMeta extends SecretMeta {
+    connectionId: string
+    updatedBy: string | null
+}
+
+export interface ProjectSecretPlace {
+    projectId: string
+    connectionId: string
+}
+
+export interface ProjectSecretWrite extends ProjectSecretPlace {
+    /** The row version of the connection the writer saw: the value goes to the address shown with it. */
+    connectionRowVersion: number
+    /** Version 1 for a new name; else the id of the value replaced and the version after the one it holds. */
+    secret: SealedSecretRow
+    by: string
+    now: Date
+}
+
+/** `stale`: the value or the connection changed since it was read. `full`: MAX_PROJECT_SECRETS are kept. */
+export type ProjectSecretWriteResult = 'written' | 'stale' | 'not_found' | 'full'
+export type ProjectSecretDeleteResult = 'deleted' | 'stale' | 'not_found'
+
+/**
+ * The project and the connection of every call must both be of the organization: otherwise there is nothing
+ * to read, and nothing is written.
+ */
+export interface ProjectSecretStore {
+    /** By connection name, then by name. */
+    listProjectSecrets(scope: OrgScope, projectId: string): Promise<ProjectSecretMeta[]>
+    /** All or nothing, against the version of the value and of the connection. */
+    writeProjectSecret(scope: OrgScope, write: ProjectSecretWrite): Promise<ProjectSecretWriteResult>
+    /** Removes the value of this id, only while it is at this version. */
+    deleteProjectSecret(
+        scope: OrgScope,
+        remove: ProjectSecretPlace & { id: string; version: number }
+    ): Promise<ProjectSecretDeleteResult>
+    /**
+     * A value, sealed, with the row version of its connection read in the same statement: who sends it
+     * compares that with the version it took the address from. `secret` is null when the project keeps none
+     * of this name; undefined when the project or the connection is not there.
+     */
+    readProjectSecret(
+        scope: OrgScope,
+        place: ProjectSecretPlace & { name: string }
+    ): Promise<{ connectionRowVersion: number; secret: SealedSecretRow | null } | undefined>
+}

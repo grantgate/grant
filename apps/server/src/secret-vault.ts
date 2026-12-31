@@ -35,6 +35,8 @@ export interface SecretSlot {
     orgId: string
     secretId: string
     version: number
+    /** Set for a project's value (`project:…`), which must not open under any other project or connection. */
+    scope?: string
 }
 
 export interface SecretVault {
@@ -129,8 +131,8 @@ export function createSecretVault(masterKeys: readonly string[]): SecretVault {
         throw new GrantError('GRANT_MASTER_KEY has no key to seal secrets with.')
     }
 
-    const dataAad = ({ orgId, secretId, version }: SecretSlot) =>
-        `grant:${VERSION}:${orgId}:${secretId}:${version}`
+    const dataAad = ({ orgId, secretId, version, scope }: SecretSlot) =>
+        `grant:${VERSION}:${orgId}:${secretId}:${version}${scope ? `:${scope}` : ''}`
     const kekAad = (kekId: string, secretId: string) => `grant:kek:${kekId}:${secretId}`
 
     const vault: SecretVault = {

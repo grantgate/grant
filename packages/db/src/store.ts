@@ -42,6 +42,7 @@ import type { ConnectionStore } from './connection-store.ts'
 import type { LegacyShimStore } from './legacy-shim-store.ts'
 import type { MemberWrites } from './member-writes.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
+import type { ProjectSecretStore } from './project-secret-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
 import type { EvaluatedCallbackResult } from './run-callback-result.ts'
 import type { RunCardScanStore } from './run-card-store.ts'
@@ -725,6 +726,7 @@ export type Store = RunStore &
     ApiTokenRepository &
     AuditStore &
     ConnectionStore &
+    ProjectSecretStore &
     CardMessageStore &
     RunCardScanStore &
     LegacyShimStore &

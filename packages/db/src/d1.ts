@@ -13,6 +13,7 @@ import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteLegacyShimStore } from './sqlite-legacy-shim-store.ts'
 import { createSqliteMemberWrites } from './sqlite-member-writes.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
+import { createSqliteProjectSecretStore } from './sqlite-project-secret-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteRunCardStore } from './sqlite-run-card-store.ts'
 import { createSqliteRunReadStore } from './sqlite-run-reads.ts'
@@ -132,6 +133,7 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
         ...createSqliteCardMessageStore(driver),
         ...createSqliteRunCardStore(driver),
         ...createSqliteProjectRoleStore(driver),
+        ...createSqliteProjectSecretStore(driver),
         authDatabase: {
             db,
             provider: 'sqlite',

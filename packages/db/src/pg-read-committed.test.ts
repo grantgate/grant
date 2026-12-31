@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
+import { createPgProjectSecretStore } from './pg-project-secret-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import type { PgDb } from './pg-store.ts'
@@ -40,6 +41,15 @@ const writers: [string, (db: PgDb) => Promise<unknown>][] = [
                 { orgId: id },
                 { projectId: id, userId: 'alice', roles: [], ids: [], expiresAt: null, by: 'alice', now }
             )
+    ],
+    [
+        'writeProjectSecret',
+        (db) =>
+            createPgProjectSecretStore(db).writeProjectSecret({ orgId: id }, {
+                projectId: id,
+                connectionId: id,
+                secret: {}
+            } as never)
     ],
     [
         'saveSetupToken',
