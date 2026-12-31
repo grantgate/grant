@@ -176,7 +176,7 @@ function fieldName(scope: Scope, name: readonly Segment[], below: number): Absen
 
         // What JSON holds is the project's own; only that it is JSON at all is looked at.
         return below === 1 && known.scalar.length + known.defaulted.length > 0
-            ? sometimes(`Field ${field} ${textOn(known)}`, makeJson(known))
+            ? sometimes(`Field ${field} ${textOn(key as string, known).message}`, makeJson(known))
             : undefined
     }
     if (!known) {
@@ -191,7 +191,7 @@ function fieldName(scope: Scope, name: readonly Segment[], below: number): Absen
             presence: 'never',
             code: 'CFG-210',
             cause: `${whose} has the field ${field}`,
-            fix: `Add the field to a release type, or correct the name.${suggest(written(name.slice(0, -1)), key, () => fields.keys())}`
+            fix: `Add the field to a release type, or correct the name.${suggest(written(name.slice(0, -1)), key, () => fields.keys()).message}`
         }
     }
     if (known.lacking.length > 0) {
@@ -336,7 +336,7 @@ function noMap(
         return {
             presence: 'sometimes',
             code: 'CFG-210',
-            cause: `Field \`${written([field])}\` ${textOn(known)}, and \`in\` fails on text`,
+            cause: `Field \`${written([field])}\` ${textOn(field, known).message}, and \`in\` fails on text`,
             fix:
                 asked && compiles(scope, asked)
                     ? `Where it holds a map, use \`${asked}\`, which answers false on text.`
@@ -399,7 +399,8 @@ function lookup(
     const member = in_ === 'name'
     const name = path.slice(0, length)
     const last = name.at(-1) as Segment
-    const meant = (names: () => Iterable<string>) => scope.suggest(written(name.slice(0, -1)), last, names)
+    const meant = (names: () => Iterable<string>) =>
+        scope.suggest(written(name.slice(0, -1)), last, names).message
     // `event.release` holds what `release` does.
     const root = name[0] === 'event' ? 1 : 0
 

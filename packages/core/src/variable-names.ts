@@ -4,10 +4,10 @@
 // was published with one keeps running.
 
 import type { ProjectConfig } from '@grantgate/config-model'
-import { type ContextId, type Issue, mentionedNames, parseTemplate } from '@grantgate/expression'
+import { type ContextId, mentionedNames, parseTemplate } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { MAX_SUGGESTIONS, suggester, written } from './template-names.ts'
-
-type Found = Pick<Issue, 'code' | 'severity' | 'message'>
+import { type Found, piece, told, worded } from './told.ts'
 
 /** What `project.vars` names: a variable, when the name is written out. */
 const nameRead = (path: readonly (string | number)[]) =>
@@ -17,11 +17,21 @@ export function variableNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
     const suggest = suggester({ left: MAX_SUGGESTIONS })
 
-    const warn = (name: string, so: string): Found => ({
-        code: 'CFG-718',
-        severity: 'warning',
-        message: `The project has no variable \`${written([name])}\`${so}. Add it to \`variables\`, or correct the name.${suggest('project.vars', name, () => vars)}`
-    })
+    /** `shows` is what stands there; unsaid of a text that nothing renders yet. */
+    const warn = (name: string, shows: 'default' | 'nothing' | 'unsaid'): Found => {
+        const so = {
+            default: ', so only its `default` is ever written there',
+            nothing: ', so nothing is written there',
+            unsaid: ''
+        }[shows]
+        const why = said('CFG-718', {
+            params: { name: written([name]), shows },
+            message: `The project has no variable \`${written([name])}\`${so}. Add it to \`variables\`, or correct the name.`
+        })
+        const meant = suggest('project.vars', name, () => vars)
+
+        return { code: 'CFG-718', severity: 'warning', ...worded(told`${piece(why)}${meant}`) }
+    }
     const missing = (name: string | undefined): name is string => name !== undefined && !vars.has(name)
     // A name read twice is said once.
     const once = (found: Found[]) => [...new Map(found.map((each) => [each.message, each])).values()]
@@ -36,14 +46,7 @@ export function variableNameCheck(config: ProjectConfig) {
                     if (!missing(name)) return []
                     const filled = part.filters.some((filter) => filter.name === 'default')
 
-                    return [
-                        warn(
-                            name,
-                            filled
-                                ? ', so only its `default` is ever written there'
-                                : ', so nothing is written there'
-                        )
-                    ]
+                    return [warn(name, filled ? 'default' : 'nothing')]
                 })
             )
         },
@@ -53,7 +56,7 @@ export function variableNameCheck(config: ProjectConfig) {
                 (parseTemplate(source).ast?.parts ?? []).flatMap((part) => {
                     const name = part.kind === 'interpolation' ? nameRead(part.path) : undefined
 
-                    return missing(name) ? [warn(name, '')] : []
+                    return missing(name) ? [warn(name, 'unsaid')] : []
                 })
             )
         },
@@ -63,7 +66,7 @@ export function variableNameCheck(config: ProjectConfig) {
                 mentionedNames(source, context).flatMap(({ path }) => {
                     const name = nameRead(path)
 
-                    return missing(name) ? [warn(name, '')] : []
+                    return missing(name) ? [warn(name, 'unsaid')] : []
                 })
             )
         }

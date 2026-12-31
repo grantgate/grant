@@ -5,23 +5,30 @@
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
 import { deploymentNames, RESULT_NAMES, type RunName } from '@grantgate/config-model'
-import { allows, type Issue, type TemplateAst, type TemplatePart } from '@grantgate/expression'
+import { allows, type TemplateAst, type TemplatePart } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { defaultFills } from './release-type.ts'
 import {
+    addField,
+    correctName,
     type Field,
     fieldsOf,
+    lackingOn,
     listed,
     MAX_SUGGESTIONS,
+    noFieldOf,
     offered,
+    optionalOn,
+    requiredOnReady,
     type Suggest,
     suggester,
     textOn,
     written
 } from './template-names.ts'
+import { type Found, nothing, piece, type Told, told, worded } from './told.ts'
 
 type Interpolation = Extract<TemplatePart, { kind: 'interpolation' }>
 type FieldDef = ProjectConfig['releaseTypes'][number]['fields'][number]
-type Found = Pick<Issue, 'code' | 'severity' | 'message'>
 
 const CODE = 'CFG-717'
 const NAMESPACES = '`release`, `project`, `environment`, `action`, `actor`, `run` or `now`'
@@ -36,20 +43,43 @@ interface Scope {
 }
 
 const hasDefault = (part: Interpolation) => part.filters.some((filter) => filter.name === 'default')
-const renders = (part: Interpolation) =>
-    hasDefault(part) ? 'this always renders its default' : 'it renders empty'
+/** `, so it renders empty.`, after what is wrong. */
+const renders = (part: Interpolation) => {
+    const then = hasDefault(part) ? 'default' : 'empty'
+    const what = then === 'default' ? 'this always renders its default' : 'it renders empty'
 
-const warn = (message: string): Found => ({ code: CODE, severity: 'warning', message })
+    return piece(said('result.renders', { params: { renders: then }, message: `, so ${what}.` }))
+}
 
-const unknown = (part: Interpolation, meant = '') =>
-    warn(
-        `There is no \`${written(part.path)}\` in a result text, so ${renders(part)}. Correct the name.${meant}`
+const warn = (why: Told): Found => ({ code: CODE, severity: 'warning', ...worded(why) })
+
+const removeOrInstead = () =>
+    piece(
+        said('result.remove_or_instead', {
+            message: `Remove it, or write from what the card holds instead: ${NAMESPACES}.`
+        })
     )
 
-const unavailable = (part: Interpolation) =>
-    warn(
-        `The card of an ended run does not hold \`${written(part.path)}\`, so ${renders(part)}. Remove it, or write from what the card holds instead: ${NAMESPACES}.`
-    )
+const writeInstead = () =>
+    piece(said('result.write_instead', { message: `Write from what the card holds instead: ${NAMESPACES}.` }))
+
+const unknown = (part: Interpolation, meant: Told = nothing) => {
+    const what = said('result.unknown', {
+        params: { name: written(part.path) },
+        message: `There is no \`${written(part.path)}\` in a result text`
+    })
+
+    return warn(told`${piece(what)}${renders(part)} ${correctName}${meant}`)
+}
+
+const unavailable = (part: Interpolation) => {
+    const what = said('result.unavailable', {
+        params: { name: written(part.path) },
+        message: `The card of an ended run does not hold \`${written(part.path)}\``
+    })
+
+    return warn(told`${piece(what)}${renders(part)} ${removeOrInstead()}`)
+}
 
 /**
  * What the card shows for a list or map Grant does not record yet: it holds a value there whatever the text
@@ -65,19 +95,31 @@ const UNRECORDED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
 const collection = (part: Interpolation) => {
     const shown = UNRECORDED_COLLECTIONS.get(written(part.path))
 
-    return shown
-        ? warn(
-              `The card of an ended run does not record \`${written(part.path)}\` yet, so it shows ${shown} there; a \`default\` filter does not fill it. Remove it, or write from what the card holds instead: ${NAMESPACES}.`
-          )
-        : undefined
+    if (!shown) return undefined
+
+    const what = said('result.collection', {
+        params: { name: written(part.path), shown },
+        message: `The card of an ended run does not record \`${written(part.path)}\` yet, so it shows ${shown} there; a \`default\` filter does not fill it.`
+    })
+
+    return warn(told`${piece(what)} ${removeOrInstead()}`)
 }
 
-const cannotRead = (part: Interpolation, namespace: string) =>
-    warn(
+const cannotRead = (part: Interpolation, namespace: string) => {
+    const name = namespace === 'inputs' ? written(part.path) : String(part.path[0])
+    const what =
         namespace === 'inputs'
-            ? `A result text cannot read \`${written(part.path)}\`: the card of an ended run holds no input, so ${renders(part)}. Write from what the card holds instead: ${NAMESPACES}.`
-            : `A result text cannot read \`${String(part.path[0])}\`: the card of an ended run does not hold it, so ${renders(part)}. Write from what the card holds instead: ${NAMESPACES}.`
-    )
+            ? said('result.no_input', {
+                  params: { name },
+                  message: `A result text cannot read \`${name}\`: the card of an ended run holds no input`
+              })
+            : said('result.no_namespace', {
+                  params: { name },
+                  message: `A result text cannot read \`${name}\`: the card of an ended run does not hold it`
+              })
+
+    return warn(told`${piece(what)}${renders(part)} ${writeInstead()}`)
+}
 
 /** `release.fields.<key>` and what follows it. */
 function field(scope: Scope, part: Interpolation): Found | undefined {
@@ -88,42 +130,62 @@ function field(scope: Scope, part: Interpolation): Found | undefined {
     if (!fields) return undefined
 
     const known = fields.get(key)
-    const name = `\`${written([key])}\``
 
     if (!known) {
-        return warn(
-            `No release type of the action \`${action.id}\` has the field ${name}, so ${renders(part)}. Add the field to a release type, or correct the name.${suggest('release.fields', key, () => fields.keys())}`
-        )
+        const meant = suggest('release.fields', key, () => fields.keys())
+
+        return warn(told`${noFieldOf(action.id, key)}${renders(part)} ${addField}${meant}`)
     }
     if (rest.length > 0 && !known.json) {
-        return warn(
-            `Nothing stands under \`${written(part.path)}\`: the field ${name} does not hold JSON on any release type of the action, so ${renders(part)}. Write \`release.fields.${key}\` instead, or make the field JSON.`
-        )
+        const under = { name: written(part.path), field: written([key]) }
+        const instead = `release.fields.${key}`
+        const what = said('result.not_json', {
+            params: under,
+            message: `Nothing stands under \`${under.name}\`: the field \`${under.field}\` does not hold JSON on any release type of the action`
+        })
+        const then = said('result.write_field', {
+            params: { instead },
+            message: `Write \`${instead}\` instead, or make the field JSON.`
+        })
+
+        return warn(told`${piece(what)}${renders(part)} ${piece(then)}`)
     }
     if (hasDefault(part)) return undefined
     if (known.lacking.length > 0) {
-        return warn(
-            `Field ${name} is not defined on release types ${listed(known.lacking)}, so the card of an ended run renders it empty for their releases. Add the field to them, or give it a \`default\` filter.`
-        )
+        const then = said('result.lacking_empty', {
+            message:
+                ', so the card of an ended run renders it empty for their releases. Add the field to them, or give it a `default` filter.'
+        })
+
+        return warn(told`${lackingOn(key, known.lacking)}${piece(then)}`)
     }
     if (rest.length > 0 && known.scalar.length + known.defaulted.length > 0) {
-        return warn(
-            `Field ${name} ${textOn(known)}, so nothing stands under it there and the card of an ended run renders it empty. Give it a \`default\` filter, or make it JSON on every release type that has it.`
-        )
+        const then = said('result.under_empty', {
+            message:
+                ', so nothing stands under it there and the card of an ended run renders it empty. Give it a `default` filter, or make it JSON on every release type that has it.'
+        })
+
+        return warn(told`${textOn(key, known)}${piece(then)}`)
     }
     if (known.optional.length > 0) {
-        return warn(
-            `Field ${name} is optional on release types ${listed(known.optional)}, so the card of an ended run renders it empty for a release without it. Make it required, or give it a \`default\` filter.`
-        )
+        const then = said('result.optional_empty', {
+            message:
+                ', so the card of an ended run renders it empty for a release without it. Make it required, or give it a `default` filter.'
+        })
+
+        return warn(told`${optionalOn(key, known.optional)}${piece(then)}`)
     }
 
     const unready = action.availability.releaseStatuses.filter((status) => status !== 'ready')
 
-    return known.required.length === 0 || unready.length === 0
-        ? undefined
-        : warn(
-              `Only a \`ready\` release is sure to have the required field ${name}, and the action \`${action.id}\` also runs on ${listed(unready)} ones, so the card of an ended run may render it empty. Give it a \`default\` filter.`
-          )
+    if (known.required.length === 0 || unready.length === 0) return undefined
+
+    const then = said('result.unready', {
+        params: { action: action.id, statuses: unready },
+        message: `, and the action \`${action.id}\` also runs on ${listed(unready)} ones, so the card of an ended run may render it empty. Give it a \`default\` filter.`
+    })
+
+    return warn(told`${requiredOnReady(key)}${piece(then)}`)
 }
 
 function judge(scope: Scope, part: Interpolation): Found | undefined {
@@ -148,11 +210,18 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
             }
             if (at !== rest.length - 1) return unknown(part)
             const meant =
-                typeof segment === 'string' ? scope.suggest('project.vars', segment, () => scope.vars) : ''
+                typeof segment === 'string'
+                    ? scope.suggest('project.vars', segment, () => scope.vars)
+                    : nothing
+            const what = said('result.no_variable', {
+                params: { name: written([segment]) },
+                message: `The project has no variable \`${written([segment])}\``
+            })
+            const add = said('result.add_variable', {
+                message: 'Add it to `variables`, or correct the name.'
+            })
 
-            return warn(
-                `The project has no variable \`${written([segment])}\`, so ${renders(part)}. Add it to \`variables\`, or correct the name.${meant}`
-            )
+            return warn(told`${piece(what)}${renders(part)} ${piece(add)}${meant}`)
         }
         if (typeof name === 'object' && 'list' in name && typeof segment === 'number') {
             name = name.list
@@ -180,13 +249,14 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
     if (typeof name === 'object' && 'list' in name && name.list === 'unrecorded') {
         return collection(part) ?? unavailable(part)
     }
-    if (absent && !hasDefault(part)) {
-        return warn(
-            `The action \`${scope.action.id}\` has no environment, so the card of an ended run gives no \`${written(part.path)}\` and ${renders(part)}. Remove it, or give the action an environment.`
-        )
-    }
+    if (!absent || hasDefault(part)) return undefined
 
-    return undefined
+    const what = said('result.no_environment', {
+        params: { action: scope.action.id, name: written(part.path) },
+        message: `The action \`${scope.action.id}\` has no environment, so the card of an ended run gives no \`${written(part.path)}\` and it renders empty. Remove it, or give the action an environment.`
+    })
+
+    return warn(piece(what))
 }
 
 /**
