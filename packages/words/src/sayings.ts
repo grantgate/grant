@@ -1066,5 +1066,31 @@ export const SAYINGS = {
     'export.invalid.placeholders_project': {
         fields: titled,
         params: { placeholders: 'number', max: 'number' }
-    }
+    },
+    // What a template's text is refused for, as it is read and checked (packages/expression).
+    'TPL-100': { fields: message, params: {} },
+    'TPL-101': { fields: message, params: {} },
+    'TPL-102.character': { fields: message, params: { found: 'string' } },
+    'TPL-102.name': { fields: message, params: { at: 'string' } },
+    'TPL-102.key': { fields: message, params: { name: 'string' } },
+    'TPL-102.index': { fields: message, params: {} },
+    'TPL-102.bracket': { fields: message, params: {} },
+    'TPL-102.secret': { fields: message, params: {} },
+    'TPL-103.name': { fields: message, params: { at: 'string' } },
+    'TPL-103.unknown': { fields: message, params: { name: 'string', filters: 'list' } },
+    'TPL-104.filters': { fields: message, params: { max: 'number' } },
+    'TPL-104.argument': { fields: message, params: {} },
+    'TPL-104.paren': { fields: message, params: { name: 'string' } },
+    'TPL-104.arguments': {
+        fields: message,
+        params: { name: 'string', min: 'number', max: 'number', got: 'number', same: ['yes', 'no'] }
+    },
+    'TPL-104.secret': { fields: message, params: {} },
+    'TPL-110.namespace': { fields: message, params: { name: 'string' } },
+    'TPL-120': { fields: message, params: {} },
+    'TPL-131.start': { fields: message, params: {} },
+    'TPL-131.fragment': { fields: message, params: {} },
+    'TPL-131.backslash': { fields: message, params: {} },
+    'TPL-132.long': { fields: message, params: { max: 'number' } },
+    'TPL-140': { fields: message, params: { max: 'number' } }
 } as const satisfies Record<string, Saying>

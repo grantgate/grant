@@ -550,6 +550,9 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../config-model
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../words
       '@marcbachmann/cel-js':
         specifier: 8.0.0
         version: 8.0.0

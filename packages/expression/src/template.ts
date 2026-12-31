@@ -3,8 +3,9 @@
 // expressions, operators, conditionals or loops (D-07.5). The parser is hand-written for the grammar
 // in §11.1, and render() always parses and checks first, so no caller can skip the policy checks.
 
+import { said } from '@grantgate/words'
 import { allows, type ContextId, STRICT_CONTEXTS } from './contexts.ts'
-import { type Issue, issue } from './issues.ts'
+import { type Issue, issue, type Written } from './issues.ts'
 import { dayExists } from './strict.ts'
 
 export const TEMPLATE_LIMITS = {
@@ -103,9 +104,11 @@ const isFilter = (name: string): name is FilterName => Object.hasOwn(FILTERS, na
 class ParseError extends Error {
     readonly issue: Issue
 
-    constructor(code: string, message: string, start: number, end: number) {
-        super(message)
-        this.issue = issue(code, message, { start, end })
+    constructor(code: string, written: Written, start: number, end: number) {
+        const found = issue(code, written, { start, end })
+
+        super(found.message)
+        this.issue = found
     }
 }
 
@@ -130,7 +133,10 @@ class InterpolationParser {
         this.ws()
 
         if (this.pos >= this.inner()) {
-            this.fail('TPL-101', 'Empty interpolation: write a path such as {{ release.tag }}')
+            this.fail(
+                'TPL-101',
+                said('TPL-101', { message: 'Empty interpolation: write a path such as {{ release.tag }}' })
+            )
         }
 
         const path = this.path()
@@ -146,14 +152,27 @@ class InterpolationParser {
         }
 
         if (this.pos < this.inner()) {
+            const found = this.peek() as string
+
             this.fail(
                 'TPL-102',
-                `Invalid path: unexpected \`${this.peek()}\`; only paths and | filters are allowed`
+                said('TPL-102.character', {
+                    params: { found },
+                    message: `Invalid path: unexpected \`${found}\`; only paths and | filters are allowed`
+                })
             )
         }
 
         if (filters.length > TEMPLATE_LIMITS.filters) {
-            this.fail('TPL-104', `More than ${TEMPLATE_LIMITS.filters} filters in one interpolation`)
+            const max = TEMPLATE_LIMITS.filters
+
+            this.fail(
+                'TPL-104',
+                said('TPL-104.filters', {
+                    params: { max },
+                    message: `More than ${max} filters in one interpolation`
+                })
+            )
         }
 
         return { kind: 'interpolation', path, filters, range: { start: this.start, end: this.end } }
@@ -167,8 +186,8 @@ class InterpolationParser {
         return this.pos < this.inner() ? this.source[this.pos] : undefined
     }
 
-    private fail(code: string, message: string): never {
-        throw new ParseError(code, message, this.start, this.end)
+    private fail(code: string, written: Written): never {
+        throw new ParseError(code, written, this.start, this.end)
     }
 
     private ws() {
@@ -177,14 +196,18 @@ class InterpolationParser {
         }
     }
 
-    private ident(what: string): string {
+    private ident(what: 'path' | 'filter'): string {
         const from = this.pos
 
         if (!IDENT_START.test(this.peek() ?? '')) {
-            this.fail(
-                what === 'filter' ? 'TPL-103' : 'TPL-102',
-                `Invalid ${what}: expected a name at \`${this.source.slice(from, this.inner()) || 'end'}\``
-            )
+            const at = this.source.slice(from, this.inner()) || 'end'
+            const message = `Invalid ${what}: expected a name at \`${at}\``
+            const [code, id] =
+                what === 'filter'
+                    ? (['TPL-103', 'TPL-103.name'] as const)
+                    : (['TPL-102', 'TPL-102.name'] as const)
+
+            this.fail(code, said(id, { params: { at }, message }))
         }
 
         while (IDENT_PART.test(this.peek() ?? '')) {
@@ -196,7 +219,13 @@ class InterpolationParser {
 
     private key(name: string): string {
         if (FORBIDDEN_KEYS.has(name)) {
-            this.fail('TPL-102', `Invalid path: \`${name}\` cannot be used as a key`)
+            this.fail(
+                'TPL-102',
+                said('TPL-102.key', {
+                    params: { name },
+                    message: `Invalid path: \`${name}\` cannot be used as a key`
+                })
+            )
         }
 
         return name
@@ -223,13 +252,15 @@ class InterpolationParser {
                         this.pos++
                     }
                     if (from === this.pos) {
-                        this.fail('TPL-102', 'Invalid path: an index must be a whole number or a quoted key')
+                        const message = 'Invalid path: an index must be a whole number or a quoted key'
+
+                        this.fail('TPL-102', said('TPL-102.index', { message }))
                     }
                     segments.push(Number(this.source.slice(from, this.pos)))
                 }
 
                 if (this.peek() !== ']') {
-                    this.fail('TPL-102', 'Invalid path: missing `]`')
+                    this.fail('TPL-102', said('TPL-102.bracket', { message: 'Invalid path: missing `]`' }))
                 }
                 this.pos++
             } else {
@@ -260,6 +291,7 @@ class InterpolationParser {
             }
         }
 
+        // Not reached through parseTemplate, which finds the `}}` outside the quotes: it has no words.
         return this.fail('TPL-102', 'Unterminated quoted string')
     }
 
@@ -291,14 +323,24 @@ class InterpolationParser {
             }
         }
 
-        return this.fail('TPL-104', `Filter arguments must be quoted strings, numbers, true, false or null`)
+        const message = 'Filter arguments must be quoted strings, numbers, true, false or null'
+
+        return this.fail('TPL-104', said('TPL-104.argument', { message }))
     }
 
     private filter(): Filter {
         const name = this.ident('filter')
 
         if (!isFilter(name)) {
-            this.fail('TPL-103', `Unknown filter \`${name}\`; use one of ${Object.keys(FILTERS).join(', ')}`)
+            const filters = Object.keys(FILTERS)
+
+            this.fail(
+                'TPL-103',
+                said('TPL-103.unknown', {
+                    params: { name, filters },
+                    message: `Unknown filter \`${name}\`; use one of ${filters.join(', ')}`
+                })
+            )
         }
 
         const args: Literal[] = []
@@ -322,7 +364,13 @@ class InterpolationParser {
             }
 
             if (this.peek() !== ')') {
-                this.fail('TPL-104', `Filter \`${name}\` is missing \`)\``)
+                this.fail(
+                    'TPL-104',
+                    said('TPL-104.paren', {
+                        params: { name },
+                        message: `Filter \`${name}\` is missing \`)\``
+                    })
+                )
             }
             this.pos++
         }
@@ -330,9 +378,15 @@ class InterpolationParser {
         const [min, max] = FILTERS[name]
 
         if (args.length < min || args.length > max) {
+            const got = args.length
+            const takes = min === max ? min : `${min} to ${max}`
+
             this.fail(
                 'TPL-104',
-                `Filter \`${name}\` takes ${min === max ? min : `${min} to ${max}`} argument(s), got ${args.length}`
+                said('TPL-104.arguments', {
+                    params: { name, min, max, got, same: min === max ? 'yes' : 'no' },
+                    message: `Filter \`${name}\` takes ${takes} argument(s), got ${got}`
+                })
             )
         }
 
@@ -415,9 +469,10 @@ export function parseTemplate(source: string): { ast?: TemplateAst; issues: Issu
 
 function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
     if (source.length > TEMPLATE_LIMITS.sourceChars) {
-        return {
-            issues: [issue('TPL-132', `Template is longer than ${TEMPLATE_LIMITS.sourceChars} characters`)]
-        }
+        const max = TEMPLATE_LIMITS.sourceChars
+        const message = `Template is longer than ${max} characters`
+
+        return { issues: [issue('TPL-132', said('TPL-132.long', { params: { max }, message }))] }
     }
 
     const parts: TemplatePart[] = []
@@ -437,7 +492,9 @@ function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
                 if (close === -1) {
                     throw new ParseError(
                         'TPL-100',
-                        'Unclosed `{{`: add `}}`, or write `\\{{` for literal braces',
+                        said('TPL-100', {
+                            message: 'Unclosed `{{`: add `}}`, or write `\\{{` for literal braces'
+                        }),
                         pos,
                         source.length
                     )
@@ -446,7 +503,10 @@ function parseUncached(source: string): { ast?: TemplateAst; issues: Issue[] } {
                 if (++interpolations > TEMPLATE_LIMITS.interpolations) {
                     throw new ParseError(
                         'TPL-140',
-                        `More than ${TEMPLATE_LIMITS.interpolations} interpolations in one value`,
+                        said('TPL-140', {
+                            params: { max: TEMPLATE_LIMITS.interpolations },
+                            message: `More than ${TEMPLATE_LIMITS.interpolations} interpolations in one value`
+                        }),
                         pos,
                         close + 2
                     )
@@ -505,17 +565,29 @@ export function checkTemplate(
                 issues.push(
                     issue(
                         'TPL-120',
-                        `Secrets cannot be used here; reference them only in HTTP headers, auth.secret and auth.username`,
+                        said('TPL-120', {
+                            message:
+                                'Secrets cannot be used here; reference them only in HTTP headers, auth.secret and auth.username'
+                        }),
                         part.range
                     )
                 )
             } else if (part.path.length !== 2 || typeof part.path[1] !== 'string') {
-                issues.push(issue('TPL-102', 'Invalid path: write a secret as secrets.NAME', part.range))
+                const message = 'Invalid path: write a secret as secrets.NAME'
+
+                issues.push(issue('TPL-102', said('TPL-102.secret', { message }), part.range))
             } else if (part.filters.length > 0) {
-                issues.push(issue('TPL-104', 'Filters cannot be applied to a secret', part.range))
+                const message = 'Filters cannot be applied to a secret'
+
+                issues.push(issue('TPL-104', said('TPL-104.secret', { message }), part.range))
             }
         } else if (typeof namespace !== 'string' || !allows(context, namespace)) {
-            issues.push(issue('TPL-110', `\`${String(namespace)}\` is not available here`, part.range))
+            const name = String(namespace)
+            const message = `\`${name}\` is not available here`
+
+            issues.push(
+                issue('TPL-110', said('TPL-110.namespace', { params: { name }, message }), part.range)
+            )
         }
     }
 
@@ -523,16 +595,17 @@ export function checkTemplate(
         const first = ast.parts[0]
 
         if (first?.kind !== 'text' || !first.value.startsWith('/') || /^\/[/\\]/.test(first.value)) {
-            issues.push(
-                issue(
-                    'TPL-131',
-                    'A URL path must start with literal `/`; scheme and host come from the connection'
-                )
-            )
+            const message = 'A URL path must start with literal `/`; scheme and host come from the connection'
+
+            issues.push(issue('TPL-131', said('TPL-131.start', { message })))
         } else if (ast.parts.some((part) => part.kind === 'text' && part.value.includes('#'))) {
-            issues.push(issue('TPL-131', 'A URL path cannot contain a fragment (`#`)'))
+            const message = 'A URL path cannot contain a fragment (`#`)'
+
+            issues.push(issue('TPL-131', said('TPL-131.fragment', { message })))
         } else if (ast.parts.some((part) => part.kind === 'text' && part.value.includes('\\'))) {
-            issues.push(issue('TPL-131', 'A URL path cannot contain `\\`; use `/`'))
+            const message = 'A URL path cannot contain `\\`; use `/`'
+
+            issues.push(issue('TPL-131', said('TPL-131.backslash', { message })))
         }
     }
 

@@ -9,7 +9,7 @@ import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@gran
 import { type Issue, nearestName, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
 import { said } from '@grantgate/words'
 import { defaultFills } from './release-type.ts'
-import { type Found, nothing, piece, type Told, told, worded } from './told.ts'
+import { type Finding, type Found, nothing, piece, type Told, told, worded } from './told.ts'
 
 type Segment = string | number
 type Interpolation = Extract<TemplatePart, { kind: 'interpolation' }>
@@ -453,12 +453,7 @@ export function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (de
  * The context check's word on a namespace there is none of, with the one that was probably meant: `secrets`
  * only where the setting may refer to one.
  */
-export function withNamespaceHint(
-    found: Issue,
-    ast: TemplateAst,
-    action: Action,
-    secrets: boolean
-): Issue & Pick<Found, 'words'> {
+export function withNamespaceHint(found: Issue, ast: TemplateAst, action: Action, secrets: boolean): Finding {
     if (found.code !== 'TPL-110') return found
 
     const part = ast.parts.find((each) => each.kind === 'interpolation' && each.range === found.range)
@@ -478,11 +473,11 @@ export function withNamespaceHint(
 
     const hint = didYouMean(meant)
 
-    // The compiler's sentence has no id, so it is quoted, with the full stop that closes it here.
+    // The compiler's sentence is closed with a full stop here. One with no id is quoted as it is written.
     return {
         ...found,
         message: `${found.message}.${hint.message}`,
-        words: { message: [{ english: `${found.message}.` }, ...hint.words] }
+        words: { message: [found.words ?? { english: `${found.message}.` }, ...hint.words] }
     }
 }
 

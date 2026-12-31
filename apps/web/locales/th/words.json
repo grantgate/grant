@@ -2921,5 +2921,83 @@
                 "detail": "ไฟล์นี้ต้องมีช่องว่าง {placeholders} ช่อง แต่หนึ่งไฟล์มีได้ไม่เกิน {max} ช่อง ให้เว้นค่าไว้น้อยลง"
             }
         }
+    },
+    "TPL-100": {
+        "message": "`'{{'` ยังไม่ปิด ให้เติม `'}}'` หรือเขียน `\\'{{'` ถ้าต้องการปีกกาจริง"
+    },
+    "TPL-101": {
+        "message": "`'{{ }}'` ว่างอยู่ ให้เขียน path เช่น `'{{ release.tag }}'`"
+    },
+    "TPL-102": {
+        "character": {
+            "message": "path ผิด: มี `{found}` ตรงนี้ไม่ได้ ใช้ได้เฉพาะ path กับ | filter"
+        },
+        "name": {
+            "message": "path ผิด: ตรง `{at}` ต้องเป็นชื่อ"
+        },
+        "key": {
+            "message": "path ผิด: ใช้ `{name}` เป็น key ไม่ได้"
+        },
+        "index": {
+            "message": "path ผิด: index ต้องเป็นจำนวนเต็มหรือ key ในเครื่องหมายคำพูด"
+        },
+        "bracket": {
+            "message": "path ผิด: ขาด `]`"
+        },
+        "secret": {
+            "message": "path ผิด: ให้เขียน Secret เป็น secrets.NAME"
+        }
+    },
+    "TPL-103": {
+        "name": {
+            "message": "filter ผิด: ตรง `{at}` ต้องเป็นชื่อ"
+        },
+        "unknown": {
+            "message": "ไม่มี filter ชื่อ `{name}` ที่ใช้ได้คือ {filters}"
+        }
+    },
+    "TPL-104": {
+        "filters": {
+            "message": "`'{{ }}'` หนึ่งใช้ filter ได้ไม่เกิน {max} ตัว"
+        },
+        "argument": {
+            "message": "ค่าที่ให้ filter ต้องเป็นข้อความในเครื่องหมายคำพูด ตัวเลข true false หรือ null"
+        },
+        "paren": {
+            "message": "filter `{name}` ขาด `)`"
+        },
+        "arguments": {
+            "message": "filter `{name}` รับค่า {same, select, yes {{min}} other {{min} ถึง {max}}} ตัว แต่ใส่มา {got} ตัว"
+        },
+        "secret": {
+            "message": "ใช้ filter กับ Secret ไม่ได้"
+        }
+    },
+    "TPL-110": {
+        "namespace": {
+            "message": "ใช้ `{name}` ตรงนี้ไม่ได้"
+        }
+    },
+    "TPL-120": {
+        "message": "ใช้ Secret ตรงนี้ไม่ได้ อ้างถึงได้เฉพาะใน HTTP header, auth.secret และ auth.username"
+    },
+    "TPL-131": {
+        "start": {
+            "message": "path ของ URL ต้องขึ้นต้นด้วย `/` ที่พิมพ์ไว้ตรง ๆ ส่วน scheme และ host มาจาก Connection"
+        },
+        "fragment": {
+            "message": "path ของ URL มี fragment (`#`) ไม่ได้"
+        },
+        "backslash": {
+            "message": "path ของ URL มี `\\` ไม่ได้ ให้ใช้ `/`"
+        }
+    },
+    "TPL-132": {
+        "long": {
+            "message": "template ยาวเกิน {max} ตัวอักษร"
+        }
+    },
+    "TPL-140": {
+        "message": "ค่าเดียวมี `'{{ }}'` ได้ไม่เกิน {max} แห่ง"
     }
 }
