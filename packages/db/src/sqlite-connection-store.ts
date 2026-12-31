@@ -13,8 +13,10 @@ import {
     type ConnectionStore,
     type ConnectionUpdate,
     connectionScope,
+    keptProjectIds,
     type NewConnection,
     pickInbound,
+    readProjectIds,
     type SealedSecretRow,
     type SecretMeta,
     untested
@@ -36,6 +38,8 @@ const toRow = (row: Row, secrets: SecretMeta[]): ConnectionRow => ({
     connectorVersion: row.connectorVersion,
     lastCheckedAt: row.lastCheckedAt === null ? null : new Date(row.lastCheckedAt),
     createdBy: row.createdBy,
+    projectIds: readProjectIds(row.projectIds),
+    protectedOnly: row.protectedOnly !== 0,
     rowVersion: row.rowVersion,
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt),
@@ -172,6 +176,7 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
 
         async createConnection(input: NewConnection) {
             const at = iso(input.now)
+            const listed = keptProjectIds(input.projectIds)
 
             await driver.atomic([
                 (db) =>
@@ -183,6 +188,8 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                         config: JSON.stringify(input.config),
                         connectorVersion: input.connectorVersion,
                         createdBy: input.createdBy,
+                        projectIds: listed && JSON.stringify(listed),
+                        protectedOnly: input.protectedOnly ? 1 : 0,
                         createdAt: at,
                         updatedAt: at
                     }),
@@ -205,6 +212,7 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             const token = crypto.randomUUID()
             const owned = ownedBy(id, token)
             const moves = update.movesAddress
+            const listed = keptProjectIds(update.projectIds)
             // Read in the same group, only of the version the update names: what goes, or stands in the way.
             const standing: Statement = (db) =>
                 db
@@ -224,6 +232,12 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                         UPDATE connection
                         SET name = ${update.name ?? sql`name`},
                             config = ${update.config === undefined ? sql`config` : JSON.stringify(update.config)},
+                            ${listed === undefined ? sql`` : sql`project_ids = ${listed && JSON.stringify(listed)},`}
+                            ${
+                                update.protectedOnly === undefined
+                                    ? sql``
+                                    : sql`protected_only = ${update.protectedOnly ? 1 : 0},`
+                            }
                             ${
                                 untested(update)
                                     ? sql`status = CASE WHEN status = 'disabled' THEN status ELSE 'pending' END,

@@ -10,10 +10,10 @@ import { describe, expect, it } from 'vitest'
 import { ids } from './harness.fixtures.ts'
 import { migrationsFolder } from './open.ts'
 
-/** Separate the older migrations from the upgrade starting with a particular new table. */
+/** Separate the older migrations from the upgrade starting with a new table, or a column added to one. */
 function migrations(
     dialect: 'sqlite' | 'pg',
-    table: 'connection' | 'approval' | 'audit_event' = 'connection'
+    table: 'connection' | 'approval' | 'audit_event' | 'project_ids' = 'connection'
 ) {
     const folder = migrationsFolder(dialect)
     const all = readdirSync(folder)
@@ -25,9 +25,8 @@ function migrations(
                 .filter(Boolean)
         )
     const createTable = dialect === 'sqlite' ? `CREATE TABLE \`${table}\`` : `CREATE TABLE "${table}"`
-    const upgrade = all.findIndex((statements) =>
-        statements.some((statement) => statement.includes(createTable))
-    )
+    const added = table === 'project_ids' ? table : createTable
+    const upgrade = all.findIndex((statements) => statements.some((statement) => statement.includes(added)))
     if (upgrade < 0) throw new Error(`Missing ${dialect} migration for ${table}`)
 
     return { before: all.slice(0, upgrade), rest: all.slice(upgrade) }
@@ -294,6 +293,65 @@ describe('upgrading to audit events', () => {
                     await expect(
                         db.query('DELETE FROM audit_event WHERE id = $1', [NOWHERE])
                     ).rejects.toThrow(/audit_event is append-only/)
+                } finally {
+                    await db.end()
+                    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+                }
+            } finally {
+                await admin.end()
+            }
+        }
+    )
+})
+
+const OLD_CONNECTION = `INSERT INTO connection (id, org_id, kind, name, connector_version, created_at, updated_at)
+    VALUES ('${NOWHERE}', '${ORG}', 'http', 'api', '0.1.0', '${AT}', '${AT}')`
+const OLD_ORG = `INSERT INTO auth_organization (id, name, slug, created_at) VALUES ('${ORG}', 'Acme', 'acme', '${AT}')`
+const LIMITS = 'SELECT name, project_ids, protected_only FROM connection'
+
+describe('upgrading to limits on connections', () => {
+    it('on SQLite, leaves a connection there was open to every project and any environment', () => {
+        const db = new Database(':memory:')
+        try {
+            db.pragma('foreign_keys = ON')
+            const { before, rest } = migrations('sqlite', 'project_ids')
+            for (const statement of before.flat()) db.exec(statement)
+            db.exec(OLD_ORG)
+            db.exec(OLD_CONNECTION)
+            for (const statement of rest.flat()) db.exec(statement)
+            expect(db.prepare(LIMITS).all()).toEqual([{ name: 'api', project_ids: null, protected_only: 0 }])
+            // A server of the version before writes neither.
+            db.exec(OLD_CONNECTION.replace(NOWHERE, REVISION).replace("'api'", "'second'"))
+            expect(db.prepare(`${LIMITS} WHERE name = 'second'`).all()).toEqual([
+                { name: 'second', project_ids: null, protected_only: 0 }
+            ])
+        } finally {
+            db.close()
+        }
+    })
+
+    const pgUrl = process.env.GRANT_TEST_PG_URL
+    it.skipIf(!pgUrl)(
+        'on Postgres, leaves a connection there was open to every project and any environment',
+        async () => {
+            const name = `grant_limits_${ids.next().replaceAll('-', '')}_${process.pid}`
+            const admin = new Client({ connectionString: pgUrl })
+            const url = new URL(pgUrl as string)
+            url.pathname = `/${name}`
+            await admin.connect()
+            try {
+                await admin.query(`CREATE DATABASE ${name}`)
+                const db = new Client({ connectionString: url.toString() })
+                try {
+                    await db.connect()
+                    const { before, rest } = migrations('pg', 'project_ids')
+                    for (const statement of before.flat()) await db.query(statement)
+                    await db.query(OLD_ORG)
+                    await db.query(OLD_CONNECTION)
+                    for (const statement of rest.flat()) await db.query(statement)
+                    expect((await db.query(LIMITS)).rows).toEqual([
+                        { name: 'api', project_ids: null, protected_only: false }
+                    ])
                 } finally {
                     await db.end()
                     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)

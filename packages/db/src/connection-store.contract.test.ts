@@ -11,6 +11,7 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import type { NewJob } from '@grantgate/core'
+import { type SQL, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
     type ConnectionUpdate,
@@ -154,6 +155,8 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             connectorVersion: '0.1.0',
             lastCheckedAt: null,
             createdBy: user,
+            projectIds: null,
+            protectedOnly: false,
             rowVersion: 1,
             createdAt: clock.now(),
             updatedAt: clock.now(),
@@ -244,6 +247,88 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             secret: null
         })
         expect(await store.readConnectionSecret({ orgId: org }, 'not-a-uuid', 'PRIVATE_KEY')).toBeUndefined()
+    })
+
+    /** Writes past the store, as a hand or another version of Grant might. */
+    async function past(statement: SQL) {
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect's database as unknown.
+        const db = store.authDatabase.db as any
+        await (store.authDatabase.provider === 'pg' ? db.execute(statement) : db.run(statement))
+    }
+
+    const limitsOf = async (id: string) => {
+        const row = await store.getConnection({ orgId: org }, id)
+
+        return row && [row.projectIds, row.protectedOnly, row.rowVersion]
+    }
+
+    scenario('keeps which projects may use a connection, and whether only for protected ones', async () => {
+        const [first, second] = [ids.next(), ids.next()]
+        const listed = [first.toUpperCase(), first, second]
+        const input = connection({ projectIds: listed, protectedOnly: true })
+        await store.createConnection(input)
+
+        expect(await limitsOf(input.id)).toEqual([[first, second], true, 1])
+        expect(await store.listConnections({ orgId: org })).toMatchObject([
+            { projectIds: [first, second], protectedOnly: true }
+        ])
+        // A request from a platform is answered without them.
+        expect(await store.getInboundConnection(input.id)).not.toHaveProperty('projectIds')
+
+        const change = async (expectedRowVersion: number, over: Partial<ConnectionUpdate>) =>
+            (await store.updateConnection({ orgId: org }, update(input.id, { expectedRowVersion, ...over })))
+                .status
+
+        expect(await change(1, { name: 'renamed' })).toBe('updated')
+        expect(await limitsOf(input.id)).toEqual([[first, second], true, 2])
+        // An empty list is no project, and null every one.
+        expect(await change(2, { projectIds: [], protectedOnly: false })).toBe('updated')
+        expect(await limitsOf(input.id)).toEqual([[], false, 3])
+        expect(await change(3, { projectIds: null })).toBe('updated')
+        expect(await limitsOf(input.id)).toEqual([null, false, 4])
+        expect(await change(3, { projectIds: [first], protectedOnly: true })).toBe('stale')
+        expect(await limitsOf(input.id)).toEqual([null, false, 4])
+    })
+
+    scenario('a change of limits alone keeps the last test and what projects keep', async () => {
+        const input = connection({ kind: 'http' })
+        await store.createConnection(input)
+        const projectId = ids.next()
+        const slug = `p-${projectId.slice(-6)}`
+        await store.createProject({ id: projectId, orgId: org, slug, name: 'Shop', now: clock.now() })
+        const value = { projectId, connectionId: input.id, connectionRowVersion: 1, by: user }
+        const written = { ...value, secret: sealed('TOKEN'), now: clock.now() }
+        expect(await store.writeProjectSecret({ orgId: org }, written)).toBe('written')
+        const tested = { rowVersion: 1, status: 'ok' as const, detail: null, checkedAt: clock.now() }
+        expect(await store.recordConnectionStatus({ orgId: org }, input.id, tested)).toBe(true)
+        const before = await store.getConnection({ orgId: org }, input.id)
+
+        const limits = update(input.id, { projectIds: [], protectedOnly: true })
+        expect(await store.updateConnection({ orgId: org }, limits)).toEqual(done('updated'))
+
+        expect(await store.getConnection({ orgId: org }, input.id)).toEqual({
+            ...before,
+            projectIds: [],
+            protectedOnly: true,
+            rowVersion: 2
+        })
+        expect(await store.listProjectSecrets({ orgId: org }, projectId)).toHaveLength(1)
+    })
+
+    scenario('reads what is not a list of ids as no project, and never as every one', async () => {
+        const input = connection()
+        await store.createConnection(input)
+
+        for (const stored of ['null', '{}', '"all"', '[1]', 'true']) {
+            await past(sql`UPDATE connection SET project_ids = ${stored} WHERE id = ${input.id}`)
+            expect([stored, (await limitsOf(input.id))?.[0]]).toEqual([stored, []])
+            expect((await store.listConnections({ orgId: org }))[0]?.projectIds).toEqual([])
+        }
+        // Postgres takes nothing but a boolean; a SQLite column takes any number.
+        if (store.authDatabase.provider !== 'pg') {
+            await past(sql`UPDATE connection SET protected_only = 2 WHERE id = ${input.id}`)
+            expect((await limitsOf(input.id))?.[1]).toBe(true)
+        }
     })
 
     scenario('updates name, config and secrets together, one row version up', async () => {

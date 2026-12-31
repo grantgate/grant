@@ -33,6 +33,8 @@ const connection: ConnectionRow = {
     connectorVersion: '0.0.0',
     lastCheckedAt: null,
     createdBy: null,
+    projectIds: null,
+    protectedOnly: false,
     rowVersion: 1,
     createdAt: now,
     updatedAt: now,

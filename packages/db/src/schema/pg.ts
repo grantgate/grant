@@ -547,6 +547,9 @@ export const connection = pgTable(
         connectorVersion: text('connector_version').notNull(),
         lastCheckedAt: timestamp('last_checked_at', tz),
         createdBy: uuid('created_by'),
+        // As on SQLite: the projects that may use it, a list of ids, or null for every project.
+        projectIds: jsonb('project_ids'),
+        protectedOnly: boolean('protected_only').notNull().default(false),
         // Up by one on every write: an update that read an older one loses, and writes none of its secrets.
         rowVersion: integer('row_version').notNull().default(1),
         // Kept in step with SQLite; Postgres decides winners with RETURNING inside a transaction.

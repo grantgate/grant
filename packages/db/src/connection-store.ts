@@ -3,8 +3,9 @@
 // are written together, all or nothing; an update names the row version it read, so one made from an older
 // read changes nothing. The store never sees a secret's value: what it keeps was sealed before it came here.
 
-import type { ConnectionStatus } from '@grantgate/config-model'
+import type { ConnectionLimits, ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
+import { sameId } from './config-store.ts'
 import type { ProjectSecretRemoval } from './project-secret-store.ts'
 
 /** One version of a secret, sealed (13 §8.2). */
@@ -28,7 +29,7 @@ export interface SecretMeta {
     updatedAt: Date
 }
 
-export interface ConnectionRow {
+export interface ConnectionRow extends ConnectionLimits {
     id: string
     orgId: string
     kind: string
@@ -62,7 +63,8 @@ export const pickInbound = (row: InboundConnection): InboundConnection => ({
     rowVersion: row.rowVersion
 })
 
-export interface NewConnection {
+/** Its limits default to none: every project, and any environment. */
+export interface NewConnection extends Partial<ConnectionLimits> {
     id: string
     orgId: string
     kind: string
@@ -82,7 +84,8 @@ export interface NewConnection {
  */
 export type AddressMove = false | { confirmed: number }
 
-interface ConnectionChange {
+/** A limit left out stays as it is. */
+interface ConnectionChange extends Partial<ConnectionLimits> {
     id: string
     /** The row version read: another write since, and this one changes nothing. */
     expectedRowVersion: number
@@ -116,6 +119,27 @@ export interface ConnectionDeleteResult {
 /** Whether an update changes what a test checked: its config or secrets. */
 export const untested = (update: Pick<ConnectionUpdate, 'config' | 'put' | 'remove'>) =>
     update.config !== undefined || (update.put?.length ?? 0) > 0 || (update.remove?.length ?? 0) > 0
+
+/**
+ * The projects a stored list names. Only no value at all is every project: anything that is not a list of
+ * ids names none, so that a row that cannot be read allows no use.
+ */
+export function readProjectIds(stored: string | null): string[] | null {
+    if (stored === null) return null
+
+    let list: unknown
+    try {
+        list = JSON.parse(stored)
+    } catch {
+        return []
+    }
+
+    return Array.isArray(list) && list.every((id) => typeof id === 'string') ? list : []
+}
+
+/** A list as it is kept: ids in the small form, each once. Null and left out stay as they are. */
+export const keptProjectIds = (ids: readonly string[] | null | undefined) =>
+    ids && [...new Set(ids.map(sameId))]
 
 /** The scope a connection's secrets are kept under (D-10.15). */
 export const connectionScope = (connectionId: string) => `connection:${connectionId}`
