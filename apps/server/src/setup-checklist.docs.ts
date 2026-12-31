@@ -14,6 +14,7 @@ export const WORKFLOW_PROBLEMS = [
     'not_checked',
     'templated',
     'no_connection',
+    'not_allowed',
     'unreadable',
     'rate_limited',
     'not_answered'
@@ -29,7 +30,7 @@ const held = z
                 .string()
                 .nullable()
                 .describe('The name of its connection; null where there is no such connection.'),
-            status: z.enum([...CONNECTION_STATUSES, 'missing'])
+            status: z.enum([...CONNECTION_STATUSES, 'missing', 'not_allowed'])
         })
     )
     .describe('Those whose connection does not work, or has not been tested.')

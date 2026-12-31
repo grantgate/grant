@@ -6,6 +6,7 @@
 import {
     type Action,
     type ConfigIssue,
+    connectionRefusal,
     EXECUTOR_CAPABILITIES,
     GRANT_CONTEXT,
     type ProjectConfig,
@@ -156,11 +157,19 @@ function refusedIn(
     return [...found].map(([id, codes]) => ({ id, codes: [...codes] }))
 }
 
-/** How the connection a thing names is; `missing` where the organization has none of that id. */
-function held(id: string, connection: string | undefined, connections: Connections) {
-    const found = connections.get(connection ?? '')
+/** Whether the project may not use it at all: the environments are publishing's to judge. */
+const notAllowed = (connection: ConnectionRow, projectId: string) =>
+    connectionRefusal(connection, projectId, 'not_judged') !== undefined
 
-    return { id, connection: found?.name ?? null, status: found?.status ?? ('missing' as const) }
+/**
+ * How the connection a thing names is; `missing` where the organization has none of that id, and
+ * `not_allowed` where this project may not use it, whatever its status.
+ */
+function held(id: string, connection: string | undefined, connections: Connections, projectId: string) {
+    const found = connections.get(connection ?? '')
+    const status = found && notAllowed(found, projectId) ? ('not_allowed' as const) : found?.status
+
+    return { id, connection: found?.name ?? null, status: status ?? ('missing' as const) }
 }
 
 /**
@@ -178,12 +187,17 @@ function stateOf(
 }
 
 /** The steps that are about what is written. */
-function configured(config: Configured, connections: Connections, errors: readonly Refusal[] | undefined) {
+function configured(
+    config: Configured,
+    connections: Connections,
+    errors: readonly Refusal[] | undefined,
+    projectId: string
+) {
     const refused = (section: Section) => refusedIn(errors, section, config[section])
 
     const sources = (): api.SetupItem => {
         const unhealthy = config.sources
-            .map(({ id, connection }) => held(id, connection, connections))
+            .map(({ id, connection }) => held(id, connection, connections, projectId))
             .filter(({ status }) => status !== 'ok')
         const facts = { count: config.sources.length, unhealthy, refused: refused('sources') }
         const state = stateOf(facts.count, facts.refused, unhealthy)
@@ -216,7 +230,7 @@ function configured(config: Configured, connections: Connections, errors: readon
     const actions = (): api.SetupItem => {
         const unhealthy = config.actions
             .filter(({ executor }) => executor.connection !== undefined)
-            .map(({ id, executor }) => held(id, executor.connection, connections))
+            .map(({ id, executor }) => held(id, executor.connection, connections, projectId))
             .filter(({ status }) => status !== 'ok')
         const facts = { count: config.actions.length, unhealthy, refused: refused('actions') }
         const state = stateOf(facts.count, facts.refused, unhealthy)
@@ -226,7 +240,9 @@ function configured(config: Configured, connections: Connections, errors: readon
 
     const channels = (): api.SetupItem => {
         const unhealthy = config.channels
-            .flatMap(({ id, connection }) => (connection ? [held(id, connection, connections)] : []))
+            .flatMap(({ id, connection }) =>
+                connection ? [held(id, connection, connections, projectId)] : []
+            )
             // A chat connection that only posts to webhooks is `degraded` for what else it cannot do.
             .filter(({ status }) => status !== 'ok' && status !== 'degraded')
         const facts = { count: config.channels.length, unhealthy, refused: refused('channels') }
@@ -279,7 +295,7 @@ type Asked =
     | { problem: Problem; connection?: undefined; params?: undefined }
     | { problem?: undefined; connection: ConnectionRow; params: Record<string, string> }
 
-function workflowOf(action: Action, config: Configured, connections: Connections): Asked {
+function workflowOf(action: Action, config: Configured, connections: Connections, projectId: string): Asked {
     // As publish reads them: what the action leaves out, the project's source gives.
     const { settings, templated } = sourcedSettings(config, WORKFLOW, action.executor.config)
     const { repo, workflow, ref } = settings
@@ -293,6 +309,8 @@ function workflowOf(action: Action, config: Configured, connections: Connections
 
     const connection = connections.get(action.executor.connection ?? '')
     if (connection?.kind !== 'github' || connection.status === 'disabled') return found('no_connection')
+    // Refused before the file is read, or a list kept of it is answered.
+    if (notAllowed(connection, projectId)) return found('not_allowed')
     const params = {
         repo: repo as string,
         workflow: workflow as string,
@@ -337,12 +355,13 @@ function failed(error: unknown): Problem {
 async function workflows(
     config: Configured,
     connections: Connections,
+    projectId: string,
     lists: ConnectionLists | undefined,
     { waitMs = WORKFLOW_WAIT_MS, log }: Pick<SetupChecklistOptions, 'waitMs' | 'log'>
 ): Promise<api.SetupItem> {
     const github = config.actions.filter(({ executor }) => executor.kind === WORKFLOW)
     const plans = github.map((action) => {
-        const asked = workflowOf(action, config, connections)
+        const asked = workflowOf(action, config, connections, projectId)
         if (asked.problem) return { action, settled: asked.problem }
         if (!lists) return { action, settled: { reason: 'not_checked' } as const }
         const known = lists.known(asked.connection, 'workflow_inputs', asked.params)
@@ -445,9 +464,9 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
         const errors = revision ? publishCheck(revision, rows, take) : []
         const unread = (key: api.SetupItem['key'], skippable = false) =>
             ({ key, state: 'not_known', skippable }) as api.SetupItem
-        const steps = config && configured(config, connections, errors)
+        const steps = config && configured(config, connections, errors, project.id)
         const lists = check === 'workflow' ? ports.lists : undefined
-        const workflow = config && (await workflows(config, connections, lists, ports))
+        const workflow = config && (await workflows(config, connections, project.id, lists, ports))
         const items: api.SetupItem[] = [
             ...(config && steps && workflow
                 ? [

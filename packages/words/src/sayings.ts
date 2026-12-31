@@ -260,6 +260,8 @@ export const SAYINGS = {
     'failure.connection_missing': { fields: message, params: { action: 'string' } },
     'failure.connection_off': { fields: message, params: { name: 'string' } },
     'failure.connection_unusable': { fields: message, params: { name: 'string', kind: 'string' } },
+    'failure.connection_not_allowed': { fields: message, params: { name: 'string' } },
+    'failure.connection_protected_only': { fields: message, params: { name: 'string' } },
     'failure.rerun_not_allowed': { fields: message, params: { action: 'string' } },
     'failure.checklist_invalid': { fields: message, params: { action: 'string', problem: 'string' } },
     'failure.template': {

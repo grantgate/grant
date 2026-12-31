@@ -310,6 +310,7 @@ export type WorkflowProblemReason =
     | 'not_checked'
     | 'templated'
     | 'no_connection'
+    | 'not_allowed'
     | 'unreadable'
     | 'rate_limited'
     | 'not_answered'

@@ -318,6 +318,7 @@
         "noRelease": "No release yet.",
         "noPublish": "Nothing is published yet.",
         "uses": "{name} uses {connection}, which is {status}.",
+        "notAllowed": "{name} uses {connection}, which this project may not use. Ask an owner or admin of the organization to allow the project.",
         "noConnection": "{name} has no connection.",
         "withoutSource": "No release can reach: {names}.",
         "workflowLine": "{action}: {reason}{detail}.",
@@ -330,6 +331,7 @@
             "not_checked": "workflow files have not been checked yet",
             "templated": "the repository or workflow is written as a placeholder",
             "no_connection": "the GitHub connection is missing or off",
+            "not_allowed": "this project may not use the GitHub connection",
             "unreadable": "the workflow file could not be read",
             "rate_limited": "workflow files could not all be checked now",
             "not_answered": "the workflow file did not answer in time"

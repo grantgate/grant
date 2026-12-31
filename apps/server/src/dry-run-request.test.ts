@@ -451,8 +451,7 @@ describe('a connection judged without a request', () => {
             secrets: []
         }
         const judged = await connectionOf(
-            facts(workflow).action,
-            ORG,
+            facts(workflow),
             ports({ store: { listProjectSecrets: async () => [], getConnection: async () => github } })
         )
 
@@ -464,11 +463,49 @@ describe('a connection judged without a request', () => {
         expect(judged.unusable).toBeUndefined()
     })
 
+    const judged = async (limits: Partial<ConnectionRow>, guarded = false) => {
+        const tried = facts(workflow)
+        const environment = { ...(tried.environment as NonNullable<RequestFacts['environment']>) }
+        const github = { ...connection, kind: 'github', config: {}, ...limits }
+        github.secrets = [{ id: 's-2', name: 'PRIVATE_KEY', version: 1, fingerprint: '', updatedAt: now }]
+        const store = { listProjectSecrets: async () => [], getConnection: async () => github }
+
+        return connectionOf(
+            { ...tried, environment: { ...environment, protected: guarded } },
+            ports({ store })
+        )
+    }
+
+    it('is blocked where the project may not use it', async () => {
+        expect(await judged({ projectIds: [] }, true)).toMatchObject({
+            problems: [
+                'This project may not use the connection `Acme target`, so a run would not be sent. Ask an owner or admin of the organization to allow the project.'
+            ]
+        })
+        expect((await judged({ projectIds: [PROJECT.toUpperCase()] })).problems).toEqual([])
+    })
+
+    it('is blocked outside a protected environment where it sends only to one', async () => {
+        expect((await judged({ protectedOnly: true })).problems).toEqual([
+            expect.stringContaining('sends only to protected environments, and this is not one')
+        ])
+        expect((await judged({ protectedOnly: true }, true)).problems).toEqual([])
+        const none = await connectionOf(
+            { ...facts(workflow), environment: null },
+            ports({
+                store: {
+                    listProjectSecrets: async () => [],
+                    getConnection: async () => ({ ...connection, kind: 'github', protectedOnly: true })
+                }
+            })
+        )
+        expect(none.problems).toContainEqual(expect.stringContaining('sends only to protected environments'))
+    })
+
     it('says both that it is off and that it cannot run the action', async () => {
         const other = { ...connection, status: 'disabled' as const }
         const judged = await connectionOf(
-            facts(workflow).action,
-            ORG,
+            facts(workflow),
             ports({ store: { listProjectSecrets: async () => [], getConnection: async () => other } })
         )
 

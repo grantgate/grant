@@ -336,6 +336,32 @@ describe('a connection changed while its run is being prepared', () => {
     })
 })
 
+describe('a limit set on a connection between the judgement and the claim', () => {
+    it.each([
+        ['dispatch_connection_not_allowed', { projectIds: [] }],
+        ['dispatch_connection_protected_only', { protectedOnly: true }]
+    ])('is not passed by: the run is judged again and ends %s', async (code, limits) => {
+        const runId = await queuedFor('http')
+        let set = false
+        /** Another person's write lands after the preflight has read the connection. */
+        const getConnection: typeof store.getConnection = async (scope, id) => {
+            const read = await store.getConnection(scope, id)
+            if (!set) {
+                set = true
+                const by = { by: requester, now: new Date(), movesAddress: false as const }
+                await store.updateConnection(scope, { id, expectedRowVersion: 1, ...limits, ...by })
+            }
+
+            return read
+        }
+
+        await deliver({ store: { ...store, getConnection } })
+
+        expect(received).toEqual([])
+        expect(await run(runId)).toMatchObject({ status: 'dispatch_failed', result: { error: { code } } })
+    })
+})
+
 describe('a value the run’s project keeps', () => {
     const OWN = 'sentinel-project-secret-9a2e'
 

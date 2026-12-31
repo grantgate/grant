@@ -29,6 +29,7 @@ const WORKFLOW_REASON_KEYS = {
     not_checked: 'checklist.workflowReason.not_checked',
     templated: 'checklist.workflowReason.templated',
     no_connection: 'checklist.workflowReason.no_connection',
+    not_allowed: 'checklist.workflowReason.not_allowed',
     unreadable: 'checklist.workflowReason.unreadable',
     rate_limited: 'checklist.workflowReason.rate_limited',
     not_answered: 'checklist.workflowReason.not_answered'
@@ -58,6 +59,7 @@ type ChecklistWord =
     | 'checklist.workflowActionCount'
     | 'checklist.noConnection'
     | 'checklist.uses'
+    | 'checklist.notAllowed'
     | 'checklist.workflowLine'
     | 'checklist.couldNotRead'
     | 'checklist.noSource'
@@ -169,15 +171,14 @@ const connectionLines = (
         return id
     }
 
-    return held.map((each) =>
-        each.connection === null
-            ? say(t, 'checklist.noConnection', { name: label(each.id) })
-            : say(t, 'checklist.uses', {
-                  name: label(each.id),
-                  connection: each.connection,
-                  status: each.status
-              })
-    )
+    return held.map((each) => {
+        if (each.connection === null) return say(t, 'checklist.noConnection', { name: label(each.id) })
+        const values = { name: label(each.id), connection: each.connection }
+
+        return each.status === 'not_allowed'
+            ? say(t, 'checklist.notAllowed', values)
+            : say(t, 'checklist.uses', { ...values, status: each.status })
+    })
 }
 
 const workflowLine = (problem: WorkflowProblem, names: SetupNames, t: Translate) => {
