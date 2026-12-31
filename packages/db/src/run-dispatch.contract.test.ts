@@ -277,6 +277,7 @@ describe.each(harnesses)('dispatch claim on %s', (dialect, make) => {
                     id: connectionId,
                     expectedRowVersion: 1,
                     config: { owner: 'acme' },
+                    movesAddress: false,
                     by: userId,
                     now: clock.now()
                 })

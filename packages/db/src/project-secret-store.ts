@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's own secrets. Each value belongs to one project and one connection, is kept
-// under that scope and is sent only to that connection's address. The store never sees a value: what it
-// keeps was sealed before it came here.
+// under that scope and is sent only to that connection's address: moving the address or deleting the
+// connection removes it, in the same write. The store never sees a value: what it keeps was sealed first.
 
 import type { OrgScope } from '@grantgate/core'
 import { sameId } from './config-store.ts'
@@ -14,13 +14,30 @@ export const MAX_PROJECT_SECRETS = 50
 export const projectSecretScope = (projectId: string, connectionId: string) =>
     `project:${sameId(projectId)}${projectScopeEnding(connectionId)}`
 
-/** How every project's scope for a connection ends. */
+/** How every project's scope for a connection ends. Match with it only for an id that is a UUID. */
 export const projectScopeEnding = (connectionId: string) => `:connection:${sameId(connectionId)}`
 
 export interface ProjectSecretMeta extends SecretMeta {
     connectionId: string
     updatedBy: string | null
 }
+
+/** A value that goes, or went, with its connection or the connection's address. */
+export interface ProjectSecretRemoval {
+    id: string
+    projectId: string
+    name: string
+    version: number
+    fingerprint: string
+}
+
+export const removalOf = ({
+    scope,
+    ...row
+}: Omit<ProjectSecretRemoval, 'projectId'> & { scope: string }): ProjectSecretRemoval => ({
+    ...row,
+    projectId: scope.split(':')[1] ?? ''
+})
 
 export interface ProjectSecretPlace {
     projectId: string

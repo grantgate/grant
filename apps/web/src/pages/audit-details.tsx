@@ -98,6 +98,8 @@ function payloadLabel(key: string, t: AuditT): ReactNode {
             return t('payload.scopes')
         case 'projectId':
             return t('payload.projectId')
+        case 'connectionId':
+            return t('payload.connectionId')
         case 'secretsWritten':
             return t('payload.secretsWritten')
         case 'secretsRemoved':

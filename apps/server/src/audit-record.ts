@@ -13,6 +13,7 @@ import type { InvitationEvent } from './invitations.ts'
 import type { LegacyReleaseEvent } from './legacy-release-settings-routes.ts'
 import type { ProjectAccessEvent } from './project-access.ts'
 import type { ConfigEvent } from './project-config.ts'
+import type { ProjectSecretEvent } from './project-secret-event.ts'
 import type { ProjectEvent } from './projects.ts'
 import type { ReleaseEvent } from './releases.ts'
 import type { RunAuditEvent } from './run-audit.ts'
@@ -49,6 +50,7 @@ export type AuditEvent =
     | MemberRemovedEvent
     | MemberRoleChangedEvent
     | ConnectionEvent
+    | ProjectSecretEvent
     | TokenEvent
     | LegacyReleaseEvent
     | RunAuditEvent
@@ -213,6 +215,20 @@ function described(event: AuditEvent): {
                     ...(event.name !== undefined && { name: event.name }),
                     ...(event.secretsWritten && { secretsWritten: event.secretsWritten }),
                     ...(event.secretsRemoved && { secretsRemoved: event.secretsRemoved })
+                }
+            }
+        case 'secret.deleted':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'secret',
+                subjectId: event.secretId,
+                projectId: event.projectId,
+                payload: {
+                    name: event.name,
+                    connectionId: event.connectionId,
+                    version: event.version,
+                    fingerprint: event.fingerprint
                 }
             }
         case 'token.created':

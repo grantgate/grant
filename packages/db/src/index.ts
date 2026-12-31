@@ -63,6 +63,7 @@ export {
     type ProjectSecretDeleteResult,
     type ProjectSecretMeta,
     type ProjectSecretPlace,
+    type ProjectSecretRemoval,
     type ProjectSecretStore,
     type ProjectSecretWrite,
     type ProjectSecretWriteResult,

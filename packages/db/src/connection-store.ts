@@ -5,6 +5,7 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
+import type { ProjectSecretRemoval } from './project-secret-store.ts'
 
 /** One version of a secret, sealed (13 §8.2). */
 export interface SealedSecretRow {
@@ -74,12 +75,18 @@ export interface NewConnection {
     secrets: SealedSecretRow[]
 }
 
-export interface ConnectionUpdate {
+/**
+ * Whether a change moves the address secrets are sent to: what projects keep for the connection goes with it.
+ * `confirmed` is how many values the writer was told would go, 0 when told of none: while there are any, and
+ * another number of them, nothing is written.
+ */
+export type AddressMove = false | { confirmed: number }
+
+interface ConnectionChange {
     id: string
     /** The row version read: another write since, and this one changes nothing. */
     expectedRowVersion: number
     name?: string
-    config?: Record<string, unknown>
     /** New secrets (version 1) and new versions of existing ones, sealed for that id and version. */
     put?: SealedSecretRow[]
     /** Secrets to remove, by name. */
@@ -88,8 +95,23 @@ export interface ConnectionUpdate {
     now: Date
 }
 
-export type ConnectionUpdateResult = 'updated' | 'not_found' | 'stale'
-export type ConnectionDeleteResult = 'deleted' | 'not_found' | 'in_use'
+/** New settings always come with whether they move the address. */
+export type ConnectionUpdate = ConnectionChange &
+    (
+        | { config: Record<string, unknown>; movesAddress: AddressMove }
+        | { config?: undefined; movesAddress?: AddressMove }
+    )
+
+export interface ConnectionUpdateResult {
+    status: 'updated' | 'not_found' | 'stale' | 'unconfirmed'
+    /** The project values removed by this write; with `unconfirmed`, those it would remove. */
+    projectSecrets: ProjectSecretRemoval[]
+}
+export interface ConnectionDeleteResult {
+    status: 'deleted' | 'not_found' | 'in_use'
+    /** The project values removed with the connection. */
+    projectSecrets: ProjectSecretRemoval[]
+}
 
 /** Whether an update changes what a test checked: its config or secrets. */
 export const untested = (update: Pick<ConnectionUpdate, 'config' | 'put' | 'remove'>) =>
@@ -117,8 +139,9 @@ export interface ConnectionStore {
      */
     updateConnection(scope: OrgScope, update: ConnectionUpdate): Promise<ConnectionUpdateResult>
     /**
-     * The connection and its secrets, unless a published revision uses it (`in_use`): the check and the
-     * delete are one statement, so a usage recorded before it is never left pointing at nothing.
+     * The connection, its secrets and what projects keep for it, unless a published revision uses it
+     * (`in_use`): the check and the delete are one statement, so a usage recorded before it is never left
+     * pointing at nothing.
      */
     deleteConnection(scope: OrgScope, id: string): Promise<ConnectionDeleteResult>
     /**

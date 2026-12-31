@@ -21,6 +21,9 @@ import {
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
 
+/** What a write that moved no address answers. */
+const done = (status: string) => ({ status, projectSecrets: [] })
+
 describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
     let harness: Harness
     let store: Store
@@ -67,13 +70,15 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         ...overrides
     })
 
-    const update = (id: string, overrides: Partial<ConnectionUpdate> = {}): ConnectionUpdate => ({
-        id,
-        expectedRowVersion: 1,
-        by: user,
-        now: clock.now(),
-        ...overrides
-    })
+    const update = (id: string, overrides: Partial<ConnectionUpdate> = {}) =>
+        ({
+            id,
+            expectedRowVersion: 1,
+            movesAddress: false,
+            by: user,
+            now: clock.now(),
+            ...overrides
+        }) as ConnectionUpdate
 
     /** Publishes a project whose source reads through the connection, as the config API does. */
     async function useIn(connectionId: string) {
@@ -256,7 +261,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                     now: clock.now()
                 })
             )
-        ).toBe('updated')
+        ).toEqual(done('updated'))
 
         const row = await store.getConnection({ orgId: org }, input.id)
 
@@ -280,7 +285,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
 
         await store.createConnection(input)
 
-        expect(await store.updateConnection({ orgId: org }, update(input.id))).toBe('updated')
+        expect(await store.updateConnection({ orgId: org }, update(input.id))).toEqual(done('updated'))
         expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
             name: input.name,
             config: input.config,
@@ -295,8 +300,8 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         const input = connection()
 
         await store.createConnection(input)
-        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'first' }))).toBe(
-            'updated'
+        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'first' }))).toEqual(
+            done('updated')
         )
 
         expect(
@@ -308,7 +313,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                     remove: ['PRIVATE_KEY']
                 })
             )
-        ).toBe('stale')
+        ).toEqual(done('stale'))
 
         const row = await store.getConnection({ orgId: org }, input.id)
 
@@ -324,9 +329,15 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
 
             await store.createConnection(input)
 
-            expect(await store.updateConnection({ orgId: org }, update(ids.next()))).toBe('not_found')
-            expect(await store.updateConnection({ orgId: ids.next() }, update(input.id))).toBe('not_found')
-            expect(await store.updateConnection({ orgId: org }, update('not-a-uuid'))).toBe('not_found')
+            expect(await store.updateConnection({ orgId: org }, update(ids.next()))).toEqual(
+                done('not_found')
+            )
+            expect(await store.updateConnection({ orgId: ids.next() }, update(input.id))).toEqual(
+                done('not_found')
+            )
+            expect(await store.updateConnection({ orgId: org }, update('not-a-uuid'))).toEqual(
+                done('not_found')
+            )
             expect((await store.getConnection({ orgId: org }, input.id))?.rowVersion).toBe(1)
         }
     )
@@ -357,11 +368,11 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         await store.createConnection(input)
         await store.createConnection(kept)
 
-        expect(await store.deleteConnection({ orgId: ids.next() }, input.id)).toBe('not_found')
+        expect(await store.deleteConnection({ orgId: ids.next() }, input.id)).toEqual(done('not_found'))
         // In capitals it is the same id, and its secrets go with it.
-        expect(await store.deleteConnection({ orgId: org }, input.id.toUpperCase())).toBe('deleted')
-        expect(await store.deleteConnection({ orgId: org }, input.id)).toBe('not_found')
-        expect(await store.deleteConnection({ orgId: org }, 'not-a-uuid')).toBe('not_found')
+        expect(await store.deleteConnection({ orgId: org }, input.id.toUpperCase())).toEqual(done('deleted'))
+        expect(await store.deleteConnection({ orgId: org }, input.id)).toEqual(done('not_found'))
+        expect(await store.deleteConnection({ orgId: org }, 'not-a-uuid')).toEqual(done('not_found'))
         expect(await store.getConnection({ orgId: org }, input.id)).toBeUndefined()
         expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeUndefined()
         expect(await store.readConnectionSecret({ orgId: org }, kept.id, 'PRIVATE_KEY')).toBeDefined()
@@ -386,7 +397,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                     { orgId: org },
                     update(upper, { put: [sealed('TOKEN')], remove: ['WEBHOOK_SECRET'] })
                 )
-            ).toBe('updated')
+            ).toEqual(done('updated'))
             expect(
                 (await store.getConnection({ orgId: org }, input.id))?.secrets.map((item) => item.name)
             ).toEqual(['PRIVATE_KEY', 'TOKEN'])
@@ -412,9 +423,22 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         const input = connection()
 
         await store.createConnection(input)
-        expect((await useIn(input.id)).result).toMatchObject({ published: true })
+        const { result, projectId } = await useIn(input.id)
 
-        expect(await store.deleteConnection({ orgId: org }, input.id)).toBe('in_use')
+        expect(result).toMatchObject({ published: true })
+
+        const place = { projectId, connectionId: input.id }
+        const value = {
+            ...place,
+            connectionRowVersion: 1,
+            secret: sealed('TOKEN'),
+            by: user,
+            now: clock.now()
+        }
+
+        expect(await store.writeProjectSecret({ orgId: org }, value)).toBe('written')
+        expect(await store.deleteConnection({ orgId: org }, input.id)).toEqual(done('in_use'))
+        expect((await store.listProjectSecrets({ orgId: org }, projectId)).length).toBe(1)
         expect(await store.getConnection({ orgId: org }, input.id)).toBeDefined()
         expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeDefined()
     })
@@ -438,7 +462,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             const { result } = await useIn(theirs.id)
 
             expect(result).toEqual({ published: false, reason: 'connection_missing' })
-            expect(await store.deleteConnection({ orgId: theirs.orgId }, theirs.id)).toBe('deleted')
+            expect(await store.deleteConnection({ orgId: theirs.orgId }, theirs.id)).toEqual(done('deleted'))
         }
     )
 
@@ -465,8 +489,8 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         })
 
         // A rename keeps what the test found; it was about the same settings and secrets.
-        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'after' }))).toBe(
-            'updated'
+        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'after' }))).toEqual(
+            done('updated')
         )
         expect((await store.getConnection({ orgId: org }, input.id))?.status).toBe('degraded')
 
@@ -485,7 +509,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                 { orgId: org },
                 update(input.id, { put: [sealed('WEBHOOK_SECRET', 2, input.secrets[1]?.id)] })
             )
-        ).toBe('updated')
+        ).toEqual(done('updated'))
         expect(
             await store.recordConnectionStatus({ orgId: org }, input.id, {
                 rowVersion: 1,
@@ -508,7 +532,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                 detail: null,
                 checkedAt: clock.now()
             })
-            expect(await store.updateConnection({ orgId: org }, update(input.id, change))).toBe('updated')
+            expect(await store.updateConnection({ orgId: org }, update(input.id, change))).toEqual(
+                done('updated')
+            )
             expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
                 status: 'pending',
                 statusDetail: null,
@@ -569,9 +595,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         ).toEqual([{ id: never.id, orgId: org, rowVersion: 1 }])
 
         // A change since the last check is not checked yet: due at once, with the never checked.
-        expect(await store.updateConnection({ orgId: org }, update(late.id, { config: { appId: 9 } }))).toBe(
-            'updated'
-        )
+        expect(
+            await store.updateConnection({ orgId: org }, update(late.id, { config: { appId: 9 } }))
+        ).toEqual(done('updated'))
         expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, late.id, early.id])
 
         // One with a check already queued is not counted again; a job of another kind does not hide it.

@@ -155,9 +155,16 @@ describe('connection health', () => {
         expect(
             await store.updateConnection(
                 { orgId: org },
-                { id, expectedRowVersion: 1, config: { clientId: 'Iv1.new' }, by: 'alice', now }
+                {
+                    id,
+                    expectedRowVersion: 1,
+                    config: { clientId: 'Iv1.new' },
+                    movesAddress: false,
+                    by: 'alice',
+                    now
+                }
             )
-        ).toBe('updated')
+        ).toMatchObject({ status: 'updated' })
 
         await scan()
         await work()
@@ -203,9 +210,16 @@ describe('connection health', () => {
         expect(
             await store.updateConnection(
                 { orgId: org },
-                { id, expectedRowVersion: 1, config: { clientId: 'Iv1.new' }, by: 'alice', now }
+                {
+                    id,
+                    expectedRowVersion: 1,
+                    config: { clientId: 'Iv1.new' },
+                    movesAddress: false,
+                    by: 'alice',
+                    now
+                }
             )
-        ).toBe('updated')
+        ).toMatchObject({ status: 'updated' })
         await scanner.run(now)
         expect(await healthJobs()).toHaveLength(2)
         await fail()
@@ -223,7 +237,7 @@ describe('connection health', () => {
         const id = await create()
 
         await scan()
-        expect(await store.deleteConnection({ orgId: org }, id)).toBe('deleted')
+        expect(await store.deleteConnection({ orgId: org }, id)).toMatchObject({ status: 'deleted' })
         await work()
 
         expect(tested).toEqual([])

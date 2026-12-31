@@ -12,15 +12,17 @@ import {
     type ConnectionStore,
     isConnectionNameClash,
     type ProjectRoleStore,
+    type ProjectSecretRemoval,
     type SealedSecretRow
 } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
-import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
+import { checkConfig, checkSecrets, checkSentSecrets, movesEverySecret } from './connection-form.ts'
 import { type ConnectionLists, connectionLists, lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
@@ -29,6 +31,7 @@ import { CONNECTORS, type ConnectorRegistry, LOCAL_EXECUTOR_MANIFESTS } from './
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
+import type { ProjectSecretEvent } from './project-secret-event.ts'
 import { rateLimit } from './rate-limit.ts'
 import type { SecretVault } from './secret-vault.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -79,7 +82,7 @@ export interface ConnectionRouteOptions {
     log?: Pick<Logger, 'warn'>
     /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
     clientIp: ClientIp
-    onEvent?: (event: ConnectionEvent) => void
+    onEvent?: (event: ConnectionEvent | ProjectSecretEvent) => void
 }
 
 /** An abort or a timeout: how a test stopped by its caller ends. */
@@ -159,7 +162,15 @@ const updateBody = z.strictObject({
     name: name.optional(),
     config: config.optional(),
     /** A value writes a secret (a new version when it exists); null removes it. */
-    secrets: secretMap(secretValue.nullable()).optional()
+    secrets: secretMap(secretValue.nullable()).optional(),
+    confirmRemovedProjectSecrets: z
+        .int()
+        .min(1)
+        .max(2_147_483_647)
+        .optional()
+        .describe(
+            'With a change of address: how many secret values of projects the refusal said it removes. Refused again when there are another number by now.'
+        )
 })
 
 /** JSON with every object's keys in order, so two settings that differ only in key order compare equal. */
@@ -298,6 +309,45 @@ export function connectionRoutes(
 
     const invalid = (c: Context, detail: string, errors: unknown[]) =>
         problem(c, { status: 422, code: 'validation.failed', title: 'Invalid connection', detail, errors })
+
+    /** What projects kept for a connection, told one by one: each was a value of one project. */
+    const tellRemoved = (
+        c: Context<{ Variables: { access: OrgAccess } }>,
+        connectionId: string,
+        removed: readonly ProjectSecretRemoval[]
+    ) => {
+        const { orgId, session } = c.get('access')
+
+        for (const { id, ...value } of removed) {
+            options.onEvent?.({
+                type: 'secret.deleted',
+                orgId,
+                connectionId,
+                secretId: id,
+                ...value,
+                actor: `user:${session.user.id}`,
+                ...callerOf(c, clientIp)
+            })
+        }
+    }
+
+    /** Nothing was saved: the change of address would remove values the request did not say it knew of. */
+    const holdsProjectSecrets = (c: Context, held: readonly ProjectSecretRemoval[]) => {
+        const projects = new Set(held.map((value) => value.projectId)).size
+        const values = held.length
+
+        return problem(c, {
+            status: 409,
+            code: 'connection.project_secrets',
+            ...said('connection.project_secrets', {
+                params: { projects, values },
+                title: 'Projects keep secrets for this address',
+                detail: `Changing the address removes the secret values projects keep for this connection (values: ${values}, projects: ${projects}), so nothing was saved.`,
+                hint: `To remove them and save, send the change again with "confirmRemovedProjectSecrets": ${values}. Each project then sets its values again.`
+            }),
+            projectSecrets: { projects, values }
+        })
+    }
 
     /** Routes that name a connection always have the parameter; middleware typing loses that. */
     const idOf = (c: Context) => c.req.param('id') ?? ''
@@ -583,6 +633,21 @@ export function connectionRoutes(
             return c.json(view(current))
         }
 
+        // Sent as it is stored, it is not a change: the last test still holds.
+        const moved = config !== undefined && !sameJson(config, current.config) ? config : undefined
+        // Without the connector to say what a setting is for, any change may move where the secrets are sent.
+        const movesAddress =
+            moved && (!connector?.connection || movesEverySecret(connector.connection, current.config, moved))
+        // What projects keep for this connection was set for the address it had.
+        const settings = moved
+            ? {
+                  config: moved,
+                  movesAddress: movesAddress
+                      ? { confirmed: body.value.confirmRemovedProjectSecrets ?? 0 }
+                      : (false as const)
+              }
+            : {}
+
         let result: Awaited<ReturnType<typeof store.updateConnection>>
 
         try {
@@ -592,8 +657,7 @@ export function connectionRoutes(
                     id: current.id,
                     expectedRowVersion: current.rowVersion,
                     ...(body.value.name !== undefined && { name: body.value.name }),
-                    // Sent as it is stored, it is not a change: the last test still holds.
-                    ...(config !== undefined && !sameJson(config, current.config) && { config }),
+                    ...settings,
                     put,
                     remove,
                     by: session.user.id,
@@ -608,14 +672,21 @@ export function connectionRoutes(
             throw error
         }
 
-        if (result === 'not_found') {
+        if (result.status === 'not_found') {
             return notFound(c)
         }
 
-        if (result === 'stale') {
+        if (result.status === 'unconfirmed') {
+            return holdsProjectSecrets(c, result.projectSecrets)
+        }
+
+        if (result.status !== 'updated') {
             // Another write won since this one read it: the version now, not the one read.
             return stale((await store.getConnection({ orgId }, current.id))?.rowVersion)
         }
+
+        // Told before the read below: they are gone whatever it finds.
+        tellRemoved(c, current.id, result.projectSecrets)
 
         const row = await store.getConnection({ orgId }, current.id)
 
@@ -722,12 +793,12 @@ export function connectionRoutes(
         // As stored: an id typed in capitals is the same connection, and the event names it as created.
         const id = idOf(c).toLowerCase()
         const current = await store.getConnection({ orgId }, id)
-        let result = await store.deleteConnection({ orgId }, id)
+        let { status: result, projectSecrets } = await store.deleteConnection({ orgId }, id)
         let usages = result === 'in_use' ? await store.connectionUsages({ orgId }, id, USAGES_SHOWN) : []
 
         // Its last use was published away between the two reads: there is nothing left to tell, so try again.
         if (result === 'in_use' && usages.length === 0) {
-            result = await store.deleteConnection({ orgId }, id)
+            ;({ status: result, projectSecrets } = await store.deleteConnection({ orgId }, id))
             usages = result === 'in_use' ? await store.connectionUsages({ orgId }, id, USAGES_SHOWN) : []
         }
 
@@ -750,6 +821,7 @@ export function connectionRoutes(
             })
         }
 
+        tellRemoved(c, id, projectSecrets)
         options.onEvent?.({
             type: 'connection.deleted',
             connectionId: id,

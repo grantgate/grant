@@ -17,7 +17,8 @@ import {
     orgRoleNode,
     roleWord,
     sentenceKeyFor,
-    sentenceKeyOf
+    sentenceKeyOf,
+    subjectName
 } from './audit-words.tsx'
 import { i18n } from './i18n.ts'
 
@@ -52,6 +53,24 @@ describe('the sentences of the audit catalogue', () => {
             expect(at(en, labelKey), `${action} label en`).toBeTypeOf('string')
             expect(at(th, labelKey), `${action} label th`).toBeTypeOf('string')
         }
+    })
+
+    it('names a secret by the name its entry kept, as no name is looked up for it', () => {
+        const t = i18n.getFixedT(null, 'audit')
+        const item: AuditItem = {
+            id: 'a-1',
+            at: '2026-12-20T09:00:00.000Z',
+            action: 'secret.deleted',
+            actor: { type: 'user', id: 'u-sam', name: 'Sam' },
+            subject: { type: 'secret', id: 's-1' },
+            project: null,
+            payload: { name: 'API_TOKEN', connectionId: 'c-1', version: 1, fingerprint: '0badcafe' }
+        }
+        const said = (payload: AuditItem['payload']) =>
+            renderToStaticMarkup(<>{subjectName({ ...item, payload }, t)}</>)
+
+        expect(said(item.payload)).toBe('the secret API_TOKEN')
+        expect(said({})).toBe('a secret')
     })
 
     it('has no sentence for an action outside the catalogue', () => {
