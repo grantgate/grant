@@ -26,6 +26,11 @@ import { CHECK_AFTER_MS } from './rule-check.ts'
 scriptedPages()
 movedClock()
 
+// However a test ends: the next one reads English.
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
+
 const starter = starterDocument(1, { slug: 'web', name: 'Web' })
 const actions = [
     {
@@ -595,6 +600,20 @@ describe('what each rule does on the latest releases', () => {
         held[0]?.(answer(200, { rules: [], releases: [], warnings: [] }))
         await settle()
         expect(held).toHaveLength(1)
+    })
+
+    it('quotes what cannot be read of the list in Thai', async () => {
+        const first = {
+            code: 'CFG-102',
+            message: 'Missing required field',
+            words: { id: 'CFG-102.required' }
+        }
+        server.ruleTest = () => answer(422, { code: 'config.invalid', detail: 'No.', errors: [first] })
+        await chooseLocale('th')
+        await open()
+        await checked()
+
+        expect(page()).toContain('อ่านการตั้งค่าไม่ได้ ยังไม่ได้ใส่ค่าที่ต้องมี แก้ข้อผิดพลาด')
     })
 
     it('says the configuration cannot be read when the whole list is refused, and asks again', async () => {

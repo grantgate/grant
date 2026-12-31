@@ -1901,6 +1901,21 @@ describe('the members page in Thai', () => {
         expect(container.textContent).toContain('Members down.')
     })
 
+    // The page's own sentence for a value the server says nothing of is Thai already.
+    it('marks no English on what the page says of a value itself', async () => {
+        const errors = [{ pointer: '/email', code: 'invalid_format' }]
+        server.inviteRefusal = { status: 422, body: { code: 'validation.failed', detail: 'No.', errors } }
+        await render()
+        await type('Email', 'not-an-email')
+        await submit()
+        await act(() => chooseLocale('th'))
+        await settle()
+
+        const faults = [...container.querySelectorAll('.fault')]
+        expect(faults.map((each) => each.textContent).join()).toContain('ตรวจ')
+        expect(faults.flatMap((each) => [...each.querySelectorAll('[lang="en"]')])).toEqual([])
+    })
+
     it('says a role change, a removal and leaving in Thai', async () => {
         await chooseLocale('th')
         server.members = [owner, { ...admin, role: 'owner' }, member]

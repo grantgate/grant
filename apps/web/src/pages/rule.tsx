@@ -19,8 +19,7 @@ import {
     outcomeWord,
     ruleName,
     ruleSentence,
-    rulesOf,
-    unsaidWords
+    rulesOf
 } from '../rule-words.ts'
 import { Choices } from './choices.tsx'
 import { useBuilder } from './configure.tsx'
@@ -33,6 +32,7 @@ import { RuleTester } from './rule-tester.tsx'
 import { Said, UnreadableRules } from './said.tsx'
 import { TemplateField } from './template-field.tsx'
 import { When } from './when.tsx'
+import { WhyUnsaid } from './why-unsaid.tsx'
 
 const ROUTE = '/projects/$project/configure/rules/$rule'
 const ID = /^[a-z][a-z0-9-]{0,39}$/
@@ -435,7 +435,9 @@ function Page({ rule, alike, first }: { rule: Rule; alike: number; first: boolea
                 <div role="status">
                     <p className="fault fault--care">
                         <WarnIcon />
-                        <span>{unsaidWords(check.unsaid, t)}</span>
+                        <span>
+                            <WhyUnsaid unsaid={check.unsaid} />
+                        </span>
                     </p>
                     {canEdit && !paused && (
                         <Button size="s" onClick={again}>

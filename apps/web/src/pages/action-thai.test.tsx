@@ -185,5 +185,9 @@ describe('the page of an action in Thai', () => {
 
         expect(body()).toContain('ต้องแก้')
         expect(body()).toContain('ความพร้อมใช้งาน')
+        // The line at the top quotes the first of what is wrong.
+        const line = document.querySelector('.fault button')?.textContent
+        expect(line).toContain('โปรเจกต์นี้ไม่มี Release type `gone`')
+        expect(line).not.toContain('Unknown')
     })
 })
