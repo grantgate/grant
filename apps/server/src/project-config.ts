@@ -6,7 +6,7 @@
 // organization role decides (owners and admins configure and publish).
 
 import { createHash } from 'node:crypto'
-import { type AuthSession, isFresh } from '@grantgate/auth'
+import { type AuthSession, isFresh, SESSION } from '@grantgate/auth'
 import {
     type Change,
     type ChangeSummary,
@@ -34,7 +34,7 @@ import {
     storedText
 } from '@grantgate/core'
 import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow, RunReadStore } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { type ParamsOf, said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -338,8 +338,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Body too large',
-                detail: `A configuration request can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                ...said('request.too_large.config', {
+                    params: { kb: CONFIG_BODY_LIMIT / 1024 },
+                    title: 'Body too large',
+                    detail: `A configuration request can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                })
             })
     })
 
@@ -381,8 +384,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Project not found',
-                    detail: `There is no project ${ref} in this organization.`
+                    ...said('not_found.config_project', {
+                        params: { ref },
+                        title: 'Project not found',
+                        detail: `There is no project ${ref} in this organization.`
+                    })
                 })
             }
         }
@@ -392,14 +398,17 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const access = await inProject(allowed.access, options.roles, project.id, options.clock.now())
 
         if (!access.permissions.has(permission)) {
-            return {
-                ok: false,
-                response: forbidden(
-                    c,
-                    permission,
-                    `Your roles in this organization and in project ${project.slug} cannot ${permission === 'project.publish' ? 'publish' : 'change'} its configuration. Ask a project admin for the builder role.`
-                )
-            }
+            const publishing = permission === 'project.publish'
+            const { detail, words } = said(
+                publishing ? 'auth.forbidden.config_publish' : 'auth.forbidden.config_change',
+                {
+                    params: { project: project.slug },
+                    title: `Needs ${permission}`,
+                    detail: `Your roles in this organization and in project ${project.slug} cannot ${publishing ? 'publish' : 'change'} its configuration. Ask a project admin for the builder role.`
+                }
+            )
+
+            return { ok: false, response: forbidden(c, permission, detail, words) }
         }
 
         return { ok: true, access, project }
@@ -418,8 +427,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 503,
                     code: 'config.access_unavailable',
-                    title: 'Could not recheck configuration access',
-                    detail: 'Try again after the configuration service is available.'
+                    ...said('config.access_unavailable', {
+                        title: 'Could not recheck configuration access',
+                        detail: 'Try again after the configuration service is available.'
+                    })
                 })
             }
         }
@@ -429,14 +440,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current.access.orgId !== initial.access.orgId ||
             current.project.id !== initial.project.id
         ) {
-            return {
-                ok: false,
-                response: forbidden(
-                    c,
-                    'project.configure',
-                    'Reload the project and sign in again before continuing.'
-                )
-            }
+            const { detail, words } = said('auth.forbidden.config_continue', {
+                title: 'Needs project.configure',
+                detail: 'Reload the project and sign in again before continuing.'
+            })
+
+            return { ok: false, response: forbidden(c, 'project.configure', detail, words) }
         }
         return current
     }
@@ -545,8 +554,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         problem(c, {
             status: 400,
             code: 'validation.failed',
-            title: 'If-Match not understood',
-            detail: 'Send If-Match with exactly the ETag Grant answered for the revision, such as "0193….3": not a weak (W/) one, and not *, which would act on an edit nobody read.'
+            ...said('validation.failed.if_match', {
+                title: 'If-Match not understood',
+                detail: 'Send If-Match with exactly the ETag Grant answered for the revision, such as "0193….3": not a weak (W/) one, and not *, which would act on an edit nobody read.'
+            })
         })
 
     /**
@@ -619,12 +630,26 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         })
     }
 
+    const badPublishBody = (c: Context, errors: object[]) =>
+        problem(c, {
+            status: 422,
+            code: 'validation.failed',
+            ...said('validation.failed.publish_body', {
+                title: 'The request is not valid',
+                detail: 'Send {} or {"acknowledgeWarnings": true}.'
+            }),
+            errors
+        })
+
     const invalid = (c: Context, prepared: Extract<PreparedPublish, { ok: false }>) =>
         problem(c, {
             status: 422,
             code: 'config.invalid',
-            title: 'The configuration has errors',
-            detail: `${prepared.errors.length} error${prepared.errors.length === 1 ? '' : 's'} must be fixed before it can be published.`,
+            ...said('config.invalid.publish', {
+                params: { n: prepared.errors.length },
+                title: 'The configuration has errors',
+                detail: `${prepared.errors.length} error${prepared.errors.length === 1 ? '' : 's'} must be fixed before it can be published.`
+            }),
             errors: prepared.errors,
             warnings: prepared.warnings
         })
@@ -640,16 +665,22 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     ) {
         const { config } = prepared
         const hash = await documentHash(config)
-        const slugTaken = () =>
-            problem(c, {
+        const slugTaken = () => {
+            const { slug } = config.project
+
+            return problem(c, {
                 status: 409,
                 code: 'project.slug_taken',
-                title: 'Slug taken',
-                detail: `Another project in this organization is ${config.project.slug}.`,
-                hint: approved
-                    ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
-                    : 'Change project.slug in the draft.'
+                ...said(approved ? 'project.slug_taken.approve' : 'project.slug_taken.publish', {
+                    params: { slug },
+                    title: 'Slug taken',
+                    detail: `Another project in this organization is ${slug}.`,
+                    hint: approved
+                        ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
+                        : 'Change project.slug in the draft.'
+                })
             })
+        }
 
         // 12 §6.1, §17.2: published directly or approved, a protected change needs a passkey confirmation. The
         // session is the one read after the body, and the write does not check it: one revoked since still
@@ -661,7 +692,18 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             if (holder && holder.id !== project.id && holder.slug === config.project.slug) return slugTaken()
 
             const what = 'Publishing a change that can affect a protected environment'
-            return problem(c, await stepUpRefusal(options.auth, actor.userId, what, 'send the request again'))
+            const refusal = await stepUpRefusal(options.auth, actor.userId, what, 'send the request again')
+            // The other refusals of step-up are worded where they are shown, or name what the server lacks.
+            if (refusal.code !== 'auth.passkey_required') return problem(c, refusal)
+
+            return problem(c, {
+                ...refusal,
+                ...said('auth.passkey_required.config', {
+                    params: { minutes: SESSION.freshSeconds / 60 },
+                    title: refusal.title,
+                    detail: refusal.detail
+                })
+            })
         }
 
         const result = await store.publish({
@@ -722,11 +764,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 return problem(c, {
                     status: 409,
                     code: 'config.connection_missing',
-                    title: 'Connection deleted',
-                    detail: 'A connection this configuration uses was deleted while it was being published, so nothing was published.',
-                    hint: approved
-                        ? 'Reject the revision with that reason, so its author chooses another connection.'
-                        : 'Choose another connection in the draft, then publish again.'
+                    ...said(
+                        approved ? 'config.connection_missing.approve' : 'config.connection_missing.publish',
+                        {
+                            title: 'Connection deleted',
+                            detail: 'A connection this configuration uses was deleted while it was being published, so nothing was published.',
+                            hint: approved
+                                ? 'Reject the revision with that reason, so its author chooses another connection.'
+                                : 'Choose another connection in the draft, then publish again.'
+                        }
+                    )
                 })
             case 'rebase':
                 return approved ? approvalRebaseRequired(c) : rebaseRequired(c)
@@ -753,16 +800,20 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         problem(c, {
             status: 404,
             code: 'not_found',
-            title: 'Published revision not found',
-            detail: 'Choose a revision from this project’s published history.'
+            ...said('not_found.published_revision', {
+                title: 'Published revision not found',
+                detail: 'Choose a revision from this project’s published history.'
+            })
         })
 
     const revisionUnavailable = (c: Context) =>
         problem(c, {
             status: 503,
             code: 'config.revision_unavailable',
-            title: 'Could not load the published revision',
-            detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+            ...said('config.revision_unavailable', {
+                title: 'Could not load the published revision',
+                detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+            })
         })
 
     // For a builder to say beside a field what it may not be weakened to.
@@ -1050,8 +1101,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The request is not valid',
-                detail: 'Send {"baseRevisionId": "…"}: the revisionId that GET …/config answered.',
+                ...said('validation.failed.restore_body', {
+                    title: 'The request is not valid',
+                    detail: 'Send {"baseRevisionId": "…"}: the revisionId that GET …/config answered.'
+                }),
                 errors: body.issues
             })
 
@@ -1076,32 +1129,49 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
         if (body.value.baseRevisionId.toLowerCase() !== published) return stale()
 
-        const unreadable = (detail: string, hint: string) =>
+        const unreadable = (text: { detail: string; hint: string; words?: Words }) =>
             problem(c, {
                 status: 409,
                 code: 'config.unreadable',
                 title: 'The revision cannot be read',
-                detail,
-                hint
+                ...text
             })
         if (!matchesRevisionHash(source)) {
             const ids = { orgId: access.orgId, projectId: project.id, revisionId: source.id }
             ;(options.log ?? consoleLog).error(ids, 'a stored revision does not match its hash')
             return unreadable(
-                'What is stored for this revision is not what was published, so it was not restored.',
-                'Ask a Grant administrator to check the stored revision.'
+                said('config.unreadable.changed', {
+                    title: 'The revision cannot be read',
+                    detail: 'What is stored for this revision is not what was published, so it was not restored.',
+                    hint: 'Ask a Grant administrator to check the stored revision.'
+                })
             )
         }
         // Found before the write: a draft opened from such a document could not be answered with.
         const notConfiguration = () =>
             unreadable(
-                'What is stored for this revision is not a project configuration, so it was not restored.',
-                'Ask a Grant administrator to check the stored revision.'
+                said('config.unreadable.not_configuration', {
+                    title: 'The revision cannot be read',
+                    detail: 'What is stored for this revision is not a project configuration, so it was not restored.',
+                    hint: 'Ask a Grant administrator to check the stored revision.'
+                })
             )
         if (!isObject(source.document)) return notConfiguration()
         const migrated = migrate(source.document)
-        if (migrated.issue)
-            return unreadable(migrated.issue.message, 'Upgrade Grant, or restore another revision.')
+        if (migrated.issue) {
+            const { code, message, params } = migrated.issue
+            const text = { detail: message, hint: 'Upgrade Grant, or restore another revision.' }
+            // What else is wrong with a version cannot be in a revision that was published.
+            if (code !== 'CFG-107') return unreadable(text)
+
+            return unreadable(
+                said('config.unreadable.newer', {
+                    params: params as ParamsOf<'config.unreadable.newer'>,
+                    title: 'The revision cannot be read',
+                    ...text
+                })
+            )
+        }
         const old = migrated.document.project
         if (!isObject(old)) return notConfiguration()
 
@@ -1169,9 +1239,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             {
                 status: 409,
                 code: 'config.draft_open',
-                title: 'A draft is already open',
-                detail: `Project ${project.slug} has a draft, and restoring would throw its edits away.`,
-                hint: 'Publish it, or discard it with DELETE …/config/draft and its ETag, then restore again.',
+                ...said('config.draft_open', {
+                    params: { project: project.slug },
+                    title: 'A draft is already open',
+                    detail: `Project ${project.slug} has a draft, and restoring would throw its edits away.`,
+                    hint: 'Publish it, or discard it with DELETE …/config/draft and its ETag, then restore again.'
+                }),
                 draftVersion: existing.draftVersion
             },
             { etag: etagOf(existing) }
@@ -1523,8 +1596,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 503,
                     code,
-                    title: `Could not load the ${what}`,
-                    detail: `Nothing was changed. Try again after the store of ${what} is available.`
+                    ...said(code, {
+                        title: `Could not load the ${what}`,
+                        detail: `Nothing was changed. Try again after the store of ${what} is available.`
+                    })
                 })
             }
         }
@@ -1572,8 +1647,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 503,
                     code: 'config.base_read_unavailable',
-                    title: 'Could not load the draft base',
-                    detail: 'Try again after the configuration store is available.'
+                    ...said('config.base_read_unavailable', {
+                        title: 'Could not load the draft base',
+                        detail: 'Try again after the configuration store is available.'
+                    })
                 })
             }
         }
@@ -1589,8 +1666,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 409,
                     code: 'config.base_unavailable',
-                    title: 'The draft base cannot be read',
-                    detail: 'Load the published configuration again. Ask a project admin to investigate if it is still unavailable.'
+                    ...said('config.base_unavailable', {
+                        title: 'The draft base cannot be read',
+                        detail: 'Load the published configuration again. Ask a project admin to investigate if it is still unavailable.'
+                    })
                 })
             }
         }
@@ -1611,15 +1690,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)
 
-        if (!body.ok) {
-            return problem(c, {
-                status: 422,
-                code: 'validation.failed',
-                title: 'The request is not valid',
-                detail: 'Send {} or {"acknowledgeWarnings": true}.',
-                errors: body.issues
-            })
-        }
+        if (!body.ok) return badPublishBody(c, body.issues)
 
         const current = await projectFor(c, 'project.configure')
         if (!current.ok) return current.response
@@ -1627,12 +1698,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current.access.session.user.id !== access.session.user.id ||
             current.access.orgId !== access.orgId ||
             current.project.id !== project.id
-        )
-            return forbidden(
-                c,
-                'project.configure',
-                'Reload the project and sign in again before publishing the revision.'
-            )
+        ) {
+            const { detail, words } = said('auth.forbidden.config_before_publish', {
+                title: 'Needs project.configure',
+                detail: 'Reload the project and sign in again before publishing the revision.'
+            })
+
+            return forbidden(c, 'project.configure', detail, words)
+        }
 
         const draft = await store.getOpenRevision(project.id)
 
@@ -1694,14 +1767,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 summary: prepared.summary,
                 ...callerOf(c, options.clientIp)
             })
+            const why = prepared.requiresApproval
+                ? said('config.submitted.protected', {
+                      detail: 'It can affect a protected environment, so someone else who can publish must approve it.'
+                  })
+                : said('config.submitted.publisher', { detail: 'Someone who can publish must approve it.' })
+
             return c.json(
-                {
-                    status: 'pending_approval',
-                    revisionId: draft.id,
-                    detail: prepared.requiresApproval
-                        ? 'It can affect a protected environment, so someone else who can publish must approve it.'
-                        : 'Someone who can publish must approve it.'
-                } satisfies z.infer<typeof api.awaiting>,
+                { status: 'pending_approval', revisionId: draft.id, ...why } satisfies z.infer<
+                    typeof api.awaiting
+                >,
                 202
             )
         }
@@ -1726,8 +1801,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 response: problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Nothing to approve',
-                    detail: 'This project has no revision with that id waiting for approval.'
+                    ...said('not_found.nothing_to_approve', {
+                        title: 'Nothing to approve',
+                        detail: 'This project has no revision with that id waiting for approval.'
+                    })
                 })
             }
         }
@@ -1758,8 +1835,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 403,
                 code: 'approval.self_approval',
-                title: 'Cannot approve your own change',
-                detail: 'You wrote or submitted this revision. Someone else who can publish must approve it.'
+                ...said('approval.self_approval.config', {
+                    title: 'Cannot approve your own change',
+                    detail: 'You wrote or submitted this revision. Someone else who can publish must approve it.'
+                })
             })
         }
 
@@ -1768,15 +1847,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)
 
-        if (!body.ok) {
-            return problem(c, {
-                status: 422,
-                code: 'validation.failed',
-                title: 'The request is not valid',
-                detail: 'Send {} or {"acknowledgeWarnings": true}.',
-                errors: body.issues
-            })
-        }
+        if (!body.ok) return badPublishBody(c, body.issues)
 
         const current = await projectFor(c, 'project.publish')
         if (!current.ok) return current.response
@@ -1784,12 +1855,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current.access.session.user.id !== userId ||
             current.access.orgId !== access.orgId ||
             current.project.id !== project.id
-        )
-            return forbidden(
-                c,
-                'project.publish',
-                'Reload the project and sign in again before approving the revision.'
-            )
+        ) {
+            const { detail, words } = said('auth.forbidden.config_before_approve', {
+                title: 'Needs project.publish',
+                detail: 'Reload the project and sign in again before approving the revision.'
+            })
+
+            return forbidden(c, 'project.publish', detail, words)
+        }
 
         const base = await readPublishBase(c, current.project, access.orgId, revision.baseRevisionId, true)
         if (!base.ok) return base.response
@@ -1815,8 +1888,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Body too large',
-                detail: 'A rejection can be at most 24 KB: say what to change in up to 2,000 characters.'
+                ...said('request.too_large.rejection', {
+                    title: 'Body too large',
+                    detail: 'A rejection can be at most 24 KB: say what to change in up to 2,000 characters.'
+                })
             })
     })
 
@@ -1832,11 +1907,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const withdrawn = found.revision.editors.includes(found.access.session.user.id)
 
         if (!withdrawn && !found.access.permissions.has('project.publish')) {
-            return forbidden(
-                c,
-                'project.publish',
-                'Only someone who can publish, or who wrote the revision, can send it back.'
-            )
+            const { detail, words } = said('auth.forbidden.config_reject', {
+                title: 'Needs project.publish',
+                detail: 'Only someone who can publish, or who wrote the revision, can send it back.'
+            })
+
+            return forbidden(c, 'project.publish', detail, words)
         }
 
         const refused = await precondition(c, found.access.orgId, found.revision)
@@ -1853,8 +1929,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'A reason is needed',
-                detail: 'Say what to change: {"reason": "…"} (up to 2,000 characters, without U+0000).',
+                ...said('validation.failed.rejection_reason', {
+                    title: 'A reason is needed',
+                    detail: 'Say what to change: {"reason": "…"} (up to 2,000 characters, without U+0000).'
+                }),
                 errors: body.ok
                     ? [{ pointer: '/reason', code: 'required', message: 'Required to reject' }]
                     : body.issues
@@ -1870,8 +1948,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current.access.session.user.id !== access.session.user.id ||
             current.access.orgId !== access.orgId ||
             current.project.id !== project.id
-        )
-            return forbidden(c, 'project.configure', 'Sign in again before deciding the revision.')
+        ) {
+            const { detail, words } = said('auth.forbidden.config_decide', {
+                title: 'Needs project.configure',
+                detail: 'Sign in again before deciding the revision.'
+            })
+
+            return forbidden(c, 'project.configure', detail, words)
+        }
 
         // A withdrawal is not a review: the draft carries no rejection, and the event says what happened.
         const rejected = await store.rejectApproval(

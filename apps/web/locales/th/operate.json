@@ -603,7 +603,7 @@
         "passkeyRequired": "Action นี้ต้องยืนยันด้วย Passkey และคุณยังไม่มี Passkey จึงไม่มีอะไรได้รัน เพิ่ม Passkey แล้วกด รัน {label} อีกครั้ง",
         "passkeyUnavailable": "Action นี้ต้องยืนยันด้วย Passkey แต่เซิร์ฟเวอร์นี้รับ Passkey ไม่ได้ จึงไม่มีอะไรได้รัน ขอให้ผู้ดูแล Grant แก้ไข",
         "confirmChanged": "การยืนยันที่ Action นี้ต้องใช้เปลี่ยนแล้ว กด รัน {label} อีกครั้ง",
-        "confirmLost": "Grant ไม่ได้รับการยืนยัน กด รัน {label} อีกครั้ง หากเกิดซ้ำ ถามผู้ดูแลระบบว่ามี proxy หน้า Grant ที่ตัด header X-Grant-Confirm หรือไม่",
+        "confirmLost": "Grant ไม่ได้รับการยืนยัน กด รัน {label} อีกครั้ง หากเกิดซ้ำ ถามผู้ดูแลระบบ Grant ว่ามี proxy หน้า Grant ที่ตัด header X-Grant-Confirm หรือไม่",
         "confirmWordsChanged": "คำที่ต้องพิมพ์เปลี่ยนแล้ว พิมพ์คำที่แสดงด้านบน แล้วกด รัน {label} อีกครั้ง",
         "notToldUnreachable": "ติดต่อ Grant ไม่ได้ ตรวจการเชื่อมต่อ แล้วตรวจอีกครั้ง",
         "notToldServer": "Grant ยังบอกไม่ได้ ตรวจอีกครั้งในอีกสักครู่",

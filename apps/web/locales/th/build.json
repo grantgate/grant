@@ -1713,7 +1713,7 @@
         "secretRunNone": "Run ไม่มีค่าให้ใช้ จึงจะล้มเหลว",
         "secretNotAllowed": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้แล้ว ค่านี้จึงไม่ถูกส่งไปที่ใด ลบค่าได้ หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
         "secretProtected": "ค่านี้ไปถึงหรืออาจไปถึง Environment แบบ Protected จึงเปลี่ยนได้เฉพาะผู้ดูแลโปรเจกต์",
-        "secretStepUp": "การเปลี่ยนค่านี้ต้องยืนยันด้วย passkey",
+        "secretStepUp": "การเปลี่ยนค่านี้ต้องยืนยันด้วย Passkey",
         "secretArchived": "โปรเจกต์นี้ถูก Archive แล้ว จึงเปลี่ยน Secret ไม่ได้",
         "secretSet": "ตั้งค่า",
         "secretReplace": "แทนที่ค่า",

@@ -140,7 +140,8 @@ export const nowPublished = z.strictObject({
 export const awaiting = z.strictObject({
     status: z.literal('pending_approval'),
     revisionId: z.string(),
-    detail: z.string()
+    detail: z.string(),
+    words: words.optional()
 })
 
 export const sentBack = z.strictObject({
