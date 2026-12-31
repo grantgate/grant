@@ -257,6 +257,33 @@ describe('the Audit page', () => {
         expect(text()).toContain('OLD_KEY')
     })
 
+    it('says which limits of a connection changed, from and to', async () => {
+        server.permissions = ['audit.read']
+        server.audit = [
+            item({
+                action: 'connection.limited',
+                subject: { type: 'connection', id: 'c-1', name: 'Deploy API' },
+                project: null,
+                payload: {
+                    name: 'Deploy API',
+                    projects: { before: null, after: [{ id: 'p-web', slug: 'web' }, { id: 'p-gone' }] },
+                    protectedOnly: { before: false, after: true }
+                }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+
+        expect(text()).toContain('Alex changed who may use')
+        expect(text()).toContain('Deploy API')
+        await press('Details')
+        expect(text()).toContain('Projects that may use it')
+        expect(text()).toContain('every project changed to web and p-gone')
+        expect(text()).toContain('Protected environments only')
+        expect(text()).toContain('off changed to on')
+    })
+
     it('says when a role change left no roles, in a sentence of its own', async () => {
         server.permissions = ['audit.read']
         server.audit = [

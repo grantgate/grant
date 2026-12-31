@@ -8,7 +8,7 @@ import type { AuthConfig } from '@grantgate/auth'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { AUDIT_ACTOR_TYPES, type AuditActorType, type AuditStore } from '@grantgate/db'
 import { type Caller, MAX_USER_AGENT } from './client-ip.ts'
-import type { ConnectionEvent } from './connections.ts'
+import type { ConnectionEvent, ConnectionLimitEvent } from './connections.ts'
 import type { InvitationEvent } from './invitations.ts'
 import type { LegacyReleaseEvent } from './legacy-release-settings-routes.ts'
 import type { ProjectAccessEvent } from './project-access.ts'
@@ -50,6 +50,7 @@ export type AuditEvent =
     | MemberRemovedEvent
     | MemberRoleChangedEvent
     | ConnectionEvent
+    | ConnectionLimitEvent
     | ProjectSecretEvent
     | TokenEvent
     | LegacyReleaseEvent
@@ -215,6 +216,19 @@ function described(event: AuditEvent): {
                     ...(event.name !== undefined && { name: event.name }),
                     ...(event.secretsWritten && { secretsWritten: event.secretsWritten }),
                     ...(event.secretsRemoved && { secretsRemoved: event.secretsRemoved })
+                }
+            }
+        case 'connection.limited':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'connection',
+                subjectId: event.connectionId,
+                projectId: null,
+                payload: {
+                    name: event.name,
+                    ...(event.projects && { projects: event.projects }),
+                    ...(event.protectedOnly && { protectedOnly: event.protectedOnly })
                 }
             }
         case 'secret.written':

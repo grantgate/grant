@@ -53,6 +53,7 @@ export const AUDIT_GROUPS: ReadonlyArray<{
         actions: [
             'connection.created',
             'connection.updated',
+            'connection.limited',
             'connection.deleted',
             'secret.written',
             'secret.deleted',
@@ -98,6 +99,7 @@ export const AUDIT_SENTENCE_KEYS = {
     'org.member.role_changed': 'sentence.memberRoleChanged',
     'connection.created': 'sentence.connectionCreated',
     'connection.updated': 'sentence.connectionUpdated',
+    'connection.limited': 'sentence.connectionLimited',
     'connection.deleted': 'sentence.connectionDeleted',
     'secret.written': 'sentence.secretWritten',
     'secret.deleted': 'sentence.secretDeleted',
@@ -137,6 +139,7 @@ export const AUDIT_ACTION_LABELS = {
     'org.member.role_changed': 'actions.memberRoleChanged',
     'connection.created': 'actions.connectionCreated',
     'connection.updated': 'actions.connectionUpdated',
+    'connection.limited': 'actions.connectionLimited',
     'connection.deleted': 'actions.connectionDeleted',
     'secret.written': 'actions.secretWritten',
     'secret.deleted': 'actions.secretDeleted',
@@ -580,6 +583,7 @@ export function AuditSentence({
             break
         case 'connection.created':
         case 'connection.updated':
+        case 'connection.limited':
         case 'connection.deleted':
             values = { actor, connection: <ConnectionName item={item} t={t} /> }
             break

@@ -171,6 +171,9 @@ The first upgrade to a version that sends runs needs more care. A new `all` repl
 one answers a workflow’s report with 401, so that report is lost. Stop the old `all` replicas before the first
 new one starts, or split into `web` and `worker` first and upgrade `web` first.
 
+A server of a version before the limits on who may use a connection ignores them, so do not run one beside or
+roll back to one after setting a limit.
+
 ## Repository layout
 
 ```text

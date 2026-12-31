@@ -13,7 +13,7 @@ import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
-import type { ConnectionEvent } from './connections.ts'
+import type { ConnectionEvent, ConnectionLimitEvent } from './connections.ts'
 import { connectorLogger, memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry, MODULES, registryOf } from './connectors.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
@@ -56,12 +56,15 @@ const documentOf = (connection: string) => ({
     ]
 })
 
+/** A connection as a member who does not manage connections reads it: without who may use it. */
+const asMember = ({ projectIds: _theirs, ...view }: View & { projectIds?: unknown }) => view
+
 describe('connections over HTTP', () => {
     let dir: string
     let store: Store
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
-    let events: ConnectionEvent[]
+    let events: (ConnectionEvent | ConnectionLimitEvent)[]
     let removed: ProjectSecretEvent[]
     const org = ids.next()
     const otherOrg = ids.next()
@@ -205,8 +208,8 @@ describe('connections over HTTP', () => {
         const listed = await (await call(member, 'GET', '')).text()
         const one = await (await call(member, 'GET', `/${view.id}`)).text()
 
-        expect(JSON.parse(listed)).toEqual({ items: [view] })
-        expect(JSON.parse(one)).toEqual(view)
+        expect(JSON.parse(listed)).toEqual({ items: [asMember(view)] })
+        expect(JSON.parse(one)).toEqual(asMember(view))
 
         for (const body of [text, listed, one, JSON.stringify(events)]) {
             expect(body).not.toContain('PRIVATE KEY')
@@ -229,7 +232,7 @@ describe('connections over HTTP', () => {
 
         const one = await call(person({ [org]: 'member' }), 'GET', `/${chat.id}`)
 
-        expect(await one.json()).toEqual(chat)
+        expect(await one.json()).toEqual(asMember(chat))
     })
 
     it('offers the kinds this server has connectors for', async () => {
@@ -363,8 +366,23 @@ describe('connections over HTTP', () => {
             { id: theirs.id, expectedRowVersion: 1, projectIds: [other], by: ids.next(), now }
         )
         const member = person({ [org]: 'member' })
-        const allowed = async (query: string) => {
-            const response = await call(member, 'GET', query)
+        const builder = person({ [org]: 'member' })
+        for (const projectId of [web, other]) {
+            await store.setProjectRoles(
+                { orgId: org },
+                {
+                    projectId,
+                    userId: builder.cookie.split('=')[1] as string,
+                    roles: ['builder'],
+                    expiresAt: null,
+                    ids: [ids.next()],
+                    by: ids.next(),
+                    now
+                }
+            )
+        }
+        const allowed = async (query: string, who = builder) => {
+            const response = await call(who, 'GET', query)
 
             expect(response.status).toBe(200)
             const { items } = (await response.json()) as { items: (View & { projectMayUse?: boolean })[] }
@@ -375,6 +393,11 @@ describe('connections over HTTP', () => {
 
         expect(await allowed('?project=web')).toEqual({ [open.id]: true, [theirs.id]: false })
         expect(await allowed(`?project=${other}`)).toEqual({ [open.id]: true, [theirs.id]: true })
+        // Who does not configure the project is not told: asked of each, it would give the list away.
+        expect(await allowed('?project=web', member)).toEqual({
+            [open.id]: undefined,
+            [theirs.id]: undefined
+        })
         // Whether one being created may, which no list can name yet: never the list itself.
         const all = (await (await call(member, 'GET', '')).json()) as {
             items: (View & { everyProject: boolean })[]

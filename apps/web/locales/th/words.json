@@ -72,6 +72,10 @@
             "secret": {
                 "title": "ยืนยันด้วย Passkey",
                 "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
+            },
+            "limits": {
+                "title": "ยืนยันด้วย Passkey",
+                "detail": "การผ่อนข้อจำกัดว่าใครใช้ Connection ได้ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "passkey_required": {
@@ -86,6 +90,10 @@
             "secret": {
                 "title": "เพิ่ม Passkey ก่อน",
                 "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
+            },
+            "limits": {
+                "title": "เพิ่ม Passkey ก่อน",
+                "detail": "การผ่อนข้อจำกัดว่าใครใช้ Connection ได้ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "organization_changed": {
@@ -527,6 +535,13 @@
     },
     "validation": {
         "failed": {
+            "connection_limits": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "โปรเจกต์ที่เลือกให้ใช้ Connection นี้ต้องเป็นโปรเจกต์ขององค์กรนี้"
+            },
+            "connection_project": {
+                "message": "องค์กรนี้ไม่มีโปรเจกต์ {id}"
+            },
             "inputs": {
                 "title": "ค่าที่กรอกยังไม่ถูกต้อง",
                 "detail": "แก้ช่องที่ระบุไว้ แล้วลองใหม่"

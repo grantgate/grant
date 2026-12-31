@@ -536,6 +536,10 @@ export interface ConnectionView extends ConnectionSummary {
     config: Record<string, unknown>
     /** Every project may use it, also one that is created later. */
     everyProject: boolean
+    /** For owners and admins: the projects that may use it, null for every project. */
+    projectIds?: string[] | null
+    /** Its actions are sent only to protected environments. */
+    protectedOnly: boolean
     statusDetail: string | null
     connectorVersion: string
     lastCheckedAt: string | null
