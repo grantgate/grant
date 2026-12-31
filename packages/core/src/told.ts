@@ -36,3 +36,6 @@ export const worded = ({ message, words }: Told): { message: string; words: Word
 
 /** What a check of names finds, before it has a place. */
 export type Found = Pick<Issue, 'code' | 'severity' | 'message'> & { words?: Words | Joined }
+
+/** An engine's finding, or one like it, whose words may by then name several sentences. */
+export type Finding = Omit<Issue, 'words'> & Pick<Found, 'words'>

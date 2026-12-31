@@ -27,14 +27,7 @@ import {
     validateReferences,
     type Written
 } from '@grantgate/config-model'
-import {
-    type ContextId,
-    checkTemplate,
-    compileCel,
-    type Issue,
-    parseTemplate,
-    type Target
-} from '@grantgate/expression'
+import { type ContextId, checkTemplate, compileCel, parseTemplate, type Target } from '@grantgate/expression'
 import { said, type Words } from '@grantgate/words'
 import { conditionListCheck } from './condition-lists.ts'
 import { type ConditionPlace, conditionNameCheck, reasonNameCheck } from './condition-names.ts'
@@ -50,7 +43,7 @@ import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { named, secretReads } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
-import { type Found, piece, told, worded } from './told.ts'
+import { type Finding, type Found, piece, told, worded } from './told.ts'
 import { unavailableIssues } from './unavailable.ts'
 import { variableNameCheck } from './variable-names.ts'
 
@@ -319,7 +312,7 @@ function expressionJudge(config: ProjectConfig, requireBound: boolean) {
     const conditionResults = conditionResultCheck(config)
     const conditionLists = conditionListCheck(config)
 
-    return (expression: Expression, report: (found: Issue & Found, forDraft?: boolean) => void) => {
+    return (expression: Expression, report: (found: Finding, forDraft?: boolean) => void) => {
         if (expression.target === undefined) {
             // What a condition means is checked more closely than when some were published, so the new draft
             // is to repair those. One that does not parse was never taken; nor was what is not allowed

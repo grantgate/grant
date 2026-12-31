@@ -21,7 +21,6 @@ import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@gran
 import {
     CONTEXTS,
     compileCel,
-    type Issue,
     judgeNames,
     mentionedNames,
     type NameRead,
@@ -54,7 +53,7 @@ import {
     textOn,
     written
 } from './template-names.ts'
-import { type Found, nothing, piece, type Told, told, worded } from './told.ts'
+import { type Finding, type Found, nothing, piece, type Told, told, worded } from './told.ts'
 
 export type ConditionPlace =
     | { context: 'rule.when'; rule: Rule }
@@ -884,12 +883,12 @@ export function reasonNameCheck(config: ProjectConfig) {
         }
     }
 
-    return (rule: Rule, ast: TemplateAst): Array<Issue & Pick<Found, 'words'>> => {
+    return (rule: Rule, ast: TemplateAst): Finding[] => {
         const scope = scopeOf({ context: 'rule.when', rule })
 
         if (!scope) return []
 
-        return ast.parts.flatMap((part): Array<Issue & Pick<Found, 'words'>> => {
+        return ast.parts.flatMap((part): Finding[] => {
             // What a reason may not read at all is the context check's to refuse.
             if (part.kind !== 'interpolation' || !readable.includes(part.path[0] as string)) return []
 

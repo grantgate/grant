@@ -501,6 +501,14 @@ describe('the nearest name there is', () => {
 
         expect(errors.map(({ message }) => message).join()).toContain('Did you mean `secrets`?')
         expect(said('{{ secret.TOKEN }}')).not.toContain('Did you mean')
+        // The engine's sentence by its id, and then the one that says which was meant.
+        expect(errors.find(({ code }) => code === 'TPL-110')?.words).toEqual({
+            message: [
+                { id: 'config.header_at', params: { at: 1, length: 13 } },
+                { id: 'TPL-110.namespace', params: { name: 'secret' } },
+                { id: 'suggest.meant', params: { name: 'secrets' } }
+            ]
+        })
     })
 
     it.each([

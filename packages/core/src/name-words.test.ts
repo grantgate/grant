@@ -170,11 +170,11 @@ describe('what names the sentences of a finding about names', () => {
         ])
     })
 
-    it('quotes the compiler before the namespace that was probably meant', () => {
+    it('names what the compiler says before the namespace that was probably meant', () => {
         const [finding] = about({ mapping: '{{ relase.tag }}' })
-        const [quoted, meant] = (finding as { words: { message: unknown[] } }).words.message
+        const [first, meant] = (finding as { words: { message: unknown[] } }).words.message
 
-        expect(quoted).toEqual({ english: expect.stringMatching(/relase.*\.$/) })
+        expect(first).toEqual({ id: 'TPL-110.namespace', params: { name: 'relase' } })
         expect(meant).toEqual({ id: 'suggest.meant', params: { name: 'release' } })
     })
 
