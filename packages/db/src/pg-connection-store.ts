@@ -5,15 +5,17 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, inArray, isNull, like, lt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, asc, eq, getColumns, inArray, isNull, like, lt, ne, notExists, or, sql } from 'drizzle-orm'
 import { isMissingConnection, isUuid, sameId } from './config-store.ts'
 import {
     type ConnectionRow,
     type ConnectionStore,
     type ConnectionUpdate,
     connectionScope,
+    keptProjectIds,
     type NewConnection,
     pickInbound,
+    readProjectIds,
     type SealedSecretRow,
     type SecretMeta,
     untested
@@ -22,10 +24,14 @@ import type { PgDb, Tx } from './pg-store.ts'
 import { projectScopeEnding, removalOf } from './project-secret-store.ts'
 import { connection, projectConnectionUsage, secret } from './schema/pg.ts'
 
-type Row = typeof connection.$inferSelect
+/** Every column, the list of projects as its text: a JSON `null` is not to be read as no value. */
+const columns = { ...getColumns(connection), projectIds: sql<string | null>`${connection.projectIds}::text` }
+
+type Row = Omit<typeof connection.$inferSelect, 'projectIds'> & { projectIds: string | null }
 
 const toRow = ({ opToken: _token, ...row }: Row, secrets: SecretMeta[]): ConnectionRow => ({
     ...row,
+    projectIds: readProjectIds(row.projectIds),
     config: row.config as Record<string, unknown>,
     status: row.status as ConnectionStatus,
     secrets
@@ -93,7 +99,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
         const id = sameId(given)
 
         const [row] = await db
-            .select()
+            .select(columns)
             .from(connection)
             .where(and(eq(connection.orgId, scope.orgId), eq(connection.id, id)))
             .limit(1)
@@ -136,7 +142,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             }
 
             const rows = await db
-                .select()
+                .select(columns)
                 .from(connection)
                 .where(eq(connection.orgId, scope.orgId))
                 .orderBy(asc(connection.name))
@@ -156,7 +162,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             }
 
             const [row] = await db
-                .select()
+                .select(columns)
                 .from(connection)
                 .where(eq(connection.id, sameId(given)))
                 .limit(1)
@@ -186,6 +192,8 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                     config: input.config,
                     connectorVersion: input.connectorVersion,
                     createdBy: input.createdBy,
+                    projectIds: keptProjectIds(input.projectIds),
+                    protectedOnly: input.protectedOnly,
                     createdAt: input.now,
                     updatedAt: input.now
                 })
@@ -245,6 +253,8 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                     .set({
                         name: update.name,
                         config: update.config,
+                        projectIds: keptProjectIds(update.projectIds),
+                        protectedOnly: update.protectedOnly,
                         ...(untested(update) && {
                             status: sql`CASE WHEN ${connection.status} = 'disabled' THEN ${connection.status} ELSE 'pending' END`,
                             statusDetail: null,

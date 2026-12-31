@@ -545,6 +545,11 @@ export const connection = sqliteTable(
         connectorVersion: text('connector_version').notNull(),
         lastCheckedAt: text('last_checked_at'),
         createdBy: text('created_by'),
+        // The projects that may use it, a JSON list of ids; null is every project. No json_valid check, as
+        // adding one rebuilds the table: what is not such a list is read as no project.
+        projectIds: text('project_ids'),
+        // Its actions are sent only to a protected environment. A number, so that all but 0 reads as that.
+        protectedOnly: integer('protected_only').notNull().default(0),
         // Up by one on every write: an update that read an older one loses, and writes none of its secrets.
         rowVersion: integer('row_version').notNull().default(1),
         // As on release: lets the secret writes of the same atomic group tell that their own write won.
