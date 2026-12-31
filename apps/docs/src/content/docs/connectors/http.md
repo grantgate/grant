@@ -36,7 +36,10 @@ of the connection's own secret of the name. No other project is affected.
   that lost one then uses the connection's own secret of the name, where there is one. Deleting the connection
   deletes them.
 - **Deleting** a value is refused while the published configuration reads the name and the connection keeps
-  none of that name.
+  none of that name. Where the project may no longer use the connection, the value can always be deleted by
+  those who may set it.
+- **Who set each value** is listed with it. The name is what the account calls itself. Who may manage access to
+  the project is shown its email address too, where the account has proved it.
 - **A name neither keeps** is a warning when publishing. A run that needs it stops before anything is sent.
 - **A value written before it was protected** may be anyone’s who could set it then, and it is what production
   would be sent. Validating, publishing and approving warn of it (`CFG-719`) where an action that can reach a

@@ -315,7 +315,8 @@ describe("a project's secrets over HTTP", () => {
                     name: 'API_TOKEN',
                     updatedAt: now.toISOString(),
                     updatedBy: owner.id,
-                    updatedByName: 'owner'
+                    updatedByName: 'owner',
+                    updatedByEmail: null
                 }
             ],
             connections: [
@@ -406,7 +407,8 @@ describe("a project's secrets over HTTP", () => {
             name: 'API_TOKEN',
             version: 1,
             fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/),
-            updatedByName: 'owner'
+            updatedByName: 'owner',
+            updatedByEmail: null
         })
 
         const listed = await (await list(owner)).text()
@@ -632,6 +634,48 @@ describe("a project's secrets over HTTP", () => {
 
         expect((await drop(owner, 'API_TOKEN', value)).status).toBe(204)
         expect(await connections()).toEqual([])
+    })
+
+    it('deletes a value the published configuration reads where the project may not use the connection', async () => {
+        const value = await kept('PROD_TOKEN')
+
+        await publish()
+        expect(await code(await drop(owner, 'PROD_TOKEN', value))).toEqual([409, 'secret.in_use'])
+        await limit([])
+
+        expect((await drop(owner, 'PROD_TOKEN', value)).status).toBe(204)
+        expect(await names()).toEqual([])
+    })
+
+    it('says who set a value by a proved address only to who may see addresses in the project', async () => {
+        const address = 'mallory@acme.test'
+        const account = { id: owner.id, name: 'Alice” (owner)', email: address, emailVerified: true }
+        // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect's auth database as unknown.
+        const { db, schema } = store.authDatabase as any
+        db.insert(schema.auth_user)
+            .values({ ...account, createdAt: now, updatedAt: now })
+            .onConflictDoUpdate({ target: schema.auth_user.id, set: account })
+            .run()
+        const value = await kept('API_TOKEN')
+        const told = async (who: Who) => {
+            const [item] = ((await (await list(who)).json()) as { items: object[] }).items
+
+            return item
+        }
+        const chosen = { updatedByName: "Alice' (owner)" }
+
+        for (const who of [owner, person('admin'), await holding('project_admin')]) {
+            expect(await told(who)).toMatchObject({ ...chosen, updatedByEmail: address })
+        }
+        const builder = await holding('builder')
+        expect(await told(builder)).toMatchObject({ ...chosen, updatedByEmail: null })
+        expect(JSON.stringify(await told(builder))).not.toContain(address)
+
+        // What a write answers is under the same rule.
+        const same = await put(builder, 'API_TOKEN', { replaces: sawOf(value) })
+        expect(same.status).toBe(200)
+        expect(await same.json()).toMatchObject({ updatedByEmail: null })
+        expect(JSON.stringify(events)).not.toContain(address)
     })
 
     it('is set by those who may list it, and by no other', async () => {

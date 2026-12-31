@@ -23,6 +23,7 @@ import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { accountName } from './account-name.ts'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type ClientIp, callerOf } from './client-ip.ts'
@@ -61,7 +62,7 @@ export interface ProjectSecretOptions {
         Pick<ProjectRoleStore, 'projectRolesOf'> &
         Pick<ConnectionStore, 'getConnection' | 'listConnections'> &
         ProjectSecretStore &
-        Pick<RunReadStore, 'listUserNames'>
+        Pick<RunReadStore, 'listUserIdentities'>
     vault: ProjectSecretVault
     clock: Clock
     ids: IdGenerator
@@ -102,6 +103,8 @@ interface Target {
     name: string
     /** The value the project keeps now, if any. */
     existing: ProjectSecretMeta | undefined
+    /** Whether the caller may see the addresses of the accounts named to them. */
+    addresses: boolean
 }
 
 type Found<T> = { ok: true; value: T } | { ok: false; response: Response }
@@ -115,7 +118,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
     /** The caller, the project they name, and that they may write its secrets; `admin` for protected ones. */
     async function writerFor(
         c: Context
-    ): Promise<Found<{ access: OrgAccess; project: ProjectRow; admin: boolean }>> {
+    ): Promise<Found<{ access: OrgAccess; project: ProjectRow; admin: boolean; addresses: boolean }>> {
         const allowed = await orgAccess(c, auth)
 
         if (!allowed.ok) {
@@ -146,9 +149,13 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return refused(forbidden(c, 'secret.write', text.detail, text.words))
         }
 
+        const addresses =
+            access.permissions.has('project.access.manage') ||
+            permissionsOfProjectRoles(held).has('project.access.manage')
+
         return {
             ok: true,
-            value: { access, project, admin: ofOrganization || held.includes('project_admin') }
+            value: { access, project, admin: ofOrganization || held.includes('project_admin'), addresses }
         }
     }
 
@@ -178,7 +185,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return writer
         }
 
-        const { access, project, admin } = writer.value
+        const { access, project, admin, addresses } = writer.value
         const name = c.req.param('name') ?? ''
 
         if (!SECRET_NAME.test(name)) {
@@ -221,13 +228,16 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
         const existing = kept.find((value) => value.connectionId === connection.id && value.name === name)
 
-        return { ok: true, value: { access, project, connection, name, existing } }
+        return { ok: true, value: { access, project, connection, name, existing, addresses } }
     }
 
     /** What may be shown of values: never one of them. */
-    async function views(values: readonly ProjectSecretMeta[]) {
+    async function views(values: readonly ProjectSecretMeta[], addresses: boolean) {
         const writers = [...new Set(values.flatMap((value) => (value.updatedBy ? [value.updatedBy] : [])))]
-        const names = new Map((await store.listUserNames(writers)).map(({ id, name }) => [id, name]))
+        const accounts = new Map(
+            (await store.listUserIdentities(writers)).map((account) => [account.id, account])
+        )
+        const named = (id: string | null) => accountName(id ? accounts.get(id) : undefined, addresses)
 
         return values.map((value) => ({
             id: value.id,
@@ -237,7 +247,8 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             fingerprint: value.fingerprint,
             updatedAt: value.updatedAt.toISOString(),
             updatedBy: value.updatedBy,
-            updatedByName: (value.updatedBy && names.get(value.updatedBy)) || null
+            updatedByName: named(value.updatedBy).name ?? null,
+            updatedByEmail: named(value.updatedBy).email ?? null
         }))
     }
 
@@ -299,7 +310,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return writer.response
         }
 
-        const { access, project, admin } = writer.value
+        const { access, project, admin, addresses } = writer.value
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
         const connections = (await store.listConnections({ orgId: access.orgId })).flatMap((connection) => {
             const manifest = registry.get(connection.kind)
@@ -324,7 +335,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
 
         c.header('cache-control', 'no-store')
         return c.json({
-            items: await views(kept),
+            items: await views(kept, addresses),
             connections,
             places: await places(access, project.id, admin, connections, kept)
         } satisfies z.infer<typeof api.secrets>)
@@ -426,7 +437,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             }
 
             if (vault.holdsFor(sealedFor(kept.id, kept.version), kept, value)) {
-                const [same] = await views([existing])
+                const [same] = await views([existing], target.addresses)
 
                 return c.json(same satisfies z.infer<typeof api.secret> | undefined)
             }
@@ -478,17 +489,20 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
 
         tell(c, 'secret.written', target, item)
 
-        const [written] = await views([
-            {
-                connectionId: connection.id,
-                id,
-                name,
-                version: next,
-                fingerprint: item.fingerprint,
-                updatedAt: now,
-                updatedBy: by
-            }
-        ])
+        const [written] = await views(
+            [
+                {
+                    connectionId: connection.id,
+                    id,
+                    name,
+                    version: next,
+                    fingerprint: item.fingerprint,
+                    updatedAt: now,
+                    updatedBy: by
+                }
+            ],
+            target.addresses
+        )
 
         return c.json(written satisfies z.infer<typeof api.secret> | undefined)
     })
@@ -527,11 +541,13 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return changed(c)
         }
 
-        // Without a value of its own the connection keeps, what is published could no longer run.
+        // Without a value of its own the connection keeps, what is published could no longer run. Where the
+        // project may not use the connection, nothing runs through it as it is, so the value can go.
         const published = await store.getPublished(project.id)
 
         if (
             published &&
+            !connectionRefusal(connection, project.id, 'not_judged') &&
             !connection.secrets.some((secret) => secret.name === name) &&
             secretUse([published.document], connection.id, name).read
         ) {

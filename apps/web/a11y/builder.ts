@@ -282,7 +282,8 @@ export const builderArea: Area = {
                 fingerprint: '1a2b3c4d',
                 updatedAt: AT,
                 updatedBy: 'u-alice',
-                updatedByName: 'Alice Moreau'
+                updatedByName: 'Alice Moreau',
+                updatedByEmail: null
             }
             const connection = {
                 id: HTTP,

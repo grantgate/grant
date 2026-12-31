@@ -18,6 +18,16 @@ import { ErrorNote, useShown } from '../ui.tsx'
 import { useBuilder } from './configure.tsx'
 import { timeText } from './shown.ts'
 
+/** Which sentence says who set a value: a name is the account's own choice, and is said to be. */
+const setBy = ({ updatedByName: name, updatedByEmail: email }: ProjectSecretValue) =>
+    name && email
+        ? 'secretValueBoth'
+        : name
+          ? 'secretValueChosen'
+          : email
+            ? 'secretValue'
+            : 'secretValueUnnamed'
+
 /** Where the list of a project's values is cached. */
 export const secretsKey = (organization: string, project: string) => [
     'project-secrets',
@@ -75,10 +85,11 @@ export function ValueAt({
             )}
             <p>
                 {value
-                    ? t(value.updatedByName ? 'variables.secretValue' : 'variables.secretValueUnnamed', {
+                    ? t(`variables.${setBy(value)}`, {
                           version: value.version,
                           fingerprint: value.fingerprint,
-                          who: value.updatedByName,
+                          email: value.updatedByEmail,
+                          name: value.updatedByName,
                           when: timeText(value.updatedAt)
                       })
                     : t('variables.secretNoValue')}

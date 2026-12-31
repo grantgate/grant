@@ -12,8 +12,16 @@ export const secret = z.strictObject({
     fingerprint: z.string(),
     updatedAt: z.iso.datetime(),
     updatedBy: z.string().nullable(),
-    /** The name of the account that set it, or null when it is gone. */
-    updatedByName: z.string().nullable()
+    updatedByName: z
+        .string()
+        .nullable()
+        .describe('The name the account that set it chose for itself, or null where it has none or is gone.'),
+    updatedByEmail: z
+        .string()
+        .nullable()
+        .describe(
+            'Its address, only to who may manage access to the project and where the account has proved it.'
+        )
 })
 
 /** A connection a project may keep values for, as the values would be sent from it now. */

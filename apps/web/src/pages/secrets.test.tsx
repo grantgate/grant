@@ -250,7 +250,8 @@ const VALUE = {
     fingerprint: 'beefbeef',
     updatedAt: '2026-12-11T09:00:00.000Z',
     updatedBy: 'u-2',
-    updatedByName: 'Kim'
+    updatedByName: 'Kim',
+    updatedByEmail: null
 }
 const at = (change: 'allowed' | 'step_up' | 'protected') => [
     { connectionId: HTTP, name: 'DEPLOY_KEY', change }
@@ -294,6 +295,18 @@ const held = () =>
     ].join('\n')
 
 describe('the values a project keeps of its secrets', () => {
+    it.each([
+        ['Kim', 'kim@acme.test', 'set on ', ' by kim@acme.test, which calls itself “Kim”.'],
+        [null, 'kim@acme.test', 'set by kim@acme.test on ', '.'],
+        [null, null, 'Version 2, fingerprint beefbeef, set on ', '.']
+    ])('say who set one by the name %s and the address %s', async (name, email, ...said) => {
+        connected()
+        listed({ items: [{ ...VALUE, updatedByName: name, updatedByEmail: email }] })
+        await open()
+
+        for (const words of said) expect(row('DEPLOY_KEY')).toContain(words)
+    })
+
     it('show where each goes, and which value a run would use', async () => {
         connected()
         listed({ items: [VALUE] })
@@ -302,7 +315,8 @@ describe('the values a project keeps of its secrets', () => {
         for (const said of [
             'Through Deploy API',
             'Sent to https://deploy.example.com',
-            'Version 2, fingerprint beefbeef, set by Kim on ',
+            'Version 2, fingerprint beefbeef, set on ',
+            ' by an account that calls itself “Kim”.',
             'A run uses this project’s value.',
             'This project keeps it for Deploy API.'
         ]) {
