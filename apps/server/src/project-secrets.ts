@@ -1,39 +1,119 @@
 // SPDX-License-Identifier: Apache-2.0
-// A project's own secret values over HTTP, for a person signed in to the dashboard: project admins and
-// builders of the project, and the organization's owners and admins. Nothing here returns or records a value.
+// A project's own secret values over HTTP, for a person signed in to the dashboard. A value comes in and is
+// sealed; nothing here returns, logs or records one. What is refused is told without anything of the
+// request's body. Who may write is asked twice (project admins and builders, and the organization's owners
+// and admins), and a name that may reach a protected environment takes a project admin, confirmed with a
+// passkey.
 
-import { permissionsOfProjectRoles } from '@grantgate/auth'
-import type { Clock } from '@grantgate/core'
-import type {
-    ConfigStore,
-    ProjectRoleStore,
-    ProjectSecretMeta,
-    ProjectSecretStore,
-    RunReadStore
+import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
+import { type Clock, type IdGenerator, secretUse } from '@grantgate/core'
+import {
+    type ConfigStore,
+    type ConnectionRow,
+    type ConnectionStore,
+    MAX_PROJECT_SECRETS,
+    type ProjectRoleStore,
+    type ProjectRow,
+    type ProjectSecretMeta,
+    type ProjectSecretStore,
+    type RunReadStore
 } from '@grantgate/db'
 import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
-import type { z } from 'zod'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
 import { describe } from './api-docs.ts'
-import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
-import { noProject } from './project-secret-refusals.ts'
+import { readBody } from './body.ts'
+import { type ClientIp, callerOf } from './client-ip.ts'
+import { keepsProjectSecrets } from './connection-form.ts'
+import { SECRET_NAME, secretValue } from './connections.ts'
+import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
+import {
+    forbidden,
+    type OrgAccess,
+    type OrgAuth,
+    orgAccess,
+    stepUpRefusal,
+    wordedStepUp
+} from './org-access.ts'
+import { problem } from './problem.ts'
+import type { ProjectSecretEvent } from './project-secret-event.ts'
+import {
+    archived,
+    BODY_LIMIT,
+    badName,
+    changed,
+    connectionChanged,
+    invalid,
+    noConnection,
+    noProject,
+    tooLarge,
+    WRONG
+} from './project-secret-refusals.ts'
+import type { ProjectSecretVault } from './project-secret-vault.ts'
 import * as api from './project-secrets.docs.ts'
 
 export interface ProjectSecretOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'findProject'> &
+    store: Pick<ConfigStore, 'findProject' | 'getPublished' | 'getOpenRevision'> &
         Pick<ProjectRoleStore, 'projectRolesOf'> &
-        Pick<ProjectSecretStore, 'listProjectSecrets'> &
+        Pick<ConnectionStore, 'getConnection'> &
+        ProjectSecretStore &
         Pick<RunReadStore, 'listUserNames'>
+    vault: ProjectSecretVault
     clock: Clock
+    ids: IdGenerator
+    registry?: ConnectorRegistry
+    /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
+    clientIp: ClientIp
+    onEvent?: (event: ProjectSecretEvent) => void
 }
 
+const MAX_VERSION = 2_147_483_647
+
+const version = z.int().min(1).max(MAX_VERSION)
+const fingerprint = z.string().regex(/^[0-9a-f]{8}$/)
+
+/** A value as the caller saw it. A name deleted and set again has another id, and starts at version 1. */
+const seen = z.strictObject({ id: z.uuid(), version, fingerprint })
+
+const putBody = z.strictObject({
+    value: secretValue,
+    connectionRowVersion: version.describe(
+        'The `rowVersion` of the connection as you saw it: the value is sent to the address it showed.'
+    ),
+    replaces: seen
+        .nullable()
+        .describe('The id, version and fingerprint of the value you replace; null when you saw none.')
+})
+
+/** Whether the value the caller saw is the one kept now: none and none too. */
+const isCurrent = (saw: z.infer<typeof seen> | null, kept: ProjectSecretMeta | undefined) =>
+    saw?.id.toLowerCase() === kept?.id &&
+    saw?.version === kept?.version &&
+    saw?.fingerprint === kept?.fingerprint
+
+interface Target {
+    access: OrgAccess
+    project: ProjectRow
+    connection: ConnectionRow
+    name: string
+    /** The value the project keeps now, if any. */
+    existing: ProjectSecretMeta | undefined
+}
+
+type Found<T> = { ok: true; value: T } | { ok: false; response: Response }
+
+const refused = (response: Response): { ok: false; response: Response } => ({ ok: false, response })
+
 export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
-    const { auth, store, clock } = options
+    const { auth, store, vault, clock, ids, registry = CONNECTORS, clientIp, onEvent } = options
     const app = new Hono()
 
-    /** The caller and the project they name, once it is known that they may see and write its secrets. */
-    async function writerFor(c: Context) {
+    /** The caller, the project they name, and that they may write its secrets; `admin` for protected ones. */
+    async function writerFor(
+        c: Context
+    ): Promise<Found<{ access: OrgAccess; project: ProjectRow; admin: boolean }>> {
         const allowed = await orgAccess(c, auth)
 
         if (!allowed.ok) {
@@ -44,7 +124,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         const project = await store.findProject(access.orgId, c.req.param('project') ?? '')
 
         if (!project) {
-            return { ok: false as const, response: noProject(c) }
+            return refused(noProject(c))
         }
 
         const held = await store.projectRolesOf(
@@ -61,10 +141,74 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
                 detail: 'Only project admins and builders of this project, and owners and admins of the organization, can see and change its secrets.'
             })
 
-            return { ok: false as const, response: forbidden(c, 'secret.write', text.detail, text.words) }
+            return refused(forbidden(c, 'secret.write', text.detail, text.words))
         }
 
-        return { ok: true as const, access, project }
+        return {
+            ok: true,
+            value: { access, project, admin: ofOrganization || held.includes('project_admin') }
+        }
+    }
+
+    /**
+     * What a change is made to, after every check of who may make it: against the published configuration
+     * and the open draft together, so that neither unprotects what the other protects.
+     */
+    async function targetOf(c: Context): Promise<Found<Target>> {
+        const writer = await writerFor(c)
+
+        if (!writer.ok) {
+            return writer
+        }
+
+        const { access, project, admin } = writer.value
+        const name = c.req.param('name') ?? ''
+
+        if (!SECRET_NAME.test(name)) {
+            return refused(badName(c))
+        }
+
+        if (project.archived) {
+            return refused(archived(c, project))
+        }
+
+        const connection = await store.getConnection(
+            { orgId: access.orgId },
+            c.req.param('connectionId') ?? ''
+        )
+
+        if (!connection) {
+            return refused(noConnection(c))
+        }
+
+        // The open draft first: published between the two reads, it is then the published one. Read the other
+        // way round, a draft published in between would be seen in neither.
+        const draft = await store.getOpenRevision(project.id)
+        const published = await store.getPublished(project.id)
+        const documents = [draft, published].flatMap((revision) => (revision ? [revision.document] : []))
+
+        if (secretUse(documents, connection.id, name).protected) {
+            if (!admin) {
+                const text = said('auth.forbidden.secret_protected', {
+                    title: 'Needs a project admin',
+                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
+                })
+
+                return refused(forbidden(c, 'secret.write', text.detail, text.words))
+            }
+
+            if (!isFresh(access.session, clock.now())) {
+                const what = 'Changing a secret that reaches a protected environment'
+                const refusal = await stepUpRefusal(auth, access.session.user.id, what, 'send it again')
+
+                return refused(problem(c, wordedStepUp(refusal, 'secret')))
+            }
+        }
+
+        const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
+        const existing = kept.find((value) => value.connectionId === connection.id && value.name === name)
+
+        return { ok: true, value: { access, project, connection, name, existing } }
     }
 
     /** What may be shown of values: never one of them. */
@@ -84,6 +228,26 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }))
     }
 
+    function tell(
+        c: Context,
+        type: ProjectSecretEvent['type'],
+        { access, project, connection, name }: Target,
+        value: { id: string; version: number; fingerprint: string }
+    ) {
+        onEvent?.({
+            type,
+            orgId: access.orgId,
+            projectId: project.id,
+            secretId: value.id,
+            connectionId: connection.id,
+            name,
+            version: value.version,
+            fingerprint: value.fingerprint,
+            actor: `user:${access.session.user.id}`,
+            ...callerOf(c, clientIp)
+        })
+    }
+
     app.get('/:project/secrets', describe(api.list))
     app.get('/:project/secrets', async (c) => {
         const writer = await writerFor(c)
@@ -92,11 +256,161 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return writer.response
         }
 
-        const { access, project } = writer
+        const { access, project } = writer.value
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
 
         c.header('cache-control', 'no-store')
         return c.json({ items: await views(kept) } satisfies z.infer<typeof api.secrets>)
+    })
+
+    const limit = bodyLimit({ maxSize: BODY_LIMIT, onError: tooLarge })
+
+    app.put('/:project/secrets/:connectionId/:name', describe(api.set, putBody))
+    app.put('/:project/secrets/:connectionId/:name', limit, async (c) => {
+        const asked = await writerFor(c)
+
+        if (!asked.ok) {
+            return asked.response
+        }
+
+        const body = await readBody(c, putBody)
+
+        if (!body.ok) {
+            const parts = new Set(body.issues.map((issue) => issue.pointer.split('/')[1] ?? ''))
+
+            return invalid(
+                c,
+                [...parts].map((part) => {
+                    const known = Object.hasOwn(WRONG, part) ? (part as keyof typeof WRONG) : 'body'
+
+                    return { pointer: known === 'body' ? '' : `/${known}`, code: 'invalid', ...WRONG[known] }
+                })
+            )
+        }
+
+        // Once the body is in: a sender may hold it back while roles, the project or the session change.
+        const found = await targetOf(c)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const target = found.value
+        const { access, project, connection, name, existing } = target
+        const { value, replaces, connectionRowVersion } = body.value
+        const orgId = access.orgId
+
+        const manifest = registry.get(connection.kind)
+
+        if (!manifest || !keepsProjectSecrets(manifest)) {
+            return problem(c, {
+                status: 422,
+                code: 'secret.connection_unsupported',
+                ...said('secret.connection_unsupported', {
+                    title: 'No secrets for this connection',
+                    detail: 'A project keeps no value for this connection. Choose an HTTP request connection.'
+                })
+            })
+        }
+
+        if (connectionRowVersion !== connection.rowVersion) {
+            return connectionChanged(c)
+        }
+
+        if (!isCurrent(replaces, existing)) {
+            return changed(c)
+        }
+
+        const sealedFor = (secretId: string, at: number) => ({
+            orgId,
+            projectId: project.id,
+            connectionId: connection.id,
+            secretId,
+            version: at
+        })
+
+        // The value it holds already (a form sent twice) makes no new version.
+        if (existing) {
+            const place = { projectId: project.id, connectionId: connection.id, name }
+            const read = await store.readProjectSecret({ orgId }, place)
+
+            if (read?.connectionRowVersion !== connection.rowVersion) {
+                return connectionChanged(c)
+            }
+
+            const kept = read.secret
+
+            // Replaced meanwhile: what it holds now is not what was seen.
+            if (kept?.id !== existing.id || kept.version !== existing.version) {
+                return changed(c)
+            }
+
+            if (vault.holdsFor(sealedFor(kept.id, kept.version), kept, value)) {
+                const [same] = await views([existing])
+
+                return c.json(same satisfies z.infer<typeof api.secret> | undefined)
+            }
+        }
+
+        // From what the caller saw: the store writes only over exactly that.
+        const id = replaces ? replaces.id.toLowerCase() : ids.next()
+        const next = (replaces?.version ?? 0) + 1
+        const item = { id, name, version: next, ...vault.sealFor(sealedFor(id, next), value) }
+        const now = clock.now()
+        const by = access.session.user.id
+        const result = await store.writeProjectSecret(
+            { orgId },
+            {
+                projectId: project.id,
+                connectionId: connection.id,
+                connectionRowVersion,
+                secret: item,
+                by,
+                now
+            }
+        )
+
+        if (result === 'archived') {
+            return archived(c, project)
+        }
+
+        if (result === 'not_found') {
+            return noConnection(c)
+        }
+
+        if (result === 'full') {
+            return problem(c, {
+                status: 422,
+                code: 'secret.limit',
+                ...said('secret.limit', {
+                    params: { max: MAX_PROJECT_SECRETS },
+                    title: 'Too many secrets',
+                    detail: `A project keeps at most ${MAX_PROJECT_SECRETS} values for one connection. Delete one that nothing reads.`
+                })
+            })
+        }
+
+        if (result === 'stale') {
+            const current = await store.getConnection({ orgId }, connection.id)
+
+            return current?.rowVersion === connection.rowVersion ? changed(c) : connectionChanged(c)
+        }
+
+        tell(c, 'secret.written', target, item)
+
+        const [written] = await views([
+            {
+                connectionId: connection.id,
+                id,
+                name,
+                version: next,
+                fingerprint: item.fingerprint,
+                updatedAt: now,
+                updatedBy: by
+            }
+        ])
+
+        return c.json(written satisfies z.infer<typeof api.secret> | undefined)
     })
 
     return app

@@ -101,6 +101,8 @@ const PATH_PARAMETERS: Record<string, string> = {
     userId: 'The id of a person.',
     releaseId: 'The id of a release.',
     actionId: 'The id of an action in the project configuration.',
+    connectionId: 'The id of a connection of the organization.',
+    name: 'The name of a secret, such as API_TOKEN.',
     runId: 'The id of a run.',
     template: 'The id of a template Grant ships with.',
     token: 'What the link in a chat card ends with.',

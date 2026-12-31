@@ -103,7 +103,7 @@ const USAGES_SHOWN = 50
 const NOT_ALLOWED = 'Only owners and admins of the organization can manage its connections.'
 
 /** The same names a configuration's `secrets[]` takes (03 §11). */
-const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
+export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 
 const name = z
     .string()
@@ -134,7 +134,7 @@ const config = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
 })
 /** Half of a surrogate pair: UTF-8 cannot hold it, so sealing would store another value without a word. */
 const HALF_PAIR = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-const secretValue = z
+export const secretValue = z
     .string()
     .min(1)
     .refine(

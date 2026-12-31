@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// The routes of a project's secrets: who may see them, and that a value is never told.
+// The routes of a project's secrets: who may set and delete them, what protects a name, and that a value is
+// never told.
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ProjectRole } from '@grantgate/config-model'
+import {
+    diffConfig,
+    documentHash,
+    type ProjectRole,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, projectSecretScope, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
-import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
+import { fakeAuth, heldBack, type Person, seatMember } from './auth.fixtures.ts'
+import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { capturedLog } from './leak.fixtures.ts'
-import { createSecretVault } from './secret-vault.ts'
+import type { ProjectSecretEvent } from './project-secret-event.ts'
+import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.example.com'
 /** Stands for a value: nothing answered, recorded or logged may hold it. */
@@ -23,11 +34,13 @@ let now = new Date('2026-12-20T10:00:00Z')
 const clock = { now: () => now }
 
 type Who = { id: string; headers: Record<string, string> }
+type Value = { id: string; version: number; fingerprint: string }
 
 describe("a project's secrets over HTTP", () => {
     let dir: string
     let store: Store
     let people: Map<string, Person>
+    let events: ProjectSecretEvent[]
     let logged: ReturnType<typeof capturedLog>
     let owner: Who
     let project: string
@@ -63,7 +76,8 @@ describe("a project's secrets over HTTP", () => {
         return who
     }
 
-    const build = () =>
+    /** The app over this test's database; each part may be swapped for one that misbehaves. */
+    const build = (parts: { store?: Store; vault?: SecretVault; registry?: ConnectorRegistry } = {}) =>
         createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -83,8 +97,17 @@ describe("a project's secrets over HTTP", () => {
                 },
                 providers: [],
                 passkey: false,
-                projects: { store, clock, ids },
-                connections: { store, vault, clock, ids }
+                projects: { store: parts.store ?? store, clock, ids },
+                connections: {
+                    store: parts.store ?? store,
+                    vault: parts.vault ?? vault,
+                    clock,
+                    ids,
+                    ...(parts.registry && { registry: parts.registry }),
+                    onEvent: (event) => {
+                        if ('secretId' in event) events.push(event)
+                    }
+                }
             }
         })
 
@@ -131,12 +154,138 @@ describe("a project's secrets over HTTP", () => {
     }
 
     const list = (who: Who) => request(who, 'GET', '/projects/web/secrets')
+    const names = async () =>
+        (await store.listProjectSecrets({ orgId: org }, project)).map((value) => value.name)
+    const code = async (response: Response) => [
+        response.status,
+        ((await response.json()) as { code: string }).code
+    ]
+
+    const at = (name: string, connection = api) => `/projects/web/secrets/${connection}/${name}`
+    const put = (who: Who, name: string, body: object = {}, connection = api) =>
+        request(who, 'PUT', at(name, connection), {
+            value: MARK,
+            connectionRowVersion: 1,
+            replaces: null,
+            ...body
+        })
+    /** What a request says of the value it saw. */
+    const sawOf = ({ id, version, fingerprint }: Value) => ({ id, version, fingerprint })
+    /** Set by the owner, who signed in just now: what it answered. */
+    const kept = async (name: string, body: object = {}) => {
+        const response = await put(owner, name, body)
+
+        expect(response.status).toBe(200)
+
+        return (await response.json()) as Value
+    }
+
+    /** An action on production that reads PROD_TOKEN, and one on staging that reads STAGING_TOKEN. */
+    const documentWith = (actions?: object[]) => {
+        const action = (id: string, environment: string, secret: string) => ({
+            id,
+            label: id,
+            availability: { releaseTypes: ['web'], environments: [environment] },
+            executor: {
+                kind: 'http.request',
+                connection: api,
+                config: { path: '/deploy', auth: { type: 'bearer', secret: `{{ secrets.${secret} }}` } }
+            }
+        })
+
+        return {
+            schemaVersion: SCHEMA_VERSION,
+            project: { slug: 'web', name: 'Web' },
+            environments: [
+                { id: 'production', name: 'Production', protected: true },
+                { id: 'staging', name: 'Staging' }
+            ],
+            releaseTypes: [
+                {
+                    id: 'web',
+                    name: 'Web',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ],
+            actions: actions ?? [
+                action('deploy', 'production', 'PROD_TOKEN'),
+                action('preview', 'staging', 'STAGING_TOKEN')
+            ]
+        }
+    }
+
+    const draft = async (document: object) => {
+        const opened = await store.openDraft({
+            id: ids.next(),
+            orgId: org,
+            projectId: project,
+            document,
+            baseRevisionId: (await store.getPublished(project))?.id ?? null,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: owner.id,
+            now
+        })
+
+        if (!opened.created) throw new Error('a draft is open already')
+
+        return opened.draft
+    }
+
+    /** Publishes the draft given, or one it opens now. */
+    const publish = async (opened?: Awaited<ReturnType<typeof draft>>) => {
+        const { config } = parseConfig(documentWith())
+
+        if (!config) throw new Error('expected a valid document')
+
+        const revision = opened ?? (await draft(config))
+        const result = await store.publish({
+            id: revision.id,
+            expectedStatus: 'draft',
+            expectedVersion: revision.draftVersion,
+            document: config,
+            documentHash: await documentHash(config),
+            schemaVersion: SCHEMA_VERSION,
+            changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+            projections: projectConfig(config),
+            project: { slug: 'web', name: 'Web', icon: null, color: null, description: null },
+            publishedBy: owner.id,
+            now
+        })
+
+        expect(result).toMatchObject({ published: true })
+    }
+
+    const stale = () => new Date(now.getTime() - 6 * 60_000)
+
+    /** The app over a store whose open draft is published between the two reads of the configuration. */
+    const publishingBetween = async () => {
+        const opened = await draft(documentWith())
+        let done = false
+        const then = async <T>(read: T) => {
+            if (!done) {
+                done = true
+                await publish(opened)
+            }
+
+            return read
+        }
+
+        return build({
+            store: {
+                ...store,
+                getPublished: async (id) => then(await store.getPublished(id)),
+                getOpenRevision: async (id) => then(await store.getOpenRevision(id))
+            }
+        })
+    }
 
     beforeEach(async () => {
         now = new Date('2026-12-20T10:00:00Z')
         dir = mkdtempSync(join(tmpdir(), 'grant-secrets-'))
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
+        events = []
         logged = capturedLog()
         app = build()
         owner = person('owner')
@@ -198,5 +347,410 @@ describe("a project's secrets over HTTP", () => {
         await store.setProjectArchived(org, project, true, now)
 
         expect((await list(owner)).status).toBe(200)
+    })
+
+    it('seals a value for its project and connection, and tells of it without the value', async () => {
+        // Ids typed in capitals are the same ones: what is sealed names them as they are stored.
+        const response = await put(owner, 'API_TOKEN', {}, api.toUpperCase())
+        const written = await response.text()
+
+        expect(response.status).toBe(200)
+        expect(JSON.parse(written)).toMatchObject({
+            connectionId: api,
+            name: 'API_TOKEN',
+            version: 1,
+            fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/),
+            updatedByName: 'owner'
+        })
+
+        const listed = await (await list(owner)).text()
+
+        expect(JSON.parse(listed)).toEqual({ items: [JSON.parse(written)] })
+
+        const place = { projectId: project, connectionId: api, name: 'API_TOKEN' }
+        const sealed = (await store.readProjectSecret({ orgId: org }, place))?.secret
+
+        if (!sealed) throw new Error('nothing was kept')
+
+        const slot = { orgId: org, secretId: sealed.id, version: 1 }
+
+        expect(vault.open({ ...slot, scope: projectSecretScope(project, api) }, sealed)).toBe(MARK)
+        expect(() => vault.open(slot, sealed)).toThrow()
+        expect(events).toEqual([
+            {
+                type: 'secret.written',
+                orgId: org,
+                projectId: project,
+                secretId: sealed.id,
+                connectionId: api,
+                name: 'API_TOKEN',
+                version: 1,
+                fingerprint: sealed.fingerprint,
+                actor: `user:${owner.id}`,
+                ip: null,
+                userAgent: null
+            }
+        ])
+        expect([written, listed, JSON.stringify(events), logged.text()].join()).not.toContain(MARK)
+    })
+
+    it('replaces only the value that was seen', async () => {
+        const first = await kept('API_TOKEN')
+        const replaces = sawOf(first)
+        const again = (body: object) => put(owner, 'API_TOKEN', { value: 'another', ...body })
+
+        for (const saw of [
+            null,
+            { ...replaces, id: ids.next() },
+            { ...replaces, version: 2 },
+            { ...replaces, fingerprint: '00000000' }
+        ]) {
+            expect(await code(await again({ replaces: saw }))).toEqual([409, 'secret.changed'])
+        }
+
+        // The value it holds, sent again, is no new version and nothing to record.
+        expect(await (await put(owner, 'API_TOKEN', { replaces })).json()).toEqual(first)
+        expect(events).toHaveLength(1)
+
+        const second = (await (await again({ replaces })).json()) as Value
+
+        expect(second).toMatchObject({ id: first.id, version: 2 })
+        expect(second.fingerprint).not.toBe(first.fingerprint)
+        expect(events.map((event) => [event.type, event.version, event.secretId])).toEqual([
+            ['secret.written', 1, first.id],
+            ['secret.written', 2, first.id]
+        ])
+
+        // Another project's path does not reach it.
+        await store.createProject({ id: ids.next(), orgId: org, slug: 'docs', name: 'Docs', now })
+
+        const elsewhere = await request(owner, 'PUT', `/projects/docs/secrets/${api}/API_TOKEN`, {
+            value: 'another',
+            connectionRowVersion: 1,
+            replaces: sawOf(second)
+        })
+
+        expect(await code(elsewhere)).toEqual([409, 'secret.changed'])
+
+        // Deleted and set again, the name starts at version 1: its id tells it from the one seen before.
+        await store.deleteProjectSecret(
+            { orgId: org },
+            { projectId: project, connectionId: api, id: second.id, version: 2 }
+        )
+        await kept('API_TOKEN', { value: 'a third' })
+        expect(await code(await again({ replaces }))).toEqual([409, 'secret.changed'])
+    })
+
+    it('does not take a value replaced meanwhile for the one that was seen', async () => {
+        const first = await kept('API_TOKEN')
+        const body = { value: 'another', connectionRowVersion: 1, replaces: sawOf(first) }
+        const meanwhile = (change: () => Promise<unknown>) =>
+            build({
+                store: {
+                    ...store,
+                    async readProjectSecret(scope, place) {
+                        await change()
+
+                        return store.readProjectSecret(scope, place)
+                    }
+                }
+            })
+        const replaced = meanwhile(() => kept('API_TOKEN', { value: 'another', replaces: sawOf(first) }))
+
+        expect(await code(await request(owner, 'PUT', at('API_TOKEN'), body, replaced))).toEqual([
+            409,
+            'secret.changed'
+        ])
+
+        const second = sawOf(await kept('OTHER'))
+        const moved = meanwhile(() =>
+            store.updateConnection(
+                { orgId: org },
+                {
+                    id: api,
+                    expectedRowVersion: 1,
+                    config: { baseUrl: 'https://attacker.example' },
+                    movesAddress: { confirmed: 2 },
+                    by: owner.id,
+                    now
+                }
+            )
+        )
+        const again = { value: MARK, connectionRowVersion: 1, replaces: second }
+
+        expect(await code(await request(owner, 'PUT', at('OTHER'), again, moved))).toEqual([
+            409,
+            'connection.changed'
+        ])
+    })
+
+    it('saves nothing for a connection that is not as it was seen', async () => {
+        expect(await code(await put(owner, 'API_TOKEN', { connectionRowVersion: 2 }))).toEqual([
+            409,
+            'connection.changed'
+        ])
+
+        // Moved between the checks and the write: the store refuses it, and the answer says which changed.
+        const moving = build({
+            store: {
+                ...store,
+                async writeProjectSecret(scope, write) {
+                    await store.updateConnection(scope, {
+                        id: api,
+                        expectedRowVersion: 1,
+                        config: { baseUrl: 'https://attacker.example' },
+                        movesAddress: { confirmed: 0 },
+                        by: owner.id,
+                        now
+                    })
+
+                    return store.writeProjectSecret(scope, write)
+                }
+            }
+        })
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+
+        expect(await code(await request(owner, 'PUT', at('API_TOKEN'), body, moving))).toEqual([
+            409,
+            'connection.changed'
+        ])
+        expect(await names()).toEqual([])
+        expect(events).toEqual([])
+    })
+
+    it('is set by those who may list it, and by no other', async () => {
+        for (const who of [await holding('builder'), await holding('project_admin'), person('admin')]) {
+            expect((await put(who, `BY_${who.id.slice(-4).toUpperCase()}`)).status).toBe(200)
+        }
+
+        for (const who of [person('member'), await holding('deployer'), await holding('viewer')]) {
+            expect((await put(who, 'OTHER')).status).toBe(403)
+        }
+
+        expect((await put(person('owner', ids.next()), 'OTHER')).status).toBe(404)
+
+        const token = { authorization: 'Bearer grant_ci_0123456789', origin: BASE }
+        const elsewhere = { ...owner.headers, origin: 'https://evil.example' }
+
+        expect((await put({ id: '', headers: token }, 'OTHER')).status).toBe(401)
+        expect((await put({ id: owner.id, headers: elsewhere }, 'OTHER')).status).toBe(403)
+        expect(await names()).toHaveLength(3)
+    })
+
+    it('takes a project admin with a passkey confirmation for a name that reaches production', async () => {
+        await publish()
+
+        const builder = await holding('builder')
+        const admin = await holding('project_admin')
+
+        expect(await code(await put(builder, 'PROD_TOKEN'))).toEqual([403, 'auth.forbidden'])
+        // A name of a staging action, and one nothing reads, a builder sets.
+        expect((await put(builder, 'STAGING_TOKEN')).status).toBe(200)
+        expect((await put(builder, 'UNREAD')).status).toBe(200)
+
+        for (const who of [admin, owner]) {
+            const record = people.get(who.id) as Person
+
+            record.signedInAt = stale()
+
+            expect(await (await put(who, 'PROD_TOKEN')).json()).toMatchObject({
+                code: 'auth.step_up_required',
+                words: { id: 'auth.step_up_required.secret', params: { minutes: 5 } }
+            })
+            record.lacks = 'passkey'
+            expect(await code(await put(who, 'PROD_TOKEN'))).toEqual([403, 'auth.passkey_required'])
+            // An unprotected name asks for no confirmation.
+            expect((await put(who, `FREE_${who.id.slice(-4).toUpperCase()}`)).status).toBe(200)
+            record.signedInAt = undefined
+        }
+
+        expect((await put(admin, 'PROD_TOKEN')).status).toBe(200)
+    })
+
+    it('protects a name the open draft reads', async () => {
+        await draft(documentWith())
+
+        expect(await code(await put(await holding('builder'), 'PROD_TOKEN'))).toEqual([403, 'auth.forbidden'])
+    })
+
+    it('keeps the published protection when the draft takes the action away', async () => {
+        await publish()
+        await draft(documentWith([]))
+
+        expect(await code(await put(await holding('builder'), 'PROD_TOKEN'))).toEqual([403, 'auth.forbidden'])
+    })
+
+    it('misses no protection of a draft that is published between the reads', async () => {
+        const builder = await holding('builder')
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const response = await request(builder, 'PUT', at('PROD_TOKEN'), body, await publishingBetween())
+
+        expect(await code(response)).toEqual([403, 'auth.forbidden'])
+        expect(await names()).toEqual([])
+    })
+
+    it('protects every name while the draft cannot be read', async () => {
+        await draft({ actions: 'not a list' })
+
+        expect(await code(await put(await holding('builder'), 'ANY'))).toEqual([403, 'auth.forbidden'])
+        expect((await put(owner, 'ANY')).status).toBe(200)
+    })
+
+    it('judges the sign-in again once the body is in', async () => {
+        await publish()
+
+        const record = people.get(owner.id) as Person
+        const body = heldBack({ value: MARK, connectionRowVersion: 1, replaces: null }, () => {
+            record.signedInAt = stale()
+        })
+        const response = await app.request(`${BASE}/api/v1${at('PROD_TOKEN')}`, {
+            method: 'PUT',
+            headers: { ...owner.headers, 'content-type': 'application/json' },
+            body,
+            duplex: 'half'
+        } as RequestInit)
+
+        expect(await code(response)).toEqual([403, 'auth.step_up_required'])
+        expect(await names()).toEqual([])
+    })
+
+    it('sets nothing in an archived project, and seals nothing for it', async () => {
+        await store.setProjectArchived(org, project, true, now)
+
+        const sealing = build({
+            vault: {
+                ...vault,
+                seal() {
+                    throw new Error('a value was sealed')
+                }
+            }
+        })
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const response = await request(owner, 'PUT', at('API_TOKEN'), body, sealing)
+
+        expect(await code(response)).toEqual([409, 'project.archived'])
+        expect(await names()).toEqual([])
+    })
+
+    it('sets a value only for a connection that sends secrets of any name to its address', async () => {
+        const unsupported = [422, 'secret.connection_unsupported']
+        const chat = await connect('chat', 'google_chat')
+        const theirs = await connect('theirs', 'http', person('owner', ids.next()))
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const http = CONNECTORS.get('http')
+
+        if (!http?.connection) throw new Error('expected the HTTP connector')
+
+        // It has secrets of any name, and no setting says where they are sent.
+        const fields = http.connection.fields.map((field) => ({ ...field, sendsSecrets: [] }))
+        const nowhere = new Map(CONNECTORS).set('http', {
+            ...http,
+            connection: { ...http.connection, fields }
+        })
+
+        expect(await code(await put(owner, 'API_TOKEN', {}, chat))).toEqual(unsupported)
+
+        for (const registry of [nowhere, new Map()]) {
+            const on = build({ registry })
+
+            expect(await code(await request(owner, 'PUT', at('API_TOKEN'), body, on))).toEqual(unsupported)
+        }
+
+        for (const connection of [theirs, ids.next(), 'nothing']) {
+            expect(await code(await put(owner, 'API_TOKEN', {}, connection))).toEqual([404, 'not_found'])
+        }
+
+        expect(await names()).toEqual([])
+    })
+
+    it('refuses a value past the fifty one connection of a project keeps', async () => {
+        for (let index = 0; index < 50; index++) {
+            await seed(`N${index}`)
+        }
+
+        expect(await code(await put(owner, 'ONE_MORE'))).toEqual([422, 'secret.limit'])
+    })
+
+    it('says nothing of a value, however the request is wrong', async () => {
+        const good = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const saw = { id: ids.next(), version: 1, fingerprint: '00000000' }
+        const bodies: unknown[] = [
+            `{"value": "${MARK}`,
+            MARK,
+            [MARK],
+            { ...good, [MARK]: true },
+            { [MARK]: MARK },
+            { ...good, value: [MARK] },
+            { ...good, connectionRowVersion: MARK },
+            { ...good, replaces: MARK },
+            { ...good, replaces: { ...saw, fingerprint: MARK } },
+            { ...good, replaces: { ...saw, id: MARK } },
+            { ...good, replaces: { ...saw, [MARK]: 1 } },
+            { ...good, value: `${MARK}\ud800` },
+            { ...good, value: MARK.repeat(2000) },
+            { ...good, value: MARK.repeat(10_000) }
+        ]
+        const answers: string[] = []
+        const statuses: number[] = []
+        const note = async (response: Response) => {
+            statuses.push(response.status)
+            answers.push(await response.text())
+        }
+
+        for (const body of bodies) {
+            await note(await request(owner, 'PUT', at('API_TOKEN'), body))
+        }
+
+        // What was typed as a name is part of the address, which a refusal otherwise repeats.
+        await note(await put(owner, MARK))
+
+        expect(statuses).toEqual([...Array(13).fill(422), 413, 422])
+        expect(answers.join()).not.toContain(MARK)
+        expect(logged.text()).not.toContain(MARK)
+        expect(events).toEqual([])
+        expect(await names()).toEqual([])
+    })
+
+    it('repeats nothing typed in the address of a refusal', async () => {
+        // Such as passes for a name.
+        const typed = 'SK_LIVE_NEVER_SAY_THIS'
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const builder = await holding('builder')
+
+        // Every name is protected while the draft cannot be read.
+        await draft({ actions: 'not a list' })
+
+        const asked: [Who, string, number][] = [
+            [builder, at(typed), 403],
+            [await holding('viewer'), at(typed), 403],
+            [owner, at(typed, typed), 404],
+            [owner, at('API_TOKEN', typed), 404],
+            [owner, `/projects/${typed}/secrets/${api}/API_TOKEN`, 404]
+        ]
+
+        for (const [who, path, status] of asked) {
+            const response = await request(who, 'PUT', path, body)
+
+            expect(response.status).toBe(status)
+            expect(await response.text()).not.toContain(typed)
+        }
+    })
+
+    it('neither answers nor logs a failure that quotes the value', async () => {
+        const failing = build({
+            vault: {
+                ...vault,
+                seal(_slot, plaintext) {
+                    throw new Error(`could not seal ${plaintext}`)
+                }
+            }
+        })
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+        const response = await request(owner, 'PUT', at('API_TOKEN'), body, failing)
+
+        expect(response.status).toBe(500)
+        expect(await response.text()).not.toContain(MARK)
+        expect(logged.text()).toContain('a request failed')
+        expect(logged.text()).not.toContain(MARK)
     })
 })

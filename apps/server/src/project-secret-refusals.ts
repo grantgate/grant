@@ -63,6 +63,17 @@ export const archived = (c: Context, project: ProjectRow) =>
         })
     })
 
+export const changed = (c: Context) =>
+    problem(c, {
+        status: 409,
+        code: 'secret.changed',
+        ...said('secret.changed', {
+            title: 'Changed since you read it',
+            detail: 'This value was set, replaced or removed after you read it, so nothing was changed.',
+            hint: 'Read the secrets again, then make your change.'
+        })
+    })
+
 export const connectionChanged = (c: Context) =>
     problem(c, {
         status: 409,

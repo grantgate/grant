@@ -32,6 +32,10 @@
             "secrets": {
                 "title": "ต้องมีสิทธิ์ secret.write",
                 "detail": "เฉพาะผู้ดูแลโปรเจกต์และ `builder` ของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
+            },
+            "secret_protected": {
+                "title": "ต้องเป็นผู้ดูแลโปรเจกต์",
+                "detail": "มี Action ที่ไปถึง Environment แบบ Protected อ่านชื่อนี้ หรือการตั้งค่าบอกไม่ได้ ให้ผู้ดูแลโปรเจกต์ของโปรเจกต์นี้ หรือเจ้าของหรือผู้ดูแลองค์กรเป็นคนเปลี่ยน"
             }
         },
         "session_changed": {
@@ -1431,6 +1435,19 @@
             "body": {
                 "message": "ส่งเฉพาะ value, connectionRowVersion และ replaces"
             }
+        },
+        "changed": {
+            "title": "ค่าถูกเปลี่ยนหลังจากที่คุณเปิดดู",
+            "detail": "มีการตั้ง แทนที่ หรือลบค่านี้หลังจากที่คุณเปิดดู จึงไม่ได้เปลี่ยนอะไร",
+            "hint": "โหลด Secret ใหม่แล้วแก้อีกครั้ง"
+        },
+        "connection_unsupported": {
+            "title": "Connection นี้ไม่รับ Secret",
+            "detail": "โปรเจกต์เก็บค่าสำหรับ Connection นี้ไม่ได้ เลือก Connection ชนิด HTTP request"
+        },
+        "limit": {
+            "title": "Secret มากเกินไป",
+            "detail": "โปรเจกต์เก็บได้ไม่เกิน {max} ค่าต่อ Connection ลบค่าที่ไม่มีอะไรอ่านแล้ว"
         }
     }
 }
