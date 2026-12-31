@@ -2,6 +2,7 @@
 // The names offered for a result text, held to what the card of a finished run reads.
 import { type Action, offeredNames, RESULT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
 import { parseTemplate } from '@grantgate/expression'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { projectNamespace } from './release-card.ts'
 import { resultNameCheck } from './result-names.ts'
@@ -90,7 +91,10 @@ describe('the names a result text is warned of', () => {
         const { ast } = parseTemplate(source)
         if (!ast) throw new Error(`Not a template: ${source}`)
 
-        return check(action, ast)
+        const all = check(action, ast)
+        expect(all.flatMap(untold)).toEqual([])
+
+        return all
     }
     const said = (source: string) =>
         found(source)
@@ -100,7 +104,10 @@ describe('the names a result text is warned of', () => {
         const { ast } = parseTemplate(source)
         if (!ast) throw new Error(`Not a template: ${source}`)
 
-        return resultNameCheck(config)(config.actions[0] as Action, ast)
+        const all = resultNameCheck(config)(config.actions[0] as Action, ast)
+        expect(all.flatMap(untold)).toEqual([])
+
+        return all
     }
     const messageOf = (config: ReturnType<typeof configOf>, source: string) =>
         foundFor(config, source)

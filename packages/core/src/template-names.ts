@@ -7,11 +7,12 @@
 import type { Action, ProjectConfig } from '@grantgate/config-model'
 import { deploymentNames, RUN_INPUT_NAMES, RUN_NAMES, type RunName } from '@grantgate/config-model'
 import { type Issue, nearestName, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { defaultFills } from './release-type.ts'
+import { type Found, nothing, piece, type Told, told, worded } from './told.ts'
 
 type Segment = string | number
 type Interpolation = Extract<TemplatePart, { kind: 'interpolation' }>
-type Found = Pick<Issue, 'code' | 'severity' | 'message'>
 
 type FieldDef = ProjectConfig['releaseTypes'][number]['fields'][number]
 
@@ -34,16 +35,82 @@ export interface Field {
 }
 
 /** Why a field that some release type takes JSON in may hold text, and on which types. */
-export function textOn({ scalar, defaulted }: Field) {
-    return [
-        ...(scalar.length > 0 ? [`does not always hold JSON on release types ${listed(scalar)}`] : []),
-        ...(defaulted.length > 0
-            ? [
-                  `holds text where its \`default\` fills it on release types ${listed(defaulted)}, as a default is stored as text`
-              ]
-            : [])
-    ].join(', and ')
+export function textOn(key: string, { scalar, defaulted }: Field): Told {
+    const field = written([key])
+
+    if (defaulted.length === 0) {
+        return piece(
+            said('field.scalar', {
+                params: { field, types: scalar },
+                message: `Field \`${field}\` does not always hold JSON on release types ${listed(scalar)}`
+            })
+        )
+    }
+
+    const filled = `holds text where its \`default\` fills it on release types ${listed(defaulted)}, as a default is stored as text`
+
+    return piece(
+        scalar.length === 0
+            ? said('field.defaulted', {
+                  params: { field, types: defaulted },
+                  message: `Field \`${field}\` ${filled}`
+              })
+            : said('field.scalar_defaulted', {
+                  params: { field, scalar, defaulted },
+                  message: `Field \`${field}\` does not always hold JSON on release types ${listed(scalar)}, and ${filled}`
+              })
+    )
 }
+
+export const lackingOn = (key: string, types: string[]) =>
+    piece(
+        said('field.lacking', {
+            params: { field: written([key]), types },
+            message: `Field \`${written([key])}\` is not defined on release types ${listed(types)}`
+        })
+    )
+
+export const optionalOn = (key: string, types: string[]) =>
+    piece(
+        said('field.optional', {
+            params: { field: written([key]), types },
+            message: `Field \`${written([key])}\` is optional on release types ${listed(types)}`
+        })
+    )
+
+export const requiredOnReady = (key: string) =>
+    piece(
+        said('field.required_ready', {
+            params: { field: written([key]) },
+            message: `Only a \`ready\` release is sure to have the required field \`${written([key])}\``
+        })
+    )
+
+export const noFieldOf = (action: string, key: string) =>
+    piece(
+        said('field.none_action', {
+            params: { action, field: written([key]) },
+            message: `No release type of the action \`${action}\` has the field \`${written([key])}\``
+        })
+    )
+
+export const noInput = (input: string, action: string) =>
+    piece(
+        said('input.none', {
+            params: { input: written([input]), action },
+            message: `Input \`${written([input])}\` is not defined on action \`${action}\``
+        })
+    )
+
+export const correctName = piece(said('name.correct', { message: 'Correct the name.' }))
+export const addField = piece(
+    said('field.add', { message: 'Add the field to a release type, or correct the name.' })
+)
+export const addInput = piece(said('input.add', { message: 'Add the input, or correct the name.' }))
+export const removeIt = piece(said('name.remove', { message: 'Remove it.' }))
+export const removeOrDefault = piece(
+    said('name.remove_or_default', { message: 'Remove it, or give it a `default` filter.' })
+)
 
 interface Scope {
     action: Action
@@ -56,32 +123,35 @@ interface Scope {
 }
 
 /** ` Did you mean `prefix.name`?` for the candidate nearest to `name`, or nothing. */
-export type Suggest = (prefix: string, name: Segment, candidates: () => Iterable<string>) => string
+export type Suggest = (prefix: string, name: Segment, candidates: () => Iterable<string>) => Told
+
+const didYouMean = (name: string) =>
+    piece(said('suggest.meant', { params: { name }, message: ` Did you mean \`${name}\`?` }))
 
 /** How many names are looked for: each search reads every candidate, and a document can misspell thousands. */
 export const MAX_SUGGESTIONS = 20
 
 /** One action's suggestions, kept as its names are, and counted with every other's. */
 export function suggester(budget: { left: number }): Suggest {
-    const found = new Map<string, string>()
+    const found = new Map<string, Told>()
 
     return (prefix, name, candidates) => {
-        if (typeof name !== 'string' || name.length > MAX_NAME) return ''
+        if (typeof name !== 'string' || name.length > MAX_NAME) return nothing
 
         const at = `${prefix}.${name}`
-        let said = found.get(at)
+        let hint = found.get(at)
 
-        if (said === undefined) {
-            if (budget.left === 0) return ''
+        if (hint === undefined) {
+            if (budget.left === 0) return nothing
             budget.left -= 1
 
             const meant = nearestName(name, candidates())
 
-            said = meant ? ` Did you mean \`${prefix}.${meant}\`?` : ''
-            found.set(at, said)
+            hint = meant ? didYouMean(`${prefix}.${meant}`) : nothing
+            found.set(at, hint)
         }
 
-        return said
+        return hint
     }
 }
 
@@ -101,24 +171,34 @@ export const written = (path: readonly Segment[]) =>
 
 const hasDefault = (part: Interpolation) => part.filters.some((filter) => filter.name === 'default')
 
+const alwaysDefault = piece(
+    said('template.always_default', { message: ', so this always renders its default.' })
+)
+
 /** For a name nothing has: with a `default` the template renders, and always that. */
-const missing = (part: Interpolation, code: string, what: string, fix: string): Found =>
+const missing = (part: Interpolation, code: string, what: Told, fix: Told): Found =>
     hasDefault(part)
-        ? { code, severity: 'warning', message: `${what}, so this always renders its default. ${fix}` }
-        : { code, severity: 'error', message: `${what}. ${fix}` }
+        ? { code, severity: 'warning', ...worded(told`${what}${alwaysDefault} ${fix}`) }
+        : { code, severity: 'error', ...worded(told`${what}. ${fix}`) }
 
 /** For a name there is that no run has a value for: a `default` is the way to read it. */
-const never = (part: Interpolation, what: string): Found | undefined =>
+const never = (part: Interpolation, what: Told): Found | undefined =>
     hasDefault(part)
         ? undefined
-        : {
-              code: 'TPL-110',
-              severity: 'error',
-              message: `${what} Remove it, or give it a \`default\` filter.`
-          }
+        : { code: 'TPL-110', severity: 'error', ...worded(told`${what} ${removeOrDefault}`) }
 
-const unknown = (part: Interpolation, meant = '') =>
-    missing(part, 'TPL-110', `There is no \`${written(part.path)}\``, `Correct the name.${meant}`)
+const unknown = (part: Interpolation, meant: Told = nothing) =>
+    missing(
+        part,
+        'TPL-110',
+        piece(
+            said('name.none', {
+                params: { name: written(part.path) },
+                message: `There is no \`${written(part.path)}\``
+            })
+        ),
+        told`${correctName}${meant}`
+    )
 
 export const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(', ')
 
@@ -144,7 +224,7 @@ const sendable = ({ inputs }: Scope) =>
 
 const environmentless = (action: Action) => action.availability.environments.length === 0
 
-const mayFail = (code: string, message: string): Found => ({ code, severity: 'warning', message })
+const mayFail = (code: string, why: Told): Found => ({ code, severity: 'warning', ...worded(why) })
 
 /** `release.fields.<key>` and what follows it. */
 function field(scope: Scope, part: Interpolation): Found | undefined {
@@ -155,57 +235,67 @@ function field(scope: Scope, part: Interpolation): Found | undefined {
     if (!fields) return undefined
 
     const known = fields.get(key)
-    const name = `\`${written([key])}\``
 
     if (!known) {
-        return missing(
-            part,
-            'CFG-210',
-            `No release type of the action \`${action.id}\` has the field ${name}`,
-            `Add the field to a release type, or correct the name.${scope.suggest('release.fields', key, () => fields.keys())}`
-        )
+        const meant = scope.suggest('release.fields', key, () => fields.keys())
+
+        return missing(part, 'CFG-210', noFieldOf(action.id, key), told`${addField}${meant}`)
     }
     if (rest.length > 0 && !known.json) return unknown(part)
     if (hasDefault(part)) return undefined
     if (known.lacking.length > 0) {
-        return mayFail(
-            'CFG-210',
-            `Field ${name} is not defined on release types ${listed(known.lacking)}, so a run of their releases fails. Add the field to them, or give it a \`default\` filter.`
-        )
+        const then = said('template.lacking_fails', {
+            message:
+                ', so a run of their releases fails. Add the field to them, or give it a `default` filter.'
+        })
+
+        return mayFail('CFG-210', told`${lackingOn(key, known.lacking)}${piece(then)}`)
     }
     if (rest.length > 0 && known.scalar.length + known.defaulted.length > 0) {
-        return mayFail(
-            'TPL-111',
-            `Field ${name} ${textOn(known)}, so nothing stands under it there and a run of such a release fails. Give it a \`default\` filter.`
-        )
+        const then = said('template.under_fails', {
+            message:
+                ', so nothing stands under it there and a run of such a release fails. Give it a `default` filter.'
+        })
+
+        return mayFail('TPL-111', told`${textOn(key, known)}${piece(then)}`)
     }
     if (known.optional.length > 0) {
-        return mayFail(
-            'TPL-111',
-            `Field ${name} is optional on release types ${listed(known.optional)}, so a run of a release without it fails. Make it required, or give it a \`default\` filter.`
-        )
+        const then = said('template.optional_fails', {
+            message:
+                ', so a run of a release without it fails. Make it required, or give it a `default` filter.'
+        })
+
+        return mayFail('TPL-111', told`${optionalOn(key, known.optional)}${piece(then)}`)
     }
 
     const unready = action.availability.releaseStatuses.filter((status) => status !== 'ready')
 
-    return known.required.length === 0 || unready.length === 0
-        ? undefined
-        : mayFail(
-              'TPL-111',
-              `Only a \`ready\` release is sure to have the required field ${name}, and the action \`${action.id}\` also runs on ${listed(unready)} ones. Give it a \`default\` filter.`
-          )
+    if (known.required.length === 0 || unready.length === 0) return undefined
+
+    const then = said('template.unready', {
+        params: { action: action.id, statuses: unready },
+        message: `, and the action \`${action.id}\` also runs on ${listed(unready)} ones. Give it a \`default\` filter.`
+    })
+
+    return mayFail('TPL-111', told`${requiredOnReady(key)}${piece(then)}`)
 }
 
 /** A path under an input that a run may leave empty: the input is null there, with nothing under it. */
 function emptied({ inputs }: Scope, part: Interpolation): Found | undefined {
     const input = inputs.get(part.path[1] as string)
 
-    return !input || hasDefault(part) || (input.required && input.visibleWhen === null)
-        ? undefined
-        : mayFail(
-              'TPL-111',
-              `Input \`${written([input.key])}\` may be left empty, and a run that leaves it so has no \`${written(part.path)}\` and fails. Make it required and always shown, or give it a \`default\` filter.`
-          )
+    if (!input || hasDefault(part) || (input.required && input.visibleWhen === null)) return undefined
+
+    const params = { input: written([input.key]), name: written(part.path) }
+
+    return {
+        code: 'TPL-111',
+        severity: 'warning',
+        ...said('template.input_empty', {
+            params,
+            message: `Input \`${params.input}\` may be left empty, and a run that leaves it so has no \`${params.name}\` and fails. Make it required and always shown, or give it a \`default\` filter.`
+        })
+    }
 }
 
 function judge(scope: Scope, part: Interpolation): Found | undefined {
@@ -228,30 +318,28 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
                 return last ? undefined : unknown(part)
             }
 
-            return unknown(part, last ? scope.suggest('project.vars', segment, () => scope.vars) : '')
+            return unknown(part, last ? scope.suggest('project.vars', segment, () => scope.vars) : nothing)
         }
         if (name === 'inputs') {
             const type = typeof segment === 'string' ? scope.inputs.get(segment)?.type : undefined
 
             if (typeof segment !== 'string') return unknown(part)
             if (type === undefined) {
-                return missing(
-                    part,
-                    'CFG-209',
-                    `Input \`${written([segment])}\` is not defined on action \`${scope.action.id}\``,
-                    `Add the input, or correct the name.${scope.suggest('inputs', segment, () => sendable(scope))}`
-                )
+                const meant = scope.suggest('inputs', segment, () => sendable(scope))
+                const what = noInput(segment, scope.action.id)
+
+                return missing(part, 'CFG-209', what, told`${addInput}${meant}`)
             }
 
             const holds: RunName | null = RUN_INPUT_NAMES[type]
 
             if (holds === null) {
-                return missing(
-                    part,
-                    'TPL-120',
-                    `A template cannot send the secret input \`${written(part.path)}\``,
-                    'Remove it.'
-                )
+                const what = said('template.secret_input', {
+                    params: { name: written(part.path) },
+                    message: `A template cannot send the secret input \`${written(part.path)}\``
+                })
+
+                return missing(part, 'TPL-120', piece(what), removeIt)
             }
             name = holds
         } else if (typeof name === 'object' && 'list' in name && typeof segment === 'number') {
@@ -271,24 +359,32 @@ function judge(scope: Scope, part: Interpolation): Found | undefined {
         }
 
         if (name === 'unrecorded') {
-            return never(
-                part,
-                `Grant does not record \`${written(part.path)}\` yet, so it is never known when a run is sent.`
-            )
+            const what = said('template.unrecorded', {
+                params: { name: written(part.path) },
+                message: `Grant does not record \`${written(part.path)}\` yet, so it is never known when a run is sent.`
+            })
+
+            return never(part, piece(what))
         }
         if (name === 'after_sending' && at === rest.length - 1) {
-            return never(part, `\`${written(part.path)}\` is never known when the run is sent.`)
+            const what = said('template.after_sending', {
+                params: { name: written(part.path) },
+                message: `\`${written(part.path)}\` is never known when the run is sent.`
+            })
+
+            return never(part, piece(what))
         }
     }
 
     if (namespace === 'inputs' && rest.length > 1) return emptied(scope, part)
+    if (!absent || rest.length === 0) return undefined
 
-    return absent && rest.length > 0
-        ? never(
-              part,
-              `The action \`${scope.action.id}\` has no environment, so \`${written(part.path)}\` is never known when its run is sent.`
-          )
-        : undefined
+    const what = said('template.no_environment', {
+        params: { action: scope.action.id, name: written(part.path) },
+        message: `The action \`${scope.action.id}\` has no environment, so \`${written(part.path)}\` is never known when its run is sent.`
+    })
+
+    return never(part, piece(what))
 }
 
 /** A name no run has a value for: nothing has it, or what it names is always empty. */
@@ -357,7 +453,12 @@ export function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (de
  * The context check's word on a namespace there is none of, with the one that was probably meant: `secrets`
  * only where the setting may refer to one.
  */
-export function withNamespaceHint(found: Issue, ast: TemplateAst, action: Action, secrets: boolean): Issue {
+export function withNamespaceHint(
+    found: Issue,
+    ast: TemplateAst,
+    action: Action,
+    secrets: boolean
+): Issue & Pick<Found, 'words'> {
     if (found.code !== 'TPL-110') return found
 
     const part = ast.parts.find((each) => each.kind === 'interpolation' && each.range === found.range)
@@ -373,9 +474,16 @@ export function withNamespaceHint(found: Issue, ast: TemplateAst, action: Action
     // No name under `environment` is one to offer an action that has none.
     const refused = meant === 'environment' && part.path.length > 1 && environmentless(action)
 
-    return !meant || meant === namespace || refused
-        ? found
-        : { ...found, message: `${found.message}. Did you mean \`${meant}\`?` }
+    if (!meant || meant === namespace || refused) return found
+
+    const hint = didYouMean(meant)
+
+    // The compiler's sentence has no id, so it is quoted, with the full stop that closes it here.
+    return {
+        ...found,
+        message: `${found.message}.${hint.message}`,
+        words: { message: [{ english: `${found.message}.` }, ...hint.words] }
+    }
 }
 
 /**
@@ -421,7 +529,7 @@ export function runNameCheck(config: ProjectConfig) {
         return scope
     }
 
-    return (action: Action, ast: TemplateAst, words?: string): Issue[] => {
+    return (action: Action, ast: TemplateAst, words?: string): Found[] => {
         const scope = scopeOf(action)
         const found = ast.parts.flatMap((part) =>
             part.kind === 'interpolation' ? (judge(scope, part) ?? []) : []
@@ -434,7 +542,9 @@ export function runNameCheck(config: ProjectConfig) {
             found.push({
                 code: 'TPL-111',
                 severity: 'error',
-                message: 'This item renders to nothing in every run. Write what to do in it.'
+                ...said('template.blank_item', {
+                    message: 'This item renders to nothing in every run. Write what to do in it.'
+                })
             })
         }
 

@@ -3,6 +3,7 @@
 // loads its options from.
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 
@@ -41,8 +42,13 @@ const documentWith = ({
     variables: [{ key: 'STORE_URL', value: 'https://store.acme.test' }]
 })
 
-const warned = (document: unknown) =>
-    checkConfig(document, context).warnings.filter(({ code }) => code === 'CFG-718')
+const warned = (document: unknown) => {
+    const found = checkConfig(document, context).warnings.filter(({ code }) => code === 'CFG-718')
+    // All of them are named, and told nothing their English does not say.
+    expect(found.flatMap(untold)).toEqual([])
+
+    return found
+}
 
 describe('a variable that is not there', () => {
     it('is warned of in a card, wherever it writes, and stops nothing', () => {

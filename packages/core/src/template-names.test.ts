@@ -3,6 +3,7 @@
 
 import { parseConfig, RUN_NAMES, type RunName, SCHEMA_VERSION } from '@grantgate/config-model'
 import { parseTemplate, type TemplateAst } from '@grantgate/expression'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import { runNameCheck } from './template-names.ts'
@@ -110,6 +111,8 @@ function documentOf({
 const checked = (change: Change, transfer = false) => {
     const found = checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS, transfer })
     const judged = ({ code }: { code: string }) => code !== 'CFG-506'
+    // Whatever a finding here is told beside its English, the English says too.
+    expect([...found.errors, ...found.warnings].filter(({ words }) => words).flatMap(untold)).toEqual([])
 
     return { ...found, errors: found.errors.filter(judged), warnings: found.warnings.filter(judged) }
 }

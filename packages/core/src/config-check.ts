@@ -48,6 +48,7 @@ import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
 import { named, secretReads } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
+import type { Found } from './told.ts'
 import { unavailableIssues } from './unavailable.ts'
 import { variableNameCheck } from './variable-names.ts'
 
@@ -316,7 +317,7 @@ function expressionJudge(config: ProjectConfig, requireBound: boolean) {
     const conditionResults = conditionResultCheck(config)
     const conditionLists = conditionListCheck(config)
 
-    return (expression: Expression, report: (found: Issue, forDraft?: boolean) => void) => {
+    return (expression: Expression, report: (found: Issue & Found, forDraft?: boolean) => void) => {
         if (expression.target === undefined) {
             // What a condition means is checked more closely than when some were published, so the new draft
             // is to repair those. One that does not parse was never taken; nor was what is not allowed
@@ -478,8 +479,8 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
         if (forDraft) repairable.add(issue)
     }
-    const add = (pointer: Segment[], found: Issue, forDraft = false) =>
-        report(configIssue(config, found.code, pointer, found.message, undefined, found.severity), forDraft)
+    const add = (pointer: Segment[], found: Found, forDraft = false) =>
+        report(configIssue(config, found.code, pointer, found, undefined, found.severity), forDraft)
 
     const judge = expressionJudge(config, requireBound)
 

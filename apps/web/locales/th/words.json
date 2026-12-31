@@ -658,6 +658,15 @@
         },
         "required": {
             "message": "กรอกค่าในช่องที่จำเป็นนี้"
+        },
+        "none": {
+            "message": "Action `{action}` ไม่มีอินพุต `{input}`"
+        },
+        "add": {
+            "message": "เพิ่มอินพุตนี้ หรือแก้ชื่อให้ถูก"
+        },
+        "may_be_empty": {
+            "message": "อินพุต `{input}` เว้นว่างได้"
         }
     },
     "approval": {
@@ -1663,7 +1672,7 @@
         }
     },
     "CFG-105": {
-        "message": "มี id `{id}` ซ้ำ{collection, select, sources {ใน source} environments {ใน Environment} releaseTypes {ใน Release type} actions {ใน Action} rules {ใน Rule} channels {ใน Channel} routing {ใน Route} variables {ใน Variable} secrets {ใน Secret} inputs {ในอินพุต} fields {ในฟิลด์} freeze {ในช่วง Freeze} checklist_items {ในรายการเช็กลิสต์} other {}}"
+        "message": "มี id `{id}` ซ้ำ{collection, select, sources {ใน source} environments {ใน Environment} releaseTypes {ใน Release type} actions {ใน Action} rules {ใน Rule} channels {ใน Channel} routing {ใน Route} variables {ใน Variable} secrets {ใน Secret} inputs {ในอินพุต} fields {ใน field} freeze {ในช่วง Freeze} checklist_items {ในรายการเช็กลิสต์} other {}}"
     },
     "CFG-106": {
         "one_of": {
@@ -1892,5 +1901,150 @@
     },
     "CFG-716": {
         "message": "{kind, select, api {การแจ้ง} other {Release ที่สร้างเอง}}ไม่บอก `{field}` แหล่ง `{kind}` ของ `{type}` จึงไม่ตรงเลย เอา `{field}` ออก"
+    },
+    "suggest": {
+        "meant": {
+            "message": "หมายถึง `{name}` หรือไม่"
+        }
+    },
+    "name": {
+        "none": {
+            "message": "ไม่มี `{name}`"
+        },
+        "correct": {
+            "message": "แก้ชื่อให้ถูก"
+        },
+        "remove": {
+            "message": "เอาออก"
+        },
+        "remove_or_default": {
+            "message": "เอาออก หรือใส่ filter `default` ให้"
+        }
+    },
+    "field": {
+        "none": {
+            "message": "ไม่มี Release type ใดมี field `{field}`"
+        },
+        "none_rule": {
+            "message": "Release type ของ Action ใน Rule นี้ไม่มีตัวใดมี field `{field}`"
+        },
+        "none_action": {
+            "message": "Release type ของ Action `{action}` ไม่มีตัวใดมี field `{field}`"
+        },
+        "add": {
+            "message": "เพิ่ม field ใน Release type หรือแก้ชื่อให้ถูก"
+        },
+        "lacking": {
+            "message": "Release type {types} ไม่มี field `{field}`"
+        },
+        "optional": {
+            "message": "field `{field}` ไม่บังคับใน Release type {types}"
+        },
+        "required_ready": {
+            "message": "field `{field}` ที่บังคับ มีค่าแน่นอนเฉพาะ Release ที่สถานะ `ready`"
+        },
+        "scalar": {
+            "message": "field `{field}` ไม่ได้เป็น JSON เสมอไปใน Release type {types}"
+        },
+        "defaulted": {
+            "message": "field `{field}` เป็นข้อความเมื่อ `default` เติมให้ใน Release type {types} เพราะค่าเริ่มต้นเก็บเป็นข้อความ"
+        },
+        "scalar_defaulted": {
+            "message": "field `{field}` ไม่ได้เป็น JSON เสมอไปใน Release type {scalar} และเป็นข้อความเมื่อ `default` เติมให้ใน Release type {defaulted} เพราะค่าเริ่มต้นเก็บเป็นข้อความ"
+        },
+        "make_json": {
+            "message": "ทำให้ field นี้เป็น JSON{default, select, yes { โดยไม่มี `default`} other {}} ในทุก Release type ที่มี field นี้"
+        }
+    },
+    "template": {
+        "always_default": {
+            "message": "จึงแสดงค่า default เสมอ"
+        },
+        "lacking_fails": {
+            "message": "Run ของ Release ของ Release type นั้นจึงไม่สำเร็จ เพิ่ม field ให้ หรือใส่ filter `default`"
+        },
+        "under_fails": {
+            "message": "จึงไม่มีอะไรอยู่ข้างใต้ และ Run ของ Release แบบนั้นจะไม่สำเร็จ ใส่ filter `default` ให้"
+        },
+        "optional_fails": {
+            "message": "Run ของ Release ที่ไม่มีค่านี้จึงไม่สำเร็จ ทำให้บังคับ หรือใส่ filter `default`"
+        },
+        "unready": {
+            "message": "แต่ Action `{action}` รันกับ Release ที่สถานะ {statuses} ด้วย ใส่ filter `default` ให้"
+        },
+        "input_empty": {
+            "message": "อินพุต `{input}` เว้นว่างได้ และ Run ที่เว้นว่างจะไม่มี `{name}` จึงไม่สำเร็จ ทำให้บังคับและแสดงเสมอ หรือใส่ filter `default`"
+        },
+        "secret_input": {
+            "message": "template ส่งอินพุตแบบ Secret `{name}` ไม่ได้"
+        },
+        "unrecorded": {
+            "message": "Grant ยังไม่บันทึก `{name}` จึงไม่มีค่าให้ตอนส่ง Run"
+        },
+        "after_sending": {
+            "message": "`{name}` ยังไม่มีค่าตอนส่ง Run"
+        },
+        "no_environment": {
+            "message": "Action `{action}` ไม่มี Environment จึงไม่มีค่าของ `{name}` ตอนส่ง Run"
+        },
+        "blank_item": {
+            "message": "รายการนี้ว่างเปล่าในทุก Run เขียนว่าต้องทำอะไร"
+        }
+    },
+    "CFG-718": {
+        "message": "โปรเจกต์ไม่มี Variable `{name}`{shows, select, default { ตรงนั้นจึงเขียนได้แค่ค่า `default`} nothing { ตรงนั้นจึงไม่มีอะไรเขียน} other {}} เพิ่มใน `variables` หรือแก้ชื่อให้ถูก"
+    },
+    "result": {
+        "renders": {
+            "message": "{renders, select, default {จึงแสดงค่า default เสมอ} other {จึงแสดงเป็นค่าว่าง}}"
+        },
+        "unknown": {
+            "message": "ข้อความผลลัพธ์ไม่มี `{name}`"
+        },
+        "unavailable": {
+            "message": "การ์ดของ Run ที่จบแล้วไม่มี `{name}`"
+        },
+        "remove_or_instead": {
+            "message": "เอาออก หรือเขียนจากสิ่งที่การ์ดมีแทน คือ `release`, `project`, `environment`, `action`, `actor`, `run` หรือ `now`"
+        },
+        "write_instead": {
+            "message": "เขียนจากสิ่งที่การ์ดมีแทน คือ `release`, `project`, `environment`, `action`, `actor`, `run` หรือ `now`"
+        },
+        "collection": {
+            "message": "การ์ดของ Run ที่จบแล้วยังไม่บันทึก `{name}` จึงแสดง {shown} ตรงนั้น และ filter `default` ไม่เติมให้"
+        },
+        "no_input": {
+            "message": "ข้อความผลลัพธ์อ่าน `{name}` ไม่ได้ เพราะการ์ดของ Run ที่จบแล้วไม่มีอินพุต"
+        },
+        "no_namespace": {
+            "message": "ข้อความผลลัพธ์อ่าน `{name}` ไม่ได้ เพราะการ์ดของ Run ที่จบแล้วไม่มีสิ่งนี้"
+        },
+        "not_json": {
+            "message": "ไม่มีอะไรอยู่ใต้ `{name}` เพราะ field `{field}` ไม่ได้เป็น JSON ใน Release type ใดของ Action นี้"
+        },
+        "write_field": {
+            "message": "เขียน `{instead}` แทน หรือทำให้ field เป็น JSON"
+        },
+        "lacking_empty": {
+            "message": "การ์ดของ Run ที่จบแล้วจึงแสดงค่าว่างสำหรับ Release ของ Release type นั้น เพิ่ม field ให้ หรือใส่ filter `default`"
+        },
+        "under_empty": {
+            "message": "จึงไม่มีอะไรอยู่ข้างใต้ และการ์ดของ Run ที่จบแล้วจะแสดงค่าว่าง ใส่ filter `default` หรือทำให้เป็น JSON ในทุก Release type ที่มี field นี้"
+        },
+        "optional_empty": {
+            "message": "การ์ดของ Run ที่จบแล้วจึงแสดงค่าว่างสำหรับ Release ที่ไม่มีค่านี้ ทำให้บังคับ หรือใส่ filter `default`"
+        },
+        "unready": {
+            "message": "แต่ Action `{action}` รันกับ Release ที่สถานะ {statuses} ด้วย การ์ดของ Run ที่จบแล้วจึงอาจแสดงค่าว่าง ใส่ filter `default` ให้"
+        },
+        "no_variable": {
+            "message": "โปรเจกต์ไม่มี Variable `{name}`"
+        },
+        "add_variable": {
+            "message": "เพิ่มใน `variables` หรือแก้ชื่อให้ถูก"
+        },
+        "no_environment": {
+            "message": "Action `{action}` ไม่มี Environment การ์ดของ Run ที่จบแล้วจึงไม่มีค่าของ `{name}` และแสดงเป็นค่าว่าง เอาออก หรือกำหนด Environment ให้ Action"
+        }
     }
 }
