@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment happy-dom
-// Who may use a connection, on its page: what members read, what owners and admins set, and the passkey asked
-// for to allow more.
+// Who may use a connection, on its page: what members read, what owners and admins set, what they are told
+// before a limit stops something published, and the passkey asked for to allow more.
 
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConnectionView } from '../api.ts'
+import type { ConnectionStops, ConnectionView } from '../api.ts'
 import { chooseLocale } from '../i18n.ts'
 import {
     alert,
+    button,
     connectionAt,
     container,
     press,
@@ -73,9 +74,37 @@ async function click(target: HTMLElement) {
 const writes = () => sent('PATCH', '/connections/c-1').map((request) => request.body)
 const save = () => press('Save who may use it')
 
+const STOPS: ConnectionStops = {
+    projects: [
+        {
+            id: 'p-1',
+            slug: 'web',
+            name: 'Web',
+            uses: [
+                { kind: 'action', id: 'deploy', environments: ['staging', 'qa'] },
+                { kind: 'channel', id: 'team' },
+                { kind: 'input', id: 'deploy', input: 'branch' },
+                { kind: 'health', id: 'production' },
+                { kind: 'source', id: 'repo' }
+            ]
+        }
+    ],
+    unread: 2,
+    keptSecretProjects: 1
+}
+
 const refuses = (status: number, body: Record<string, unknown>) => {
     server.connectionProblem = { status, body }
 }
+const stops = (confirm: string, told: ConnectionStops = STOPS) =>
+    refuses(409, {
+        code: 'connection.limits_stop_uses',
+        title: 'Projects would stop using it',
+        detail: 'Nothing was saved.',
+        stops: told,
+        confirm
+    })
+
 describe('who may use a connection', () => {
     it('is read by a member without names or controls', async () => {
         await open({ everyProject: false, protectedOnly: true }, false)
@@ -181,6 +210,63 @@ describe('who may use a connection', () => {
         expect(writes()).toEqual([{ rowVersion: 1, projectIds: ['p-1', 'p-7'] }])
     })
 
+    it('says what would stop, starting on Cancel, and saves with a yes to exactly that', async () => {
+        await open()
+        await click(box('Only chosen projects'))
+        stops('code-1')
+        await save()
+
+        const dialog = container.querySelector('dialog') as HTMLDialogElement
+        expect(dialog.textContent).toContain('Stop what projects have published?')
+        expect(dialog.querySelector('a')?.getAttribute('href')).toContain('/projects/web')
+        expect(dialog.querySelector('a')?.getAttribute('target')).toBe('_blank')
+        for (const said of [
+            'Action deploy · no longer sent for staging, qa',
+            'Channel team',
+            'Options of branch in action deploy',
+            'Health check of production',
+            'Release source repo',
+            '2 more projects use this connection and were not looked into.',
+            '1 project keeps secrets for it that would be sent nowhere.'
+        ]) {
+            expect(dialog.textContent).toContain(said)
+        }
+        expect(document.activeElement).toBe(button('Cancel'))
+        expect(section().textContent).not.toContain('Saved')
+
+        await press('Cancel')
+        expect(container.querySelector('dialog')).toBeNull()
+        expect(box('Only chosen projects').checked).toBe(true)
+
+        stops('code-1')
+        await save()
+        await press('Save anyway')
+
+        expect(writes().at(-1)).toEqual({ rowVersion: 1, projectIds: [], confirmStoppedUses: 'code-1' })
+        expect(container.querySelector('dialog')).toBeNull()
+        expect(section().textContent).toContain('Saved who may use it.')
+        expect(document.activeElement).toBe(button('Save who may use it'))
+    })
+
+    it('tells again when what would stop has changed, starting on Cancel again', async () => {
+        await open()
+        await click(box('Only chosen projects'))
+        stops('code-1')
+        await save()
+        stops('code-2', { projects: [], unread: 1, keptSecretProjects: 0 })
+        await press('Save anyway')
+
+        const dialog = container.querySelector('dialog') as HTMLDialogElement
+        expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+            'What would stop has changed since you were told. Read it again.'
+        )
+        expect(dialog.textContent).toContain('1 more project uses this connection')
+        expect(dialog.textContent).not.toContain('Once saved, these no longer go through')
+        expect(document.activeElement).toBe(button('Cancel'))
+        await press('Save anyway')
+        expect(writes().at(-1)).toMatchObject({ confirmStoppedUses: 'code-2' })
+    })
+
     const stepUp = () =>
         refuses(403, {
             code: 'auth.step_up_required',
@@ -203,6 +289,19 @@ describe('who may use a connection', () => {
             { rowVersion: 1, projectIds: null }
         ])
         expect(section().textContent).toContain('Saved who may use it.')
+    })
+
+    it('keeps the yes given where the passkey is asked for after it', async () => {
+        await open(limited)
+        await click(box('Web web'))
+        await click(box('API api'))
+        stops('code-1')
+        await save()
+        stepUp()
+        await press('Save anyway')
+        await press('Confirm with your passkey')
+
+        expect(writes().at(-1)).toEqual({ rowVersion: 1, projectIds: ['p-2'], confirmStoppedUses: 'code-1' })
     })
 
     const refetch = async () => {

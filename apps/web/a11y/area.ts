@@ -22,20 +22,24 @@ export interface State {
 export class Refused {
     readonly status: number
     readonly code: string
+    /** What the problem says besides its code. */
+    readonly more: Record<string, unknown>
 
-    constructor(status: number, code: string) {
+    constructor(status: number, code: string, more: Record<string, unknown> = {}) {
         this.status = status
         this.code = code
+        this.more = more
     }
 }
 
-export const refused = (status: number, code: string) => new Refused(status, code)
+export const refused = (status: number, code: string, more?: Record<string, unknown>) =>
+    new Refused(status, code, more)
 
 /** The server's own schema of an answer, or why there is none to hold it to. */
 export type Schema<T> = { parse(value: unknown): T } | { none: string }
 
 export interface Endpoint {
-    method: 'GET' | 'POST' | 'PUT'
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH'
     /** After `/api/v1/`, or after `/api/` for the sign-in library. */
     path: string
     schema: Schema<unknown>

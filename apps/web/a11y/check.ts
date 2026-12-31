@@ -118,7 +118,7 @@ function serve(state: State, unknown: Set<string>) {
             status: body instanceof Refused ? body.status : 200,
             contentType: 'application/json',
             headers: found?.etag ? { etag: found.etag } : {},
-            body: JSON.stringify(body instanceof Refused ? { code: body.code } : body)
+            body: JSON.stringify(body instanceof Refused ? { ...body.more, code: body.code } : body)
         })
     }
 }

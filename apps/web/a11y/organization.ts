@@ -202,6 +202,24 @@ export const organizationArea: Area = {
         })),
         endpoint('GET', 'connections', connectionList, (state) => ({ items: some(state, [http, chat]) })),
         endpoint('GET', `connections/${HTTP}`, connection, () => http),
+        endpoint('PATCH', `connections/${HTTP}`, connection, () =>
+            refused(409, 'connection.limits_stop_uses', {
+                confirm: '0a1b2c3d',
+                stops: {
+                    projects: [
+                        {
+                            ...project,
+                            uses: [
+                                { kind: 'action', id: 'deploy', environments: ['staging'] },
+                                { kind: 'input', id: 'deploy', input: 'branch' }
+                            ]
+                        }
+                    ],
+                    unread: 2,
+                    keptSecretProjects: 1
+                }
+            })
+        ),
         endpoint('GET', 'connections/kinds', kindList, () => ({
             items: [
                 {
@@ -285,6 +303,16 @@ export const organizationArea: Area = {
             ready: has('DEPLOY_KEY'),
             act: press(CHOSEN_PROJECTS),
             after: 'main fieldset li input'
+        },
+        {
+            name: 'connection limits told',
+            path: `/connections/${HTTP}`,
+            ready: has('DEPLOY_KEY'),
+            act: async (page) => {
+                await press(CHOSEN_PROJECTS)(page)
+                await opens('main section:has(> fieldset) > button')(page)
+            },
+            after: 'dialog[open] li'
         },
         { name: 'older release route', path: '/older-release-route', ready: 'main form' },
         { name: 'projects', path: '/projects', ready: has('Shop') },
