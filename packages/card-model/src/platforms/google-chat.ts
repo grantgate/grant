@@ -4,7 +4,8 @@
 // the builder's markdown-lite.
 
 import type { ChannelMode } from '@grantgate/config-model'
-import { fitToBudget, mapChildren } from '../fit.ts'
+import { said } from '@grantgate/words'
+import { fitToBudget, linksOnly, mapChildren } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
 import { sanitizeValue } from '../text.ts'
 import type {
@@ -305,11 +306,7 @@ function compose(
                 break
             case 'actions':
                 if (options.mode === 'webhook' && block.buttons.some((item) => item.payload)) {
-                    warnings.push({
-                        code: 'CARD-301',
-                        message:
-                            'Interactive buttons are not available in webhook mode; buttons open Grant instead'
-                    })
+                    warnings.push({ code: 'CARD-301', ...linksOnly() })
                 }
 
                 current.push({
@@ -437,6 +434,17 @@ const cutProtected = (blocks: RenderedBlock[]) =>
         }
     })
 
+const shortened = () =>
+    said('CARD-206.chat_cut', {
+        message: 'Card was larger than Google Chat allows; text or lists were shortened, or blocks removed'
+    })
+
+const stillTooLarge = () =>
+    said('CARD-206.chat_large', {
+        message:
+            'Card is larger than Google Chat allows with all that can be shortened or removed; Chat may refuse it'
+    })
+
 /** A card within Chat's widgets, and within its bytes: lists give way first, then blocks (08 §12.3). */
 export function renderGoogleChat(
     doc: CardDocument,
@@ -473,14 +481,7 @@ export function renderGoogleChat(
             )
         }
 
-        warnings = [
-            {
-                code: 'CARD-206',
-                message: fits(blocks)
-                    ? 'Card was larger than Google Chat allows; text or lists were shortened, or blocks removed'
-                    : 'Card is larger than Google Chat allows with all that can be shortened or removed; Chat may refuse it'
-            }
-        ]
+        warnings = [{ code: 'CARD-206', ...(fits(blocks) ? shortened() : stillTooLarge()) }]
     }
 
     const composed = compose(card, blocks, options)

@@ -3,6 +3,7 @@
 // turn a CardDocument into a message; nothing here knows a platform.
 
 import type { ActionStyle, CardEvent, CardUpdateMode, RunStatus } from '@grantgate/config-model'
+import type { Words } from '@grantgate/words'
 
 export type { CardEvent }
 export type Template = string
@@ -150,6 +151,8 @@ export type RenderedBlock =
 export interface CardIssue {
     code: string
     message: string
+    /** What names the message, so that a page can say it in another language. */
+    words?: Words | undefined
     /** Set on a template finding that is only warned of; any other stops a publish. */
     severity?: 'warning'
     /**

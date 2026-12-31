@@ -3,6 +3,7 @@
 // leaves their shape to this package, so every block, property and template is checked here.
 
 import { checkTemplate, parseTemplate } from '@grantgate/expression'
+import { said, type Words } from '@grantgate/words'
 import { CARD_LIMITS } from './render.ts'
 import { WRITTEN_ORIGIN } from './text.ts'
 import {
@@ -69,6 +70,19 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isWhole = (value: unknown, min: number, max: number) =>
     typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 
+const missing = (name: unknown) => {
+    const message = `\`${name}\` does not exist`
+
+    return said('CARD-106', { params: { name: String(name) }, message })
+}
+
+const linkShape = () => {
+    const kinds = [...LINK_KINDS]
+    const message = `A link is one of ${kinds.join(', ')} or \`{ label, url }\``
+
+    return said('CARD-101.link_shape', { params: { kinds }, message })
+}
+
 class Checker {
     readonly issues: CardIssue[] = []
     readonly event: CardEvent
@@ -79,8 +93,8 @@ class Checker {
         this.refs = refs
     }
 
-    add(code: string, message: string, path: string) {
-        this.issues.push({ code, message, path })
+    add(code: string, { message, words }: { message: string; words?: Words | undefined }, path: string) {
+        this.issues.push({ code, message, path, ...(words && { words }) })
     }
 
     /** A template string: it must parse, and use only the card context (plus `item` where allowed). */
@@ -92,7 +106,8 @@ class Checker {
         if (typeof value !== 'string') {
             // A missing property may already be reported by `props`: one issue per path.
             if (!this.issues.some((issue) => issue.path === path)) {
-                this.add('CARD-101', `\`${path}\` must be text`, path)
+                const message = `\`${path}\` must be text`
+                this.add('CARD-101', said('CARD-101.text', { params: { path }, message }), path)
             }
             return
         }
@@ -101,14 +116,15 @@ class Checker {
         const found = ast ? checkTemplate(ast, 'card', 'text') : issues
 
         for (const problem of found) {
-            this.add(problem.code, problem.message, path)
+            this.add(problem.code, problem, path)
         }
 
         if (
             !options.item &&
             ast?.parts.some((part) => part.kind === 'interpolation' && part.path[0] === 'item')
         ) {
-            this.add('TPL-110', '`item` is available only in a list `item` template', path)
+            const message = '`item` is available only in a list `item` template'
+            this.add('TPL-110', said('TPL-110.item', { message }), path)
         }
     }
 
@@ -131,21 +147,19 @@ class Checker {
 
         if (first?.kind === 'text' && parts.length === 1) {
             if (!/^https:\/\//i.test(first.value.trim())) {
-                this.add(
-                    image ? 'CARD-104' : 'CARD-108',
-                    `${image ? 'Image' : 'Link'} URL must use https`,
-                    path
-                )
+                const written = image
+                    ? said('CARD-104', { message: 'Image URL must use https' })
+                    : said('CARD-108.https', { message: 'Link URL must use https' })
+
+                this.add(image ? 'CARD-104' : 'CARD-108', written, path)
             }
             return
         }
 
         if (first?.kind !== 'text' || !WRITTEN_ORIGIN.test(first.value.trimStart())) {
-            this.add(
-                'CARD-108',
-                'Write the scheme and host of a URL in the template (`https://host/…`), or make the whole URL a single value',
-                path
-            )
+            const message =
+                'Write the scheme and host of a URL in the template (`https://host/…`), or make the whole URL a single value'
+            this.add('CARD-108', said('CARD-108.host', { message }), path)
         }
     }
 
@@ -154,13 +168,21 @@ class Checker {
 
         for (const key of Object.keys(block)) {
             if (key !== 'type' && !required.includes(key) && !optional.includes(key)) {
-                this.add('CARD-101', `Invalid property \`${key}\` on \`${type}\` block`, `${path}.${key}`)
+                const message = `Invalid property \`${key}\` on \`${type}\` block`
+                const written = said('CARD-101.property', { params: { key, type }, message })
+
+                this.add('CARD-101', written, `${path}.${key}`)
             }
         }
 
         for (const key of required) {
             if (block[key] === undefined) {
-                this.add('CARD-101', `The \`${type}\` block needs \`${key}\``, `${path}.${key}`)
+                const message = `The \`${type}\` block needs \`${key}\``
+                this.add(
+                    'CARD-101',
+                    said('CARD-101.needs', { params: { key, type }, message }),
+                    `${path}.${key}`
+                )
             }
         }
     }
@@ -171,23 +193,22 @@ class Checker {
             typeof raw.type !== 'string' ||
             !(BLOCK_KINDS as readonly string[]).includes(raw.type)
         ) {
-            this.add('CARD-100', `Unknown block type \`${String(isObject(raw) ? raw.type : raw)}\``, path)
+            const type = String(isObject(raw) ? raw.type : raw)
+            const message = `Unknown block type \`${type}\``
+            this.add('CARD-100', said('CARD-100', { params: { type }, message }), path)
             return
         }
 
         const type = raw.type as BlockTemplate['type']
 
         if (nested && type === 'collapsible') {
-            this.add('CARD-103', 'Collapsible blocks cannot be nested', path)
+            this.add('CARD-103', said('CARD-103', { message: 'Collapsible blocks cannot be nested' }), path)
             return
         }
 
         if (nested && !CHILD_KINDS.includes(type)) {
-            this.add(
-                'CARD-101',
-                `A collapsible block can hold text, list and facts blocks, not \`${type}\``,
-                path
-            )
+            const message = `A collapsible block can hold text, list and facts blocks, not \`${type}\``
+            this.add('CARD-101', said('CARD-101.cannot_hold', { params: { type }, message }), path)
             return
         }
 
@@ -209,11 +230,11 @@ class Checker {
                 const items = raw.items ?? []
 
                 if (!Array.isArray(items) || items.length > CARD_LIMITS.facts) {
-                    this.add(
-                        'CARD-101',
-                        `\`items\` must be a list of at most ${CARD_LIMITS.facts} facts`,
-                        `${path}.items`
-                    )
+                    const max = CARD_LIMITS.facts
+                    const message = `\`items\` must be a list of at most ${max} facts`
+                    const written = said('CARD-101.facts', { params: { max }, message })
+
+                    this.add('CARD-101', written, `${path}.items`)
                     break
                 }
 
@@ -221,13 +242,17 @@ class Checker {
                     const at = `${path}.items[${i}]`
 
                     if (!isObject(item)) {
-                        this.add('CARD-101', 'A fact needs `label` and `value`', at)
+                        const message = 'A fact needs `label` and `value`'
+                        this.add('CARD-101', said('CARD-101.fact_needs', { message }), at)
                         continue
                     }
 
                     for (const key of Object.keys(item)) {
                         if (!['label', 'value', 'mono'].includes(key)) {
-                            this.add('CARD-101', `Invalid property \`${key}\` on a fact`, `${at}.${key}`)
+                            const message = `Invalid property \`${key}\` on a fact`
+                            const written = said('CARD-101.fact_property', { params: { key }, message })
+
+                            this.add('CARD-101', written, `${at}.${key}`)
                         }
                     }
 
@@ -236,29 +261,28 @@ class Checker {
                 }
 
                 if (raw.includeReleaseFields !== undefined && typeof raw.includeReleaseFields !== 'boolean') {
-                    this.add(
-                        'CARD-101',
-                        '`includeReleaseFields` must be true or false',
-                        `${path}.includeReleaseFields`
-                    )
+                    const message = '`includeReleaseFields` must be true or false'
+                    const written = said('CARD-101.include_fields', { message })
+
+                    this.add('CARD-101', written, `${path}.includeReleaseFields`)
                 }
                 break
             }
             case 'list':
                 if (!LIST_SOURCES.includes(raw.source as ListSource)) {
-                    this.add(
-                        'CARD-101',
-                        `\`source\` must be one of ${LIST_SOURCES.join(', ')}`,
-                        `${path}.source`
-                    )
+                    const sources = [...LIST_SOURCES]
+                    const message = `\`source\` must be one of ${sources.join(', ')}`
+                    const written = said('CARD-101.source', { params: { sources }, message })
+
+                    this.add('CARD-101', written, `${path}.source`)
                 }
 
                 if (raw.maxItems !== undefined && !isWhole(raw.maxItems, 1, CARD_LIMITS.listItemsMax)) {
-                    this.add(
-                        'CARD-101',
-                        `\`maxItems\` must be a whole number from 1 to ${CARD_LIMITS.listItemsMax}`,
-                        `${path}.maxItems`
-                    )
+                    const max = CARD_LIMITS.listItemsMax
+                    const message = `\`maxItems\` must be a whole number from 1 to ${max}`
+                    const written = said('CARD-101.max_items', { params: { max }, message })
+
+                    this.add('CARD-101', written, `${path}.maxItems`)
                 }
 
                 if (raw.source === 'custom') {
@@ -267,18 +291,19 @@ class Checker {
                         raw.items.length === 0 ||
                         raw.items.length > CARD_LIMITS.customItems
                     ) {
-                        this.add(
-                            'CARD-101',
-                            `A custom list needs 1 to ${CARD_LIMITS.customItems} \`items\``,
-                            `${path}.items`
-                        )
+                        const max = CARD_LIMITS.customItems
+                        const message = `A custom list needs 1 to ${max} \`items\``
+                        const written = said('CARD-101.custom_items', { params: { max }, message })
+
+                        this.add('CARD-101', written, `${path}.items`)
                     } else {
                         for (const [i, item] of raw.items.entries()) {
                             this.template(item, `${path}.items[${i}]`, { required: true })
                         }
                     }
                 } else if (raw.items !== undefined) {
-                    this.add('CARD-101', '`items` is only for a custom list', `${path}.items`)
+                    const message = '`items` is only for a custom list'
+                    this.add('CARD-101', said('CARD-101.items_custom', { message }), `${path}.items`)
                 }
 
                 this.template(raw.title, `${path}.title`)
@@ -288,19 +313,19 @@ class Checker {
                 this.template(raw.title, `${path}.title`, { required: true })
 
                 if (raw.countSource !== undefined && !LIST_SOURCES.includes(raw.countSource as ListSource)) {
-                    this.add(
-                        'CARD-101',
-                        `\`countSource\` must be one of ${LIST_SOURCES.join(', ')}`,
-                        `${path}.countSource`
-                    )
+                    const sources = [...LIST_SOURCES]
+                    const message = `\`countSource\` must be one of ${sources.join(', ')}`
+                    const written = said('CARD-101.count_source', { params: { sources }, message })
+
+                    this.add('CARD-101', written, `${path}.countSource`)
                 }
 
                 if (raw.preview !== undefined && !isWhole(raw.preview, 0, CARD_LIMITS.collapsiblePreview)) {
-                    this.add(
-                        'CARD-101',
-                        `\`preview\` must be a whole number from 0 to ${CARD_LIMITS.collapsiblePreview}`,
-                        `${path}.preview`
-                    )
+                    const max = CARD_LIMITS.collapsiblePreview
+                    const message = `\`preview\` must be a whole number from 0 to ${max}`
+                    const written = said('CARD-101.preview', { params: { max }, message })
+
+                    this.add('CARD-101', written, `${path}.preview`)
                 }
 
                 const children = raw.blocks
@@ -310,11 +335,11 @@ class Checker {
                     children.length === 0 ||
                     children.length > CARD_LIMITS.collapsibleChildren
                 ) {
-                    this.add(
-                        'CARD-101',
-                        `A collapsible block holds 1 to ${CARD_LIMITS.collapsibleChildren} blocks`,
-                        `${path}.blocks`
-                    )
+                    const max = CARD_LIMITS.collapsibleChildren
+                    const message = `A collapsible block holds 1 to ${max} blocks`
+                    const written = said('CARD-101.folded_blocks', { params: { max }, message })
+
+                    this.add('CARD-101', written, `${path}.blocks`)
                     break
                 }
 
@@ -330,7 +355,7 @@ class Checker {
                 this.url(raw.url, `${path}.url`, true)
 
                 if (typeof raw.alt !== 'string' || raw.alt.trim() === '') {
-                    this.add('CARD-105', 'Image needs alt text', `${path}.alt`)
+                    this.add('CARD-105', said('CARD-105', { message: 'Image needs alt text' }), `${path}.alt`)
                 }
                 break
             }
@@ -344,11 +369,11 @@ class Checker {
                     raw.items.length === 0 ||
                     raw.items.length > CARD_LIMITS.chosenButtons
                 ) {
-                    this.add(
-                        'CARD-101',
-                        `\`items\` must be \`auto\` or a list of 1 to ${CARD_LIMITS.chosenButtons} buttons`,
-                        `${path}.items`
-                    )
+                    const max = CARD_LIMITS.chosenButtons
+                    const message = `\`items\` must be \`auto\` or a list of 1 to ${max} buttons`
+                    const written = said('CARD-101.buttons', { params: { max }, message })
+
+                    this.add('CARD-101', written, `${path}.items`)
                     break
                 }
 
@@ -356,36 +381,42 @@ class Checker {
                     const at = `${path}.items[${i}]`
 
                     if (!isObject(item) || !OPS.includes(item.op as ButtonOp)) {
-                        this.add('CARD-101', `A button needs \`op\`: one of ${OPS.join(', ')}`, at)
+                        const ops = [...OPS]
+                        const message = `A button needs \`op\`: one of ${ops.join(', ')}`
+                        this.add('CARD-101', said('CARD-101.button_op', { params: { ops }, message }), at)
                         continue
                     }
 
                     for (const key of Object.keys(item)) {
                         if (!['op', 'actionId', 'environmentId'].includes(key)) {
-                            this.add(
-                                'CARD-101',
-                                `Invalid property \`${key}\` on a button; use op, actionId or environmentId`,
-                                `${at}.${key}`
-                            )
+                            const message = `Invalid property \`${key}\` on a button; use op, actionId or environmentId`
+                            const written = said('CARD-101.button_property', { params: { key }, message })
+
+                            this.add('CARD-101', written, `${at}.${key}`)
                         }
                     }
 
                     for (const key of ['actionId', 'environmentId'] as const) {
                         if (item[key] !== undefined && typeof item[key] !== 'string') {
-                            this.add('CARD-101', `\`${key}\` must be text`, `${at}.${key}`)
+                            const message = `\`${key}\` must be text`
+                            this.add(
+                                'CARD-101',
+                                said('CARD-101.text', { params: { path: key }, message }),
+                                `${at}.${key}`
+                            )
                         }
                     }
 
                     if (!OPS_BY_EVENT[this.event].includes(item.op as ButtonOp)) {
-                        this.add(
-                            'CARD-107',
-                            `Button \`${String(item.op)}\` is not allowed on \`${this.event}\` cards`,
-                            at
-                        )
+                        const op = String(item.op)
+                        const message = `Button \`${op}\` is not allowed on \`${this.event}\` cards`
+                        const written = said('CARD-107', { params: { op, event: this.event }, message })
+
+                        this.add('CARD-107', written, at)
                     }
 
                     if (typeof item.actionId === 'string' && !this.refs.actions.includes(item.actionId)) {
-                        this.add('CARD-106', `\`${item.actionId}\` does not exist`, `${at}.actionId`)
+                        this.add('CARD-106', missing(item.actionId), `${at}.actionId`)
                     }
 
                     const runsIn = this.refs.actionEnvironments?.get(item.actionId as string) ?? []
@@ -394,10 +425,14 @@ class Checker {
 
                     // As a release's card resolves it: with no environment named, never one of several.
                     if (placed && item.environmentId === undefined && runsIn.length > 1) {
+                        const action = String(item.actionId)
+                        const environments = runsIn.map((id) => `\`${id}\``)
+                        const message = `\`${action}\` runs in more than one environment, so this button is left off the card; set \`environmentId\` to one of ${environments.join(', ')}`
+
                         this.issues.push({
                             code: 'CARD-110',
                             severity: 'warning',
-                            message: `\`${item.actionId}\` runs in more than one environment, so this button is left off the card; set \`environmentId\` to one of ${runsIn.map((id) => `\`${id}\``).join(', ')}`,
+                            ...said('CARD-110', { params: { action, environments }, message }),
                             path: at
                         })
                     }
@@ -406,11 +441,7 @@ class Checker {
                         typeof item.environmentId === 'string' &&
                         !this.refs.environments.includes(item.environmentId)
                     ) {
-                        this.add(
-                            'CARD-106',
-                            `\`${item.environmentId}\` does not exist`,
-                            `${at}.environmentId`
-                        )
+                        this.add('CARD-106', missing(item.environmentId), `${at}.environmentId`)
                     }
                 }
                 break
@@ -420,9 +451,12 @@ class Checker {
                     raw.items.length === 0 ||
                     raw.items.length > CARD_LIMITS.links
                 ) {
+                    const max = CARD_LIMITS.links
+                    const message = `\`items\` must be a list of 1 to ${max} links`
+
                     this.add(
                         'CARD-101',
-                        `\`items\` must be a list of 1 to ${CARD_LIMITS.links} links`,
+                        said('CARD-101.links', { params: { max }, message }),
                         `${path}.items`
                     )
                     break
@@ -433,22 +467,14 @@ class Checker {
 
                     if (typeof item === 'string') {
                         if (!LINK_KINDS.includes(item as LinkKind)) {
-                            this.add(
-                                'CARD-101',
-                                `A link is one of ${LINK_KINDS.join(', ')} or \`{ label, url }\``,
-                                at
-                            )
+                            this.add('CARD-101', linkShape(), at)
                         }
                     } else if (isObject(item)) {
                         this.template(item.label, `${at}.label`, { required: true })
                         this.template(item.url, `${at}.url`, { required: true })
                         this.url(item.url, `${at}.url`, false)
                     } else {
-                        this.add(
-                            'CARD-101',
-                            `A link is one of ${LINK_KINDS.join(', ')} or \`{ label, url }\``,
-                            at
-                        )
+                        this.add('CARD-101', linkShape(), at)
                     }
                 }
                 break
@@ -467,12 +493,16 @@ export function validateCardTemplate(
     const blocks = template.blocks
 
     if (!Array.isArray(blocks) || blocks.length === 0) {
-        checker.add('CARD-101', 'A card needs at least one block', 'blocks')
+        const message = 'A card needs at least one block'
+        checker.add('CARD-101', said('CARD-101.empty', { message }), 'blocks')
         return checker.issues
     }
 
     if (blocks.length > CARD_LIMITS.blocks) {
-        checker.add('CARD-102', `A card can have at most ${CARD_LIMITS.blocks} blocks`, 'blocks')
+        const max = CARD_LIMITS.blocks
+        const message = `A card can have at most ${max} blocks`
+
+        checker.add('CARD-102', said('CARD-102', { params: { max }, message }), 'blocks')
     }
 
     let headers = 0
@@ -481,7 +511,8 @@ export function validateCardTemplate(
         checker.block(block, `blocks[${i}]`, false)
 
         if (isObject(block) && block.type === 'header' && ++headers > 1) {
-            checker.add('CARD-109', 'A card has one header block; remove this one', `blocks[${i}]`)
+            const message = 'A card has one header block; remove this one'
+            checker.add('CARD-109', said('CARD-109.remove', { message }), `blocks[${i}]`)
         }
     }
     return checker.issues

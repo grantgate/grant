@@ -1056,6 +1056,31 @@ describe('the blocks of a card of one’s own', () => {
         expect(main().textContent).not.toContain(found.message)
     })
 
+    // The page makes these findings itself, and a warning of the renderers is the preview's.
+    const faultLines = () => [...main().querySelectorAll('.fault')].map((each) => each.textContent)
+
+    it('say what is wrong with a wrong card in the language of the page', async () => {
+        await open(own([header, { type: 'table' }, { type: 'text', text: '{{ release.tag' }, header]))
+        await act(() => chooseLocale('th'))
+        await settle()
+
+        expect(faultLines()).toContain('ข้อผิดพลาด: ไม่รู้จักบล็อกชนิด table')
+        expect(faultLines()).toContain('ข้อผิดพลาด: {{ ยังไม่ปิด ให้เติม }} หรือเขียน \\{{ ถ้าต้องการปีกกาจริง')
+        expect(faultLines()).toContain('ข้อผิดพลาด: การ์ดมีบล็อกหัวเรื่องได้บล็อกเดียว ให้ลบบล็อกนี้')
+        expect(main().textContent).not.toContain('Unknown block type')
+    })
+
+    it('say what the card shown leaves out in the language of the page', async () => {
+        const image = { type: 'image', url: 'https://cdn.example.com/a.png', alt: '{{ release.nothing }}' }
+        await open(own([header, header, image]))
+        await act(() => chooseLocale('th'))
+        await settle()
+
+        expect(faultLines()).toContain('การ์ดมีบล็อกหัวเรื่องได้บล็อกเดียว บล็อกนี้จึงไม่ถูกใส่')
+        expect(faultLines()).toContain('ไม่ใส่รูปที่ข้อความแทนรูปออกมาว่าง ให้ใส่ข้อความแทนรูป')
+        expect(main().textContent).not.toContain('was left out')
+    })
+
     it('say of a block what no box of it holds in the language of the page', async () => {
         const message = 'Missing required field'
         const finding = { code: 'CFG-102', severity: 'error', message, path: 'cards' }

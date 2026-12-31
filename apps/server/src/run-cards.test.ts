@@ -1062,6 +1062,30 @@ describe('a card that says it already', () => {
         expect(sent.map(({ op }) => op)).toEqual(['post'])
     })
 
+    // A warning was hashed before it had words: the same hash, so an upgrade edits no card.
+    it('is left alone where only the words of a warning are new, which no channel shows', async () => {
+        await titled('Waits')
+        const runId = await waiting()
+        const warned = (words?: { id: string }): Partial<RunCardOptions> => ({
+            notifierFor: () => ({
+                manifest,
+                notifier: {
+                    ...notifier,
+                    render: (card) => ({
+                        body: card,
+                        warnings: [{ code: 'CARD-206', message: 'Cut', ...(words && { words }) }],
+                        buttons: []
+                    })
+                }
+            })
+        })
+
+        await show(runId, warned())
+        await show(runId, warned({ id: 'CARD-206.chat_cut' }))
+
+        expect(sent.map(({ op }) => op)).toEqual(['post'])
+    })
+
     it('is sent again when an edit since was not recorded', async () => {
         await titled('Waits')
         const runId = await waiting()

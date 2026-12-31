@@ -18,6 +18,7 @@ import {
     sampleRunPlace
 } from '../card-sample.ts'
 import { textOf } from '../environment-facts.ts'
+import { kept } from '../said.tsx'
 import { ChatCard } from './card-chat.tsx'
 import { SlackCard } from './card-slack.tsx'
 import { useBuilder } from './configure.tsx'
@@ -222,14 +223,15 @@ function useReleases(
     return { offered, id, release, failed: list.isError || detail.isError }
 }
 
-/** What the renderers say they cut or left out, each once, in their words. */
+/** What the renderers say they cut or left out, each once. */
 function Cut({ warnings }: { warnings: CardIssue[] }) {
-    const said = [...new Set(warnings.map((warning) => warning.message))]
+    useTranslation()
+    const each = new Map(warnings.map((warning) => [warning.message, warning.words]))
 
-    return said.map((message) => (
+    return [...each].map(([message, words]) => (
         <p key={message} className="fault fault--care">
             <WarnIcon />
-            <span lang="en">{message}</span>
+            <span>{kept(words, 'message', message)}</span>
         </p>
     ))
 }

@@ -592,7 +592,7 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
         )) {
             const pointer = ['cards', c, ...cardPointer(found.path)]
 
-            issues.push(configIssue(config, found.code, pointer, found.message, undefined, found.severity))
+            issues.push(configIssue(config, found.code, pointer, found, undefined, found.severity))
         }
         // What a card writes is all text, so every text of it is read for a variable.
         for (const { pointer, source } of stringLeaves(card.blocks, ['cards', c, 'blocks'])) {

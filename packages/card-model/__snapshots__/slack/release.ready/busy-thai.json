@@ -164,7 +164,10 @@
   "warnings": [
     {
       "code": "CARD-202",
-      "message": "Slack cannot collapse sections; showing a preview instead"
+      "message": "Slack cannot collapse sections; showing a preview instead",
+      "words": {
+        "id": "CARD-202"
+      }
     }
   ]
 }

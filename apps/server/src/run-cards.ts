@@ -137,10 +137,13 @@ function hashOf(
         key === 'rev' ? 0 : (value as unknown)
     ) as CardDocument
     const message = card.notifier.render(unnumbered, { mode: home.mode })
+    // What names a warning in another language changes nothing a channel shows: hashed without it, so that
+    // no card is edited for it.
+    const hashed = { ...message, warnings: message.warnings.map(({ words: _words, ...warning }) => warning) }
     const { id, rowVersion } = home.connection
 
     return createHash('sha256')
-        .update(JSON.stringify([id, rowVersion, home.mode, home.target, message]))
+        .update(JSON.stringify([id, rowVersion, home.mode, home.target, hashed]))
         .digest('hex')
 }
 
