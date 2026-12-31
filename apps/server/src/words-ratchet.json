@@ -23,7 +23,7 @@
     "apps/server/src/org-access.ts": 13,
     "apps/server/src/paging.ts": 4,
     "apps/server/src/project-access.ts": 22,
-    "apps/server/src/project-config.ts": 54,
+    "apps/server/src/project-config.ts": 44,
     "apps/server/src/project-import.ts": 1,
     "apps/server/src/projects.ts": 11,
     "apps/server/src/release-action-routes.ts": 4,

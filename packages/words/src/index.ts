@@ -10,8 +10,11 @@ export { SAYINGS }
 /** A part of a saying, named as the field of the answer that carries it. */
 export type Field = 'title' | 'detail' | 'hint' | 'message' | 'reason'
 
-/** What a parameter holds. A list of words is a closed set: the parameter is one of them. */
-export type Kind = 'string' | 'number' | 'list' | 'time' | readonly string[]
+/**
+ * What a parameter holds. A list of words is a closed set: the parameter is one of them. A quoted one is a
+ * sentence of the server's own, shown as it is written: it is English in every language.
+ */
+export type Kind = 'string' | 'number' | 'list' | 'time' | 'quoted' | readonly string[]
 
 export interface Saying {
     readonly fields: readonly Field[]

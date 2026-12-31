@@ -76,6 +76,21 @@ function partShown(
     return text === undefined ? undefined : { text, lang: undefined }
 }
 
+/** `text` in parts, where a parameter of it is quoted: that one is English, the rest the page's language. */
+function apart({ id, params = {} }: Words, text: string): Shown['parts'] {
+    const saying = (SAYINGS as Record<string, Saying>)[id]
+    const [name] = Object.entries(saying?.params ?? {}).find(([, kind]) => kind === 'quoted') ?? []
+    const english = name === undefined ? '' : String(params[name])
+    const at = english ? text.indexOf(english) : -1
+    if (at < 0) return undefined
+
+    return [
+        { text: text.slice(0, at).trim(), lang: undefined },
+        { text: english, lang: 'en' as const },
+        { text: text.slice(at + english.length).trim(), lang: undefined }
+    ].filter((part) => part.text)
+}
+
 /** A field of an answer as the page shows it: `english` is that field as the server sent it. */
 export function shownWords(words: Words | Joined | undefined, field: string, english: string): Shown {
     const locale = currentLocale()
@@ -92,7 +107,10 @@ export function shownWords(words: Words | Joined | undefined, field: string, eng
     const text = whole.map((part) => part.text).join(' ')
     const mixed = whole.some((part) => part.lang)
 
-    return { text, lang: undefined, stop: '', ...(mixed && { parts: whole }) }
+    const quoting = words && 'id' in words ? apart(words, text) : undefined
+    const sentences = quoting ?? (mixed ? whole : undefined)
+
+    return { text, lang: undefined, stop: '', ...(sentences && { parts: sentences }) }
 }
 
 /** A string that joins several sentences: in this language only where each of them is. */

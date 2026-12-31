@@ -1047,7 +1047,7 @@ export const SAYINGS = {
     },
     'auth.forbidden.import': { fields: titled, params: { permission: 'string' } },
     'auth.forbidden.export': { fields: titled, params: { project: 'string' } },
-    'auth.passkey_unavailable.config': { fields: titled, params: { minutes: 'number', why: 'string' } },
+    'auth.passkey_unavailable.config': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
     'import.invalid.file': { fields: titled, params: {} },
     'import.invalid.values': { fields: titled, params: {} },
     'import.invalid.placement': { fields: titled, params: {} },
@@ -1247,5 +1247,11 @@ export const SAYINGS = {
     'release.unusable_part': {
         fields: message,
         params: { part: ['tag', 'version', 'branches'], type: 'string' }
-    }
+    },
+    // Comparing and listing revisions.
+    'config.invalid.compare': { fields: titled, params: {} },
+    'config.unreadable.compare': { fields: hinted, params: {} },
+    'config.unreadable.compare_newer': { fields: hinted, params: { version: 'number', supported: 'number' } },
+    'config.compare_unavailable': { fields: titled, params: {} },
+    'config.history_unavailable': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>
