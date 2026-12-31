@@ -213,6 +213,17 @@ export function checkSecrets(
     return issues
 }
 
+/** Whether a change of settings moves the address that every secret of the connection is sent to (`*`). */
+export const movesEverySecret = (
+    connection: ConnectionManifest,
+    before: Record<string, unknown>,
+    after: Record<string, unknown>
+) =>
+    connection.fields.some(
+        (field) =>
+            field.sendsSecrets?.includes('*') && canonical(before[field.key]) !== canonical(after[field.key])
+    )
+
 /**
  * Secrets that must be typed again because an address their credentials are sent to changes (a GitHub App
  * JWT to its API URL): otherwise a person who may write a secret but never read it could send what is made

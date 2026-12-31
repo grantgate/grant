@@ -54,6 +54,7 @@ export const AUDIT_GROUPS: ReadonlyArray<{
             'connection.created',
             'connection.updated',
             'connection.deleted',
+            'secret.deleted',
             'token.created',
             'token.revoked',
             'legacy_shim.settings_saved',
@@ -97,6 +98,7 @@ export const AUDIT_SENTENCE_KEYS = {
     'connection.created': 'sentence.connectionCreated',
     'connection.updated': 'sentence.connectionUpdated',
     'connection.deleted': 'sentence.connectionDeleted',
+    'secret.deleted': 'sentence.secretDeleted',
     'token.created': 'sentence.tokenCreated',
     'token.revoked': 'sentence.tokenRevoked',
     'legacy_shim.settings_saved': 'sentence.legacySettingsSaved',
@@ -134,6 +136,7 @@ export const AUDIT_ACTION_LABELS = {
     'connection.created': 'actions.connectionCreated',
     'connection.updated': 'actions.connectionUpdated',
     'connection.deleted': 'actions.connectionDeleted',
+    'secret.deleted': 'actions.secretDeleted',
     'token.created': 'actions.tokenCreated',
     'token.revoked': 'actions.tokenRevoked',
     'legacy_shim.settings_saved': 'actions.legacySettingsSaved',
@@ -329,6 +332,8 @@ export function subjectName(item: AuditItem, t: AuditT): ReactNode {
             ) : (
                 <>{t('generic.token')}</>
             )
+        case 'secret':
+            return <SecretName item={item} t={t} />
         case 'run': {
             const number = runNumber(item)
             return number === undefined ? (
@@ -434,6 +439,17 @@ function ConnectionName({ item, t }: { item: AuditItem; t: AuditT }) {
         <Trans i18nKey="named.connection" ns="audit" values={{ name: <>{name}</> }} />
     ) : (
         <>{t('generic.connection')}</>
+    )
+}
+
+/** The server looks up no name for a secret: the entry keeps the one it had. */
+function SecretName({ item, t }: { item: AuditItem; t: AuditT }) {
+    const name = payloadText(item.payload.name)
+
+    return name ? (
+        <Trans i18nKey="named.secret" ns="audit" values={{ name: <>{name}</> }} />
+    ) : (
+        <>{t('generic.secret')}</>
     )
 }
 
@@ -563,6 +579,9 @@ export function AuditSentence({
         case 'connection.updated':
         case 'connection.deleted':
             values = { actor, connection: <ConnectionName item={item} t={t} /> }
+            break
+        case 'secret.deleted':
+            values = { actor, secret: <SecretName item={item} t={t} /> }
             break
         case 'token.created':
         case 'token.revoked':

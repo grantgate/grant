@@ -219,6 +219,17 @@ describe('the audit recorder', () => {
             name: 'GitHub'
         },
         {
+            type: 'secret.deleted',
+            orgId: org,
+            projectId,
+            secretId: otherId,
+            connectionId: otherId,
+            name: 'API_TOKEN',
+            version: 3,
+            fingerprint: 'abcdef',
+            actor
+        },
+        {
             type: 'token.created',
             tokenId: otherId,
             orgId: org,
@@ -326,6 +337,15 @@ describe('the audit recorder', () => {
         })
         await event(by('connection.deleted') as AuditEvent)
         expect(rows.at(-1)?.payload).toEqual({ kind: 'github', name: 'GitHub' })
+
+        await event(by('secret.deleted') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({ subjectType: 'secret', subjectId: otherId, projectId })
+        expect(rows.at(-1)?.payload).toEqual({
+            name: 'API_TOKEN',
+            connectionId: otherId,
+            version: 3,
+            fingerprint: 'abcdef'
+        })
 
         await event(by('token.created') as AuditEvent)
         expect(rows.at(-1)).toMatchObject({ subjectType: 'token', subjectId: otherId, projectId })

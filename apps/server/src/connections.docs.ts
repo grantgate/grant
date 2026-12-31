@@ -200,7 +200,7 @@ export const update: RouteDoc = {
     errors: {
         403: ['auth.forbidden'],
         404: ['not_found'],
-        409: ['connection.changed', 'connection.name_taken']
+        409: ['connection.changed', 'connection.name_taken', 'connection.project_secrets']
     }
 }
 

@@ -6,8 +6,8 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
-import { sameId } from './config-store.ts'
+import { and, asc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { isUuid, sameId } from './config-store.ts'
 import {
     type ConnectionRow,
     type ConnectionStore,
@@ -19,6 +19,7 @@ import {
     type SecretMeta,
     untested
 } from './connection-store.ts'
+import { projectScopeEnding, removalOf } from './project-secret-store.ts'
 import { connection, secret } from './schema/sqlite.ts'
 import { iso, type SqliteDriver, type Statement } from './sqlite-store.ts'
 
@@ -44,6 +45,29 @@ const toRow = (row: Row, secrets: SecretMeta[]): ConnectionRow => ({
 /** True only inside the atomic group of the update that wrote this token. */
 const ownedBy = (id: string, token: string) =>
     sql`EXISTS (SELECT 1 FROM connection WHERE id = ${id} AND op_token = ${token})`
+
+const removal = {
+    scope: secret.scope,
+    id: secret.id,
+    name: secret.name,
+    version: secret.version,
+    fingerprint: secret.fingerprint
+}
+
+/**
+ * What every project keeps for a connection. The range is the `project:` scopes, by the index; the ending is
+ * compared as text, since D1 refuses a LIKE pattern as long as this one.
+ */
+const projectValues = (orgId: string, id: string) => {
+    const ending = projectScopeEnding(id)
+
+    return and(
+        eq(secret.orgId, orgId),
+        gte(secret.scope, 'project:'),
+        lt(secret.scope, 'project;'),
+        sql`substr(${secret.scope}, ${-ending.length}) = ${ending}`
+    )
+}
 
 export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionStore {
     const { db } = driver
@@ -171,12 +195,30 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
         },
 
         async updateConnection(scope: OrgScope, update: ConnectionUpdate) {
+            if (!isUuid(update.id)) {
+                return { status: 'not_found' as const, projectSecrets: [] }
+            }
+
             const orgId = sameId(scope.orgId)
             const id = sameId(update.id)
             const at = iso(update.now)
             const token = crypto.randomUUID()
             const owned = ownedBy(id, token)
-            const [changed] = await driver.atomic([
+            const moves = update.movesAddress
+            // Read in the same group, only of the version the update names: what goes, or stands in the way.
+            const standing: Statement = (db) =>
+                db
+                    .select(removal)
+                    .from(secret)
+                    .where(
+                        and(
+                            projectValues(orgId, id),
+                            moves ? undefined : sql`0`,
+                            sql`EXISTS (SELECT 1 FROM connection WHERE id = ${id} AND org_id = ${orgId}
+                                        AND row_version = ${update.expectedRowVersion})`
+                        )
+                    )
+            const writes: Statement[] = [
                 (db) =>
                     db.run(sql`
                         UPDATE connection
@@ -189,7 +231,13 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                                     : sql``
                             }
                             row_version = row_version + 1, op_token = ${token}, updated_at = ${at}
-                        WHERE id = ${id} AND org_id = ${orgId} AND row_version = ${update.expectedRowVersion}`),
+                        WHERE id = ${id} AND org_id = ${orgId} AND row_version = ${update.expectedRowVersion}
+                              ${
+                                  moves
+                                      ? sql`AND (SELECT COUNT(*) FROM secret WHERE ${projectValues(orgId, id)})
+                                            IN (0, ${moves.confirmed})`
+                                      : sql``
+                              }`),
                 ...(update.remove ?? []).map(
                     (name): Statement =>
                         (db) =>
@@ -218,19 +266,41 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                                               AND version = ${item.version - 1} AND ${owned}`
                             )
                 )
-            ])
+            ]
 
-            if (changed === 1) {
-                return 'updated' as const
+            if (moves) {
+                writes.push((db) =>
+                    db.run(sql`DELETE FROM secret WHERE ${projectValues(orgId, id)} AND ${owned}`)
+                )
             }
 
-            return (await getConnection(scope, id)) ? ('stale' as const) : ('not_found' as const)
+            const { rows, changes } = await driver.atomicTaking(standing, writes)
+            const projectSecrets = (rows as Parameters<typeof removalOf>[0][]).map(removalOf)
+
+            if (changes[0] === 1) {
+                return { status: 'updated' as const, projectSecrets }
+            }
+
+            // The read is of the version named, so a refusal with values read is one of their number.
+            if (moves && projectSecrets.length > 0 && projectSecrets.length !== moves.confirmed) {
+                return { status: 'unconfirmed' as const, projectSecrets }
+            }
+
+            const found = await getConnection(scope, id)
+
+            return { status: found ? ('stale' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
         async deleteConnection(scope: OrgScope, id: string) {
+            if (!isUuid(id)) {
+                return { status: 'not_found' as const, projectSecrets: [] }
+            }
+
             const orgId = sameId(scope.orgId)
             const target = sameId(id)
-            const [deleted] = await driver.atomic([
+            const theirs: Statement = (db) =>
+                db.select(removal).from(secret).where(projectValues(orgId, target))
+            const writes: Statement[] = [
                 (db) =>
                     db.run(sql`
                         DELETE FROM connection
@@ -244,14 +314,27 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                     db.run(sql`
                         DELETE FROM secret
                         WHERE org_id = ${orgId} AND scope = ${connectionScope(target)}
+                              AND NOT EXISTS (SELECT 1 FROM connection WHERE id = ${target})`),
+                (db) =>
+                    db.run(sql`
+                        DELETE FROM secret
+                        WHERE ${projectValues(orgId, target)}
                               AND NOT EXISTS (SELECT 1 FROM connection WHERE id = ${target})`)
-            ])
+            ]
+            const {
+                rows,
+                changes: [deleted]
+            } = await driver.atomicTaking(theirs, writes)
 
             if (deleted === 1) {
-                return 'deleted' as const
+                const projectSecrets = (rows as Parameters<typeof removalOf>[0][]).map(removalOf)
+
+                return { status: 'deleted' as const, projectSecrets }
             }
 
-            return (await getConnection(scope, target)) ? ('in_use' as const) : ('not_found' as const)
+            const found = await getConnection(scope, target)
+
+            return { status: found ? ('in_use' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
         async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {

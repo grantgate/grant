@@ -106,6 +106,7 @@ export const AUDIT_ACTIONS = [
     'connection.created',
     'connection.updated',
     'connection.deleted',
+    'secret.deleted',
     'token.created',
     'token.revoked',
     'legacy_shim.settings_saved',

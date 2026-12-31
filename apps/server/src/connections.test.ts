@@ -18,6 +18,7 @@ import { connectorLogger, memoryKv, type TestResult, testConnection } from './co
 import { CONNECTORS, type ConnectorRegistry, MODULES, registryOf } from './connectors.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import type { ProjectSecretEvent } from './project-secret-event.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.test'
@@ -61,6 +62,7 @@ describe('connections over HTTP', () => {
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
     let events: ConnectionEvent[]
+    let removed: ProjectSecretEvent[]
     const org = ids.next()
     const otherOrg = ids.next()
 
@@ -81,6 +83,7 @@ describe('connections over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
+        removed = []
         app = build()
     })
 
@@ -121,7 +124,8 @@ describe('connections over HTTP', () => {
                     ids,
                     ...(connections.test && { test: connections.test }),
                     ...(connections.registry && { registry: connections.registry }),
-                    onEvent: (event) => events.push(event)
+                    onEvent: (event) =>
+                        event.type === 'secret.deleted' ? removed.push(event) : events.push(event)
                 }
             }
         })
@@ -605,9 +609,16 @@ describe('connections over HTTP', () => {
         expect(
             await store.updateConnection(
                 { orgId: org },
-                { id, expectedRowVersion: 1, config: { clientId: 'x', owner: 'acme' }, by: ids.next(), now }
+                {
+                    id,
+                    expectedRowVersion: 1,
+                    config: { clientId: 'x', owner: 'acme' },
+                    movesAddress: false,
+                    by: ids.next(),
+                    now
+                }
             )
-        ).toBe('updated')
+        ).toMatchObject({ status: 'updated' })
 
         const kept = await call(owner, 'PATCH', `/${id}`, {
             rowVersion: 2,
@@ -711,6 +722,172 @@ describe('connections over HTTP', () => {
         expect((await move()).status).toBe(422)
         // One typed again, the other removed: nothing left is sent that the person did not just give.
         expect((await move({ API_TOKEN: 'typed again', SIGNING_KEY: null })).status).toBe(200)
+    })
+
+    /** A project of the organization, and a value it keeps for a connection at this version of it. */
+    const projectIn = async (slug: string) => {
+        const id = ids.next()
+
+        await store.createProject({ id, orgId: org, slug, name: slug, now })
+
+        return id
+    }
+    const keep = (projectId: string, connectionId: string, connectionRowVersion: number, name = 'TOKEN') =>
+        store.writeProjectSecret(
+            { orgId: org },
+            {
+                projectId,
+                connectionId,
+                connectionRowVersion,
+                secret: {
+                    id: ids.next(),
+                    name,
+                    version: 1,
+                    ciphertext: 'v1.n.c',
+                    wrappedDek: 'v1.n.d',
+                    kekId: 'a1b2c3d4e5f60718',
+                    fingerprint: '0badcafe'
+                },
+                by: ids.next(),
+                now
+            }
+        )
+    const keptBy = async (projectId: string) =>
+        (await store.listProjectSecrets({ orgId: org }, projectId)).map((value) => value.name)
+    const http = (owner: Record<string, string>) =>
+        created(owner, {
+            kind: 'http',
+            name: 'Deploys',
+            config: { baseUrl: 'https://deploy.acme.example/api' },
+            secrets: {}
+        })
+
+    it('asks before a new address removes what projects keep, and says how much by number only', async () => {
+        const owner = person({ [org]: 'owner' })
+        const web = await projectIn('web')
+        const api = await projectIn('payments-api')
+        const view = await http(owner)
+        const move = (confirmRemovedProjectSecrets?: number) =>
+            call(owner, 'PATCH', `/${view.id}`, {
+                rowVersion: 2,
+                config: { baseUrl: 'https://attacker.example' },
+                ...(confirmRemovedProjectSecrets !== undefined && { confirmRemovedProjectSecrets })
+            })
+
+        await keep(web, view.id, 1)
+        await keep(web, view.id, 1, 'SIGNING_KEY')
+
+        // A rename, and the same address written another way, move nothing and ask nothing.
+        const renamed = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            name: 'Deploy API',
+            config: { baseUrl: ' https://deploy.acme.example/api/ ' }
+        })
+
+        expect(renamed.status).toBe(200)
+        await keep(api, view.id, 2)
+
+        const asked = await move()
+        const answer = await asked.text()
+
+        expect(asked.status).toBe(409)
+        expect(JSON.parse(answer)).toMatchObject({
+            code: 'connection.project_secrets',
+            words: { id: 'connection.project_secrets', params: { projects: 2, values: 3 } },
+            projectSecrets: { projects: 2, values: 3 }
+        })
+        // A count: neither the projects nor the names they keep are told.
+        expect(answer).not.toMatch(/payments-api|SIGNING_KEY|TOKEN/)
+
+        // Told of another number than there is: refused again, with the number there is.
+        for (const count of [2, 4]) {
+            expect(await (await move(count)).json()).toMatchObject({ projectSecrets: { values: 3 } })
+        }
+
+        expect((await store.getConnection({ orgId: org }, view.id))?.rowVersion).toBe(2)
+        expect(await keptBy(web)).toEqual(['SIGNING_KEY', 'TOKEN'])
+        expect(removed).toEqual([])
+
+        expect((await move(3)).status).toBe(200)
+        expect([...(await keptBy(web)), ...(await keptBy(api))]).toEqual([])
+        expect(removed.map((event) => [event.projectId, event.name]).sort()).toEqual(
+            [
+                [api, 'TOKEN'],
+                [web, 'SIGNING_KEY'],
+                [web, 'TOKEN']
+            ].sort()
+        )
+        expect(removed[0]).toEqual({
+            type: 'secret.deleted',
+            orgId: org,
+            projectId: expect.any(String),
+            secretId: expect.any(String),
+            connectionId: view.id,
+            name: expect.any(String),
+            version: 1,
+            fingerprint: '0badcafe',
+            actor: expect.stringMatching(/^user:/),
+            ip: null,
+            userAgent: null
+        })
+    })
+
+    it('counts any change of settings as a move when the connector is not here to say', async () => {
+        const owner = person({ [org]: 'owner' })
+        const web = await projectIn('web')
+        const view = await http(owner)
+        const change = (more: object) =>
+            call(
+                owner,
+                'PATCH',
+                `/${view.id}`,
+                { rowVersion: 1, config: { baseUrl: view.config.baseUrl, note: 'x' }, ...more },
+                build({ registry: new Map() })
+            )
+
+        await keep(web, view.id, 1)
+
+        expect((await change({})).status).toBe(409)
+        expect((await change({ confirmRemovedProjectSecrets: 1 })).status).toBe(200)
+        expect(await keptBy(web)).toEqual([])
+    })
+
+    it('tells of each value that went with a deleted connection', async () => {
+        const owner = person({ [org]: 'owner' })
+        const web = await projectIn('web')
+        const view = await http(owner)
+
+        await keep(web, view.id, 1)
+
+        expect((await call(owner, 'DELETE', `/${view.id}`)).status).toBe(204)
+        expect(removed).toMatchObject([
+            { type: 'secret.deleted', projectId: web, connectionId: view.id, name: 'TOKEN', version: 1 }
+        ])
+    })
+
+    it('tells of what the second try of a delete removed', async () => {
+        const owner = person({ [org]: 'owner' })
+        const web = await projectIn('web')
+        const view = await http(owner)
+        let first = true
+        const racing: Store = {
+            ...store,
+            deleteConnection: async (scope, id) => {
+                if (first) {
+                    first = false
+                    return { status: 'in_use', projectSecrets: [] }
+                }
+
+                return store.deleteConnection(scope, id)
+            }
+        }
+
+        await keep(web, view.id, 1)
+
+        const deleted = await call(owner, 'DELETE', `/${view.id}`, undefined, build({ store: racing }))
+
+        expect(deleted.status).toBe(204)
+        expect(removed).toMatchObject([{ type: 'secret.deleted', projectId: web, name: 'TOKEN' }])
     })
 
     it('keeps what the last test found when a change does not touch settings or secrets', async () => {
@@ -954,7 +1131,7 @@ describe('connections over HTTP', () => {
             deleteConnection: async (scope, id) => {
                 if (first) {
                     first = false
-                    return 'in_use'
+                    return { status: 'in_use' as const, projectSecrets: [] }
                 }
 
                 return store.deleteConnection(scope, id)
@@ -966,7 +1143,10 @@ describe('connections over HTTP', () => {
         )
 
         // Still in use with nothing to list, it says to try again rather than name nothing to change.
-        const stuck: Store = { ...store, deleteConnection: async () => 'in_use' }
+        const stuck: Store = {
+            ...store,
+            deleteConnection: async () => ({ status: 'in_use', projectSecrets: [] })
+        }
         const other = await created(owner, { name: 'other' })
         const refused = await call(owner, 'DELETE', `/${other.id}`, undefined, build({ store: stuck }))
 
@@ -1345,7 +1525,9 @@ describe('connections over HTTP', () => {
             const racing: Store = {
                 ...store,
                 publish: async (input) => {
-                    expect(await store.deleteConnection({ orgId: org }, repo.id)).toBe('deleted')
+                    expect(await store.deleteConnection({ orgId: org }, repo.id)).toMatchObject({
+                        status: 'deleted'
+                    })
                     return store.publish(input)
                 }
             }

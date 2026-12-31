@@ -72,6 +72,7 @@
         "connectionCreated": "สร้าง Connection",
         "connectionUpdated": "แก้ไข Connection",
         "connectionDeleted": "ลบ Connection",
+        "secretDeleted": "ลบ Secret",
         "tokenCreated": "สร้าง Token",
         "tokenRevoked": "เพิกถอน Token",
         "legacySettingsSaved": "บันทึกการตั้งค่าเส้นทางเก่า",
@@ -108,6 +109,7 @@
         "connectionCreated": "{actor} สร้าง {connection}",
         "connectionUpdated": "{actor} แก้ไข {connection}",
         "connectionDeleted": "{actor} ลบ {connection}",
+        "secretDeleted": "{actor} ลบ {secret}",
         "tokenCreated": "{actor} สร้าง {token}",
         "tokenRevoked": "{actor} เพิกถอน {token}",
         "legacySettingsSaved": "{actor} บันทึกการตั้งค่าของเส้นทางรับ Release แบบเก่า",
@@ -132,12 +134,14 @@
         "release": "Release หนึ่งรายการ",
         "connection": "Connection หนึ่งรายการ",
         "token": "Token หนึ่งรายการ",
+        "secret": "Secret หนึ่งรายการ",
         "invitation": "คำเชิญ",
         "organization": "องค์กร"
     },
     "named": {
         "connection": "Connection “{name}”",
         "token": "Token “{name}”",
+        "secret": "Secret {name}",
         "deletedConnection": "Connection ที่ถูกลบ",
         "deletedConnectionNamed": "Connection ที่ถูกลบ “{name}”"
     },
@@ -179,6 +183,7 @@
         "expiresAt": "หมดอายุเมื่อ",
         "scopes": "ขอบเขต",
         "projectId": "id ของโปรเจกต์",
+        "connectionId": "Connection id",
         "secretsWritten": "Secret ที่เขียน",
         "secretsRemoved": "Secret ที่ลบ",
         "summary": "สรุปการเปลี่ยนแปลง",

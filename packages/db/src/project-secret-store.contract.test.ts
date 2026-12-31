@@ -3,7 +3,7 @@
 // stand in for sealed secrets; the store never opens them.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { SealedSecretRow } from './connection-store.ts'
+import type { ConnectionUpdate, SealedSecretRow } from './connection-store.ts'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { MAX_PROJECT_SECRETS, type ProjectSecretWrite, projectSecretScope } from './project-secret-store.ts'
 import type { Store } from './store.ts'
@@ -97,6 +97,17 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
 
     const names = async (projectId = shop) =>
         (await store.listProjectSecrets({ orgId: org }, projectId)).map((each) => each.name)
+
+    const update = (id: string, over: Partial<ConnectionUpdate> = {}) =>
+        ({
+            id,
+            expectedRowVersion: 1,
+            config: { baseUrl: 'https://elsewhere.example.com' },
+            movesAddress: false,
+            by: user,
+            now: clock.now(),
+            ...over
+        }) as ConnectionUpdate
 
     scenario('keeps a value for one project and one connection, and lists it without its value', async () => {
         const token = sealed('TOKEN')
@@ -200,10 +211,7 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
         const token = sealed('TOKEN')
 
         await write(token)
-        await store.updateConnection(
-            { orgId: org },
-            { id: api, expectedRowVersion: 1, name: 'renamed', by: user, now: clock.now() }
-        )
+        await store.updateConnection({ orgId: org }, update(api, { config: undefined, name: 'renamed' }))
 
         expect(await write(sealed('NEW'))).toBe('stale')
         expect(await write(sealed('TOKEN', 2, token.id))).toBe('stale')
@@ -251,5 +259,156 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
         expect(await remove({ version: 2, id: token.id.toUpperCase() })).toBe('deleted')
         expect(await remove({ version: 2 })).toBe('not_found')
         expect(await names()).toEqual([])
+    })
+
+    /** One value in each project for `api`, and one for `cdn`, which stays whatever becomes of `api`. */
+    async function kept() {
+        const values = [sealed('TOKEN'), sealed('OTHER'), sealed('KEPT')] as const
+
+        await write(values[0])
+        await write(values[1], { projectId: docs })
+        await write(values[2], { connectionId: cdn })
+
+        return [
+            {
+                id: values[0].id,
+                projectId: shop,
+                name: 'TOKEN',
+                version: 1,
+                fingerprint: values[0].fingerprint
+            },
+            {
+                id: values[1].id,
+                projectId: docs,
+                name: 'OTHER',
+                version: 1,
+                fingerprint: values[1].fingerprint
+            }
+        ]
+    }
+
+    const byName = (values: { name: string }[]) => [...values].sort((a, b) => a.name.localeCompare(b.name))
+
+    scenario(
+        'moves an address with values only when confirmed, and takes them in the same write',
+        async () => {
+            const values = await kept()
+            const asked = await store.updateConnection(
+                { orgId: org },
+                update(api, { movesAddress: { confirmed: 0 } })
+            )
+
+            expect(asked.status).toBe('unconfirmed')
+            expect(byName(asked.projectSecrets)).toEqual(byName(values))
+            expect(await store.getConnection({ orgId: org }, api)).toMatchObject({
+                config: { baseUrl: 'https://api.example.com' },
+                rowVersion: 1
+            })
+            expect(await names()).toEqual(['TOKEN', 'KEPT'])
+
+            // Told of another number than there is now: refused again, with what there is.
+            for (const confirmed of [1, 3]) {
+                const again = await store.updateConnection(
+                    { orgId: org },
+                    update(api, { movesAddress: { confirmed } })
+                )
+
+                expect([again.status, again.projectSecrets.length]).toEqual(['unconfirmed', 2])
+            }
+
+            const moved = await store.updateConnection(
+                { orgId: org },
+                update(api.toUpperCase(), { movesAddress: { confirmed: 2 } })
+            )
+
+            expect(moved.status).toBe('updated')
+            expect(byName(moved.projectSecrets)).toEqual(byName(values))
+            expect(await read('TOKEN')).toEqual({ connectionRowVersion: 2, secret: null })
+            expect(await read('OTHER', docs)).toEqual({ connectionRowVersion: 2, secret: null })
+            expect(await names()).toEqual(['KEPT'])
+
+            // Nothing left to lose: no confirmation is asked for.
+            expect(
+                await store.updateConnection(
+                    { orgId: org },
+                    update(api, { expectedRowVersion: 2, movesAddress: { confirmed: 0 } })
+                )
+            ).toEqual({ status: 'updated', projectSecrets: [] })
+        }
+    )
+
+    scenario('removes no value with a move that is stale, or with a change that moves nothing', async () => {
+        await kept()
+
+        for (const confirmed of [0, 2]) {
+            expect(
+                await store.updateConnection(
+                    { orgId: org },
+                    update(api, { expectedRowVersion: 9, movesAddress: { confirmed } })
+                )
+            ).toEqual({ status: 'stale', projectSecrets: [] })
+        }
+
+        expect(
+            await store.updateConnection(
+                { orgId: ids.next() },
+                update(api, { movesAddress: { confirmed: 2 } })
+            )
+        ).toEqual({ status: 'not_found', projectSecrets: [] })
+        expect(await store.updateConnection({ orgId: org }, update(api))).toEqual({
+            status: 'updated',
+            projectSecrets: []
+        })
+        expect(await names()).toEqual(['TOKEN', 'KEPT'])
+        expect(await names(docs)).toEqual(['OTHER'])
+    })
+
+    scenario('keeps the values when the move itself is not written', async () => {
+        await kept()
+
+        // The new name is taken, so the whole change is undone, the removal with it.
+        const clash = update(api, { name: 'cdn', movesAddress: { confirmed: 2 } })
+
+        await expect(store.updateConnection({ orgId: org }, clash)).rejects.toThrow()
+        expect(await names()).toEqual(['TOKEN', 'KEPT'])
+        expect((await read('TOKEN'))?.connectionRowVersion).toBe(1)
+    })
+
+    scenario('removes no value unasked when a write races the move', async () => {
+        const [written, moved] = await Promise.all([
+            write(sealed('RACE')),
+            store.updateConnection({ orgId: org }, update(api, { movesAddress: { confirmed: 0 } }))
+        ])
+
+        // The write first, and the move is told of it; or the move first, and the write is told it moved.
+        expect([
+            ['written', 'unconfirmed'],
+            ['stale', 'updated']
+        ]).toContainEqual([written, moved.status])
+    })
+
+    scenario('deletes a connection with what projects keep for it', async () => {
+        const values = await kept()
+
+        for (const [orgId, id] of [
+            [ids.next(), api],
+            [org, '%'],
+            [org, ids.next()]
+        ] as const) {
+            expect(await store.deleteConnection({ orgId }, id)).toEqual({
+                status: 'not_found',
+                projectSecrets: []
+            })
+        }
+
+        expect(await names()).toEqual(['TOKEN', 'KEPT'])
+
+        const deleted = await store.deleteConnection({ orgId: org }, api.toUpperCase())
+
+        expect(deleted.status).toBe('deleted')
+        expect(byName(deleted.projectSecrets)).toEqual(byName(values))
+        expect(await read('TOKEN')).toBeUndefined()
+        expect(await names()).toEqual(['KEPT'])
+        expect(await names(docs)).toEqual([])
     })
 })

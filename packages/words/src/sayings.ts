@@ -463,5 +463,7 @@ export const SAYINGS = {
     'link.invalid': { fields: titled, params: {} },
     'link.expired': { fields: titled, params: {} },
     'auth.organization_changed.link': { fields: titled, params: {} },
-    'not_found.link_release': { fields: titled, params: {} }
+    'not_found.link_release': { fields: titled, params: {} },
+    // A project's own secrets.
+    'connection.project_secrets': { fields: hinted, params: { projects: 'number', values: 'number' } }
 } as const satisfies Record<string, Saying>

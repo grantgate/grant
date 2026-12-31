@@ -5,7 +5,7 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, lt, ne, notExists, or, sql } from 'drizzle-orm'
 import { isMissingConnection, isUuid, sameId } from './config-store.ts'
 import {
     type ConnectionRow,
@@ -19,6 +19,7 @@ import {
     untested
 } from './connection-store.ts'
 import type { PgDb, Tx } from './pg-store.ts'
+import { projectScopeEnding, removalOf } from './project-secret-store.ts'
 import { connection, projectConnectionUsage, secret } from './schema/pg.ts'
 
 type Row = typeof connection.$inferSelect
@@ -39,6 +40,21 @@ const secretValues = (orgId: string, connectionId: string, item: SealedSecretRow
     updatedBy: by,
     updatedAt: at
 })
+
+const removal = {
+    scope: secret.scope,
+    id: secret.id,
+    name: secret.name,
+    version: secret.version,
+    fingerprint: secret.fingerprint
+}
+
+/** What every project keeps for a connection. The id must be a UUID: it is part of a pattern. */
+const projectValues = (orgId: string, id: string) =>
+    and(eq(secret.orgId, orgId), like(secret.scope, `project:%${projectScopeEnding(id)}`))
+
+/** What a writer of project values committed while this one waited for the row is seen. */
+const READ_COMMITTED = { isolationLevel: 'read committed' } as const
 
 export function createPgConnectionStore(db: PgDb): ConnectionStore {
     /** The secrets of these connections, by scope, each list by name. */
@@ -188,14 +204,43 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
 
         async updateConnection(scope: OrgScope, update: ConnectionUpdate) {
             if (!isUuid(scope.orgId) || !isUuid(update.id)) {
-                return 'not_found' as const
+                return { status: 'not_found' as const, projectSecrets: [] }
             }
 
             const orgId = sameId(scope.orgId)
             // Secrets are kept under the id as stored, in lower case: a scope is compared as text.
             const id = sameId(update.id)
+            const moves = update.movesAddress
+            const ofVersion = and(
+                eq(connection.orgId, orgId),
+                eq(connection.id, id),
+                eq(connection.rowVersion, update.expectedRowVersion)
+            )
             const written = await db.transaction(async (tx) => {
-                const [row] = await tx
+                const [held] = await tx
+                    .select({ id: connection.id })
+                    .from(connection)
+                    .where(ofVersion)
+                    .for('no key update')
+
+                if (!held) {
+                    return undefined
+                }
+
+                const projectSecrets = moves
+                    ? (await tx.select(removal).from(secret).where(projectValues(orgId, id))).map(removalOf)
+                    : []
+
+                if (moves && projectSecrets.length > 0 && projectSecrets.length !== moves.confirmed) {
+                    return { status: 'unconfirmed' as const, projectSecrets }
+                }
+
+                // What this delete took, not what was read above: one deleted meanwhile is not told twice.
+                const removed = moves
+                    ? await tx.delete(secret).where(projectValues(orgId, id)).returning(removal)
+                    : []
+
+                await tx
                     .update(connection)
                     .set({
                         name: update.name,
@@ -208,18 +253,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                         rowVersion: sql`${connection.rowVersion} + 1`,
                         updatedAt: update.now
                     })
-                    .where(
-                        and(
-                            eq(connection.orgId, orgId),
-                            eq(connection.id, id),
-                            eq(connection.rowVersion, update.expectedRowVersion)
-                        )
-                    )
-                    .returning({ id: connection.id })
-
-                if (!row) {
-                    return false
-                }
+                    .where(ofVersion)
 
                 if (update.remove?.length) {
                     await tx
@@ -237,28 +271,30 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                     await putSecret(tx, orgId, id, item, update.by, update.now)
                 }
 
-                return true
-            })
+                return { status: 'updated' as const, projectSecrets: removed.map(removalOf) }
+            }, READ_COMMITTED)
 
             if (written) {
-                return 'updated' as const
+                return written
             }
 
-            return (await getConnection(scope, id)) ? ('stale' as const) : ('not_found' as const)
+            const found = await getConnection(scope, id)
+
+            return { status: found ? ('stale' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
         async deleteConnection(scope: OrgScope, given: string) {
             if (!isUuid(scope.orgId) || !isUuid(given)) {
-                return 'not_found' as const
+                return { status: 'not_found' as const, projectSecrets: [] }
             }
 
             const orgId = sameId(scope.orgId)
             // Secrets are kept under the id as stored, in lower case: a scope is compared as text.
             const id = sameId(given)
-            let deleted: boolean
+            let removed: ReturnType<typeof removalOf>[] | undefined
 
             try {
-                deleted = await db.transaction(async (tx) => {
+                removed = await db.transaction(async (tx) => {
                     const [row] = await tx
                         .delete(connection)
                         .where(
@@ -281,28 +317,31 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                         .returning({ id: connection.id })
 
                     if (!row) {
-                        return false
+                        return undefined
                     }
 
                     await tx
                         .delete(secret)
                         .where(and(eq(secret.orgId, orgId), eq(secret.scope, connectionScope(id))))
+                    const values = await tx.delete(secret).where(projectValues(orgId, id)).returning(removal)
 
-                    return true
-                })
+                    return values.map(removalOf)
+                }, READ_COMMITTED)
             } catch (error) {
                 // A publish recorded a usage of it while this delete waited on the row.
                 if (isMissingConnection(error)) {
-                    return 'in_use' as const
+                    return { status: 'in_use' as const, projectSecrets: [] }
                 }
                 throw error
             }
 
-            if (deleted) {
-                return 'deleted' as const
+            if (removed) {
+                return { status: 'deleted' as const, projectSecrets: removed }
             }
 
-            return (await getConnection(scope, id)) ? ('in_use' as const) : ('not_found' as const)
+            const found = await getConnection(scope, id)
+
+            return { status: found ? ('in_use' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
         async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {

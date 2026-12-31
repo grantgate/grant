@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
+import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgProjectSecretStore } from './pg-project-secret-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
@@ -51,6 +52,15 @@ const writers: [string, (db: PgDb) => Promise<unknown>][] = [
                 secret: {}
             } as never)
     ],
+    [
+        'updateConnection',
+        (db) =>
+            createPgConnectionStore(db).updateConnection(
+                { orgId: id },
+                { id, expectedRowVersion: 1, by: id, now }
+            )
+    ],
+    ['deleteConnection', (db) => createPgConnectionStore(db).deleteConnection({ orgId: id }, id)],
     [
         'saveSetupToken',
         (db) => createPgSetupStore(db).saveSetupToken({ hash: 'hash', createdAt: now, expiresAt: now })

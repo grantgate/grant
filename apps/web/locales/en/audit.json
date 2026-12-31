@@ -72,6 +72,7 @@
         "connectionCreated": "Connection created",
         "connectionUpdated": "Connection updated",
         "connectionDeleted": "Connection deleted",
+        "secretDeleted": "Secret removed",
         "tokenCreated": "Token created",
         "tokenRevoked": "Token revoked",
         "legacySettingsSaved": "Older route settings saved",
@@ -108,6 +109,7 @@
         "connectionCreated": "{actor} created {connection}",
         "connectionUpdated": "{actor} updated {connection}",
         "connectionDeleted": "{actor} deleted {connection}",
+        "secretDeleted": "{actor} removed {secret}",
         "tokenCreated": "{actor} created {token}",
         "tokenRevoked": "{actor} revoked {token}",
         "legacySettingsSaved": "{actor} saved the settings of the older release route",
@@ -132,12 +134,14 @@
         "release": "a Release",
         "connection": "a connection",
         "token": "a token",
+        "secret": "a secret",
         "invitation": "an invitation",
         "organization": "the organization"
     },
     "named": {
         "connection": "the connection “{name}”",
         "token": "the token “{name}”",
+        "secret": "the secret {name}",
         "deletedConnection": "a deleted connection",
         "deletedConnectionNamed": "a deleted connection “{name}”"
     },
@@ -179,6 +183,7 @@
         "expiresAt": "Expires at",
         "scopes": "Scopes",
         "projectId": "Project id",
+        "connectionId": "Connection id",
         "secretsWritten": "Secrets written",
         "secretsRemoved": "Secrets removed",
         "summary": "Change summary",
