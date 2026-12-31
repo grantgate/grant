@@ -579,6 +579,27 @@ describe('connections', () => {
         expect(alert()).toContain('Someone changed this connection after you opened it')
     })
 
+    it('takes a secret removed and set again, at version 1 again, for a change of someone else', async () => {
+        const secret = (fingerprint: string) => [
+            { name: 'PRIVATE_KEY', version: 1, fingerprint, updatedAt: '2026-12-11T09:00:00.000Z' }
+        ]
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ secrets: secret('a1b2c3d4') })]
+        await render('/connections/c-1')
+        await type(field('Name') as HTMLInputElement, 'Mine')
+
+        server.connections[0] = connectionAt({ secrets: secret('e5f6a7b8'), rowVersion: 3 })
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['connection'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Someone else changed this connection since you opened it.')
+        await press('Save')
+        expect(sent('PATCH', '/connections/c-1')[0]?.body).toMatchObject({ rowVersion: 1 })
+    })
+
     it('says why there is no form when the connector kinds cannot be read', async () => {
         manage()
         server.kindsDown = true

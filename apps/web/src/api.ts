@@ -508,7 +508,10 @@ export interface ProjectSecretValue {
     fingerprint: string
     updatedAt: string
     updatedBy: string | null
+    /** What the account calls itself: its own choice. */
     updatedByName: string | null
+    /** Only to who may manage access to the project. */
+    updatedByEmail: string | null
 }
 
 /** A connection a project may keep values for, as they would be sent from it. */

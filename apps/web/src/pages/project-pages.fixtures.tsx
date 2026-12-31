@@ -435,7 +435,8 @@ function projectSecrets(url: string, method: string) {
         fingerprint: '0a1b2c3d',
         updatedAt: '2026-12-11T10:00:00.000Z',
         updatedBy: server.userId,
-        updatedByName: 'Kim'
+        updatedByName: 'Kim',
+        updatedByEmail: null
     }
 
     server.projectSecrets = { ...view, items: [...items, value] }

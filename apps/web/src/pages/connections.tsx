@@ -708,7 +708,12 @@ const typedOf = (fields: ConnectionFieldSpec[], view: ConnectionView) =>
 
 /** What the settings form was filled from: a write that changed none of it, such as of limits, is no matter. */
 const filledOf = (view: ConnectionView) =>
-    JSON.stringify([view.name, view.config, view.secrets.map(({ name, version }) => [name, version])])
+    JSON.stringify([
+        view.name,
+        view.config,
+        // A secret removed and set again starts at version 1 again: only its fingerprint tells.
+        view.secrets.map(({ name, version, fingerprint }) => [name, version, fingerprint])
+    ])
 
 function Changes({
     view,
