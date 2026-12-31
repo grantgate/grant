@@ -88,7 +88,7 @@ describe('discarding', () => {
 
         expect(sent('DELETE', '/draft').map((request) => request.ifMatch)).toEqual(['"r-1.1"'])
         expect(server.draft?.document).toEqual({ ...named('Mine'), releaseTypes: [] })
-        expect(alerts()).toContain('The draft changed')
+        expect(alerts()).toContain('Someone else changed the draft since you loaded it, so nothing was done.')
     })
 
     it('throws away a save of our own that was on its way, with the rest', async () => {

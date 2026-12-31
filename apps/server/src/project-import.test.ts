@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -131,12 +132,21 @@ describe('importing a project over HTTP', () => {
         rmSync(dir, { recursive: true, force: true })
     })
 
-    const post = (path: string, headers: Record<string, string>, body: unknown) =>
-        app.request(`${BASE}/api/v1/projects${path}`, {
+    const post = async (path: string, headers: Record<string, string>, body: unknown) => {
+        const response = await app.request(`${BASE}/api/v1/projects${path}`, {
             method: 'POST',
             headers: { ...headers, 'content-type': 'application/json' },
             body: typeof body === 'string' ? body : JSON.stringify(body)
         })
+        // Whatever is refused with words is told nothing its English does not say.
+        if (response.status >= 400) {
+            const told = (await response.clone().json()) as Parameters<typeof untold>[0]
+
+            if (told.words) expect([told.words, untold(told)]).toEqual([told.words, []])
+        }
+
+        return response
+    }
     const importing = (overrides: Record<string, unknown> = {}) => ({
         envelope: exported(),
         project: { slug: 'shop', name: 'Shop' },
@@ -299,6 +309,7 @@ describe('importing a project over HTTP', () => {
         expect(unreviewed.status).toBe(422)
         expect(await unreviewed.json()).toMatchObject({
             code: 'import.risks_not_reviewed',
+            words: { id: 'import.risks_not_reviewed' },
             risks: { executors: [{ action: 'deploy' }] }
         })
 
@@ -306,6 +317,7 @@ describe('importing a project over HTTP', () => {
         expect(unbound.status).toBe(422)
         expect(await unbound.json()).toMatchObject({
             code: 'import.unbound',
+            words: { id: 'import.unbound' },
             errors: [{ code: 'CFG-604', path: 'placeholders.REPO' }]
         })
 
@@ -313,6 +325,7 @@ describe('importing a project over HTTP', () => {
         expect(wrong.status).toBe(422)
         expect(await wrong.json()).toMatchObject({
             code: 'import.invalid',
+            words: { id: 'import.invalid.placement' },
             errors: [{ path: 'document.sources[repo].repo' }]
         })
 
@@ -326,7 +339,11 @@ describe('importing a project over HTTP', () => {
             })
         )
         expect(broken.status).toBe(422)
-        expect(await broken.json()).toMatchObject({ code: 'import.invalid', errors: [{ code: 'CFG-605' }] })
+        expect(await broken.json()).toMatchObject({
+            code: 'import.invalid',
+            words: { id: 'import.invalid.file' },
+            errors: [{ code: 'CFG-605' }]
+        })
         expect(created).toEqual([])
     })
 
@@ -367,7 +384,10 @@ describe('importing a project over HTTP', () => {
         expect((await post('/import', owner.headers, importing())).status).toBe(201)
         const again = await post('/import', owner.headers, importing())
         expect(again.status).toBe(409)
-        expect(await again.json()).toMatchObject({ code: 'project.slug_taken' })
+        expect(await again.json()).toMatchObject({
+            code: 'project.slug_taken',
+            words: { id: 'project.slug_taken.import', params: { slug: 'shop' } }
+        })
 
         const huge = await post(
             '/import/check',
@@ -375,10 +395,16 @@ describe('importing a project over HTTP', () => {
             `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
         )
         expect(huge.status).toBe(413)
+        expect(await huge.json()).toMatchObject({
+            words: { id: 'request.too_large.import', params: { mb: 4 } }
+        })
 
         const malformed = await post('/import', owner.headers, { envelope: exported(), extra: true })
         expect(malformed.status).toBe(422)
-        expect(await malformed.json()).toMatchObject({ code: 'validation.failed' })
+        expect(await malformed.json()).toMatchObject({
+            code: 'validation.failed',
+            words: { id: 'validation.failed.import_body' }
+        })
     })
 
     it('is for whoever may create projects and write their configuration', async () => {
@@ -387,7 +413,10 @@ describe('importing a project over HTTP', () => {
         for (const path of ['/import/check', '/import']) {
             const refused = await post(path, member.headers, importing())
             expect(refused.status).toBe(403)
-            expect(await refused.json()).toMatchObject({ code: 'auth.forbidden' })
+            expect(await refused.json()).toMatchObject({
+                code: 'auth.forbidden',
+                words: { id: 'auth.forbidden.import', params: { permission: 'project.configure' } }
+            })
             expect((await post(path, { origin: BASE }, importing())).status).toBe(401)
         }
 
@@ -526,6 +555,7 @@ describe('importing a project over HTTP', () => {
         expect(await json(refused)).toMatchObject({
             code: 'validation.failed',
             detail: expect.stringContaining('The slug is lowercase letters, digits and dashes'),
+            words: { id: 'validation.failed.import_project' },
             errors: [{ path: 'project.slug' }]
         })
     })
@@ -544,6 +574,7 @@ describe('importing a project over HTTP', () => {
         expect(await json(refused)).toMatchObject({
             code: 'import.invalid',
             title: 'The values chosen do not fit',
+            words: { id: 'import.invalid.values' },
             errors: [{ code: 'CFG-608', path: 'placeholders.CONNECTION_GITHUB' }]
         })
     })

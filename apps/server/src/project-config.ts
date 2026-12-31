@@ -692,7 +692,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             if (holder && holder.id !== project.id && holder.slug === config.project.slug) return slugTaken()
 
             const what = 'Publishing a change that can affect a protected environment'
-            const refusal = await stepUpRefusal(options.auth, actor.userId, what, 'send the request again')
+            const refusal = await stepUpRefusal(
+                options.auth,
+                actor.userId,
+                what,
+                'send the request again',
+                true,
+                'config'
+            )
             // The other refusals of step-up are worded where they are shown, or name what the server lacks.
             if (refusal.code !== 'auth.passkey_required') return problem(c, refusal)
 

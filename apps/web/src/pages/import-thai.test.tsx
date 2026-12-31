@@ -2,6 +2,7 @@
 // @vitest-environment happy-dom
 // The import and template page in Thai: its labels, a missing connection, a refusal, and a switch while JSON is typed.
 
+import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { chooseLocale } from '../i18n.ts'
 import {
@@ -125,6 +126,77 @@ describe('the import page in Thai', () => {
 
         expect(container.textContent).toContain('ตัวเลขอยู่นอกช่วง JSON ที่รองรับ')
         expect(container.textContent).toContain('ลองอีกครั้ง')
+    })
+
+    // The words are what the server's own tests say each of these refusals names.
+    it.each([
+        [
+            'a taken slug',
+            409,
+            {
+                code: 'project.slug_taken',
+                detail: 'This organization already has a project web. Choose another slug.',
+                words: { id: 'project.slug_taken.import', params: { slug: 'web' } }
+            },
+            'องค์กรนี้มีโปรเจกต์ web อยู่แล้ว ให้เลือก slug อื่น'
+        ],
+        [
+            'values still to give',
+            422,
+            {
+                code: 'import.unbound',
+                detail: 'Give every placeholder that needs one a value that fits it.',
+                words: { id: 'import.unbound' }
+            },
+            'กรอกค่าที่ใช้ได้ให้ทุกช่องว่างที่ต้องมีค่า'
+        ],
+        [
+            'a value that does not fit',
+            422,
+            {
+                code: 'import.invalid',
+                detail: 'Change each value listed so it fits its placeholder.',
+                words: { id: 'import.invalid.values' }
+            },
+            'แก้ค่าแต่ละรายการให้ตรงกับช่องว่างของรายการนั้น'
+        ],
+        [
+            'a slug that cannot be one',
+            422,
+            {
+                code: 'validation.failed',
+                detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                words: { id: 'validation.failed.import_project' }
+            },
+            'slug ใช้ตัวพิมพ์เล็ก ตัวเลข และขีดกลาง (เช่น web-app)'
+        ],
+        [
+            'a file too large',
+            413,
+            {
+                code: 'request.too_large',
+                detail: 'An export is at most 4 MB; its document at most 256 KB.',
+                words: { id: 'request.too_large.import', params: { mb: 4 } }
+            },
+            'ไฟล์ส่งออกใหญ่ได้ไม่เกิน 4 MB'
+        ]
+    ])('says in Thai that the import was refused for %s', async (_name, status, body, said) => {
+        server.importCheck = { ...checked, placeholders: [] }
+        server.importProblem = { status, body }
+        await chooseLocale('th')
+        await render('/import')
+        await settle()
+        await type(source(), '{"kind":"grant.project"}')
+        await press('ตรวจหาปัญหา')
+
+        await act(async () =>
+            (container.querySelector('form input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(alert()).toContain(said)
+        expect(alert()).not.toContain(body.detail)
     })
 
     it('says why a template id is not one Grant ships, in Thai', async () => {

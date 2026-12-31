@@ -158,12 +158,21 @@ describe('exporting a project over HTTP', () => {
         })
     }
 
-    const exporting = (headers: Record<string, string>, body: unknown = {}, project = 'shop') =>
-        app.request(`${BASE}/api/v1/projects/${project}/export`, {
+    const exporting = async (headers: Record<string, string>, body: unknown = {}, project = 'shop') => {
+        const response = await app.request(`${BASE}/api/v1/projects/${project}/export`, {
             method: 'POST',
             headers: { ...headers, 'content-type': 'application/json' },
             body: typeof body === 'string' ? body : JSON.stringify(body)
         })
+        // Whatever is refused with words is told nothing its English does not say.
+        if (response.status >= 400) {
+            const told = (await response.clone().json()) as Parameters<typeof untold>[0]
+
+            if (told.words) expect([told.words, untold(told)]).toEqual([told.words, []])
+        }
+
+        return response
+    }
 
     it('hands out the published configuration with its connections left to choose, which imports back', async () => {
         await published()
@@ -212,6 +221,7 @@ describe('exporting a project over HTTP', () => {
         expect(bare.status).toBe(422)
         expect(await json(bare)).toMatchObject({
             code: 'export.invalid',
+            words: { id: 'export.invalid.file' },
             errors: [{ code: 'CFG-102', path: 'metadata' }]
         })
 
@@ -317,15 +327,18 @@ describe('exporting a project over HTTP', () => {
                 pointer: '/choices/variables/1',
                 path: 'choices.variables.1',
                 code: 'not_found',
-                message: 'Revision 1 has no variable AWS_REGION.'
+                message: 'Revision 1 has no variable AWS_REGION.',
+                words: { id: 'not_found.export_variable', params: { number: 1, name: 'AWS_REGION' } }
             },
             {
                 pointer: '/choices/repos/0',
                 path: 'choices.repos.0',
                 code: 'not_found',
-                message: 'Revision 1 has no source app.'
+                message: 'Revision 1 has no source app.',
+                words: { id: 'not_found.export_source', params: { number: 1, name: 'app' } }
             }
         ])
+        expect(body.words).toEqual({ id: 'validation.failed.export_choices', params: { number: 1 } })
     })
 
     it('says how to leave each address out of a template, by where it is', async () => {
@@ -505,7 +518,10 @@ describe('exporting a project over HTTP', () => {
         const moved = await exporting(admin, { revision: 2 })
 
         expect(moved.status).toBe(409)
-        expect(await json(moved)).toMatchObject({ code: 'export.revision_changed' })
+        expect(await json(moved)).toMatchObject({
+            code: 'export.revision_changed',
+            words: { id: 'export.revision_changed', params: { published: 1, chosen: 2 } }
+        })
         expect((await exporting(admin, { revision: 1 })).status).toBe(200)
     })
 
@@ -514,21 +530,38 @@ describe('exporting a project over HTTP', () => {
         document.variables = [
             { key: 'REGION', value: 'ap-southeast-1' },
             { key: 'NOTE', value: 'line 1\nline 2' },
-            { key: 'EMPTY', value: '' }
+            { key: 'EMPTY', value: '' },
+            { key: 'PADDED', value: ' eu ' },
+            { key: 'LONG', value: 'x'.repeat(1001) }
         ]
         await published(document)
         const response = await exporting(person('admin'), {
-            choices: { variables: ['REGION', 'NOTE', 'EMPTY'] }
+            choices: { variables: ['REGION', 'NOTE', 'EMPTY', 'PADDED', 'LONG'] }
         })
         const body = await json(response)
 
         expect(response.status).toBe(422)
         expect(body.errors.map((error: { pointer: string }) => error.pointer)).toEqual([
             '/choices/variables/1',
-            '/choices/variables/2'
+            '/choices/variables/2',
+            '/choices/variables/3',
+            '/choices/variables/4'
         ])
         expect(body.detail).toContain('Variable NOTE spans lines or holds control characters')
         expect(body.detail).toContain('Variable EMPTY is empty')
+        expect(body.words).toEqual({
+            id: 'validation.failed.unfit_values',
+            params: { names: ['NOTE', 'EMPTY', 'PADDED', 'LONG'] }
+        })
+        expect(body.errors.map(({ words }: { words: unknown }) => words)).toEqual(
+            [
+                ['NOTE', 'lines'],
+                ['EMPTY', 'empty'],
+                ['PADDED', 'spaces'],
+                ['LONG', 'long']
+            ].map(([name, why]) => ({ id: 'invalid.export_value', params: { name, why } }))
+        )
+        expect(body.errors.flatMap(untold)).toEqual([])
     })
 
     it('says how to need fewer placeholders when a template needs too many', async () => {
@@ -555,6 +588,16 @@ describe('exporting a project over HTTP', () => {
         expect(body.detail).toMatch(
             /^This export needs 101 placeholders and a file holds at most 100\. A template/
         )
+        expect(body.words).toEqual({
+            id: 'export.invalid.placeholders_template',
+            params: { placeholders: 101, max: 100 }
+        })
+
+        // A project's own export keeps every list it is not asked to leave out.
+        const own = await json(await exporting(person('admin'), { choices: { users: true } }))
+
+        expect(own.words).toMatchObject({ id: 'export.invalid.placeholders_project' })
+        expect(own.detail).toContain('Leave fewer values out.')
     })
 
     it('says when the published configuration is too large to read, which publishing again does not mend', async () => {
@@ -563,6 +606,7 @@ describe('exporting a project over HTTP', () => {
 
         expect(body).toMatchObject({ status: 409, code: 'export.invalid', errors: [{ code: 'CFG-407' }] })
         expect(body.detail).toContain('Remove what it does not need in a draft')
+        expect(body.words).toEqual({ id: 'export.invalid.too_large' })
     })
 
     it('says when the published configuration cannot be read by this version', async () => {
@@ -572,6 +616,7 @@ describe('exporting a project over HTTP', () => {
         expect(response.status).toBe(409)
         expect(await json(response)).toMatchObject({
             code: 'export.invalid',
+            words: { id: 'export.invalid.unreadable' },
             errors: expect.arrayContaining([expect.objectContaining({ path: 'environments' })])
         })
     })
@@ -579,16 +624,22 @@ describe('exporting a project over HTTP', () => {
     it('exports only what is published, for those who may change it', async () => {
         const admin = person('admin')
 
-        expect(await json(await exporting(admin))).toMatchObject({ status: 404, code: 'not_found' })
+        expect(await json(await exporting(admin))).toMatchObject({
+            status: 404,
+            code: 'not_found',
+            words: { id: 'not_found.config_project', params: { ref: 'shop' } }
+        })
 
         await store.createProject({ id: ids.next(), orgId: org, slug: 'shop', name: 'Shop', now })
         expect(await json(await exporting(admin))).toMatchObject({
             status: 409,
-            code: 'project.not_published'
+            code: 'project.not_published',
+            words: { id: 'project.not_published.export', params: { slug: 'shop' } }
         })
         expect(await json(await exporting(person('member')))).toMatchObject({
             status: 403,
-            code: 'auth.forbidden'
+            code: 'auth.forbidden',
+            words: { id: 'auth.forbidden.export', params: { project: 'shop' } }
         })
         expect((await exporting({ origin: BASE })).status).toBe(401)
     })
@@ -601,12 +652,17 @@ describe('exporting a project over HTTP', () => {
         expect((await exporting(person('member'), huge)).status).toBe(403)
 
         const admin = person('admin')
-        expect((await exporting(admin, huge)).status).toBe(413)
+        const refused = await exporting(admin, huge)
+        expect(refused.status).toBe(413)
+        expect(await json(refused)).toMatchObject({
+            words: { id: 'request.too_large.export', params: { kb: 160 } }
+        })
 
         const wrong = await json(
             await exporting(admin, { kind: 'grant.backup', choices: { variables: ['region'] } })
         )
         expect(wrong.status).toBe(422)
+        expect(wrong.words).toEqual({ id: 'validation.failed.export_body' })
         expect(wrong.errors.map((issue: { pointer: string }) => issue.pointer).sort()).toEqual([
             '/choices/variables/0',
             '/kind'

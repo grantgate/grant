@@ -283,6 +283,8 @@ export const server = {
     holdSave: null as Promise<void> | null,
     /** What the next change (not a read) answers instead, once. */
     once: null as Problem | null,
+    /** Someone is writing all the while: every save of the draft is refused with this code. */
+    draftMoving: null as string | null,
     /** Whether the signed-in person belongs to any organization. */
     inOrganization: true,
     /** What archiving or restoring answers instead, once. */
@@ -1179,6 +1181,15 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url === `${config}/draft` && method === 'PUT') {
+        if (server.draftMoving) {
+            const detail = 'The draft changed: load it again.'
+            return json(412, {
+                code: server.draftMoving,
+                detail,
+                draftVersion: draft?.draftVersion ?? 1
+            })
+        }
+
         const { document, baseRevisionId } = body as { document: unknown; baseRevisionId?: string | null }
 
         // A write over a version of a draft that is not open any more.
@@ -1806,6 +1817,7 @@ export function scriptedPages() {
             passkey: false,
             holdDraftGet: null,
             holdSave: null,
+            draftMoving: null,
             exportAnswer: null,
             holdExport: null,
             holdAccessGet: null,

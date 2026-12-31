@@ -18,6 +18,7 @@ import {
     parseConfig,
     type Segment,
     VAR_NAME,
+    valuePlaceholderFault,
     valuePlaceholderProblem
 } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
@@ -155,6 +156,25 @@ function addressFix(built: BuiltExport, pointer: readonly Segment[]): Fix<Params
     return unnamed('publish', 'write this without one in a draft and publish, or export as a project')
 }
 
+/** What is said where a file would hold more placeholders than it may: how to have fewer is by its kind. */
+function tooMany(kind: string, placeholders: number) {
+    const params = { placeholders, max: EXPORT_LIMITS.placeholders }
+    const title = 'This export could not be imported'
+    const needs = `This export needs ${placeholders} placeholders and a file holds at most ${EXPORT_LIMITS.placeholders}.`
+
+    return kind === 'grant.template'
+        ? said('export.invalid.placeholders_template', {
+              params,
+              title,
+              detail: `${needs} A template leaves out every channel target and list of people: give the same people to several buttons, or roles instead of people, and publish; or export as a project.`
+          })
+        : said('export.invalid.placeholders_project', {
+              params,
+              title,
+              detail: `${needs} Leave fewer values out.`
+          })
+}
+
 export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
     const app = new Hono<Exporting>()
 
@@ -173,8 +193,11 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Project not found',
-                detail: `There is no project ${ref} in this organization.`
+                ...said('not_found.config_project', {
+                    params: { ref },
+                    title: 'Project not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
             })
         }
 
@@ -182,11 +205,13 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         const access = await inProject(allowed.access, options.roles, project.id, options.clock.now())
 
         if (!access.permissions.has('project.configure')) {
-            return forbidden(
-                c,
-                'project.configure',
-                `Your roles in this organization and in project ${project.slug} cannot see or export its configuration. Ask a project admin for the builder role.`
-            )
+            const { detail, words } = said('auth.forbidden.export', {
+                params: { project: project.slug },
+                title: 'Needs project.configure',
+                detail: `Your roles in this organization and in project ${project.slug} cannot see or export its configuration. Ask a project admin for the builder role.`
+            })
+
+            return forbidden(c, 'project.configure', detail, words)
         }
 
         c.set('project', project)
@@ -206,8 +231,11 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Body too large',
-                detail: `An export request can be at most ${EXPORT_BODY_LIMIT / 1024} KB: shorten the template's readme.`
+                ...said('request.too_large.export', {
+                    params: { kb: EXPORT_BODY_LIMIT / 1024 },
+                    title: 'Body too large',
+                    detail: `An export request can be at most ${EXPORT_BODY_LIMIT / 1024} KB: shorten the template's readme.`
+                })
             })
     })
 
@@ -219,8 +247,10 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The export request is not valid',
-                detail: 'Fix the fields listed in errors and export again.',
+                ...said('validation.failed.export_body', {
+                    title: 'The export request is not valid',
+                    detail: 'Fix the fields listed in errors and export again.'
+                }),
                 errors: atPaths(body.issues)
             })
         }
@@ -234,19 +264,28 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             return problem(c, {
                 status: 409,
                 code: 'project.not_published',
-                title: 'Project not published',
-                detail: `Project ${project.slug} has no published configuration to export.`,
-                hint: 'Publish its configuration first: an export is of what is published.'
+                ...said('project.not_published.export', {
+                    params: { slug: project.slug },
+                    title: 'Project not published',
+                    detail: `Project ${project.slug} has no published configuration to export.`,
+                    hint: 'Publish its configuration first: an export is of what is published.'
+                })
             })
         }
 
-        if (body.value.revision !== undefined && body.value.revision !== published.number) {
+        // A published revision has a number.
+        const number = published.number as number
+
+        if (body.value.revision !== undefined && body.value.revision !== number) {
             return problem(c, {
                 status: 409,
                 code: 'export.revision_changed',
-                title: 'Published since',
-                detail: `Revision ${published.number} is published now, not revision ${body.value.revision} that you chose from: what it adds was not offered to leave out.`,
-                hint: 'Look at the choices again for the revision published now, then export.'
+                ...said('export.revision_changed', {
+                    params: { published: number, chosen: body.value.revision },
+                    title: 'Published since',
+                    detail: `Revision ${published.number} is published now, not revision ${body.value.revision} that you chose from: what it adds was not offered to leave out.`,
+                    hint: 'Look at the choices again for the revision published now, then export.'
+                })
             })
         }
 
@@ -257,12 +296,17 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             return problem(c, {
                 status: 409,
                 code: 'export.invalid',
-                title: 'The published configuration cannot be exported',
                 // Publish stores the document with every default filled in, and never measures that again: one
                 // that grew too large so is not mended by publishing it again, only by making it smaller.
-                detail: issues.some((issue) => issue.code === 'CFG-407')
-                    ? 'The published configuration, with every default filled in, is larger or deeper than Grant reads. Remove what it does not need in a draft and publish it, then export.'
-                    : 'This version of Grant cannot read the published configuration. Publish it again from a draft, then export.',
+                ...(issues.some((issue) => issue.code === 'CFG-407')
+                    ? said('export.invalid.too_large', {
+                          title: 'The published configuration cannot be exported',
+                          detail: 'The published configuration, with every default filled in, is larger or deeper than Grant reads. Remove what it does not need in a draft and publish it, then export.'
+                      })
+                    : said('export.invalid.unreadable', {
+                          title: 'The published configuration cannot be exported',
+                          detail: 'This version of Grant cannot read the published configuration. Publish it again from a draft, then export.'
+                      })),
                 errors: issues
             })
         }
@@ -272,53 +316,61 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         const { variables = [], repos = [] } = body.value.choices
         const values = new Map(config.variables.map((variable) => [variable.key, variable.value]))
         const sources = new Set(config.sources.map((source) => source.id))
-        const missing = (pointer: string, what: string) => ({
-            pointer,
-            code: 'not_found',
-            message: `Revision ${published.number} has no ${what}.`
-        })
         const unknown = [
-            ...variables.flatMap((key, at) =>
-                values.has(key) ? [] : [missing(`/choices/variables/${at}`, `variable ${key}`)]
-            ),
-            ...repos.flatMap((id, at) =>
-                sources.has(id) ? [] : [missing(`/choices/repos/${at}`, `source ${id}`)]
-            )
+            ...variables.flatMap((name, at) => {
+                if (values.has(name)) return []
+                const message = `Revision ${number} has no variable ${name}.`
+                const why = said('not_found.export_variable', { params: { number, name }, message })
+
+                return [{ pointer: `/choices/variables/${at}`, code: 'not_found', ...why }]
+            }),
+            ...repos.flatMap((name, at) => {
+                if (sources.has(name)) return []
+                const message = `Revision ${number} has no source ${name}.`
+                const why = said('not_found.export_source', { params: { number, name }, message })
+
+                return [{ pointer: `/choices/repos/${at}`, code: 'not_found', ...why }]
+            })
         ]
 
         if (unknown.length > 0) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The configuration changed',
-                detail: `What to leave out names what revision ${published.number}, published now, does not have. Load the page again and choose again.`,
+                ...said('validation.failed.export_choices', {
+                    params: { number },
+                    title: 'The configuration changed',
+                    detail: `What to leave out names what revision ${number}, published now, does not have. Load the page again and choose again.`
+                }),
                 errors: atPaths(unknown)
             })
         }
 
         // A placeholder takes one line of 1 to 1000 characters: a value it could not take back is not left
         // out, since whoever imports the file could not give it again.
-        const unfit = variables.flatMap((key, at) => {
-            const problem = valuePlaceholderProblem(values.get(key) as string)
+        const unfit = variables.flatMap((name, at) => {
+            const value = values.get(name) as string
+            const fault = valuePlaceholderFault(value)
 
-            return problem
-                ? [
-                      {
-                          pointer: `/choices/variables/${at}`,
-                          code: 'invalid',
-                          message: `Variable ${key} ${problem}, which a placeholder cannot take: leave it in, or change it to one line of 1 to 1000 characters and publish.`
-                      }
-                  ]
-                : []
+            if (!fault) return []
+            const why = said('invalid.export_value', {
+                params: { name, why: fault },
+                message: `Variable ${name} ${valuePlaceholderProblem(value)}, which a placeholder cannot take: leave it in, or change it to one line of 1 to 1000 characters and publish.`
+            })
+
+            return [{ name, pointer: `/choices/variables/${at}`, code: 'invalid', ...why }]
         })
 
         if (unfit.length > 0) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'A value cannot be left out',
-                detail: unfit.map((error) => error.message).join(' '),
-                errors: atPaths(unfit)
+                ...said('validation.failed.unfit_values', {
+                    params: { names: unfit.map((error) => error.name) },
+                    title: 'A value cannot be left out',
+                    detail: unfit.map((error) => error.message).join(' ')
+                }),
+                errors: atPaths(unfit.map(({ name, ...error }) => error))
             })
         }
 
@@ -383,16 +435,14 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             return problem(c, {
                 status: 422,
                 code: 'export.invalid',
-                title: 'This export could not be imported',
                 // Too many placeholders cannot be fixed in the request alone, so it says how to have fewer.
                 // The placeholder count only: CFG-113 is also any text or list too long.
-                detail: errors.some((issue) => issue.code === 'CFG-113' && issue.path === 'placeholders')
-                    ? `This export needs ${placeholders} placeholders and a file holds at most ${EXPORT_LIMITS.placeholders}. ${
-                          built.kind === 'grant.template'
-                              ? 'A template leaves out every channel target and list of people: give the same people to several buttons, or roles instead of people, and publish; or export as a project.'
-                              : 'Leave fewer values out.'
-                      }`
-                    : 'Import would refuse this file for what is listed in errors: fix each, then export again.',
+                ...(errors.some((issue) => issue.code === 'CFG-113' && issue.path === 'placeholders')
+                    ? tooMany(built.kind, placeholders)
+                    : said('export.invalid.file', {
+                          title: 'This export could not be imported',
+                          detail: 'Import would refuse this file for what is listed in errors: fix each, then export again.'
+                      })),
                 errors
             })
         }

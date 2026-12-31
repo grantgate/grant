@@ -13,6 +13,7 @@ import {
     refetchDraft,
     render,
     scriptedPages,
+    sent,
     server,
     settle,
     type
@@ -116,6 +117,21 @@ describe('the configuration page in Thai', () => {
         await press('บันทึก')
 
         expect(alert()).toContain('เซิร์ฟเวอร์ตอบ 500 ลองอีกครั้ง')
+    })
+
+    it.each([
+        ['U+0000', '{"v": "a\\u0000"}'],
+        ['half of a surrogate pair', '{"v\\ud800": 1}']
+    ])('says in Thai that %s cannot be saved, and sends nothing', async (_name, text) => {
+        server.draft = draftAt(2, { v: 2 })
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+        await type(editor(), text)
+        await press('บันทึก')
+
+        expect(alert()).toContain('JSON มีอักขระ U+0000 หรือ surrogate pair ครึ่งเดียวในค่าหรือ key')
+        expect(sent('PUT', '/draft')).toEqual([])
     })
 
     it('says a JSON number out of range in Thai', async () => {

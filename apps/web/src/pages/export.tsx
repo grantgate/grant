@@ -3,7 +3,7 @@
 // one, imports. Connections always become placeholders; the person chooses which other values to leave out,
 // and a template leaves out every channel target and email. Secrets go by name only.
 
-import { valuePlaceholderProblem } from '@grantgate/config-model'
+import { valuePlaceholderFault } from '@grantgate/config-model'
 import { Button, WarnIcon } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
@@ -73,7 +73,7 @@ function choicesOf(document: Record<string, unknown> | undefined) {
                 ? [
                       {
                           key: item.key,
-                          problem: typeof item.value === 'string' ? valuePlaceholderProblem(item.value) : null
+                          fault: typeof item.value === 'string' ? valuePlaceholderFault(item.value) : null
                       }
                   ]
                 : []
@@ -135,7 +135,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
 
     const moved = basis !== null && current !== null && current !== basis
     const usable = (key: string) =>
-        offered.variables.some((variable) => variable.key === key && variable.problem === null)
+        offered.variables.some((variable) => variable.key === key && variable.fault === null)
     // Ticked, and no longer there; or there still, with a value no placeholder could take back now.
     const gone = moved
         ? [
@@ -148,8 +148,8 @@ function Exporter({ project, organization }: { project: string; organization: Pi
           ]
         : []
     const unfit = moved
-        ? offered.variables.flatMap(({ key, problem }) =>
-              problem !== null && variables.includes(key) ? [t('export.unfitVariable', { key, problem })] : []
+        ? offered.variables.flatMap(({ key, fault }) =>
+              fault !== null && variables.includes(key) ? [t(`export.unfitVariable.${fault}`, { key })] : []
           )
         : []
     const chooseAgain = () => {
@@ -327,12 +327,12 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                 />
                                 <span>{t('export.users')}</span>
                             </label>
-                            {offered.variables.map(({ key, problem }) => (
+                            {offered.variables.map(({ key, fault }) => (
                                 <label key={`variable-${key}`} className="check">
                                     <input
                                         type="checkbox"
-                                        checked={!problem && variables.includes(key)}
-                                        disabled={problem !== null}
+                                        checked={!fault && variables.includes(key)}
+                                        disabled={fault !== null}
                                         onChange={(event) =>
                                             changing(setVariables)(
                                                 toggle(variables, key, event.target.checked)
@@ -345,10 +345,10 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                             ns="settings"
                                             values={{ key: <code>{key}</code> }}
                                         />
-                                        {problem && (
+                                        {fault && (
                                             <span className="help">
                                                 {' '}
-                                                {t('export.variableStays', { problem })}
+                                                {t(`export.variableStays.${fault}`)}
                                             </span>
                                         )}
                                     </span>

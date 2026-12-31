@@ -191,7 +191,9 @@ export async function stepUpRefusal(
     userId: string,
     what: string,
     then: string,
-    refused = true
+    refused = true,
+    /** Set by who has the sentence for a server that takes no passkey; its reason is the server's own. */
+    of?: 'config'
 ): Promise<Problem> {
     const lacks = await auth.stepUpLacks(userId, refused)
 
@@ -206,11 +208,17 @@ export async function stepUpRefusal(
         }
     }
 
+    const why = lacks.unavailable
+    const title = 'Passkeys are not available'
+    const detail = `${what} ${NEEDS}, and this server cannot take one: ${why}. Ask whoever runs Grant to fix that.`
+    const params = { minutes: SESSION.freshSeconds / 60, why }
+
     return {
         status: 403,
         code: 'auth.passkey_unavailable',
-        title: 'Passkeys are not available',
-        detail: `${what} ${NEEDS}, and this server cannot take one: ${lacks.unavailable}. Ask whoever runs Grant to fix that.`
+        title,
+        detail,
+        ...(of === 'config' && said('auth.passkey_unavailable.config', { params, title, detail }))
     }
 }
 

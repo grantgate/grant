@@ -8,6 +8,7 @@ export type ErrorWord =
     | 'etag.hint'
     | 'json.tooDeep'
     | 'json.outOfRange'
+    | 'json.unstorable'
     | 'repositories.duplicate'
 
 /** What the builder says when an edit or a take is not done, as keys of the build namespace. */
@@ -31,6 +32,11 @@ export type ErrorTerms =
     | {
           ns: 'build'
           key: DraftWord
+          values?: Record<string, string | number>
+      }
+    | {
+          ns: 'settings'
+          key: SettingsErrorWord
           values?: Record<string, string | number>
       }
 

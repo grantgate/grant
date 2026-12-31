@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api.ts'
-import { requireFiniteConfigNumbers } from './config-json.ts'
+import { requireFiniteConfigNumbers, requireStorableText } from './config-json.ts'
 
 const caught = (document: unknown) => {
     try {
@@ -44,5 +44,29 @@ describe('requireFiniteConfigNumbers', () => {
             'A number is outside the supported JSON range. Replace it with a finite number and try again.'
         )
         expect(error.terms).toEqual({ key: 'json.outOfRange' })
+    })
+})
+
+describe('requireStorableText', () => {
+    it('takes text the database can store, a whole surrogate pair included', () => {
+        expect(() => requireStorableText({ 'k😀': ['ไทย 😀', 1, null] })).not.toThrow()
+    })
+
+    it.each([
+        ['U+0000 in a value', { a: 'x\0' }],
+        ['U+0000 in a key', { a: [{ 'x\0': 1 }] }],
+        ['the first half of a pair', { a: '\uD800' }],
+        ['the second half of a pair', { a: ['x\uDC00y'] }]
+    ])('refuses %s, in English and as a key', (_name, document) => {
+        let error: unknown
+        try {
+            requireStorableText(document)
+        } catch (caught) {
+            error = caught
+        }
+
+        expect(error).toBeInstanceOf(ApiError)
+        expect((error as ApiError).message).toContain('U+0000 or half of a surrogate pair')
+        expect((error as ApiError).terms).toEqual({ key: 'json.unstorable' })
     })
 })
