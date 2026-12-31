@@ -8,6 +8,7 @@
 
 import {
     type Action,
+    connectionRefusal,
     EXECUTOR_CAPABILITIES,
     parseConfig,
     runApprovalRequirement
@@ -98,6 +99,8 @@ export type DispatchRefusalCode =
     | 'dispatch_connection_missing'
     | 'dispatch_connection_disabled'
     | 'dispatch_connection_unusable'
+    | 'dispatch_connection_not_allowed'
+    | 'dispatch_connection_protected_only'
     | 'dispatch_rerun_not_allowed'
     // Found by the job that sends it, after the preflight let it through or gave no verdict.
     | 'dispatch_template_failed'
@@ -530,6 +533,24 @@ async function judge(
                 said('failure.connection_off', {
                     params: { name: connection.name },
                     message: `The connection \`${connection.name}\` is turned off, so this run was not sent. Turn it on, then start a new run.`
+                })
+            )
+        // Its limits as they are now, against the environment as published now.
+        const limited = connectionRefusal(connection, project.id, environment)
+        if (limited === 'project_not_allowed')
+            return refuseUnlessMoved(
+                'dispatch_connection_not_allowed',
+                said('failure.connection_not_allowed', {
+                    params: { name: connection.name },
+                    message: `This project may not use the connection \`${connection.name}\`, so this run was not sent. Ask an owner or admin of the organization to allow the project, then start a new run.`
+                })
+            )
+        if (limited === 'environment_not_protected')
+            return refuseUnlessMoved(
+                'dispatch_connection_protected_only',
+                said('failure.connection_protected_only', {
+                    params: { name: connection.name },
+                    message: `The connection \`${connection.name}\` sends only to protected environments, and this run is not for one in the published configuration, so it was not sent. Run it in a protected environment, or ask an owner or admin of the organization to change the connection.`
                 })
             )
         if (!orgConnectionOf(connection.kind, registry).executorKinds?.includes(kind))

@@ -37,7 +37,11 @@ export interface SetupControls {
 /** Whether the step names a connection that is missing or not working. */
 function needsConnections(item: SetupItem): boolean {
     if (item.key === 'workflow') {
-        return item.facts?.problems.some((problem) => problem.reason === 'no_connection') ?? false
+        return (
+            item.facts?.problems.some(
+                ({ reason }) => reason === 'no_connection' || reason === 'not_allowed'
+            ) ?? false
+        )
     }
     if (item.key === 'source' || item.key === 'first_action' || item.key === 'channels') {
         return (item.facts?.unhealthy.length ?? 0) > 0

@@ -133,6 +133,20 @@ describe('the counts and lines of a step', () => {
             )
         ).toEqual(['1 channel.', 'Acme releases uses Google Chat, which is error.'])
         expect(
+            itemLines(
+                one('channels', 'not_done', {
+                    count: 1,
+                    unhealthy: [{ id: 'chat', connection: 'Google Chat', status: 'not_allowed' }],
+                    refused: []
+                }),
+                names,
+                t
+            )
+        ).toEqual([
+            '1 channel.',
+            'Acme releases uses Google Chat, which this project may not use. Ask an owner or admin of the organization to allow the project.'
+        ])
+        expect(
             itemLines(one('source', 'not_done', { count: 0, unhealthy: [], refused: [] }), names, t)
         ).toEqual(['No source yet.'])
     })

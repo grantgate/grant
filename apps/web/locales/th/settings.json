@@ -318,6 +318,7 @@
         "noRelease": "ยังไม่มี Release",
         "noPublish": "ยังไม่มีการ Publish",
         "uses": "{name} ใช้ {connection} ซึ่งมีสถานะ {status}",
+        "notAllowed": "{name} ใช้ {connection} ซึ่งโปรเจกต์นี้ใช้ไม่ได้ ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาต โปรเจกต์นี้",
         "noConnection": "{name} ไม่มี Connection",
         "withoutSource": "ชนิด Release ที่ไม่มี source ส่งเข้ามา: {names}",
         "workflowLine": "{action}: {reason}{detail}",
@@ -330,6 +331,7 @@
             "not_checked": "ยังไม่ได้ตรวจไฟล์ workflow",
             "templated": "Repository หรือ workflow เขียนเป็นช่องว่างที่ยังไม่ได้เติม",
             "no_connection": "ไม่มี Connection ของ GitHub หรือถูกปิดอยู่",
+            "not_allowed": "โปรเจกต์นี้ใช้ Connection ของ GitHub ไม่ได้",
             "unreadable": "อ่านไฟล์ workflow ไม่ได้",
             "rate_limited": "ตอนนี้ตรวจไฟล์ workflow ได้ไม่ครบ",
             "not_answered": "อ่านไฟล์ workflow ไม่ทันเวลา"

@@ -405,10 +405,10 @@ export async function judge(
 
 /** Whether what was built could be sent: judged of the connection, and of the request itself. */
 export async function judgeSend(tried: Tried, sent: Previewed, built: boolean, ports: CheckPorts, say: Say) {
-    const { action, project } = tried
+    const { action } = tried
     const { kind, connection } = action.executor
     // Where no request was asked for, nothing has read the connection yet.
-    const blocked = built ? sent.blocked : (await connectionOf(action, project.orgId, ports)).problems
+    const blocked = built ? sent.blocked : (await connectionOf(tried, ports)).problems
 
     for (const why of blocked) say('connection', 'blocks', why)
 

@@ -618,6 +618,34 @@ describe('whether the workflows are set up', () => {
         expect(provider).not.toHaveBeenCalled()
     })
 
+    it('says where the project may not use a connection, and reads no file with it', async () => {
+        const chat = await connection('google_chat', 'Chat', 'ok')
+        await publish({
+            action: github(code),
+            channels: [{ id: 'team', kind: 'google_chat', connection: chat, target: 'spaces/AAAA' }]
+        })
+        await drafted({ sources: [{ id: 'main', kind: 'github', connection: code, repo: 'acme/web' }] })
+        const theirs = { expectedRowVersion: 1, projectIds: [ids.next()], movesAddress: false as const }
+        for (const id of [code, chat]) {
+            await store.updateConnection(scope, { id, by: requester, now: requestTime, ...theirs })
+        }
+
+        const { item } = await checklist({ query: '?check=workflow' })
+
+        for (const [key, id, name] of [
+            ['source', 'main', 'Code'],
+            ['first_action', 'ship', 'Code'],
+            ['channels', 'team', 'Chat']
+        ] as const) {
+            expect(item(key)).toMatchObject({
+                state: 'not_done',
+                facts: { unhealthy: [{ id, connection: name, status: 'not_allowed' }] }
+            })
+        }
+        expect(item('workflow')).toMatchObject(said('not_known', ship('not_allowed')))
+        expect(provider).not.toHaveBeenCalled()
+    })
+
     it('takes the repository and branch a source gives, and refuses a templated branch of it', async () => {
         provider.mockResolvedValue(inputs(['tag', 'grant_context']))
         await publish({ action: github(code, { repo: undefined, ref: undefined }) })

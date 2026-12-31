@@ -53,8 +53,8 @@ const republish = ({ action, environment, ...rest }: Patch = {}) =>
 
 const needsOne = { guards: { approvals: { required: 1 } } }
 /** A run that waited for its one approval; `meanwhile` runs before the approval is given. */
-async function approved(meanwhile: () => unknown = () => {}) {
-    await republish({ action: needsOne })
+async function approved(meanwhile: () => unknown = () => {}, patch: Patch = { action: needsOne }) {
+    await republish(patch)
     const runId = (await answer(start())).run?.id as string
     await meanwhile()
     const judged = await evaluate(approver, runId, 'approved')
@@ -1059,6 +1059,59 @@ describe('the connection of the executor', () => {
         )
     })
 
+    const limit = (projects: string[] | null, protectedOnly = false) =>
+        exec(
+            'UPDATE connection SET project_ids = ?, protected_only = ?, row_version = row_version + 1',
+            projects && JSON.stringify(projects),
+            protectedOnly ? 1 : 0
+        )
+    const notAllowed = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_connection_not_allowed',
+            'This project may not use the connection `Acme GitHub`, so this run was not sent. Ask an owner or admin of the organization to allow the project, then start a new run.'
+        )
+    const protectedOnly = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_connection_protected_only',
+            'The connection `Acme GitHub` sends only to protected environments, and this run is not for one in the published configuration, so it was not sent. Run it in a protected environment, or ask an owner or admin of the organization to change the connection.'
+        )
+
+    it('has to allow this project, whenever that was set', async () => {
+        const { runId } = await queuedOnGitHub()
+        limit([ids.next()])
+        expect(await judge(runId)).toEqual(notAllowed(runId))
+        limit([])
+        expect(await judge(runId)).toEqual(notAllowed(runId))
+        limit([projectId.toUpperCase()])
+        expect(await judge(runId)).toMatchObject({ kind: 'send' })
+    })
+
+    it('that sends only to protected environments is not used for another', async () => {
+        const { runId } = await queuedOnGitHub()
+        limit(null, true)
+
+        expect(await judge(runId)).toEqual(protectedOnly(runId))
+    })
+
+    it('that sends only to protected environments is used for one', async () => {
+        const action = { ...onGitHub(await connection()), ...needsOne }
+        const runId = await approved(undefined, { action, environment: { protected: true } })
+        limit(null, true)
+
+        expect(await judge(runId)).toMatchObject({ kind: 'send' })
+    })
+
+    it('that sends only to protected environments is not used by a run of none', async () => {
+        const availability = { releaseTypes: ['web'], environments: [] }
+        const action = { ...onGitHub(await connection()), availability }
+        const runId = await queued({ action }, requester, { environmentId: null })
+        limit(null, true)
+
+        expect(await judge(runId)).toEqual(protectedOnly(runId))
+    })
+
     it.each(['google_chat', 'no-longer-offered'])(
         'has to run this executor kind, unlike %s',
         async (kind) => {
@@ -1177,12 +1230,16 @@ describe('a refusal from what was replaced meanwhile', () => {
     })
     it.each<[string, () => unknown]>([
         ['turned off', () => exec("UPDATE connection SET status = 'disabled'")],
+        ['kept from this project', () => exec("UPDATE connection SET project_ids = '[]'")],
+        ['for protected environments only', () => exec('UPDATE connection SET protected_only = 1')],
         ['of a kind that cannot run it', () => exec("UPDATE connection SET kind = 'google_chat'")]
     ])('gives no verdict when the connection that was %s has been written since', async (_case, spoil) => {
         const runId = await queued({ action: onGitHub(await connection()) })
         spoil()
         const restore = () =>
-            exec("UPDATE connection SET status = 'ok', kind = 'github', row_version = row_version + 1")
+            exec(
+                "UPDATE connection SET status = 'ok', kind = 'github', project_ids = NULL, protected_only = 0, row_version = row_version + 1"
+            )
 
         expect(await judge(runId, landing('getConnection', 1, restore))).toEqual(moved)
         expect(await judge(runId)).toEqual(sends)

@@ -5,6 +5,7 @@
 
 import {
     type Action,
+    connectionRefusal,
     type Environment,
     EXECUTOR_CAPABILITIES,
     type ProjectConfig
@@ -123,14 +124,15 @@ export interface JudgedConnection {
 
 /**
  * The action's connection, judged by what it is and holds, as the preflight and the send find it (09 §8.4):
- * there, on, of a kind that runs the action, with the secrets its connector always needs, and with an address
- * of its own that Grant may call. No request is needed for any of it.
+ * there, on, one this project may use for this environment, of a kind that runs the action, with the secrets
+ * its connector always needs, and with an address of its own that Grant may call. No request is needed for any
+ * of it.
  */
 export async function connectionOf(
-    action: Action,
-    orgId: string,
+    { action, project, environment }: Pick<RequestFacts, 'action' | 'project' | 'environment'>,
     ports: Pick<PreviewPorts, 'store' | 'registry' | 'modules' | 'privateAccess'>
 ): Promise<JudgedConnection> {
+    const { orgId } = project
     const { kind, connection: id } = action.executor
     if (!id && !EXECUTOR_CAPABILITIES[kind].connection) return { connection: null, problems: [] }
     const connection = (id && (await ports.store.getConnection({ orgId }, id))) || null
@@ -146,6 +148,16 @@ export async function connectionOf(
         connection.status === 'disabled'
             ? [`The connection \`${connection.name}\` is turned off, so a run would not be sent. Turn it on.`]
             : []
+    const limited = connectionRefusal(connection, project.id, environment)
+    if (limited === 'project_not_allowed') {
+        off.push(
+            `This project may not use the connection \`${connection.name}\`, so a run would not be sent. Ask an owner or admin of the organization to allow the project.`
+        )
+    } else if (limited === 'environment_not_protected') {
+        off.push(
+            `The connection \`${connection.name}\` sends only to protected environments, and this is not one, so a run would not be sent. Run it in a protected environment, or ask an owner or admin of the organization to change the connection.`
+        )
+    }
 
     if (!orgConnectionOf(connection.kind, ports.registry ?? CONNECTORS).executorKinds?.includes(kind)) {
         return unusable(
@@ -265,7 +277,7 @@ export async function requestOf(tried: RequestFacts, ports: PreviewPorts): Promi
             : []),
         'The run’s id, number and link are stand-ins: a run has its own once it is started.'
     ]
-    const { connection, problems, unusable } = await connectionOf(action, project.orgId, ports)
+    const { connection, problems, unusable } = await connectionOf(tried, ports)
     const blocked = [...problems]
     const none = (why: string) => noRequest(why, blocked)
 

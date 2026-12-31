@@ -834,6 +834,12 @@
         "connection_unusable": {
             "message": "Connection `{name}` รัน `{kind}` ไม่ได้แล้ว จึงยังไม่ได้ส่ง Run ให้เลือก Connection อื่นให้ Action แล้ว Publish จากนั้นเริ่ม Run ใหม่"
         },
+        "connection_not_allowed": {
+            "message": "โปรเจกต์นี้ใช้ Connection `{name}` ไม่ได้ จึงยังไม่ได้ส่ง Run ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาต โปรเจกต์นี้ แล้วเริ่ม Run ใหม่"
+        },
+        "connection_protected_only": {
+            "message": "Connection `{name}` ส่งให้เฉพาะ Environment ที่ Protected และ Run นี้ไม่ได้อยู่ใน Environment แบบนั้นตามการตั้งค่าที่ Publish อยู่ จึงยังไม่ได้ส่ง Run ให้รันใน Environment ที่ Protected หรือขอให้เจ้าของหรือผู้ดูแลองค์กรแก้ Connection"
+        },
         "rerun_not_allowed": {
             "message": "นโยบายรันซ้ำของ Action `{action}` ไม่ให้ Run นี้แล้ว เพราะมี Run อื่นของ Release รุ่นนี้และ Environment นี้ที่สำเร็จหรือยังทำอยู่ จึงยังไม่ได้ส่ง Run ตรวจ Run นั้น"
         },
