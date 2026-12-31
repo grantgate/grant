@@ -156,7 +156,7 @@ export function conditionNullCheck(config: ProjectConfig) {
                     : `\`${code(path)}\` may be null here, and ${taken} fails when it is null`
 
             return [
-                `${fails}, so this condition may fail${consequences(config, place)[1]}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
+                `${fails}, ${consequences(config, place)[1].message}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
             ]
         })
 
@@ -170,7 +170,7 @@ export function conditionNullCheck(config: ProjectConfig) {
             !alternatives.some(({ isNull }) => /^release\.changes(Truncated)?$/.test(names(isNull)))
         ) {
             said.push(
-                `\`release.changesTruncated\` may be null here, and \`||\` fails when it is null, so this condition may fail${consequences(config, place)[1]}. Guard it with \`release.changes != null && (… || release.changesTruncated)\`.`
+                `\`release.changesTruncated\` may be null here, and \`||\` fails when it is null, ${consequences(config, place)[1].message}. Guard it with \`release.changes != null && (… || release.changesTruncated)\`.`
             )
         }
 

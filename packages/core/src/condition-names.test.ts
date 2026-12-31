@@ -2,6 +2,7 @@
 // The names conditions read, judged as a draft is. That the values agree is checked in apps/server.
 
 import { SCHEMA_VERSION, UNRECORDED_RELEASE_FACTS } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { factShapes } from './condition-names.ts'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
@@ -131,8 +132,13 @@ function documentOf({
     }
 }
 
-const checked = (change: Change, transfer = false) =>
-    checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS, transfer })
+const checked = (change: Change, transfer = false) => {
+    const all = checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS, transfer })
+    // Whatever a finding here is told beside its English, the English says too.
+    expect([...all.errors, ...all.warnings].filter(({ words }) => words).flatMap(untold)).toEqual([])
+
+    return all
+}
 
 /** What publishing says of the names in conditions. */
 const found = (change: Change) => {

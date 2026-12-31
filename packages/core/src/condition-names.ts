@@ -29,20 +29,32 @@ import {
     type PresenceOf,
     type TemplateAst
 } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { EVENT_PARTS, RELEASE_EVENT_NULLS } from './release-card.ts'
 import { defaultFills } from './release-type.ts'
 import {
+    addField,
+    addInput,
+    correctName,
     type Field,
     fieldsOf,
+    lackingOn,
     listed,
     MAX_NAME,
     MAX_SUGGESTIONS,
+    noFieldOf,
+    noInput,
     offered,
+    optionalOn,
+    removeIt,
+    removeOrDefault,
+    requiredOnReady,
     type Suggest,
     suggester,
     textOn,
     written
 } from './template-names.ts'
+import { type Found, nothing, piece, type Told, told, worded } from './told.ts'
 
 export type ConditionPlace =
     | { context: 'rule.when'; rule: Rule }
@@ -76,8 +88,8 @@ type Unrecorded = 'refused' | 'never' | 'empty' | 'sometimes'
 interface Absent {
     presence: 'sometimes' | 'never' | 'refused'
     code: 'CFG-209' | 'CFG-210' | 'EXP-112'
-    cause: string
-    fix: string
+    cause: Told
+    fix: Told
     /** A name that is right, of a fact Grant does not record yet. */
     unrecorded?: boolean
     /** A position in a list, which a guard the walk cannot read may keep the condition from. */
@@ -110,11 +122,20 @@ export const factShapes: Readonly<Record<string, RunName>> = {
     pullRequests: { list: 'open' }
 }
 
-const unknown = (name: readonly Segment[], meant = '', code: Absent['code'] = 'EXP-112'): Absent => ({
+const unknown = (
+    name: readonly Segment[],
+    meant: Told = nothing,
+    code: Absent['code'] = 'EXP-112'
+): Absent => ({
     presence: 'never',
     code,
-    cause: `There is no \`${written(name)}\``,
-    fix: `Correct the name.${meant}`
+    cause: piece(
+        said('name.none', {
+            params: { name: written(name) },
+            message: `There is no \`${written(name)}\``
+        })
+    ),
+    fix: told`${correctName}${meant}`
 })
 
 /** A name as CEL reads it back: a position, and a key that is no identifier, in brackets. */
@@ -137,23 +158,40 @@ const compiles = ({ place }: Scope, source: string) => compileCel(source, place.
  * How to guard a name that may not be there: with `has()`, or where CEL takes none of it, with `in` on a map
  * that is always one. Where neither can ask, `otherwise` says what to do instead.
  */
-function guard(scope: Scope, name: readonly Segment[], otherwise = ''): string {
-    if (!name.every(short)) return 'Guard it with `has()`.'
+function guard(scope: Scope, name: readonly Segment[], otherwise: Told = nothing): Told {
+    if (!name.every(short)) {
+        return piece(said('condition.guard_bare', { message: 'Guard it with `has()`.' }))
+    }
 
     const holder = name.slice(0, -1)
     const key = name.at(-1) as Segment
+    const with_ = (asking: string) =>
+        piece(
+            said('condition.guard', {
+                params: { code: asking },
+                message: `Guard it with \`${asking}\`.`
+            })
+        )
 
-    if (compiles(scope, `has(${code(name)})`)) return `Guard it with \`has(${code(name)})\`.`
+    if (compiles(scope, `has(${code(name)})`)) return with_(`has(${code(name)})`)
     if (typeof key === 'string' && !noMap(scope, 'refused', name, holder.length, false)) {
-        return `Guard it with \`${JSON.stringify(key)} in ${code(holder)}\`.`
+        return with_(`${JSON.stringify(key)} in ${code(holder)}`)
     }
 
     return otherwise
 }
 
 /** What to change where nothing in a condition can ask for a name under a field that may hold text. */
-const makeJson = ({ defaulted }: Field) =>
-    `Make the field JSON${defaulted.length > 0 ? ', with no `default`,' : ''} on every release type that has it.`
+const makeJson = ({ defaulted }: Field) => {
+    const unfilled = defaulted.length > 0
+
+    return piece(
+        said('field.make_json', {
+            params: { default: unfilled ? 'yes' : 'no' },
+            message: `Make the field JSON${unfilled ? ', with no `default`,' : ''} on every release type that has it.`
+        })
+    )
+}
 
 /** `release.fields.<key>` and what follows it: `name` is the whole way to it, `below` the steps under it. */
 function fieldName(scope: Scope, name: readonly Segment[], below: number): Absent | undefined {
@@ -163,8 +201,7 @@ function fieldName(scope: Scope, name: readonly Segment[], below: number): Absen
 
     const key = name[name.length - 1 - below] as Segment
     const known = typeof key === 'string' ? fields.get(key) : undefined
-    const field = `\`${written([key])}\``
-    const sometimes = (cause: string, otherwise?: string): Absent => ({
+    const sometimes = (cause: Told, otherwise?: Told): Absent => ({
         presence: 'sometimes',
         code: 'CFG-210',
         cause,
@@ -172,57 +209,64 @@ function fieldName(scope: Scope, name: readonly Segment[], below: number): Absen
     })
 
     if (below > 0) {
-        if (!known?.json) return unknown(name, '', 'CFG-210')
+        if (!known?.json) return unknown(name, nothing, 'CFG-210')
 
         // What JSON holds is the project's own; only that it is JSON at all is looked at.
         return below === 1 && known.scalar.length + known.defaulted.length > 0
-            ? sometimes(`Field ${field} ${textOn(key as string, known).message}`, makeJson(known))
+            ? sometimes(textOn(key as string, known), makeJson(known))
             : undefined
     }
     if (!known) {
+        const field = written([key])
         const whose =
             place.context === 'routing.when'
-                ? 'No release type'
+                ? piece(
+                      said('field.none', {
+                          params: { field },
+                          message: `No release type has the field \`${field}\``
+                      })
+                  )
                 : place.context === 'rule.when'
-                  ? 'No release type of the actions of this rule'
-                  : `No release type of the action \`${place.action.id}\``
+                  ? piece(
+                        said('field.none_rule', {
+                            params: { field },
+                            message: `No release type of the actions of this rule has the field \`${field}\``
+                        })
+                    )
+                  : noFieldOf(place.action.id, key as string)
+        const meant = suggest(written(name.slice(0, -1)), key, () => fields.keys())
 
-        return {
-            presence: 'never',
-            code: 'CFG-210',
-            cause: `${whose} has the field ${field}`,
-            fix: `Add the field to a release type, or correct the name.${suggest(written(name.slice(0, -1)), key, () => fields.keys()).message}`
-        }
+        return { presence: 'never', code: 'CFG-210', cause: whose, fix: told`${addField}${meant}` }
     }
-    if (known.lacking.length > 0) {
-        return sometimes(`Field ${field} is not defined on release types ${listed(known.lacking)}`)
-    }
-    if (known.optional.length > 0) {
-        return sometimes(`Field ${field} is optional on release types ${listed(known.optional)}`)
-    }
+    if (known.lacking.length > 0) return sometimes(lackingOn(key as string, known.lacking))
+    if (known.optional.length > 0) return sometimes(optionalOn(key as string, known.optional))
+    if (known.required.length === 0 || unready.length === 0) return undefined
 
-    return known.required.length > 0 && unready.length > 0
-        ? sometimes(
-              `Only a \`ready\` release is sure to have the required field ${field}, and ${listed(unready)} ones are seen here too`
-          )
-        : undefined
+    const too = said('condition.unready', {
+        params: { statuses: [...unready] },
+        message: `, and ${listed(unready)} ones are seen here too`
+    })
+
+    return sometimes(told`${requiredOnReady(key as string)}${piece(too)}`)
 }
 
 /** Why there may be no environment where the condition is read; undefined when there always is one. */
 function noEnvironment({ place, environment }: Scope): Omit<Absent, 'fix'> | undefined {
     if (environment === 'always') return undefined
     if (environment === 'sometimes') {
-        return {
-            presence: 'sometimes',
-            code: 'EXP-112',
-            cause: 'Some actions of this rule have no environment'
-        }
+        const some = said('condition.env_some', { message: 'Some actions of this rule have no environment' })
+
+        return { presence: 'sometimes', code: 'EXP-112', cause: piece(some) }
     }
 
-    const cause =
+    const cause = piece(
         'action' in place
-            ? `The action \`${place.action.id}\` has no environment`
-            : 'No action of this rule has an environment'
+            ? said('condition.env_action', {
+                  params: { action: place.action.id },
+                  message: `The action \`${place.action.id}\` has no environment`
+              })
+            : said('condition.env_rule', { message: 'No action of this rule has an environment' })
+    )
 
     return { presence: 'never', code: 'EXP-112', cause, environmentless: true }
 }
@@ -231,18 +275,27 @@ function noEnvironment({ place, environment }: Scope): Omit<Absent, 'fix'> | und
 function environmentName(scope: Scope, name: readonly Segment[]): Absent | undefined {
     const absent = noEnvironment(scope)
 
-    return absent && { ...absent, fix: absent.presence === 'never' ? 'Remove it.' : guard(scope, name) }
+    return absent && { ...absent, fix: absent.presence === 'never' ? removeIt : guard(scope, name) }
 }
 
 /** A fact of the release that Grant does not record yet, as a condition of `scope` finds it. */
 const unrecordedFact = (scope: Scope, presence: Absent['presence'], fact: string): Absent => ({
     presence,
     code: 'EXP-112',
-    cause: `Grant does not record \`release.${fact}\` yet`,
+    cause: piece(
+        said('condition.unrecorded', {
+            params: { name: `release.${fact}` },
+            message: `Grant does not record \`release.${fact}\` yet`
+        })
+    ),
     fix:
         scope.place.context === 'rule.when'
-            ? 'Publish it only if that is what the rule is to do until then.'
-            : 'Remove it.',
+            ? piece(
+                  said('condition.publish_anyway', {
+                      message: 'Publish it only if that is what the rule is to do until then.'
+                  })
+              )
+            : removeIt,
     unrecorded: true
 })
 
@@ -265,26 +318,50 @@ function noMap(
     const input = namespace === 'inputs' ? scope.inputs.get(rest[0] as string) : undefined
 
     /** What holds null where there is none of it, which `has()` answers false under. */
-    const nothing = (absent: Omit<Absent, 'fix'>): Absent | undefined => {
+    const onNothing = (absent: Omit<Absent, 'fix'>): Absent | undefined => {
         if (notNull) return undefined
 
         const asked = typeof key === 'string' && short(key) ? `has(${code([...name, key])})` : undefined
         const fix =
             asked && compiles(scope, asked)
-                ? `Use \`${asked}\`, which answers false there.`
-                : `Check \`${code(name)} != null\` first.`
+                ? said('condition.use_has', {
+                      params: { has: asked },
+                      message: `Use \`${asked}\`, which answers false there.`
+                  })
+                : said('condition.check_null', {
+                      params: { name: code(name) },
+                      message: `Check \`${code(name)} != null\` first.`
+                  })
 
-        return { ...absent, fix }
+        return { ...absent, fix: piece(fix) }
     }
     /** One value, which `in` never looks in; `empty` is the null a release event holds of a fact. */
     const single = (text: boolean, empty = false): Absent => {
-        const said = typeof key === 'string' && short(key) && name.every(short)
+        const quotable = typeof key === 'string' && short(key) && name.every(short)
         const full = (root === 1 && name.length === 2 ? name : [namespace, ...rest]).join('.')
         const nullable = input ? mayBeEmpty(input) : !ALWAYS_TEXT.test(full)
         const there = nullable ? `${code(name)} != null` : ''
-        const contains = said
-            ? `\`${there && `${there} && `}${code(name)}.contains(${JSON.stringify(key)})\``
-            : `\`.contains()\` on \`${written(name)}\`${there && `, after \`${there}\``}`
+        const within = () => {
+            if (quotable) {
+                const asking = `${there && `${there} && `}${code(name)}.contains(${JSON.stringify(key)})`
+
+                return said('condition.use_contains', {
+                    params: { code: asking },
+                    message: `For text within it, use \`${asking}\`.`
+                })
+            }
+            const list = written(name)
+
+            return there
+                ? said('condition.use_contains_after', {
+                      params: { name: list, check: there },
+                      message: `For text within it, use \`.contains()\` on \`${list}\`, after \`${there}\`.`
+                  })
+                : said('condition.use_contains_on', {
+                      params: { name: list },
+                      message: `For text within it, use \`.contains()\` on \`${list}\`.`
+                  })
+        }
 
         return {
             presence: 'never',
@@ -294,12 +371,19 @@ function noMap(
                     : namespace === 'release' && rest[0] === 'fields'
                       ? 'CFG-210'
                       : 'EXP-112',
-            cause: `\`in\` looks in a map or a list, and \`${written(name)}\` is neither`,
+            cause: piece(
+                said('condition.neither', {
+                    params: { name: written(name) },
+                    message: `\`in\` looks in a map or a list, and \`${written(name)}\` is neither`
+                })
+            ),
             fix: empty
-                ? 'Remove it.'
-                : text
-                  ? `For text within it, use ${contains}.`
-                  : 'Compare it with `==` instead.'
+                ? removeIt
+                : piece(
+                      text
+                          ? within()
+                          : said('condition.compare', { message: 'Compare it with `==` instead.' })
+                  )
         }
     }
 
@@ -309,18 +393,19 @@ function noMap(
         if (!isPart(part)) return single(true)
 
         // Nothing under them is judged; only that there is one.
-        return name.length === 2
-            ? nothing({
-                  presence: 'sometimes',
-                  code: 'EXP-112',
-                  cause: `A release event has no \`${written(name)}\`, and \`in\` fails on nothing`
-              })
-            : undefined
+        if (name.length !== 2) return undefined
+
+        const none = said('condition.no_part', {
+            params: { name: written(name) },
+            message: `A release event has no \`${written(name)}\`, and \`in\` fails on nothing`
+        })
+
+        return onNothing({ presence: 'sometimes', code: 'EXP-112', cause: piece(none) })
     }
     if (namespace === 'environment' && rest.length === 0) {
         const absent = noEnvironment(scope)
 
-        return absent && nothing(absent)
+        return absent && onNothing(absent)
     }
     if (namespace === 'release' && rest[0] === 'fields' && rest.length > 1) {
         const field = rest[1] as string
@@ -332,14 +417,20 @@ function noMap(
         if (known.scalar.length + known.defaulted.length === 0) return undefined
 
         const asked = typeof key === 'string' && short(key) ? `has(${code([...name, key])})` : undefined
+        const fails = said('condition.in_text', { message: ', and `in` fails on text' })
 
         return {
             presence: 'sometimes',
             code: 'CFG-210',
-            cause: `Field \`${written([field])}\` ${textOn(field, known).message}, and \`in\` fails on text`,
+            cause: told`${textOn(field, known)}${piece(fails)}`,
             fix:
                 asked && compiles(scope, asked)
-                    ? `Where it holds a map, use \`${asked}\`, which answers false on text.`
+                    ? piece(
+                          said('condition.use_has_map', {
+                              params: { has: asked },
+                              message: `Where it holds a map, use \`${asked}\`, which answers false on text.`
+                          })
+                      )
                     : makeJson(known)
         }
     }
@@ -374,14 +465,25 @@ function noMap(
         return single(text, empty)
     }
     // A list left empty is a value that is null, which is not judged.
-    return input && typeof node === 'object' && 'keys' in node && rest.length === 1 && mayBeEmpty(input)
-        ? nothing({
-              presence: 'sometimes',
-              code: 'CFG-209',
-              cause: `Input \`${written([input.key])}\` may be left empty, and \`in\` fails on nothing`
-          })
-        : undefined
+    if (!input || typeof node !== 'object' || !('keys' in node) || rest.length !== 1 || !mayBeEmpty(input)) {
+        return undefined
+    }
+    const fails = said('condition.in_nothing', { message: ', and `in` fails on nothing' })
+
+    return onNothing({
+        presence: 'sometimes',
+        code: 'CFG-209',
+        cause: told`${leftEmpty(input.key)}${piece(fails)}`
+    })
 }
+
+const leftEmpty = (key: string) =>
+    piece(
+        said('input.may_be_empty', {
+            params: { input: written([key]) },
+            message: `Input \`${written([key])}\` may be left empty`
+        })
+    )
 
 export const mayBeEmpty = (input: Action['inputs'][number]) => !input.required || input.visibleWhen !== null
 
@@ -399,8 +501,7 @@ function lookup(
     const member = in_ === 'name'
     const name = path.slice(0, length)
     const last = name.at(-1) as Segment
-    const meant = (names: () => Iterable<string>) =>
-        scope.suggest(written(name.slice(0, -1)), last, names).message
+    const meant = (names: () => Iterable<string>) => scope.suggest(written(name.slice(0, -1)), last, names)
     // `event.release` holds what `release` does.
     const root = name[0] === 'event' ? 1 : 0
 
@@ -427,11 +528,13 @@ function lookup(
     if (namespace === 'inputs' && !input) {
         const action = 'action' in scope.place ? scope.place.action.id : ''
 
+        const hint = meant(() => scope.inputs.keys())
+
         return {
             presence: 'never',
             code: 'CFG-209',
-            cause: `Input \`${written([last])}\` is not defined on action \`${action}\``,
-            fix: `Add the input, or correct the name.${meant(() => scope.inputs.keys())}`
+            cause: noInput(last as string, action),
+            fix: told`${addInput}${hint}`
         }
     }
 
@@ -455,15 +558,17 @@ function lookup(
         ) {
             const list = written(name.slice(0, root + 1 + at))
 
-            return {
-                presence: 'never',
-                code: 'EXP-112',
-                cause: uncarried
-                    ? `${UNCARRIED}, so \`${list}\` is always empty`
-                    : `A release event always has an empty \`${list}\`, as Grant does not record it yet`,
-                fix: 'Remove it.',
-                position: true
-            }
+            const cause = uncarried
+                ? said('condition.uncarried_list', {
+                      params: { name: list },
+                      message: `${UNCARRIED}, so \`${list}\` is always empty`
+                  })
+                : said('condition.empty_list', {
+                      params: { name: list },
+                      message: `A release event always has an empty \`${list}\`, as Grant does not record it yet`
+                  })
+
+            return { presence: 'never', code: 'EXP-112', cause: piece(cause), fix: removeIt, position: true }
         }
         if (node === 'open') return undefined
         if (node === 'deployments') node = scope.deployments
@@ -483,11 +588,16 @@ function lookup(
             (typeof segment === 'number' || (final && member))
         ) {
             if (node.list === 'unrecorded') {
+                const cause = said('condition.no_groups', {
+                    message: 'Grant keeps no identity provider groups yet'
+                })
+                const fix = said('condition.use_roles', { message: 'Remove it, or use `actor.roles`.' })
+
                 return {
                     presence: 'never',
                     code: 'EXP-112',
-                    cause: 'Grant keeps no identity provider groups yet',
-                    fix: 'Remove it, or use `actor.roles`.',
+                    cause: piece(cause),
+                    fix: piece(fix),
                     unrecorded: true
                 }
             }
@@ -503,7 +613,7 @@ function lookup(
             // No name under `environment` is one to offer where there is none.
             const offer = keys && !(namespace === 'environment' && scope.environment === 'never')
 
-            return unknown(name, offer ? meant(() => offered(keys)) : '')
+            return unknown(name, offer ? meant(() => offered(keys)) : nothing)
         }
         node = keys[segment] as RunName
 
@@ -527,59 +637,113 @@ function lookup(
         ? {
               presence: 'sometimes',
               code: 'CFG-209',
-              cause: `Input \`${written([input.key])}\` may be left empty`,
+              cause: leftEmpty(input.key),
               fix: guard(scope, name)
           }
         : undefined
 }
 
 /** What a rule that cannot be evaluated does to the actions it applies to (`evaluateActionRules`). */
-function effects({ then }: Rule, applied: ReadonlySet<string | undefined>) {
-    const each = (ids: readonly string[], one: string, more: string) => {
-        const named = ids.filter((id) => applied.has(id))
+function effects({ then }: Rule, applied: ReadonlySet<string | undefined>): Told {
+    const each = (
+        ids: readonly string[],
+        id: 'disabled' | 'warned' | 'approval' | 'not_recommended',
+        one: string,
+        more: string
+    ) => {
+        const actions = ids.filter((each) => applied.has(each))
 
-        return named.length > 0 ? [`${listed(named)} ${named.length > 1 ? more : one}`] : []
+        if (actions.length === 0) return []
+
+        const effect = said(`condition.effect.${id}`, {
+            // With their backticks: Thai has no commas to divide one effect from the next.
+            params: { actions: actions.map((id) => `\`${id}\``) },
+            message: `${listed(actions)} ${actions.length > 1 ? more : one}`
+        })
+
+        return [piece(effect)]
     }
+    const all = [
+        ...each([...new Set([...then.disable, ...then.hide])], 'disabled', 'is disabled', 'are disabled'),
+        ...each(then.warn, 'warned', 'is warned about', 'are warned about'),
+        ...each(then.requireApproval, 'approval', 'needs approval', 'need approval'),
+        ...each(then.recommend ? [then.recommend] : [], 'not_recommended', 'is not recommended', '')
+    ]
 
-    return [
-        ...each([...new Set([...then.disable, ...then.hide])], 'is disabled', 'are disabled'),
-        ...each(then.warn, 'is warned about', 'are warned about'),
-        ...each(then.requireApproval, 'needs approval', 'need approval'),
-        ...each(then.recommend ? [then.recommend] : [], 'is not recommended', '')
-    ].join(', ')
+    return {
+        message: all.map(({ message }) => message).join(', '),
+        words: all.flatMap(({ words }) => words)
+    }
 }
 
-/** What follows `so this condition always fails` and `so this condition may fail`. */
-export function consequences(
-    config: ProjectConfig,
-    place: ConditionPlace
-): [certain: string, possible: string] {
+/** `so this condition always fails …` and `so this condition may fail …`, as they end in this place. */
+export function consequences(config: ProjectConfig, place: ConditionPlace): [certain: Told, possible: Told] {
+    const both = (end: (fails: 'always' | 'may') => Told): [Told, Told] => [end('always'), end('may')]
+    const so = (fails: 'always' | 'may') =>
+        `so this condition ${fails === 'always' ? 'always fails' : 'may fail'}`
+
     switch (place.context) {
         case 'rule.when': {
             const done = effects(place.rule, new Set(whereOf(config, place).map(({ action }) => action)))
 
-            return [
-                ` and the rule fails closed for every release it applies to: ${done}`,
-                `, and then the rule fails closed: ${done}`
-            ]
+            return both((fails) => {
+                const closed =
+                    fails === 'always'
+                        ? ' and the rule fails closed for every release it applies to'
+                        : ', and then the rule fails closed'
+                const then = said('condition.so.rule', {
+                    params: { fails },
+                    message: `${so(fails)}${closed}`
+                })
+
+                return told`${piece(then)}: ${done}`
+            })
         }
         case 'action.visibleWhen':
-            return [' and the action can never be shown', ', and then the action is hidden']
+            return both((fails) => {
+                const shown =
+                    fails === 'always'
+                        ? ' and the action can never be shown'
+                        : ', and then the action is hidden'
+
+                return piece(
+                    said('condition.so.action', { params: { fails }, message: `${so(fails)}${shown}` })
+                )
+            })
         case 'input.visibleWhen':
-            return [' and the input is always shown', ', and then the input is shown']
+            return both((fails) => {
+                const shown =
+                    fails === 'always' ? ' and the input is always shown' : ', and then the input is shown'
+
+                return piece(
+                    said('condition.so.input', { params: { fails }, message: `${so(fails)}${shown}` })
+                )
+            })
         case 'routing.when': {
-            const held = heldBack(config, place.route)
-            const never = 'the route never sends anything'
-            const nowhere = 'the route sends nowhere'
+            const unused = heldBack(config, place.route)
+            const held =
+                unused.length === 0
+                    ? 'nothing'
+                    : unused.length === 2
+                      ? 'both'
+                      : unused[0] === DEFAULT
+                        ? 'default'
+                        : 'after'
+            const also =
+                unused.length === 0
+                    ? ''
+                    : `, and ${unused.join(' and ')} ${held === 'default' ? 'is' : 'are'} not used`
 
-            if (held.length === 0) return [` and ${never}`, `, and then ${nowhere}`]
+            return both((fails) => {
+                const sends =
+                    fails === 'always'
+                        ? ` and the route never sends anything${also && `${also} for any event`}`
+                        : `, and then the route sends nowhere${also && `${also} for that event`}`
 
-            const unused = `${held.join(' and ')} ${held.join() === DEFAULT ? 'is' : 'are'} not used`
-
-            return [
-                ` and ${never}, and ${unused} for any event`,
-                `, and then ${nowhere}, and ${unused} for that event`
-            ]
+                return piece(
+                    said('condition.so.route', { params: { fails, held }, message: `${so(fails)}${sends}` })
+                )
+            })
         }
     }
 }
@@ -705,7 +869,7 @@ export function reasonNameCheck(config: ProjectConfig) {
         scope: Scope,
         path: readonly Segment[],
         defaulted: boolean
-    ): (Omit<Absent, 'fix'> & { fix?: string }) | undefined {
+    ): (Omit<Absent, 'fix'> & { fix?: Told }) | undefined {
         // Alone it is a map, which only an environment may be without.
         if (path.length === 1) {
             return path[0] === 'environment' && !defaulted ? noEnvironment(scope) : undefined
@@ -720,12 +884,12 @@ export function reasonNameCheck(config: ProjectConfig) {
         }
     }
 
-    return (rule: Rule, ast: TemplateAst): Issue[] => {
+    return (rule: Rule, ast: TemplateAst): Array<Issue & Pick<Found, 'words'>> => {
         const scope = scopeOf({ context: 'rule.when', rule })
 
         if (!scope) return []
 
-        return ast.parts.flatMap((part): Issue[] => {
+        return ast.parts.flatMap((part): Array<Issue & Pick<Found, 'words'>> => {
             // What a reason may not read at all is the context check's to refuse.
             if (part.kind !== 'interpolation' || !readable.includes(part.path[0] as string)) return []
 
@@ -734,16 +898,19 @@ export function reasonNameCheck(config: ProjectConfig) {
 
             if (absent?.presence !== 'never') return []
 
-            const written = defaulted
-                ? 'only its `default` is ever written there'
-                : 'nothing is written there'
-            const fix = absent.environmentless ? 'Remove it, or give it a `default` filter.' : absent.fix
+            const so = said('condition.reason_so', {
+                params: { written: defaulted ? 'default' : 'nothing' },
+                message: defaulted
+                    ? 'so only its `default` is ever written there'
+                    : 'so nothing is written there'
+            })
+            const fix = absent.environmentless ? removeOrDefault : (absent.fix ?? nothing)
 
             return [
                 {
                     code: absent.code === 'CFG-210' ? 'CFG-210' : 'TPL-110',
                     severity: 'warning',
-                    message: `${absent.cause}, so ${written}. ${fix}`,
+                    ...worded(told`${absent.cause}, ${piece(so)}. ${fix}`),
                     range: part.range
                 }
             ]
@@ -756,32 +923,33 @@ export function conditionNameCheck(config: ProjectConfig) {
     const scopeOf = scopes(config)
 
     /** 07 §4.8: an event carries no change list, so whatever a route asks of one says nothing of the release. */
-    const ofEventLists = (place: ConditionPlace, source: string, said: readonly Issue[]): Issue[] => {
+    const ofEventLists = (place: ConditionPlace, source: string, already: readonly Found[]): Found[] => {
         // A position in the list is said of its name.
-        if (place.context !== 'routing.when' || said.some(({ message }) => message.includes(UNCARRIED)))
+        if (place.context !== 'routing.when' || already.some(({ message }) => message.includes(UNCARRIED)))
             return []
 
         const read = mentionedNames(source, place.context)
         const of = (key: string) =>
             read.some(({ path }) => path[0] === 'event' && path[1] === 'release' && path[2] === key)
 
-        return [
-            ['changes', 'empty'],
-            ['changesTruncated', 'false']
-        ].flatMap(([key, held]) =>
-            of(key as string)
-                ? [
-                      {
-                          code: 'EXP-112',
-                          severity: 'warning' as const,
-                          message: `${UNCARRIED}, so \`event.release.${key}\` is always ${held}. Remove it.`
-                      }
-                  ]
-                : []
-        )
+        const lists = [
+            { key: 'changes', held: 'empty' },
+            { key: 'changesTruncated', held: 'false' }
+        ] as const
+
+        return lists.flatMap(({ key, held }): Found[] => {
+            if (!of(key)) return []
+
+            const why = said('condition.uncarried', {
+                params: { name: `event.release.${key}`, held },
+                message: `${UNCARRIED}, so \`event.release.${key}\` is always ${held}. Remove it.`
+            })
+
+            return [{ code: 'EXP-112', severity: 'warning', ...why }]
+        })
     }
 
-    return (place: ConditionPlace, source: string): Issue[] => {
+    return (place: ConditionPlace, source: string): Found[] => {
         const scope = scopeOf(place)
 
         if (!scope) return []
@@ -838,13 +1006,19 @@ export function conditionNameCheck(config: ProjectConfig) {
         ) => {
             const always = fails && read.presence === 'never'
             const so = read.asked
-                ? 'so asking for it with `has()` or `in` is never true'
-                : `so this condition ${always ? `always fails${certain}` : `may fail${possible}`}`
+                ? piece(
+                      said('condition.so.asked', {
+                          message: 'so asking for it with `has()` or `in` is never true'
+                      })
+                  )
+                : always
+                  ? certain
+                  : possible
 
             return {
                 code: absent.code,
                 severity: error && always && !read.asked ? 'error' : 'warning',
-                message: `${absent.cause}, ${so}. ${absent.fix}`
+                ...worded(told`${absent.cause}, ${so}. ${absent.fix}`)
             } as const
         }
 
@@ -860,8 +1034,8 @@ export function conditionNameCheck(config: ProjectConfig) {
         const later = place.context === 'rule.when' ? judged('sometimes') : undefined
         const stops = !later || later.fails
         // A name only asked about says nothing of a read of it that fails.
-        const said = ({ read, name }: { read: NameRead; name: string }) => `${read.asked} ${name}`
-        const seen = new Set(now.found.map(said))
+        const readAs = ({ read, name }: { read: NameRead; name: string }) => `${read.asked} ${name}`
+        const seen = new Set(now.found.map(readAs))
         const found = [
             ...now.found.map((each) =>
                 say(
@@ -872,7 +1046,7 @@ export function conditionNameCheck(config: ProjectConfig) {
             ),
             // A name misspelt under such a fact, which only shows once the fact is looked into.
             ...(later?.found ?? [])
-                .filter((each) => each.read.presence === 'never' && !seen.has(said(each)))
+                .filter((each) => each.read.presence === 'never' && !seen.has(readAs(each)))
                 .map((each) => say(each, now.fails && stops, true))
         ]
 

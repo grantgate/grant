@@ -5,7 +5,7 @@
 import { type ConfigIssue, SCHEMA_VERSION } from '@grantgate/config-model'
 import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
-import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
+import { checkConfig, checkRules, DEFAULT_GUARDRAILS } from './config-check.ts'
 
 const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
 const connections = new Map([
@@ -13,30 +13,56 @@ const connections = new Map([
 ])
 
 interface Written {
+    shown?: string
+    rule?: string
+    /** What the rule does, when not the disabling of `deploy` alone. */
+    effects?: Record<string, unknown>
+    reason?: string
+    route?: string
     mapping?: string
     header?: string
     title?: string
     card?: string
+    environments?: string[]
+    /** The field `meta`, JSON on one release type and text on another. */
+    mixed?: boolean
 }
 
-const documentOf = ({ mapping, header, title, card }: Written) => ({
+const documentOf = ({
+    shown,
+    rule,
+    effects = { disable: ['deploy'] },
+    reason = 'No.',
+    route,
+    mapping,
+    header,
+    title,
+    card,
+    environments = ['staging'],
+    mixed
+}: Written) => ({
     schemaVersion: SCHEMA_VERSION,
     project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
     variables: [{ key: 'REGION', value: 'eu' }],
     environments: [{ id: 'staging', name: 'Staging' }],
-    releaseTypes: [
-        {
-            id: 'web',
-            name: 'Web',
-            detection: { sources: [{ kind: 'api' }] },
-            matching: { tagPattern: { value: 'web-v*' } }
-        }
-    ],
+    releaseTypes: (mixed ? ['web', 'api'] : ['web']).map((id) => ({
+        id,
+        name: id,
+        detection: { sources: [{ kind: 'api' }] },
+        matching: { tagPattern: { value: `${id}-v*` } },
+        fields: mixed
+            ? [{ key: 'meta', label: 'Meta', type: id === 'web' ? 'json' : 'text', required: true }]
+            : []
+    })),
     actions: [
         {
             id: 'deploy',
             label: 'Deploy',
-            availability: { releaseTypes: ['web'], environments: ['staging'] },
+            availability: {
+                releaseTypes: mixed ? ['web', 'api'] : ['web'],
+                environments,
+                ...(shown && { visibleWhen: shown })
+            },
             executor: {
                 connection: HTTP,
                 kind: 'http.request',
@@ -46,7 +72,17 @@ const documentOf = ({ mapping, header, title, card }: Written) => ({
             result: title ? { titles: { succeeded: title } } : {}
         }
     ],
+    rules: rule
+        ? // biome-ignore lint/suspicious/noThenProperty: a rule's outcome is named `then` (03 §9)
+          [{ id: 'gate', name: 'Gate', when: rule, then: effects, reason }]
+        : [],
     channels: [{ id: 'team', kind: 'google_chat', target: 'spaces/AAAA' }],
+    routing: route
+        ? [
+              { id: 'all', when: route, channels: ['team'], stop: true },
+              { id: 'rest', when: 'true', channels: ['team'] }
+          ]
+        : [],
     cards: card ? [{ event: 'release.ready', blocks: [{ type: 'text', text: card }] }] : []
 })
 
@@ -73,6 +109,67 @@ const named = ({ words }: ConfigIssue) =>
           : (words.message ?? []).map((each) => ('id' in each ? each.id : each.english))
 
 describe('what names the sentences of a finding about names', () => {
+    it('says why, what follows for a rule, and what to do', () => {
+        const [finding] = about({ rule: 'release.fields.imag == "x"' })
+
+        expect(named(finding as ConfigIssue)).toEqual([
+            'field.none_rule',
+            'condition.so.rule',
+            'condition.effect.disabled',
+            'field.add'
+        ])
+        expect(finding?.words).toMatchObject({
+            message: [{}, { params: { fails: 'always' } }, { params: { actions: ['`deploy`'] } }, {}]
+        })
+    })
+
+    it('names every effect a broken rule has, not the first alone', () => {
+        const effects = {
+            disable: ['deploy'],
+            warn: ['deploy'],
+            requireApproval: ['deploy'],
+            recommend: 'deploy'
+        }
+        const [finding] = about({ rule: 'release.fields.imag == "x"', effects })
+
+        expect(named(finding as ConfigIssue).filter((id) => id.startsWith('condition.effect.'))).toEqual([
+            'condition.effect.disabled',
+            'condition.effect.warned',
+            'condition.effect.approval',
+            'condition.effect.not_recommended'
+        ])
+    })
+
+    it('says what else a route holds back', () => {
+        const [finding] = about({ route: 'event.releas == "x"' })
+
+        expect(named(finding as ConfigIssue)).toEqual([
+            'name.none',
+            'condition.so.route',
+            'name.correct',
+            'suggest.meant'
+        ])
+        expect(finding?.words).toMatchObject({
+            message: [
+                {},
+                { params: { fails: 'always', held: 'both' } },
+                {},
+                { params: { name: 'event.release' } }
+            ]
+        })
+    })
+
+    it('names the sentences of a rule’s reason', () => {
+        const [finding] = about({ rule: 'true', reason: '{{ release.tga }}' })
+
+        expect(named(finding as ConfigIssue)).toEqual([
+            'name.none',
+            'condition.reason_so',
+            'name.correct',
+            'suggest.meant'
+        ])
+    })
+
     it('quotes the compiler before the namespace that was probably meant', () => {
         const [finding] = about({ mapping: '{{ relase.tag }}' })
         const [quoted, meant] = (finding as { words: { message: unknown[] } }).words.message
@@ -113,5 +210,26 @@ describe('what names the sentences of a finding about names', () => {
         const [finding] = about({ mapping: '{{ release.nope }}' }, true)
 
         expect(finding).toMatchObject({ severity: 'warning', words: { message: [{ id: 'name.none' }, {}] } })
+    })
+
+    it('names a finding the rule tester asks for', () => {
+        const config = checkConfig(documentOf({ rule: 'true' }), context).config
+        const rules = config?.rules.map((rule) => ({ ...rule, when: 'release.nope == "x"' })) ?? []
+        const found = checkRules({ ...(config as NonNullable<typeof config>), rules })
+
+        expect(found.map(named)).toEqual([
+            ['name.none', 'condition.so.rule', 'condition.effect.disabled', 'name.correct']
+        ])
+        expect(found.flatMap(untold)).toEqual([])
+    })
+
+    it('says how to guard a name too long to repeat', () => {
+        const [finding] = about({ mixed: true, shown: `release.fields.meta.${'k'.repeat(70)} == "x"` })
+
+        expect(named(finding as ConfigIssue)).toEqual([
+            'field.scalar',
+            'condition.so.action',
+            'condition.guard_bare'
+        ])
     })
 })

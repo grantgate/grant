@@ -409,9 +409,9 @@ export function checkRules(config: ProjectConfig): RuleProblem[] {
         for (const expression of ruleExpressions(config)) {
             const written = `${expression.context} ${expression.source}`
             const left = cap.leaves(() =>
-                judge(expression, ({ code, message, severity, range }) => {
-                    const { pointer } = expression
-                    const issue = configIssue(config, code, pointer, message, undefined, severity)
+                judge(expression, (read) => {
+                    const { code, severity, range } = read
+                    const issue = configIssue(config, code, expression.pointer, read, undefined, severity)
                     found.push({ ...issue, ...(range && { range }) })
                 })
             )
