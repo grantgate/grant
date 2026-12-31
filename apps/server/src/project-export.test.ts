@@ -15,6 +15,7 @@ import {
 } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -288,9 +289,16 @@ describe('exporting a project over HTTP', () => {
 
         expect(template.status).toBe(422)
         // Its docs, written as it is exported, are part of the file too.
-        expect((await json(template)).errors).toMatchObject([
+        const { errors } = await json(template)
+
+        expect(errors).toMatchObject([
             { code: 'CFG-609', path: 'docs.readme' },
             { code: 'CFG-609', path: 'document.actions[deploy].mapping.notify' }
+        ])
+        expect(errors.flatMap(untold)).toEqual([])
+        expect(errors.map(({ words }: { words: unknown }) => words)).toEqual([
+            { id: 'CFG-609', params: { fix: 'without', name: '' } },
+            { id: 'CFG-609', params: { fix: 'publish', name: '' } }
         ])
         // A project's own export may keep it: it is theirs to move.
         expect((await exporting(admin)).status).toBe(200)
@@ -358,6 +366,14 @@ describe('exporting a project over HTTP', () => {
                 'A template holds no one’s address: change the value of variable NOTE in a draft so it holds no address, and publish'
             ]
         ])
+        expect(body.errors.map(({ words }: { words: unknown }) => words)).toEqual(
+            [
+                ['publish', ''],
+                ['group', ''],
+                ['variable_out', 'OWNER'],
+                ['variable_change', 'NOTE']
+            ].map(([fix, name]) => ({ id: 'CFG-609', params: { fix, name } }))
+        )
     })
 
     // The name may be a token pasted where it belongs: a refusal points at the headers and names none.
@@ -387,6 +403,9 @@ describe('exporting a project over HTTP', () => {
                 message: expect.stringContaining(`Header ${place} of headers (a name of 18 characters): `)
             }))
         )
+        expect(JSON.parse(body).errors.flatMap(untold)).toEqual([])
+        // In a step's settings a variable can stand where the repository is written.
+        expect(JSON.stringify(JSON.parse(body).errors[1].words)).toContain('"fix":"project_var"')
     })
 
     it('refuses to leave a repository out while it is still named where no placeholder goes', async () => {
@@ -416,6 +435,10 @@ describe('exporting a project over HTTP', () => {
         expect(body.errors[0].message).toContain(
             'Repository acme/shop, chosen to be left out, is still named here'
         )
+        expect(body.errors.flatMap(untold)).toEqual([])
+        expect(
+            body.errors.map(({ words }: { words: { params: { fix: string } } }) => words.params.fix)
+        ).toEqual(['without', 'rewrite'])
     })
 
     it('refuses what import would refuse of the document, beyond the file itself', async () => {
@@ -450,6 +473,12 @@ describe('exporting a project over HTTP', () => {
                 'Repository acme/shop, chosen to be left out, is still named here: leave the value of variable UPSTREAM out too (its box on the Export page), or leave the repository in'
             ]
         ])
+        expect(body.errors.map(({ words }: { words: unknown }) => words)).toEqual(
+            [
+                ['source', 'api'],
+                ['variable_out', 'UPSTREAM']
+            ].map(([fix, name]) => ({ id: 'CFG-610', params: { repo: 'acme/shop', fix, name } }))
+        )
     })
 
     it('blames too many placeholders only when there are too many', async () => {

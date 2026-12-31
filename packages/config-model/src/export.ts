@@ -3,12 +3,13 @@
 // `${NAME}` placeholders stand, and binding them to the values someone importing it chose. Pure: the server
 // decides who may import and stores the result as a draft, never published straight away (04 D-04.8).
 
+import { said, type Words } from '@grantgate/words'
 import { z } from 'zod'
 import { type ConfigIssue, configIssue, headerNameHider, type Segment, type Written } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
-import { FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
+import { cfg, FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import type { OrgConnection } from './references.ts'
 import { EXECUTOR_CONFIG_KEYS, LIMITS } from './schema.ts'
 
@@ -29,9 +30,10 @@ export const EXPORT_LIMITS = {
     envelopeBytes: 128 * 1024
 } as const
 
-/** A refinement's message and the code it reports under (as `toIssues` reads custom issues). */
-const cfg = (code: string, message: string) => ({ message, params: { cfg: code } })
 const isVersion = (value: string) => SEMVER.test(value)
+
+/** Why a value chosen for a placeholder does not fit. */
+type Why = { message: string; words: Words }
 
 const connectionPlaceholder = z.strictObject({
     type: z.literal('connection'),
@@ -70,14 +72,27 @@ export const exportEnvelopeSchema = z
     .strictObject({
         kind: z.enum(EXPORT_KINDS),
         exportVersion: z.int().min(1),
-        grantVersion: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 0.1.0')),
+        grantVersion: z
+            .string()
+            .refine(
+                isVersion,
+                cfg('CFG-103', said('CFG-103.grant_version', { message: 'Expected a version such as 0.1.0' }))
+            ),
         exportedAt: z.iso.datetime({ offset: true }).optional(),
         // Template-only (14 §2.2): read and kept, not used by the import itself.
         metadata: z
             .strictObject({
                 id: z.string().regex(TEMPLATE_ID),
                 name: label,
-                version: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 1.2.0')),
+                version: z
+                    .string()
+                    .refine(
+                        isVersion,
+                        cfg(
+                            'CFG-103',
+                            said('CFG-103.template_release', { message: 'Expected a version such as 1.2.0' })
+                        )
+                    ),
                 description: text(200),
                 tags: z.array(line(40, 1)).max(8).default([]),
                 icon: iconName.optional(),
@@ -107,7 +122,10 @@ export const exportEnvelopeSchema = z
                             path: [name],
                             ...cfg(
                                 'CFG-104',
-                                'Expected a placeholder name such as REPO: capitals, digits and _'
+                                said('CFG-104.placeholder', {
+                                    message:
+                                        'Expected a placeholder name such as REPO: capitals, digits and _'
+                                })
                             )
                         })
                     }
@@ -115,7 +133,13 @@ export const exportEnvelopeSchema = z
             })
             .refine(
                 (all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders,
-                cfg('CFG-113', `At most ${EXPORT_LIMITS.placeholders} placeholders`)
+                cfg(
+                    'CFG-113',
+                    said('CFG-113.placeholders', {
+                        params: { max: EXPORT_LIMITS.placeholders },
+                        message: `At most ${EXPORT_LIMITS.placeholders} placeholders`
+                    })
+                )
             )
             .default({}),
         secrets: z
@@ -127,7 +151,12 @@ export const exportEnvelopeSchema = z
             .unknown()
             .refine(
                 (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
-                cfg('CFG-100', 'The document must be a JSON object: { "schemaVersion": …, "project": … }')
+                cfg(
+                    'CFG-100',
+                    said('CFG-100.export_document', {
+                        message: 'The document must be a JSON object: { "schemaVersion": …, "project": … }'
+                    })
+                )
             )
             .meta({ type: 'object' })
     })
@@ -137,7 +166,12 @@ export const exportEnvelopeSchema = z
             context.addIssue({
                 code: 'custom',
                 path: ['metadata'],
-                ...cfg('CFG-102', 'A template needs `metadata` with its id, name, version and description')
+                ...cfg(
+                    'CFG-102',
+                    said('CFG-102.metadata', {
+                        message: 'A template needs `metadata` with its id, name, version and description'
+                    })
+                )
             })
         }
     })
@@ -337,7 +371,7 @@ function fallbackOf(envelope: ExportEnvelope, name: string) {
 }
 
 /** Why `value` cannot fill a value placeholder, or null when it can. */
-function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): string | null {
+function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): Why | null {
     if (declaration.type !== 'value') {
         return null
     }
@@ -348,15 +382,23 @@ function misfit(name: string, declaration: PlaceholderDeclaration, value: unknow
         CONTROL.test(value) ||
         PLACEHOLDER.test(value.trim())
     ) {
-        return `Placeholder \`${name}\` takes one line of text up to 1000 characters, not another placeholder`
+        return said('CFG-608.line', {
+            params: { name },
+            message: `Placeholder \`${name}\` takes one line of text up to 1000 characters, not another placeholder`
+        })
     }
 
     if (declaration.options !== undefined && !declaration.options.includes(value)) {
-        return `Placeholder \`${name}\` must be one of ${declaration.options.map((each) => `\`${each}\``).join(', ')}`
+        const options = declaration.options.map((each) => `\`${each}\``)
+        const message = `Placeholder \`${name}\` must be one of ${options.join(', ')}`
+
+        return said('CFG-608.option', { params: { name, options }, message })
     }
 
     if (declaration.format === 'email' && !EMAIL.safeParse(value).success) {
-        return `Placeholder \`${name}\` must be an email address`
+        const message = `Placeholder \`${name}\` must be an email address`
+
+        return said('CFG-608.email', { params: { name }, message })
     }
 
     return null
@@ -372,10 +414,9 @@ function misfit(name: string, declaration: PlaceholderDeclaration, value: unknow
  */
 export function readExport(input: unknown, options: { grantVersion?: string } = {}): ReadExport {
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-        return {
-            placeholders: [],
-            issues: [configIssue(input, 'CFG-100', [], 'An export must be a JSON object')]
-        }
+        const why = said('CFG-100.export', { message: 'An export must be a JSON object' })
+
+        return { placeholders: [], issues: [configIssue(input, 'CFG-100', [], why)] }
     }
 
     const at = (code: string, pointer: Segment[], message: Written, params?: Record<string, unknown>) =>
@@ -390,16 +431,12 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         Number.isInteger(exportVersion) &&
         exportVersion > EXPORT_VERSION
     ) {
-        return refused(
-            at(
-                'CFG-107',
-                ['exportVersion'],
-                `exportVersion ${exportVersion} is newer than this server reads: upgrade Grant to import it`,
-                {
-                    n: exportVersion
-                }
-            )
-        )
+        const why = said('CFG-107.export', {
+            params: { n: exportVersion },
+            message: `exportVersion ${exportVersion} is newer than this server reads: upgrade Grant to import it`
+        })
+
+        return refused(at('CFG-107', ['exportVersion'], why, { n: exportVersion }))
     }
 
     const server = options.grantVersion
@@ -411,11 +448,12 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         isNewerVersion(server, '0.0.0') &&
         isNewerVersion(grantVersion, server)
     ) {
-        return refused(
-            at('CFG-107', ['grantVersion'], `This export needs Grant ${grantVersion} or newer`, {
-                needs: grantVersion
-            })
-        )
+        const why = said('CFG-107.grant', {
+            params: { needs: grantVersion },
+            message: `This export needs Grant ${grantVersion} or newer`
+        })
+
+        return refused(at('CFG-107', ['grantVersion'], why, { needs: grantVersion }))
     }
 
     // Everything but the document is small: measured before anything reads it item by item, so a huge
@@ -443,19 +481,24 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     })
 
     if (bytes > EXPORT_LIMITS.envelopeBytes) {
-        return refused(
-            at(
-                'CFG-407',
-                [],
-                `The export's placeholders, secrets and docs are larger than ${EXPORT_LIMITS.envelopeBytes / 1024} KB`
-            )
-        )
+        const kb = EXPORT_LIMITS.envelopeBytes / 1024
+        const why = said('CFG-407.envelope', {
+            params: { kb },
+            message: `The export's placeholders, secrets and docs are larger than ${kb} KB`
+        })
+
+        return refused(at('CFG-407', [], why))
     }
 
     if (reserved) {
         const key = (reserved as Segment[])[(reserved as Segment[]).length - 1]
 
-        return refused(at('CFG-114', reserved, `Reserved key \`${key}\``, { key }))
+        const why = said('CFG-114.reserved_key', {
+            params: { key: String(key) },
+            message: `Reserved key \`${key}\``
+        })
+
+        return refused(at('CFG-114', reserved, why, { key }))
     }
 
     const result = exportEnvelopeSchema.safeParse(input)
@@ -510,38 +553,33 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         }
 
         if (use.slot === null) {
-            problems.push(
-                at(
-                    'CFG-605',
-                    pointer,
-                    `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], environments[].policies.approvals.approvers.users[], variables[].value, sources[].repo or actions[].executor.config.repo`,
-                    { name: use.name }
-                )
-            )
+            const why = said('CFG-605', {
+                params: { name: use.name },
+                message: `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], environments[].policies.approvals.approvers.users[], variables[].value, sources[].repo or actions[].executor.config.repo`
+            })
+
+            problems.push(at('CFG-605', pointer, why, { name: use.name }))
         } else if (!declaration) {
-            problems.push(
-                at('CFG-606', pointer, `Placeholder \`${use.name}\` is not declared in \`placeholders\``, {
-                    name: use.name
-                })
-            )
+            const why = said('CFG-606.undeclared', {
+                params: { name: use.name },
+                message: `Placeholder \`${use.name}\` is not declared in \`placeholders\``
+            })
+
+            problems.push(at('CFG-606', pointer, why, { name: use.name }))
         } else if ((declaration.type === 'connection') !== (use.slot === 'connection')) {
-            problems.push(
-                at(
-                    'CFG-607',
-                    pointer,
-                    `Placeholder \`${use.name}\` is a ${declaration.type} placeholder and cannot fill this field`,
-                    { name: use.name, type: declaration.type }
-                )
-            )
+            const why = said('CFG-607.type', {
+                params: { name: use.name, type: declaration.type },
+                message: `Placeholder \`${use.name}\` is a ${declaration.type} placeholder and cannot fill this field`
+            })
+
+            problems.push(at('CFG-607', pointer, why, { name: use.name, type: declaration.type }))
         } else if (declaration.type === 'value' && declaration.multiple && use.slot !== 'user') {
-            problems.push(
-                at(
-                    'CFG-607',
-                    pointer,
-                    `Placeholder \`${use.name}\` takes several values: only in guards.*.users[] or environment approvers`,
-                    { name: use.name, type: 'value' }
-                )
-            )
+            const why = said('CFG-607.several', {
+                params: { name: use.name },
+                message: `Placeholder \`${use.name}\` takes several values: only in guards.*.users[] or environment approvers`
+            })
+
+            problems.push(at('CFG-607', pointer, why, { name: use.name, type: 'value' }))
         } else if (
             declaration.type === 'value' &&
             declaration.optional &&
@@ -549,14 +587,12 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
             use.slot !== 'user'
         ) {
             // Skipped, it would leave this field empty: only a list element can go away.
-            problems.push(
-                at(
-                    'CFG-607',
-                    pointer,
-                    `Placeholder \`${use.name}\` is optional with no default, but this field needs a value: give it a default, or make it required`,
-                    { name: use.name, type: 'value' }
-                )
-            )
+            const why = said('CFG-607.optional', {
+                params: { name: use.name },
+                message: `Placeholder \`${use.name}\` is optional with no default, but this field needs a value: give it a default, or make it required`
+            })
+
+            problems.push(at('CFG-607', pointer, why, { name: use.name, type: 'value' }))
         }
     }
 
@@ -569,20 +605,22 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 : null
 
         if (wrong) {
-            issues.push(
-                at('CFG-608', ['placeholders', name, 'default'], `The default does not fit: ${wrong}`, {
-                    name
-                })
-            )
+            const lead = said('CFG-608.default', { message: 'The default does not fit:' })
+            const why = {
+                message: `${lead.message} ${wrong.message}`,
+                words: { message: [lead.words, wrong.words] }
+            }
+
+            issues.push(at('CFG-608', ['placeholders', name, 'default'], why, { name }))
         }
 
         if (scanned && !used.has(name)) {
-            issues.push(
-                at('CFG-706', ['placeholders', name], `placeholder \`${name}\` is declared but never used`, {
-                    kind: 'placeholder',
-                    name
-                })
-            )
+            const why = said('CFG-706.placeholder', {
+                params: { name },
+                message: `placeholder \`${name}\` is declared but never used`
+            })
+
+            issues.push(at('CFG-706', ['placeholders', name], why, { kind: 'placeholder', name }))
         }
     }
 
@@ -631,30 +669,43 @@ function connectionMisfit(
     declaration: { capability?: keyof typeof CONNECTION_CAPABILITY; connectorKind?: string },
     given: Binding | undefined,
     connections: ReadonlyMap<string, OrgConnection> | undefined
-): string | { id: string } | undefined {
+): Why | { id: string } | undefined {
     // Blank is left out, as an empty value is, not refused as an id.
     if (given === undefined || given === null || (typeof given === 'string' && given.trim() === '')) {
         return undefined
     }
 
     if (!connections) {
-        return `Connection placeholder \`${name}\` cannot be bound here: leave it out, and publishing reports it until it is bound`
+        return said('CFG-608.unbindable', {
+            params: { name },
+            message: `Connection placeholder \`${name}\` cannot be bound here: leave it out, and publishing reports it until it is bound`
+        })
     }
 
     if (typeof given !== 'string') {
-        return `Placeholder \`${name}\` takes one connection`
+        const message = `Placeholder \`${name}\` takes one connection`
+
+        return said('CFG-608.one_connection', { params: { name }, message })
     }
 
     const id = given.trim().toLowerCase()
     const found = connections.get(id)
 
     if (!found) {
-        return `Placeholder \`${name}\` needs one of this organization's connections: \`${id}\` is not one`
+        return said('CFG-608.not_one', {
+            params: { name, id },
+            message: `Placeholder \`${name}\` needs one of this organization's connections: \`${id}\` is not one`
+        })
     }
 
     // What is bound here goes into a project being created, which no connection's list can name.
     if ((found.projectIds ?? null) !== null) {
-        return `Placeholder \`${name}\` needs a connection every project may use, as a new project is in no list yet: \`${found.name ?? id}\` is for some projects only. Choose another, or leave it out and ask an owner or admin of the organization to allow the project once it is created`
+        const connection = found.name ?? id
+
+        return said('CFG-608.limited', {
+            params: { name, connection },
+            message: `Placeholder \`${name}\` needs a connection every project may use, as a new project is in no list yet: \`${connection}\` is for some projects only. Choose another, or leave it out and ask an owner or admin of the organization to allow the project once it is created`
+        })
     }
 
     // An executor's connector kind is its kind's prefix (`eas` of `eas.workflow`), which another connector
@@ -664,14 +715,24 @@ function connectionMisfit(
         found.kind !== declaration.connectorKind &&
         !found.executorKinds?.some((kind) => kind.split('.')[0] === declaration.connectorKind)
     ) {
-        return `Placeholder \`${name}\` needs a ${declaration.connectorKind} connection, not a ${found.kind} one`
+        const { connectorKind: wanted } = declaration
+
+        return said('CFG-608.kind', {
+            params: { name, wanted, found: found.kind },
+            message: `Placeholder \`${name}\` needs a ${wanted} connection, not a ${found.kind} one`
+        })
     }
 
     if (
         declaration.capability !== undefined &&
         !found.capabilities.includes(CONNECTION_CAPABILITY[declaration.capability])
     ) {
-        return `Placeholder \`${name}\` needs a connection that can be used as ${declaration.capability}: a ${found.kind} connection cannot`
+        const { capability: use } = declaration
+
+        return said('CFG-608.capability', {
+            params: { name, use, found: found.kind },
+            message: `Placeholder \`${name}\` needs a connection that can be used as ${use}: a ${found.kind} connection cannot`
+        })
     }
 
     return { id }
@@ -697,7 +758,7 @@ export function bindExport(
     }
 
     const issues: ConfigIssue[] = []
-    const at = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
+    const at = (code: string, pointer: Segment[], message: Written, params?: Record<string, unknown>) =>
         configIssue(envelope, code, pointer, message, params)
     /** Connection placeholders bound, to the connection's id. */
     const connections = new Map<string, string>()
@@ -712,16 +773,17 @@ export function bindExport(
             : undefined
 
         if (!declaration) {
-            issues.push(
-                at('CFG-606', ['placeholders'], `There is no placeholder \`${name}\` to bind`, { name })
-            )
+            const message = `There is no placeholder \`${name}\` to bind`
+            const why = said('CFG-606.unknown', { params: { name }, message })
+
+            issues.push(at('CFG-606', ['placeholders'], why, { name }))
         } else if (declaration.type === 'connection') {
             const wrong = connectionMisfit(name, declaration, bindings[name], options.connections)
 
-            if (typeof wrong === 'string') {
-                issues.push(at('CFG-608', ['placeholders', name], wrong, { name }))
-            } else if (wrong) {
+            if (wrong && 'id' in wrong) {
                 connections.set(name, wrong.id)
+            } else if (wrong) {
+                issues.push(at('CFG-608', ['placeholders', name], wrong, { name }))
             }
         }
     }
@@ -754,12 +816,17 @@ export function bindExport(
                 continue
             }
 
-            issues.push(at('CFG-604', pointer, `Placeholder \`${name}\` is not bound`, { name }))
+            const message = `Placeholder \`${name}\` is not bound`
+
+            issues.push(at('CFG-604', pointer, said('CFG-604', { params: { name }, message }), { name }))
             continue
         }
 
         if (values.length > 1 && !declaration.multiple) {
-            issues.push(at('CFG-608', pointer, `Placeholder \`${name}\` takes one value`, { name }))
+            const message = `Placeholder \`${name}\` takes one value`
+            const why = said('CFG-608.one_value', { params: { name }, message })
+
+            issues.push(at('CFG-608', pointer, why, { name }))
             continue
         }
 
@@ -793,14 +860,13 @@ export function bindExport(
             typeof value === 'string' &&
             !VAR_NAME.test(value.trim())
         ) {
-            issues.push(
-                at(
-                    'CFG-608',
-                    ['placeholders', use.name],
-                    `Placeholder \`${use.name}\` names the secret that holds the webhook URL of channel ${String(channel.id)}: give the secret's name, such as RELEASE_HOOK_URL, never the URL`,
-                    { name: use.name }
-                )
-            )
+            const id = String(channel.id)
+            const why = said('CFG-608.webhook', {
+                params: { name: use.name, channel: id },
+                message: `Placeholder \`${use.name}\` names the secret that holds the webhook URL of channel ${id}: give the secret's name, such as RELEASE_HOOK_URL, never the URL`
+            })
+
+            issues.push(at('CFG-608', ['placeholders', use.name], why, { name: use.name }))
         }
     }
 
@@ -824,16 +890,10 @@ export function bindExport(
 
     for (const use of uses) {
         if (chosen.get(use.name) === null && use.slot !== 'user' && fallback(use.name) === undefined) {
-            issues.push(
-                at(
-                    'CFG-604',
-                    ['document', ...use.pointer],
-                    `Placeholder \`${use.name}\` needs a value here`,
-                    {
-                        name: use.name
-                    }
-                )
-            )
+            const message = `Placeholder \`${use.name}\` needs a value here`
+            const why = said('CFG-604', { params: { name: use.name }, message })
+
+            issues.push(at('CFG-604', ['document', ...use.pointer], why, { name: use.name }))
         }
     }
 

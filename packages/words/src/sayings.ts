@@ -947,5 +947,51 @@ export const SAYINGS = {
     'executor.manual.unusable_checklist.items': { fields: message, params: { max: 'number' } },
     'executor.manual.unusable_checklist.duplicate': { fields: message, params: { at: 'string' } },
     'executor.manual.unusable_checklist.no_text': { fields: message, params: { at: 'string' } },
-    'executor.manual.unusable_checklist.completed_by': { fields: message, params: { roles: 'list' } }
+    'executor.manual.unusable_checklist.completed_by': { fields: message, params: { roles: 'list' } },
+    // What an import preview says of the file: its envelope, its placeholders and what is chosen for them.
+    'CFG-100.export': { fields: message, params: {} },
+    'CFG-100.export_document': { fields: message, params: {} },
+    'CFG-102.metadata': { fields: message, params: {} },
+    'CFG-103.grant_version': { fields: message, params: {} },
+    'CFG-103.template_release': { fields: message, params: {} },
+    'CFG-104.placeholder': { fields: message, params: {} },
+    'CFG-107.export': { fields: message, params: { n: 'number' } },
+    'CFG-107.grant': { fields: message, params: { needs: 'string' } },
+    'CFG-113.placeholders': { fields: message, params: { max: 'number' } },
+    'CFG-407.envelope': { fields: message, params: { kb: 'number' } },
+    'CFG-605': { fields: message, params: { name: 'string' } },
+    'CFG-606.undeclared': { fields: message, params: { name: 'string' } },
+    'CFG-606.unknown': { fields: message, params: { name: 'string' } },
+    'CFG-607.type': { fields: message, params: { name: 'string', type: ['connection', 'value'] } },
+    'CFG-607.several': { fields: message, params: { name: 'string' } },
+    'CFG-607.optional': { fields: message, params: { name: 'string' } },
+    'CFG-608.default': { fields: message, params: {} },
+    'CFG-608.line': { fields: message, params: { name: 'string' } },
+    'CFG-608.option': { fields: message, params: { name: 'string', options: 'list' } },
+    'CFG-608.email': { fields: message, params: { name: 'string' } },
+    'CFG-608.unbindable': { fields: message, params: { name: 'string' } },
+    'CFG-608.one_connection': { fields: message, params: { name: 'string' } },
+    'CFG-608.not_one': { fields: message, params: { name: 'string', id: 'string' } },
+    'CFG-608.limited': { fields: message, params: { name: 'string', connection: 'string' } },
+    'CFG-608.kind': { fields: message, params: { name: 'string', wanted: 'string', found: 'string' } },
+    'CFG-608.capability': {
+        fields: message,
+        params: { name: 'string', use: ['executor', 'notifier', 'source'], found: 'string' }
+    },
+    'CFG-608.one_value': { fields: message, params: { name: 'string' } },
+    'CFG-608.webhook': { fields: message, params: { name: 'string', channel: 'string' } },
+    'CFG-706.placeholder': { fields: message, params: { name: 'string' } },
+    // What keeps a configuration from being exported as the file asked for.
+    'CFG-609': {
+        fields: message,
+        params: { fix: ['without', 'variable_out', 'variable_change', 'group', 'publish'], name: 'string' }
+    },
+    'CFG-610': {
+        fields: message,
+        params: {
+            repo: 'string',
+            fix: ['without', 'source', 'variable_out', 'variable_change', 'project_var', 'rewrite'],
+            name: 'string'
+        }
+    }
 } as const satisfies Record<string, Saying>

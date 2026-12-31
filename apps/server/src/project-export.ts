@@ -22,6 +22,7 @@ import {
 } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ProjectRow } from '@grantgate/db'
+import { type ParamsOf, said } from '@grantgate/words'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -74,47 +75,71 @@ const exportBody = z.strictObject({
 
 type Exporting = { Variables: { project: ProjectRow; userId: string } }
 
-/** How to leave out a repository still named at `pointer`: it depends on where it is. */
-function repoFix(config: ProjectConfig, pointer: readonly Segment[]) {
-    const [part, list, at, field] = pointer
+/** What to do about something a file may not hold, and the kind of that advice. */
+type Fix<Kind extends string> = { fix: Kind; name: string; advice: string }
 
-    if (part !== 'document') {
-        return 'write this without it'
-    }
+/** How to leave out a repository still named at `pointer`: it depends on where it is. */
+function repoFix(config: ProjectConfig, pointer: readonly Segment[]): Fix<ParamsOf<'CFG-610'>['fix']> {
+    const [part, list, at, field] = pointer
+    const unnamed = <Kind extends string>(fix: Kind, advice: string) => ({ fix, name: '', advice })
+
+    if (part !== 'document') return unnamed('without', 'write this without it')
 
     // Another source's repository (a subgroup's, say) holds no template: only leaving it out too does.
     if (list === 'sources' && field === 'repo') {
-        return `leave out the repository of source ${config.sources[at as number]?.id} too`
+        const name = config.sources[at as number]?.id ?? ''
+
+        return { fix: 'source', name, advice: `leave out the repository of source ${name} too` }
     }
 
     if (list === 'variables' && field === 'value') {
         const variable = config.variables[at as number]
+        const name = variable?.key ?? ''
 
         return variable && valuePlaceholderProblem(variable.value) === null
-            ? `leave the value of variable ${variable.key} out too (its box on the Export page)`
-            : `change the value of variable ${variable?.key} in a draft and publish`
+            ? {
+                  fix: 'variable_out',
+                  name,
+                  advice: `leave the value of variable ${name} out too (its box on the Export page)`
+              }
+            : {
+                  fix: 'variable_change',
+                  name,
+                  advice: `change the value of variable ${name} in a draft and publish`
+              }
     }
 
     return pointer.includes('executor')
-        ? 'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
-        : 'write this without it (in a variable you leave out, say) and publish'
+        ? unnamed(
+              'project_var',
+              'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
+          )
+        : unnamed('rewrite', 'write this without it (in a variable you leave out, say) and publish')
 }
 
 /** How to leave out an address found at `pointer` of a template: it depends on where it is. */
-function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
+function addressFix(built: BuiltExport, pointer: readonly Segment[]): Fix<ParamsOf<'CFG-609'>['fix']> {
     const [part, list, at, field] = pointer
+    const unnamed = <Kind extends string>(fix: Kind, advice: string) => ({ fix, name: '', advice })
 
-    if (part !== 'document') {
-        return 'write this without one'
-    }
+    if (part !== 'document') return unnamed('without', 'write this without one')
 
     if (list === 'variables' && field === 'value') {
         const variable = built.document.variables[at as number]
+        const name = variable?.key ?? ''
 
         // A value no placeholder could take back cannot be left out: it is changed instead.
         return variable && valuePlaceholderProblem(variable.value) === null
-            ? `leave the value of variable ${variable.key} out (its box on the Export page)`
-            : `change the value of variable ${variable?.key} in a draft so it holds no address, and publish`
+            ? {
+                  fix: 'variable_out',
+                  name,
+                  advice: `leave the value of variable ${name} out (its box on the Export page)`
+              }
+            : {
+                  fix: 'variable_change',
+                  name,
+                  advice: `change the value of variable ${name} in a draft so it holds no address, and publish`
+              }
     }
 
     // Only the groups of who may run or approve: elsewhere `groups` is a key like any other.
@@ -124,10 +149,10 @@ function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
         /^document\.actions\.#\.guards\.(run|approve)\.groups\.#$/.test(shape) ||
         shape === 'document.environments.#.policies.approvals.approvers.groups.#'
     ) {
-        return 'name the group by its team slug, in a draft, and publish'
+        return unnamed('group', 'name the group by its team slug, in a draft, and publish')
     }
 
-    return 'write this without one in a draft and publish, or export as a project'
+    return unnamed('publish', 'write this without one in a draft and publish, or export as a project')
 }
 
 export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
@@ -317,13 +342,15 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         const addresses =
             built.kind === 'grant.template'
                 ? addressesIn({ metadata: built.metadata, docs: built.docs, document: built.document }).map(
-                      (pointer) =>
-                          configIssue(
-                              built,
-                              'CFG-609',
-                              pointer,
-                              `A template holds no one’s address: ${addressFix(built, pointer)}`
-                          )
+                      (pointer) => {
+                          const { fix, name, advice } = addressFix(built, pointer)
+                          const why = said('CFG-609', {
+                              params: { fix, name },
+                              message: `A template holds no one’s address: ${advice}`
+                          })
+
+                          return configIssue(built, 'CFG-609', pointer, why)
+                      }
                   )
                 : []
         // A repository chosen to be left out, still named where no placeholder can stand: the file would
@@ -333,17 +360,16 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             mentionsOf(
                 { metadata: built.metadata, docs: built.docs, document: built.document },
                 source.repo
-            ).map((pointer) =>
-                configIssue(
-                    built,
-                    'CFG-610',
-                    pointer,
-                    `Repository ${source.repo}, chosen to be left out, is still named here: ${repoFix(
-                        config,
-                        pointer
-                    )}, or leave the repository in`
-                )
-            )
+            ).map((pointer) => {
+                const { repo } = source
+                const { fix, name, advice } = repoFix(config, pointer)
+                const why = said('CFG-610', {
+                    params: { repo, fix, name },
+                    message: `Repository ${repo}, chosen to be left out, is still named here: ${advice}, or leave the repository in`
+                })
+
+                return configIssue(built, 'CFG-610', pointer, why)
+            })
         )
         const errors = [
             ...read.issues.filter((issue) => issue.severity === 'error'),
