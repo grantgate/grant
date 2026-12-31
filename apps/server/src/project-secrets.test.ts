@@ -435,7 +435,7 @@ describe("a project's secrets over HTTP", () => {
         // Deleted and set again, the name starts at version 1: its id tells it from the one seen before.
         await store.deleteProjectSecret(
             { orgId: org },
-            { projectId: project, connectionId: api, id: second.id, version: 2 }
+            { projectId: project, connectionId: api, name: 'API_TOKEN', id: second.id, version: 2 }
         )
         await kept('API_TOKEN', { value: 'a third' })
         expect(await code(await again({ replaces }))).toEqual([409, 'secret.changed'])
@@ -751,6 +751,176 @@ describe("a project's secrets over HTTP", () => {
         expect(response.status).toBe(500)
         expect(await response.text()).not.toContain(MARK)
         expect(logged.text()).toContain('a request failed')
+        expect(logged.text()).not.toContain(MARK)
+    })
+
+    const drop = (who: Who, name: string, value: Value, connection = api) => {
+        const query = new URLSearchParams({ ...sawOf(value), version: String(value.version) })
+
+        return request(who, 'DELETE', `${at(name, connection)}?${query}`)
+    }
+
+    it('deletes only the value that was seen', async () => {
+        const value = await kept('API_TOKEN')
+
+        for (const saw of [
+            { ...value, id: ids.next() },
+            { ...value, version: 2 },
+            { ...value, fingerprint: '00000000' }
+        ]) {
+            expect(await code(await drop(owner, 'API_TOKEN', saw))).toEqual([409, 'secret.changed'])
+        }
+
+        await store.createProject({ id: ids.next(), orgId: org, slug: 'docs', name: 'Docs', now })
+
+        const elsewhere = `/projects/docs/secrets/${api}/API_TOKEN?${new URLSearchParams({
+            ...sawOf(value),
+            version: '1'
+        })}`
+
+        expect(await code(await request(owner, 'DELETE', elsewhere))).toEqual([404, 'not_found'])
+        expect((await drop(owner, 'API_TOKEN', value, api.toUpperCase())).status).toBe(204)
+        expect(await code(await drop(owner, 'API_TOKEN', value))).toEqual([404, 'not_found'])
+        expect(events.map((event) => [event.type, event.version, event.secretId])).toEqual([
+            ['secret.written', 1, value.id],
+            ['secret.deleted', 1, value.id]
+        ])
+        expect(await names()).toEqual([])
+
+        // Set again it is another value, which what was seen of the first does not delete.
+        await kept('API_TOKEN')
+        expect(await code(await drop(owner, 'API_TOKEN', value))).toEqual([409, 'secret.changed'])
+    })
+
+    it('is deleted by those who may set it, and by no other', async () => {
+        const value = await kept('API_TOKEN')
+
+        for (const who of [person('member'), await holding('deployer'), await holding('viewer')]) {
+            expect((await drop(who, 'API_TOKEN', value)).status).toBe(403)
+        }
+
+        expect((await drop(person('owner', ids.next()), 'API_TOKEN', value)).status).toBe(404)
+        expect((await drop({ id: '', headers: { origin: BASE } }, 'API_TOKEN', value)).status).toBe(401)
+        expect((await drop(await holding('builder'), 'API_TOKEN', value)).status).toBe(204)
+    })
+
+    it('guards the deletion of a protected name as its setting', async () => {
+        await publish()
+
+        const given = await request(owner, 'PATCH', `/connections/${api}`, {
+            rowVersion: 1,
+            secrets: { PROD_TOKEN: 'the shared one' }
+        })
+
+        expect(given.status).toBe(200)
+
+        const value = await kept('PROD_TOKEN', { connectionRowVersion: 2 })
+        const record = people.get(owner.id) as Person
+
+        expect(await code(await drop(await holding('builder'), 'PROD_TOKEN', value))).toEqual([
+            403,
+            'auth.forbidden'
+        ])
+        record.signedInAt = stale()
+        expect(await code(await drop(owner, 'PROD_TOKEN', value))).toEqual([403, 'auth.step_up_required'])
+        record.signedInAt = undefined
+        expect((await drop(owner, 'PROD_TOKEN', value)).status).toBe(204)
+    })
+
+    it('misses no protection of a draft that is published between the reads of a delete', async () => {
+        const value = await kept('PROD_TOKEN')
+        const builder = await holding('builder')
+        const query = new URLSearchParams({ ...sawOf(value), version: '1' })
+        const path = `${at('PROD_TOKEN')}?${query}`
+        const response = await request(builder, 'DELETE', path, undefined, await publishingBetween())
+
+        expect(await code(response)).toEqual([403, 'auth.forbidden'])
+        expect(await names()).toEqual(['PROD_TOKEN'])
+    })
+
+    it('judges and changes one name only, whatever id is sent with it', async () => {
+        const guarded = await kept('PROD_TOKEN')
+        const open = await kept('UNREAD')
+
+        // PROD_TOKEN is read on production by what is published, and the connection keeps none of that name.
+        await publish()
+
+        const builder = await holding('builder')
+        const admin = await holding('project_admin')
+
+        ;(people.get(admin.id) as Person).signedInAt = stale()
+
+        // The other value's id and version under the name of an open one, with that one's fingerprint.
+        const mixed = { ...sawOf(guarded), fingerprint: open.fingerprint }
+
+        for (const who of [builder, admin, owner]) {
+            expect(await code(await drop(who, 'UNREAD', mixed))).toEqual([409, 'secret.changed'])
+            expect(await code(await put(who, 'UNREAD', { value: 'another', replaces: mixed }))).toEqual([
+                409,
+                'secret.changed'
+            ])
+        }
+
+        expect(await (await list(owner)).json()).toMatchObject({
+            items: [
+                { name: 'PROD_TOKEN', id: guarded.id, version: 1, fingerprint: guarded.fingerprint },
+                { name: 'UNREAD', id: open.id, version: 1, fingerprint: open.fingerprint }
+            ]
+        })
+        expect(events.map((event) => event.type)).toEqual(['secret.written', 'secret.written'])
+    })
+
+    it('keeps a value the published configuration reads while the connection keeps none of its name', async () => {
+        const value = await kept('PROD_TOKEN')
+        const unread = await kept('UNREAD')
+
+        await publish()
+
+        expect(await code(await drop(owner, 'PROD_TOKEN', value))).toEqual([409, 'secret.in_use'])
+        expect((await drop(owner, 'UNREAD', unread)).status).toBe(204)
+        expect(await names()).toEqual(['PROD_TOKEN'])
+    })
+
+    it('deletes nothing in an archived project', async () => {
+        const value = await kept('API_TOKEN')
+
+        await store.setProjectArchived(org, project, true, now)
+
+        expect(await code(await drop(owner, 'API_TOKEN', value))).toEqual([409, 'project.archived'])
+        expect(await names()).toEqual(['API_TOKEN'])
+    })
+
+    it('repeats nothing typed in the address of a refused delete', async () => {
+        const typed = 'SK_LIVE_NEVER_SAY_THIS'
+        const saw = `id=${ids.next()}&version=1&fingerprint=00000000`
+
+        for (const path of [
+            at(typed),
+            at(typed, typed),
+            at('API_TOKEN', typed),
+            `/projects/${typed}/secrets/${api}/API_TOKEN`
+        ]) {
+            const response = await request(owner, 'DELETE', `${path}?${saw}`)
+
+            expect(response.status).toBe(404)
+            expect(await response.text()).not.toContain(typed)
+        }
+    })
+
+    it('says nothing of what a wrong delete sent', async () => {
+        const saw = `id=${ids.next()}&version=1&fingerprint=00000000`
+
+        for (const path of [
+            `${at('API_TOKEN')}?version=${MARK}`,
+            `${at('API_TOKEN')}?id=${MARK}&version=1&fingerprint=${MARK}`,
+            `${at(MARK)}?${saw}`
+        ]) {
+            const response = await request(owner, 'DELETE', path)
+
+            expect(response.status).toBe(422)
+            expect(await response.text()).not.toContain(MARK)
+        }
+
         expect(logged.text()).not.toContain(MARK)
     })
 })

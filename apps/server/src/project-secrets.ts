@@ -47,6 +47,7 @@ import {
     invalid,
     noConnection,
     noProject,
+    noValue,
     tooLarge,
     WRONG
 } from './project-secret-refusals.ts'
@@ -411,6 +412,84 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         ])
 
         return c.json(written satisfies z.infer<typeof api.secret> | undefined)
+    })
+
+    app.delete('/:project/secrets/:connectionId/:name', describe(api.remove))
+    app.delete('/:project/secrets/:connectionId/:name', async (c) => {
+        const found = await targetOf(c)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const target = found.value
+        const { access, project, connection, name, existing } = target
+        const query = z
+            .object({ id: z.uuid(), version: z.string().regex(/^[1-9]\d{0,9}$/), fingerprint })
+            .safeParse(c.req.query())
+
+        if (!query.success) {
+            const wrong = said('secret.invalid.query', {
+                message: 'Send ?id=, &version= and &fingerprint= of the value you saw.'
+            })
+
+            return invalid(c, [{ pointer: '', code: 'invalid', ...wrong }])
+        }
+
+        const saw = { ...query.data, version: Number(query.data.version) }
+
+        if (!existing) {
+            return noValue(c)
+        }
+
+        // All of it is of the value this name keeps: who may delete was judged by the name, and nothing under
+        // another is asked of the store.
+        if (!isCurrent(saw, existing)) {
+            return changed(c)
+        }
+
+        // Without a value of its own the connection keeps, what is published could no longer run.
+        const published = await store.getPublished(project.id)
+
+        if (
+            published &&
+            !connection.secrets.some((secret) => secret.name === name) &&
+            secretUse([published.document], connection.id, name).read
+        ) {
+            return problem(c, {
+                status: 409,
+                code: 'secret.in_use',
+                ...said('secret.in_use', {
+                    params: { name },
+                    title: 'Secret in use',
+                    detail: `The published configuration reads ${name} through this connection, and the connection keeps none of that name, so runs would fail. Publish without it, or give the connection that secret, then delete this value.`
+                })
+            })
+        }
+
+        // What the caller saw, under the name judged: the store deletes exactly that or nothing.
+        const result = await store.deleteProjectSecret(
+            { orgId: access.orgId },
+            {
+                projectId: project.id,
+                connectionId: connection.id,
+                name,
+                id: saw.id.toLowerCase(),
+                version: saw.version
+            }
+        )
+
+        if (result === 'archived') {
+            return archived(c, project)
+        }
+
+        if (result !== 'deleted') {
+            return result === 'stale' ? changed(c) : noValue(c)
+        }
+
+        tell(c, 'secret.deleted', target, existing)
+
+        return c.body(null, 204)
     })
 
     return app

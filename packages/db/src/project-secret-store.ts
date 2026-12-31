@@ -58,7 +58,7 @@ export interface ProjectSecretWrite extends ProjectSecretPlace {
  * `archived`: the project is, and takes no change.
  */
 export type ProjectSecretWriteResult = 'written' | 'stale' | 'not_found' | 'full' | 'archived'
-export type ProjectSecretDeleteResult = 'deleted' | 'stale' | 'not_found'
+export type ProjectSecretDeleteResult = 'deleted' | 'stale' | 'not_found' | 'archived'
 
 /**
  * The project and the connection of every call must both be of the organization: otherwise there is nothing
@@ -69,10 +69,13 @@ export interface ProjectSecretStore {
     listProjectSecrets(scope: OrgScope, projectId: string): Promise<ProjectSecretMeta[]>
     /** All or nothing, against the version of the value and of the connection. */
     writeProjectSecret(scope: OrgScope, write: ProjectSecretWrite): Promise<ProjectSecretWriteResult>
-    /** Removes the value of this id, only while it is at this version. */
+    /**
+     * Removes the value of this name, only while it is this id at this version. The name is part of what is
+     * removed: whoever may remove it is judged by the name, so an id of another name removes nothing.
+     */
     deleteProjectSecret(
         scope: OrgScope,
-        remove: ProjectSecretPlace & { id: string; version: number }
+        remove: ProjectSecretPlace & { name: string; id: string; version: number }
     ): Promise<ProjectSecretDeleteResult>
     /**
      * A value, sealed, with the row version of its connection read in the same statement: who sends it
