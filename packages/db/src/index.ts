@@ -58,6 +58,16 @@ export type {
     ProjectRolesWriteResult,
     RoleBindingRow
 } from './project-role-store.ts'
+export {
+    MAX_PROJECT_SECRETS,
+    type ProjectSecretDeleteResult,
+    type ProjectSecretMeta,
+    type ProjectSecretPlace,
+    type ProjectSecretStore,
+    type ProjectSecretWrite,
+    type ProjectSecretWriteResult,
+    projectSecretScope
+} from './project-secret-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export {
     CallbackResultBusyError,

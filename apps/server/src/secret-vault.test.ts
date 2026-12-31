@@ -50,6 +50,23 @@ describe('the secret vault', () => {
         expect(() => vault.open(slot, { ...sealed, ciphertext: 'plain' })).toThrow('v1 format')
     })
 
+    it('opens a value sealed for a scope only under that scope', () => {
+        const vault = createSecretVault([key(1)])
+        const scoped = { ...slot, scope: 'project:p-1:connection:c-1' }
+        const sealed = vault.seal(scoped, 'value')
+
+        expect(vault.open(scoped, sealed)).toBe('value')
+        expect(vault.holds({ slot: scoped, sealed }, 'value')).toBe(true)
+
+        // Moved to another project or connection, or to where a connection's own secrets are.
+        for (const scope of ['project:p-2:connection:c-1', 'project:p-1:connection:c-2', undefined]) {
+            expect(() => vault.open({ ...slot, scope }, sealed)).toThrow('integrity check')
+        }
+
+        // And a value sealed without a scope does not open as a project's.
+        expect(() => vault.open(scoped, vault.seal(slot, 'value'))).toThrow('integrity check')
+    })
+
     it('opens with a decrypt-only key while keys rotate, and says which key is missing', () => {
         const old = createSecretVault([key(1)])
         const sealed = old.seal(slot, 'value')
