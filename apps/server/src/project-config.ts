@@ -43,7 +43,7 @@ import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { configMembers } from './config-members.ts'
 import { EXECUTOR_CHECKS, type OrgConnections, RUNNABLE_EXECUTORS } from './connectors.ts'
 import { errorFields } from './error-text.ts'
-import type { KeptSecretNames } from './kept-secret-names.ts'
+import type { KeptSecretNames, OwnSecretValues } from './kept-secret-names.ts'
 import {
     forbidden,
     inProject,
@@ -114,6 +114,8 @@ export interface ConfigRouteOptions {
     connections: OrgConnections
     /** The secret names kept for a project, by connection: a name read and not among them is warned of. */
     keptSecrets: KeptSecretNames
+    /** The values the project keeps of its own: one a protected action would newly send is warned of. */
+    ownSecrets: OwnSecretValues
     /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
     clientIp: ClientIp
     onEvent?: (event: ConfigEvent) => void
@@ -1459,9 +1461,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
         let connections: Awaited<ReturnType<OrgConnections>>
         let keptSecrets: Awaited<ReturnType<KeptSecretNames>>
+        let ownSecrets: Awaited<ReturnType<OwnSecretValues>>
         try {
             connections = await options.connections(orgId)
             keptSecrets = await options.keptSecrets(orgId, projectId)
+            ownSecrets = await options.ownSecrets(orgId, projectId)
         } catch (error) {
             return unavailable(error, 'connections', 'config.connections_unavailable')
         }
@@ -1474,7 +1478,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
         const members = configMembers(candidates)
 
-        return { ok: true as const, context: { ...CHECK_CONTEXT, connections, keptSecrets, members } }
+        const context = { ...CHECK_CONTEXT, connections, keptSecrets, ownSecrets, members }
+
+        return { ok: true as const, context }
     }
 
     async function readPublishBase(

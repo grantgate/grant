@@ -132,6 +132,10 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - They warn too of a variable the project does not have where a card, the link of an issue, what an input starts
   with or where its options are loaded from reads one (`CFG-718`). It is only ever a warning, so what was
   published with one keeps running.
+- Validating, publishing and approving warn where a protected environment would newly be sent a value the
+  project keeps of its own (`CFG-719`): an action that can reach it reads the name through a connection, and
+  the published configuration did not protect that name there. The warning says who set the value, when, and
+  its fingerprint. Like every warning, it is acknowledged, not refused.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,

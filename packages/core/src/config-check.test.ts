@@ -667,3 +667,121 @@ describe('checkRules', () => {
         expect(checked(document)).toEqual(found)
     })
 })
+
+describe('a project’s own value that a protected action would newly send (CFG-719)', () => {
+    const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
+    const OTHER = '0193f2c4-0000-7000-8000-0000000000bb'
+    const http = { kind: 'http', capabilities: ['executor'], executorKinds: ['http.request'] }
+    const connections = new Map([
+        [HTTP, http],
+        [OTHER, http]
+    ])
+    const value = {
+        connection: 'Deploy API',
+        setBy: 'Ann',
+        setAt: new Date('2026-12-30T09:05:59Z'),
+        fingerprint: '1a2b3c4d'
+    }
+    const approval = {
+        ...context,
+        connections,
+        ownSecrets: new Map([[HTTP, new Map([['TOKEN', value]])]]),
+        requireApprovalForProtectedScope: true
+    }
+    /** The action calls an address with a secret in a header, in the environments given. */
+    const reading = (
+        environments = ['production'],
+        change: (document: Record<string, any>) => void = () => {}
+    ) =>
+        documentOf((document) => {
+            document.actions[0].executor = {
+                connection: HTTP,
+                kind: 'http.request',
+                config: { headers: { authorization: 'Bearer {{ secrets.TOKEN }}' } }
+            }
+            document.actions[0].mapping = {}
+            document.actions[0].availability.environments = environments
+            change(document)
+        })
+    const unprotected = (document: Record<string, any>) => {
+        delete document.environments[1].protected
+    }
+    const told = (document: unknown, published?: unknown) =>
+        preparePublish(document, published, approval).warnings.filter((issue) => issue.code === 'CFG-719')
+
+    it('is told of at a first publish, with the name, the connection, who set it, when and which', () => {
+        const prepared = preparePublish(reading(), undefined, approval)
+
+        expect(prepared).toMatchObject({ ok: true })
+        expect(prepared.warnings[0]).toMatchObject({
+            code: 'CFG-719',
+            severity: 'warning',
+            // A header's name is left out of every issue.
+            path: 'actions[deploy].executor.config.headers'
+        })
+        expect(prepared.warnings[0]?.message).toContain(
+            'would send the project’s own value of `TOKEN` for the connection `Deploy API`. Ann set it on 2026-12-30 09:05 UTC (fingerprint `1a2b3c4d`)'
+        )
+    })
+
+    it('is told of where the published configuration did not protect that place', () => {
+        // The action did not reach production; production was not protected; nothing of it can be read.
+        expect(told(reading(), reading(['staging']))).toHaveLength(1)
+        expect(told(reading(), reading(['production'], unprotected))).toHaveLength(1)
+        expect(told(reading(), { schemaVersion: 'from another Grant' })).toHaveLength(1)
+        // It read the name through another connection.
+        const elsewhere = reading(['production'], (document) => {
+            document.actions[0].executor.connection = OTHER
+        })
+        expect(told(reading(), elsewhere)).toHaveLength(1)
+        // A change that unprotects the environment as it brings the action there counts as protected still.
+        expect(told(reading(['production'], unprotected), reading(['staging']))).toHaveLength(1)
+    })
+
+    it('is not told of again once the place is published as protected', () => {
+        const relabeled = reading(['production'], (document) => {
+            document.actions[0].label = 'Ship it'
+        })
+
+        expect(told(reading(), reading())).toEqual([])
+        expect(told(relabeled, reading(['staging', 'production']))).toEqual([])
+    })
+
+    it('says nothing where no protected action would send a value of the project’s', () => {
+        expect(told(reading(['staging']))).toEqual([])
+        expect(told(reading(['production'], unprotected))).toEqual([])
+        const another = reading(['production'], (document) => {
+            document.actions[0].executor.config.headers.authorization = '{{ secrets.ELSE }}'
+        })
+        expect(told(another)).toEqual([])
+        const through = reading(['production'], (document) => {
+            document.actions[0].executor.connection = OTHER
+        })
+        expect(told(through)).toEqual([])
+        const none = preparePublish(reading(), undefined, { ...approval, ownSecrets: undefined })
+        expect(none.warnings.filter((issue) => issue.code === 'CFG-719')).toEqual([])
+    })
+
+    it('says it at each setting that reads the name, once, also of a document with errors', () => {
+        const twice = reading(['production'], (document) => {
+            const both = '{{ secrets.TOKEN }} {{ secrets.TOKEN }}'
+            document.actions[0].executor.config.auth = { type: 'bearer', secret: both }
+        })
+        const own = new Map([[HTTP, new Map([['TOKEN', { ...value, setBy: undefined }]])]])
+        const found = preparePublish(twice, undefined, { ...approval, ownSecrets: own }).warnings
+
+        expect(found.filter((issue) => issue.code === 'CFG-719').map((issue) => issue.path)).toEqual([
+            'actions[deploy].executor.config.headers',
+            'actions[deploy].executor.config.auth.secret'
+        ])
+        expect(found[0]?.message).toContain('an account that can no longer be named set it')
+
+        const broken = reading(['production'], (document) => {
+            document.actions[0].label = '{{'
+            document.rules[0].when = 'nothing +'
+        })
+        const prepared = preparePublish(broken, undefined, approval)
+        expect(prepared.ok).toBe(false)
+        expect(prepared.warnings[0]?.code).toBe('CFG-719')
+    })
+})

@@ -20,6 +20,7 @@ import {
     type OrgConnection,
     type ProjectConfig,
     parseConfig,
+    protectedScope,
     type Segment,
     summarizeChanges,
     validateReferences
@@ -44,12 +45,22 @@ import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
-import { named } from './secret-uses.ts'
+import { named, secretReads } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
 import { variableNameCheck } from './variable-names.ts'
 
 export { DEFAULT_GUARDRAILS } from '@grantgate/config-model'
+
+/** What may be said of a value a project keeps of its own: never the value. */
+export interface OwnSecret {
+    /** The name of the connection it goes through. */
+    connection: string
+    /** Who set it, where the account can still be named. */
+    setBy: string | undefined
+    setAt: Date
+    fingerprint: string
+}
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
@@ -78,6 +89,11 @@ export interface ConfigCheckContext {
      * where no project is in question.
      */
     keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>
+    /**
+     * The values the project keeps of its own, by connection id and name. `preparePublish` warns where one
+     * would newly be sent for a protected environment (CFG-719).
+     */
+    ownSecrets?: ReadonlyMap<string, ReadonlyMap<string, OwnSecret>>
 }
 
 export interface ConfigCheck {
@@ -579,6 +595,46 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     return { config, ...split(issues.map(moved).map(headerNameHider(config))) }
 }
 
+/**
+ * The project's own values that a protected action would send, where the published configuration did not
+ * protect them (CFG-719). Who may write a value is judged as it is written, so one written before an action
+ * reached a protected environment may be a builder's, and it is sent instead of the connection's. Once
+ * published, the place is protected and is not told of again.
+ */
+function newlySent(
+    config: ProjectConfig,
+    published: unknown,
+    before: ProjectConfig | undefined,
+    own: ConfigCheckContext['ownSecrets']
+): ConfigIssue[] {
+    if (!own?.size) return []
+
+    // Protected as a publish counts it: an environment protected before the change still is, for this one.
+    const guarded = new Set(protectedScope(before ? [before, config] : [config]).actions)
+    // A first publish, or a published configuration that cannot be read, protects nothing that can be told.
+    const was = before && secretReads([published])
+    const found: ConfigIssue[] = []
+
+    for (const { pointer, source, secrets, run } of expressionsOf(config)) {
+        const through = secrets && run && guarded.has(run.action) ? run.action.executor.connection : undefined
+        const values = through === undefined ? undefined : own.get(through)
+        if (through === undefined || !values) continue
+
+        for (const name of new Set(named(source))) {
+            const value = values.get(name)
+            if (!value || was?.of(through, name).protected) continue
+
+            const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+            const by = value.setBy ?? 'an account that can no longer be named'
+            const why = `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`. ${by} set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
+
+            found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))
+        }
+    }
+
+    return found.map(headerNameHider(config))
+}
+
 export type PreparedPublish =
     | {
           ok: true
@@ -600,12 +656,16 @@ export function preparePublish(
     context: ConfigCheckContext & { requireApprovalForProtectedScope: boolean }
 ): PreparedPublish {
     const checked = checkConfig(document, { ...context, transfer: false })
+    const before = published === undefined ? undefined : parseConfig(published).config
+    // Told of first, so that it is not lost among lesser ones.
+    const warnings = checked.config
+        ? [...newlySent(checked.config, published, before, context.ownSecrets), ...checked.warnings]
+        : checked.warnings
 
     if (!checked.config || checked.errors.length > 0) {
-        return { ok: false, errors: checked.errors, warnings: checked.warnings }
+        return { ok: false, errors: checked.errors, warnings }
     }
 
-    const before = published === undefined ? undefined : parseConfig(published).config
     const summary = summarizeChanges(diffConfig(before ?? {}, checked.config), before, checked.config)
 
     // A published document this Grant cannot read hides what the change removes, a protected environment
@@ -617,7 +677,7 @@ export function preparePublish(
     return {
         ok: true,
         config: checked.config,
-        warnings: checked.warnings,
+        warnings,
         summary,
         requiresApproval: context.requireApprovalForProtectedScope && summary.touchesProtected
     }
