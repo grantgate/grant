@@ -13,4 +13,6 @@ Some changes of an address need secrets typed again: the base URL of an HTTP con
 
 HTTP and Google Chat connections also keep secrets under names you choose: **Add another secret**. A name is upper-case letters, digits and `_`, starting with a letter, and actions and channels use that name.
 
+A project may keep its own value of a name for an HTTP connection, on its Variables and secrets page, and its runs then use that one. Changing the base URL removes those values, after asking you, and deleting the connection deletes them.
+
 **Example:** `DEPLOY_TOKEN` added to an HTTP connection, and written `{{ secrets.DEPLOY_TOKEN }}` in an action's header.

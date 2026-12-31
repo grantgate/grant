@@ -38,6 +38,11 @@ export interface Builder {
     project: string
     /** Who asks, for what a page of the builder reads besides the draft. */
     organization: string
+    /** The person, as a passkey confirmation must be of them. */
+    viewer: string
+    /** The organization takes no more requests from this page. */
+    stopped: boolean
+    archived: boolean
     client: ReturnType<typeof useProjectDraft>['client']
     /** The configuration as the person sees it: the draft with what is not saved yet. */
     document: unknown
@@ -251,6 +256,7 @@ function Room({
 
 function Live({
     project,
+    me,
     organization,
     data,
     saver,
@@ -318,6 +324,9 @@ function Live({
     const builder: Builder = {
         project,
         organization: organization.id,
+        viewer: me.user.id,
+        stopped: organization.stopped,
+        archived: data.found?.archived === true,
         client,
         document: state.document,
         published: published.data?.document,
