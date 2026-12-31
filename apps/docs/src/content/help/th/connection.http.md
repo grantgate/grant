@@ -9,7 +9,7 @@ related: [action.executor, connection.secrets]
 
 Connection ไม่ส่งข้อมูลยืนยันตัวตนให้เอง เพิ่ม secret ด้วยชื่อที่คุณตั้ง แล้วเขียน header หรือ authentication ที่ใช้ secret นั้นในแต่ละ Action
 
-ถ้าเปลี่ยน base URL ต้องพิมพ์ secret ใหม่ทุกตัว เพราะ secret ถูกส่งไปที่นั่น
+ถ้าเปลี่ยน base URL ต้องพิมพ์ secret ใหม่ทุกตัว เพราะ secret ถูกส่งไปที่นั่น และค่าที่โปรเจกต์ต่าง ๆ เก็บไว้สำหรับ Connection นี้จะถูกลบ
 
 ปุ่ม **ทดสอบ Connection** ดูแค่ว่ามีอะไรตอบที่ base URL หรือไม่ ไม่ได้ตรวจ secret
 

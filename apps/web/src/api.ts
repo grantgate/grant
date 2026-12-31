@@ -496,6 +496,38 @@ export interface ConnectionSummary {
     status: 'pending' | 'ok' | 'degraded' | 'error' | 'disabled'
 }
 
+/** A value a project keeps of a secret, as it may be shown: never the value. */
+export interface ProjectSecretValue {
+    id: string
+    connectionId: string
+    name: string
+    version: number
+    fingerprint: string
+    updatedAt: string
+    updatedBy: string | null
+    updatedByName: string | null
+}
+
+/** A connection a project may keep values for, as they would be sent from it. */
+export interface ProjectSecretConnection {
+    id: string
+    name: string
+    address: string | null
+    rowVersion: number
+    /** The names the connection keeps a secret of itself. */
+    secrets: string[]
+}
+
+export interface ProjectSecretsView {
+    items: ProjectSecretValue[]
+    connections: ProjectSecretConnection[]
+    /** Whether a value may be changed at a connection and name; the server judges each change again. */
+    places: { connectionId: string; name: string; change: 'allowed' | 'step_up' | 'protected' }[]
+}
+
+/** What a change says of the value it saw. */
+export type SeenSecret = Pick<ProjectSecretValue, 'id' | 'version' | 'fingerprint'>
+
 /** A connection whole: its settings, and of each secret only its name, version and fingerprint. */
 export interface ConnectionView extends ConnectionSummary {
     config: Record<string, unknown>
@@ -1347,6 +1379,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         return { draft: body, etag: `"${own[1]}"` }
     }
 
+    const secretsPath = (project: string, ...rest: string[]) =>
+        [`${API_BASE_PATH}/projects/${encodeURIComponent(project)}/secrets`]
+            .concat(rest.map(encodeURIComponent))
+            .join('/')
+
     const configPath = (project: string, rest = '') =>
         `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/config${rest}`
 
@@ -1506,6 +1543,28 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             bindings: Record<string, string | string[] | null>
             reviewedRisks: true
         }) => post<Imported>(`${API_BASE_PATH}/projects/import`, request),
+        projectSecrets: (project: string) => call<ProjectSecretsView>(secretsPath(project)),
+        /** The value goes to the address of the connection as it was at `connectionRowVersion`. */
+        setProjectSecret: (
+            project: string,
+            connectionId: string,
+            name: string,
+            write: { value: string; connectionRowVersion: number; replaces: SeenSecret | null }
+        ) =>
+            call<ProjectSecretValue>(secretsPath(project, connectionId, name), {
+                method: 'PUT',
+                body: JSON.stringify(write)
+            }),
+        deleteProjectSecret: (
+            project: string,
+            connectionId: string,
+            name: string,
+            { id, version, fingerprint }: SeenSecret
+        ) => {
+            const seen = new URLSearchParams({ id, version: String(version), fingerprint })
+
+            return call<void>(`${secretsPath(project, connectionId, name)}?${seen}`, { method: 'DELETE' })
+        },
         /** A page of a project's releases, newest first. */
         releases: (project: string, filter: ReleaseFilter, cursor?: string | null) => {
             const query = new URLSearchParams({ limit: '50' })

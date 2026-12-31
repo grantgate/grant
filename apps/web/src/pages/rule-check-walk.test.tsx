@@ -120,6 +120,9 @@ const builder = (): Builder =>
     ({
         project: 'web',
         organization: 'o-1',
+        viewer: 'u-owner',
+        stopped: false,
+        archived: false,
         client: { testRules } as unknown as Builder['client'],
         document: {
             ...base(),

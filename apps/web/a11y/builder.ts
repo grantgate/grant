@@ -10,6 +10,7 @@ import {
     history,
     publishedConfig
 } from '../../server/src/project-config.docs.ts'
+import { secrets as projectSecrets } from '../../server/src/project-secrets.docs.ts'
 import { releasePage } from '../../server/src/release-reads.docs.ts'
 import { routesTested } from '../../server/src/route-test.docs.ts'
 import { rulesTested } from '../../server/src/rule-test.docs.ts'
@@ -252,6 +253,35 @@ export const builderArea: Area = {
                 }
             ]
         })),
+        // Refused to who may only look, which the page takes without a word.
+        endpoint('GET', 'projects/shop/secrets', projectSecrets, (state) => {
+            if (state.readOnly) return refused(403, 'auth.forbidden')
+            const at = { connectionId: HTTP, name: 'DEPLOY_KEY' }
+            const value = {
+                id: 's-1',
+                ...at,
+                version: 2,
+                fingerprint: '1a2b3c4d',
+                updatedAt: AT,
+                updatedBy: 'u-alice',
+                updatedByName: 'Alice Moreau'
+            }
+            const connection = {
+                id: HTTP,
+                name: 'Deploy API',
+                address: 'https://deploy.acme.example',
+                rowVersion: 1,
+                secrets: []
+            }
+
+            return state.empty
+                ? { items: [], connections: [], places: [] }
+                : {
+                      items: [value],
+                      connections: [connection],
+                      places: [{ ...at, change: 'step_up' as const }]
+                  }
+        }),
         endpoint('POST', 'projects/shop/release-types/test', tested, () => ({
             config: 'draft' as const,
             revisionId: 'r-1',

@@ -25,6 +25,7 @@ import type {
     MemberView,
     NewRelease,
     ProjectAccessView,
+    ProjectSecretsView,
     ReleaseChangeView,
     ReleaseEventView,
     ReleaseView,
@@ -240,6 +241,12 @@ export const server = {
     lookups: {} as Record<string, Record<string, unknown>>,
     /** What the next write to a connection answers instead, once. */
     connectionProblem: null as Problem | null,
+    /** The project's secrets as the server lists them; null refuses the list, as to one who may not write. */
+    projectSecrets: null as ProjectSecretsView | null,
+    /** Reading the list fails (503), as after a change that was saved. */
+    projectSecretsDown: false,
+    /** What the next change of a project's secret answers instead, once. */
+    projectSecretProblem: null as Problem | null,
     /** Reads of the connections, of one of them, or of the connector kinds, fail (503). */
     connectionsDown: false,
     connectionReadDown: false,
@@ -386,6 +393,51 @@ export const json = (status: number, body: unknown, headers: Record<string, stri
             ...(etag && !server.stripEtag && { etag: server.proxyEtag ? server.proxyEtag(etag) : etag })
         }
     })
+}
+
+/** A project's secrets, as the server answers them: a value is taken, and never kept or sent back. */
+function projectSecrets(url: string, method: string) {
+    const view = server.projectSecrets
+
+    if (!view) {
+        return json(403, { code: 'auth.forbidden', detail: 'Only those who may write secrets see them.' })
+    }
+    if (method === 'GET') {
+        return server.projectSecretsDown
+            ? json(503, { code: 'unavailable', detail: 'The secrets could not be read.' })
+            : json(200, view)
+    }
+
+    const problem = server.projectSecretProblem
+
+    if (problem) {
+        server.projectSecretProblem = null
+        return json(problem.status, problem.body)
+    }
+
+    const [, connectionId = '', name = ''] = /secrets\/([^/]+)\/([^/?]+)/.exec(url) ?? []
+    const at = view.items.findIndex((each) => each.connectionId === connectionId && each.name === name)
+    const previous = view.items[at]
+    const items = view.items.filter((each) => each !== previous)
+
+    if (method === 'DELETE') {
+        server.projectSecrets = { ...view, items }
+        return new Response(null, { status: 204 })
+    }
+
+    const value = {
+        id: previous?.id ?? `v-${view.items.length + 1}`,
+        connectionId,
+        name,
+        version: (previous?.version ?? 0) + 1,
+        fingerprint: '0a1b2c3d',
+        updatedAt: '2026-12-11T10:00:00.000Z',
+        updatedBy: server.userId,
+        updatedByName: 'Kim'
+    }
+
+    server.projectSecrets = { ...view, items: [...items, value] }
+    return json(200, value)
 }
 
 /** A connection as the server keeps it, with what may be shown of its secrets. */
@@ -910,6 +962,10 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.projectsStatus === 200
             ? json(200, { items: server.projects, nextCursor: null })
             : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
+    }
+
+    if (url.startsWith('/api/v1/projects/web/secrets')) {
+        return projectSecrets(url, method)
     }
 
     if (url.startsWith('/api/v1/connections')) {
@@ -1705,6 +1761,9 @@ export function scriptedPages() {
             localExecutors: [],
             lookups: {},
             connectionProblem: null,
+            projectSecrets: null,
+            projectSecretsDown: false,
+            projectSecretProblem: null,
             connectionsDown: false,
             connectionReadDown: false,
             kindsDown: false,
