@@ -18,6 +18,13 @@ export const secret = z.strictObject({
 
 export const secrets = z.strictObject({ items: z.array(secret) })
 
+const WRITE_REFUSALS = [
+    'auth.forbidden',
+    'auth.passkey_required',
+    'auth.passkey_unavailable',
+    'auth.step_up_required'
+]
+
 export const list: RouteDoc = {
     id: 'listProjectSecrets',
     summary:
@@ -26,4 +33,18 @@ export const list: RouteDoc = {
     answers: { 200: secrets },
     answerHeaders: ['cache-control'],
     errors: { 403: ['auth.forbidden'], 404: ['not_found'] }
+}
+
+export const set: RouteDoc = {
+    id: 'setProjectSecret',
+    summary:
+        'Set or replace a value a project keeps for one connection. It is sent only to that connection’s address and cannot be read again. A name that an action can read on the way to a protected environment takes a project admin and a passkey confirmation from the last 5 minutes.',
+    caller: 'member',
+    answers: { 200: secret },
+    errors: {
+        403: WRITE_REFUSALS,
+        404: ['not_found'],
+        409: ['connection.changed', 'project.archived', 'secret.changed'],
+        422: ['secret.connection_unsupported', 'secret.limit', 'validation.failed']
+    }
 }

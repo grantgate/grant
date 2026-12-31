@@ -29,6 +29,7 @@ describe("the refusals of a project's secrets", () => {
         ['a name that is not one', refusals.badName],
         ['no connection', refusals.noConnection],
         ['an archived project', (c) => refusals.archived(c, project)],
+        ['a value changed', refusals.changed],
         ['a connection changed', refusals.connectionChanged],
         ['a wrong request', (c) => refusals.invalid(c, [])],
         [

@@ -49,6 +49,7 @@ import { type ProjectAccessOptions, projectAccessRoutes } from './project-access
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
 import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
+import { projectSecretVault } from './project-secret-vault.ts'
 import { type ProjectSecretOptions, projectSecretRoutes } from './project-secrets.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
@@ -396,9 +397,23 @@ export function createApp(options: AppOptions): Hono {
                 })
             )
 
-            // Offered where connections are: a value is kept for one of them.
+            // Its values are sealed with the vault that seals a connection's.
             if (identity.connections) {
-                app.route('/api/v1/projects', projectSecretRoutes({ auth: identity.auth, store, clock }))
+                const { vault, registry, onEvent } = identity.connections
+
+                app.route(
+                    '/api/v1/projects',
+                    projectSecretRoutes({
+                        auth: identity.auth,
+                        store,
+                        vault: projectSecretVault(vault),
+                        clock,
+                        ids,
+                        clientIp,
+                        ...(registry && { registry }),
+                        ...(onEvent && { onEvent })
+                    })
+                )
             }
 
             const configTools = { auth: identity.auth, store, roles: store, clock }
