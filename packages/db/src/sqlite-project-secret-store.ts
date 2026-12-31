@@ -5,7 +5,7 @@
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, exists, isNotNull, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import {
     MAX_PROJECT_SECRETS,
@@ -20,12 +20,12 @@ import { iso, type SqliteDriver } from './sqlite-store.ts'
 export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSecretStore {
     const { db } = driver
 
-    const projectOf = (orgId: string, projectId: string) =>
+    const projectOf = (orgId: string, projectId: string, state?: ReturnType<typeof isNull>) =>
         exists(
             db
                 .select({ one: sql`1` })
                 .from(project)
-                .where(and(eq(project.id, projectId), eq(project.orgId, orgId)))
+                .where(and(eq(project.id, projectId), eq(project.orgId, orgId), state))
         )
 
     /** Whether the project is there and archived: asked only of a write that changed nothing. */
@@ -162,14 +162,20 @@ export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSec
             const row = and(
                 eq(secret.orgId, orgId),
                 eq(secret.scope, projectSecretScope(remove.projectId, remove.connectionId)),
+                eq(secret.name, remove.name),
                 eq(secret.id, sameId(remove.id))
             )
+            const open = projectOf(orgId, sameId(remove.projectId), isNull(project.archivedAt))
             const [deleted] = await driver.atomic([
-                (db) => db.delete(secret).where(and(row, eq(secret.version, remove.version)))
+                (db) => db.delete(secret).where(and(row, eq(secret.version, remove.version), open))
             ])
 
             if (deleted === 1) {
                 return 'deleted' as const
+            }
+
+            if (await archived(orgId, sameId(remove.projectId))) {
+                return 'archived' as const
             }
 
             const [left] = await db.select({ id: secret.id }).from(secret).where(row)

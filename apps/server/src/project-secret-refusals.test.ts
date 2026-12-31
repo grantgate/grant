@@ -28,6 +28,7 @@ describe("the refusals of a project's secrets", () => {
         ['a body too large', refusals.tooLarge],
         ['a name that is not one', refusals.badName],
         ['no connection', refusals.noConnection],
+        ['no value', refusals.noValue],
         ['an archived project', (c) => refusals.archived(c, project)],
         ['a value changed', refusals.changed],
         ['a connection changed', refusals.connectionChanged],

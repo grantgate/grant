@@ -4,7 +4,7 @@
 // lock is read at read committed, as it is once the other write has committed.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, exists, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -21,12 +21,12 @@ const placed = (orgId: string, { projectId, connectionId }: ProjectSecretPlace) 
     isUuid(orgId) && isUuid(projectId) && isUuid(connectionId)
 
 export function createPgProjectSecretStore(db: PgDb): ProjectSecretStore {
-    const projectOf = (orgId: string, projectId: string) =>
+    const projectOf = (orgId: string, projectId: string, state?: ReturnType<typeof isNull>) =>
         exists(
             db
                 .select({ one: sql`1` })
                 .from(project)
-                .where(and(eq(project.id, projectId), eq(project.orgId, orgId)))
+                .where(and(eq(project.id, projectId), eq(project.orgId, orgId), state))
         )
 
     /** The connection, when both it and the project are of the organization. */
@@ -177,15 +177,32 @@ export function createPgProjectSecretStore(db: PgDb): ProjectSecretStore {
             const row = and(
                 eq(secret.orgId, orgId),
                 eq(secret.scope, projectSecretScope(remove.projectId, remove.connectionId)),
+                eq(secret.name, remove.name),
                 eq(secret.id, remove.id)
             )
+            const open = projectOf(orgId, remove.projectId, isNull(project.archivedAt))
             const deleted = await db
                 .delete(secret)
-                .where(and(row, eq(secret.version, remove.version)))
+                .where(and(row, eq(secret.version, remove.version), open))
                 .returning({ id: secret.id })
 
             if (deleted.length === 1) {
                 return 'deleted' as const
+            }
+
+            const [kept] = await db
+                .select({ id: project.id })
+                .from(project)
+                .where(
+                    and(
+                        eq(project.id, remove.projectId),
+                        eq(project.orgId, orgId),
+                        isNotNull(project.archivedAt)
+                    )
+                )
+
+            if (kept) {
+                return 'archived' as const
             }
 
             const [left] = await db.select({ id: secret.id }).from(secret).where(row)

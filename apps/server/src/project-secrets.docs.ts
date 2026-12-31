@@ -48,3 +48,22 @@ export const set: RouteDoc = {
         422: ['secret.connection_unsupported', 'secret.limit', 'validation.failed']
     }
 }
+
+export const remove: RouteDoc = {
+    id: 'deleteProjectSecret',
+    summary:
+        'Delete a value a project keeps, as you saw it. Refused while the published configuration reads it and the connection keeps no secret of the name. Protected names are guarded as when they are set.',
+    caller: 'member',
+    query: [
+        { name: 'id', description: 'The id of the value you saw.', required: true },
+        { name: 'version', description: 'The version you saw.', required: true },
+        { name: 'fingerprint', description: 'The fingerprint you saw.', required: true }
+    ],
+    answers: { 204: null },
+    errors: {
+        403: WRITE_REFUSALS,
+        404: ['not_found'],
+        409: ['project.archived', 'secret.changed', 'secret.in_use'],
+        422: ['validation.failed']
+    }
+}

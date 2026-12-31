@@ -182,6 +182,12 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
 
         expect(await write(sealed('NEW'))).toBe('archived')
         expect(await write(sealed('TOKEN', 2, token.id))).toBe('archived')
+        expect(
+            await store.deleteProjectSecret(
+                { orgId: org },
+                { projectId: shop, connectionId: api, name: 'TOKEN', id: token.id, version: 1 }
+            )
+        ).toBe('archived')
         expect((await read('TOKEN'))?.secret).toEqual(token)
         expect(await names()).toEqual(['TOKEN'])
         expect(await write(sealed('NEW'), { projectId: docs })).toBe('written')
@@ -259,7 +265,7 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
 
     scenario('deletes a value only at the version read, in its own project and connection', async () => {
         const token = sealed('TOKEN')
-        const at = { projectId: shop, connectionId: api, id: token.id, version: 1 }
+        const at = { projectId: shop, connectionId: api, name: 'TOKEN', id: token.id, version: 1 }
 
         await write(token)
         await write(sealed('TOKEN', 2, token.id))
@@ -275,6 +281,24 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
         expect(await remove({ version: 2, id: token.id.toUpperCase() })).toBe('deleted')
         expect(await remove({ version: 2 })).toBe('not_found')
         expect(await names()).toEqual([])
+    })
+
+    scenario('deletes no value of another name than the one told', async () => {
+        const kept = sealed('PROD_TOKEN')
+
+        await write(kept)
+        await write(sealed('UNREAD'))
+
+        for (const name of ['UNREAD', 'NEVER_KEPT']) {
+            expect(
+                await store.deleteProjectSecret(
+                    { orgId: org },
+                    { projectId: shop, connectionId: api, name, id: kept.id, version: 1 }
+                )
+            ).toBe('not_found')
+        }
+
+        expect((await names()).sort()).toEqual(['PROD_TOKEN', 'UNREAD'])
     })
 
     /** One value in each project for `api`, and one for `cdn`, which stays whatever becomes of `api`. */

@@ -52,6 +52,16 @@ export const noConnection = (c: Context) =>
         })
     })
 
+export const noValue = (c: Context) =>
+    problem(c, {
+        status: 404,
+        code: 'not_found',
+        ...said('not_found.secret', {
+            title: 'Secret not found',
+            detail: 'The project keeps no value of this name for this connection.'
+        })
+    })
+
 export const archived = (c: Context, project: ProjectRow) =>
     problem(c, {
         status: 409,

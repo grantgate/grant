@@ -465,6 +465,9 @@ export const SAYINGS = {
     'auth.organization_changed.link': { fields: titled, params: {} },
     'not_found.link_release': { fields: titled, params: {} },
     // A project's own secrets.
+    'not_found.secret': { fields: titled, params: {} },
+    'secret.in_use': { fields: titled, params: { name: 'string' } },
+    'secret.invalid.query': { fields: message, params: {} },
     'auth.forbidden.secret_protected': { fields: titled, params: {} },
     'secret.changed': { fields: hinted, params: {} },
     'secret.connection_unsupported': { fields: titled, params: {} },

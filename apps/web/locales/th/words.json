@@ -515,6 +515,10 @@
         "secret_connection": {
             "title": "ไม่พบ Connection",
             "detail": "ไม่มี Connection นี้ในองค์กร"
+        },
+        "secret": {
+            "title": "ไม่พบ Secret",
+            "detail": "โปรเจกต์ไม่ได้เก็บค่าชื่อนี้สำหรับ Connection นี้"
         }
     },
     "validation": {
@@ -1434,6 +1438,9 @@
             },
             "body": {
                 "message": "ส่งเฉพาะ value, connectionRowVersion และ replaces"
+            },
+            "query": {
+                "message": "ส่ง ?id=, &version= และ &fingerprint= ของค่าที่คุณเห็น"
             }
         },
         "changed": {
@@ -1448,6 +1455,10 @@
         "limit": {
             "title": "Secret มากเกินไป",
             "detail": "โปรเจกต์เก็บได้ไม่เกิน {max} ค่าต่อ Connection ลบค่าที่ไม่มีอะไรอ่านแล้ว"
+        },
+        "in_use": {
+            "title": "Secret ยังใช้อยู่",
+            "detail": "การตั้งค่าที่ Publish อยู่อ่าน {name} ผ่าน Connection นี้ และ Connection ไม่ได้เก็บชื่อนี้ Run จะล้มเหลว ให้ Publish โดยไม่ใช้ชื่อนี้ หรือใส่ Secret นี้ที่ Connection ก่อน แล้วจึงลบ"
         }
     }
 }
