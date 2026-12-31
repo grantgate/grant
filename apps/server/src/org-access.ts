@@ -215,7 +215,7 @@ export async function stepUpRefusal(
 }
 
 /** A step-up refusal with the id of what it was asked for. A server that takes no passkey says why itself. */
-export function wordedStepUp(problem: Problem, of: 'decision' | 'start' | 'secret'): Problem {
+export function wordedStepUp(problem: Problem, of: 'decision' | 'start' | 'secret' | 'limits'): Problem {
     const params = { minutes: SESSION.freshSeconds / 60 }
     const text = { params, title: problem.title, detail: problem.detail }
     if (problem.code === 'auth.step_up_required') {

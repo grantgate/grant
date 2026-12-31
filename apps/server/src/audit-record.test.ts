@@ -211,6 +211,15 @@ describe('the audit recorder', () => {
             secretsRemoved: ['OLD_TOKEN']
         },
         {
+            type: 'connection.limited',
+            connectionId: otherId,
+            orgId: org,
+            actor,
+            name: 'GitHub',
+            projects: { before: null, after: [{ id: projectId, slug: 'web' }] },
+            protectedOnly: { before: false, after: true }
+        },
+        {
             type: 'connection.deleted',
             connectionId: otherId,
             orgId: org,
@@ -348,6 +357,19 @@ describe('the audit recorder', () => {
         })
         await event(by('connection.deleted') as AuditEvent)
         expect(rows.at(-1)?.payload).toEqual({ kind: 'github', name: 'GitHub' })
+
+        await event(by('connection.limited') as AuditEvent)
+        expect(rows.at(-1)).toMatchObject({
+            action: 'connection.limited',
+            subjectType: 'connection',
+            subjectId: otherId,
+            projectId: null
+        })
+        expect(rows.at(-1)?.payload).toEqual({
+            name: 'GitHub',
+            projects: { before: null, after: [{ id: projectId, slug: 'web' }] },
+            protectedOnly: { before: false, after: true }
+        })
 
         await event(by('secret.written') as AuditEvent)
         expect(rows.at(-1)).toMatchObject({ action: 'secret.written', subjectType: 'secret', projectId })

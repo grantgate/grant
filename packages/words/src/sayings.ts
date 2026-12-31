@@ -495,5 +495,9 @@ export const SAYINGS = {
     'auth.passkey_required.secret': { fields: titled, params: { minutes: 'number' } },
     'auth.forbidden.secrets': { fields: titled, params: {} },
     'not_found.secret_project': { fields: titled, params: {} },
-    'connection.project_secrets': { fields: hinted, params: { projects: 'number', values: 'number' } }
+    'connection.project_secrets': { fields: hinted, params: { projects: 'number', values: 'number' } },
+    'validation.failed.connection_limits': { fields: titled, params: {} },
+    'validation.failed.connection_project': { fields: message, params: { id: 'string' } },
+    'auth.step_up_required.limits': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.limits': { fields: titled, params: { minutes: 'number' } }
 } as const satisfies Record<string, Saying>

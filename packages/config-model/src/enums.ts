@@ -105,6 +105,7 @@ export const AUDIT_ACTIONS = [
     'org.member.role_changed',
     'connection.created',
     'connection.updated',
+    'connection.limited',
     'connection.deleted',
     'secret.written',
     'secret.deleted',

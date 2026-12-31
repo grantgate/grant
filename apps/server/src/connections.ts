@@ -4,7 +4,8 @@
 // create, change and delete them. Secrets are write-only: a value is sealed as it arrives, and nothing
 // here ever returns, logs or renders one, only its name, version and fingerprint.
 
-import { connectionRefusal } from '@grantgate/config-model'
+import { isFresh } from '@grantgate/auth'
+import { type ConnectionLimits, connectionRefusal } from '@grantgate/config-model'
 import type { ConnectorManifest, ExecutorManifest, Logger } from '@grantgate/connector-sdk'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import {
@@ -12,7 +13,9 @@ import {
     type ConnectionRow,
     type ConnectionStore,
     isConnectionNameClash,
+    keptProjectIds,
     type ProjectRoleStore,
+    type ProjectRow,
     type ProjectSecretRemoval,
     type SealedSecretRow
 } from '@grantgate/db'
@@ -24,12 +27,21 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { checkConfig, checkSecrets, checkSentSecrets, movesEverySecret } from './connection-form.ts'
+import { loosens, MAX_LIMIT_PROJECTS, sameProjects } from './connection-limit-writes.ts'
 import { type ConnectionLists, connectionLists, lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
 import { hookUrlOf, takesHooks } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry, LOCAL_EXECUTOR_MANIFESTS } from './connectors.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import {
+    forbidden,
+    inProject,
+    type OrgAccess,
+    type OrgAuth,
+    orgAccess,
+    stepUpRefusal,
+    wordedStepUp
+} from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
 import type { ProjectSecretEvent } from './project-secret-event.ts'
@@ -51,6 +63,23 @@ export type ConnectionEvent = {
     secretsRemoved?: string[]
 } & Caller
 
+/** A project as a change of limits records it: its slug as it was then, where it is still there. */
+export interface ListedProject {
+    id: string
+    slug?: string
+}
+
+/** Who may use a connection was changed: only the limits that changed, from and to. */
+export type ConnectionLimitEvent = {
+    type: 'connection.limited'
+    connectionId: string
+    orgId: string
+    actor: string
+    name: string
+    projects?: { before: ListedProject[] | null; after: ListedProject[] | null }
+    protectedOnly?: { before: boolean; after: boolean }
+} & Caller
+
 export interface ConnectionRouteOptions {
     auth: OrgAuth
     /** GRANT_BASE_URL, for the address a service is given to send its events to. */
@@ -65,7 +94,7 @@ export interface ConnectionRouteOptions {
         | 'readConnectionSecret'
         | 'recordConnectionStatus'
     > &
-        Pick<ConfigStore, 'connectionUsages' | 'findProject'> &
+        Pick<ConfigStore, 'connectionUsages' | 'findProject' | 'listProjects'> &
         Pick<ProjectRoleStore, 'projectRolesOf'>
     vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
@@ -83,7 +112,7 @@ export interface ConnectionRouteOptions {
     log?: Pick<Logger, 'warn'>
     /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
     clientIp: ClientIp
-    onEvent?: (event: ConnectionEvent | ProjectSecretEvent) => void
+    onEvent?: (event: ConnectionEvent | ConnectionLimitEvent | ProjectSecretEvent) => void
 }
 
 /** An abort or a timeout: how a test stopped by its caller ends. */
@@ -151,11 +180,26 @@ const secretMap = <T extends z.ZodType>(value: T) =>
         .record(z.string().regex(SECRET_NAME, 'An upper-case name such as PRIVATE_KEY'), value)
         .refine((map) => Object.keys(map).length <= MAX_SECRETS, `At most ${MAX_SECRETS} secrets`)
 
+/** Who may use it, as `ConnectionLimits` keeps it. */
+const limitFields = {
+    projectIds: z
+        .array(z.guid())
+        .max(MAX_LIMIT_PROJECTS)
+        .nullable()
+        .optional()
+        .describe('The projects of the organization that may use it: null for every project, [] for none.'),
+    protectedOnly: z
+        .boolean()
+        .optional()
+        .describe('Whether its actions are sent only to protected environments.')
+}
+
 const createBody = z.strictObject({
     kind: z.string().min(1).max(100),
     name,
     config: config.optional(),
-    secrets: secretMap(secretValue).optional()
+    secrets: secretMap(secretValue).optional(),
+    ...limitFields
 })
 const updateBody = z.strictObject({
     /** The `rowVersion` read: a change made since, and this one is refused. */
@@ -171,7 +215,8 @@ const updateBody = z.strictObject({
         .optional()
         .describe(
             'With a change of address: how many secret values of projects the refusal said it removes. Refused again when there are another number by now.'
-        )
+        ),
+    ...limitFields
 })
 
 /** JSON with every object's keys in order, so two settings that differ only in key order compare equal. */
@@ -192,7 +237,9 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JS
 export const connectionView = (
     row: ConnectionRow,
     baseUrl: string,
-    registry: ConnectorRegistry = CONNECTORS
+    registry: ConnectorRegistry = CONNECTORS,
+    /** The reader manages the organization's connections, and so is told which projects may use it. */
+    manages = false
 ) => {
     const manifest = registry.get(row.kind)
 
@@ -204,6 +251,9 @@ export const connectionView = (
         config: row.config,
         // Not which projects: only whether one that is being created, in no list yet, may use it.
         everyProject: row.projectIds === null,
+        ...(manages && { projectIds: row.projectIds && [...row.projectIds] }),
+        // Told to every member, as a choice of connection for an action has to say it.
+        protectedOnly: row.protectedOnly,
         status: row.status,
         statusDetail: row.statusDetail,
         connectorVersion: row.connectorVersion,
@@ -254,7 +304,9 @@ export function connectionRoutes(
 ): Hono<{ Variables: { access: OrgAccess } }> {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
     const { store, vault, clock, ids, registry = CONNECTORS, clientIp } = options
-    const view = (row: ConnectionRow) => connectionView(row, options.baseUrl, registry)
+    const view = (row: ConnectionRow, manages: boolean) =>
+        connectionView(row, options.baseUrl, registry, manages)
+    const manages = (access: OrgAccess) => access.permissions.has('org.connections.manage')
 
     const member = async (c: Context, next: () => Promise<void>) => {
         const allowed = await orgAccess(c, options.auth)
@@ -352,6 +404,76 @@ export function connectionRoutes(
         })
     }
 
+    /** All of the organization's projects: a list names them by id, and records name them by slug. */
+    const projectsOf = (orgId: string) => store.listProjects(orgId, { limit: Number.MAX_SAFE_INTEGER })
+
+    /** The answer to a list that names what is no project of the organization. */
+    const unknownProjects = (c: Context, projects: readonly ProjectRow[], listed: readonly string[]) => {
+        const known = new Set(projects.map(({ id }) => id.toLowerCase()))
+        const errors = listed.flatMap((id, index) =>
+            known.has(id.toLowerCase())
+                ? []
+                : [
+                      {
+                          pointer: `/projectIds/${index}`,
+                          code: 'unknown_project',
+                          ...said('validation.failed.connection_project', {
+                              params: { id },
+                              message: `This organization has no project ${id}`
+                          })
+                      }
+                  ]
+        )
+
+        return errors.length === 0
+            ? undefined
+            : problem(c, {
+                  status: 422,
+                  code: 'validation.failed',
+                  ...said('validation.failed.connection_limits', {
+                      title: 'Invalid connection',
+                      detail: 'Only projects of this organization can be listed for a connection.'
+                  }),
+                  errors
+              })
+    }
+
+    /** What changed of the limits, for the record; nothing where neither did. */
+    const limited = (
+        c: Context<{ Variables: { access: OrgAccess } }>,
+        connection: { id: string; name: string },
+        projects: readonly ProjectRow[],
+        before: ConnectionLimits,
+        after: ConnectionLimits
+    ) => {
+        const lists = !sameProjects(before.projectIds, after.projectIds)
+        const protects = before.protectedOnly !== after.protectedOnly
+        if (!lists && !protects) return
+
+        const { orgId, session } = c.get('access')
+        const slugs = new Map(projects.map(({ id, slug }) => [id, slug]))
+        const named = (ids: readonly string[] | null) =>
+            ids &&
+            ids.map((id) => {
+                const slug = slugs.get(id.toLowerCase())
+
+                return { id: id.toLowerCase(), ...(slug !== undefined && { slug }) }
+            })
+
+        options.onEvent?.({
+            type: 'connection.limited',
+            connectionId: connection.id,
+            orgId,
+            actor: `user:${session.user.id}`,
+            name: connection.name,
+            ...(lists && { projects: { before: named(before.projectIds), after: named(after.projectIds) } }),
+            ...(protects && {
+                protectedOnly: { before: before.protectedOnly, after: after.protectedOnly }
+            }),
+            ...callerOf(c, clientIp)
+        })
+    }
+
     /** Routes that name a connection always have the parameter; middleware typing loses that. */
     const idOf = (c: Context) => c.req.param('id') ?? ''
 
@@ -394,11 +516,15 @@ export function connectionRoutes(
             })
         }
 
-        // Of the project named, whether each may be used, and not which other projects may.
+        // Of the project named, whether each may be used, and only to who configures it: asked of every
+        // project in turn, it would tell a member which ones a connection lists.
+        const there = project && (await inProject(c.get('access'), store, project.id, clock.now()))
+        const asked = there?.permissions.has('project.configure') ? project : undefined
         const rows = await store.listConnections({ orgId })
+        const own = manages(c.get('access'))
         const items = rows.map((row) => ({
-            ...view(row),
-            ...(project && { projectMayUse: !connectionRefusal(row, project.id, 'not_judged') })
+            ...view(row, own),
+            ...(asked && { projectMayUse: !connectionRefusal(row, asked.id, 'not_judged') })
         }))
 
         return c.json({ items } satisfies z.infer<typeof api.connectionList>)
@@ -409,7 +535,7 @@ export function connectionRoutes(
         const { orgId } = c.get('access')
         const row = await store.getConnection({ orgId }, idOf(c))
 
-        return row ? c.json(view(row)) : notFound(c)
+        return row ? c.json(view(row, manages(c.get('access')))) : notFound(c)
     })
 
     app.post('/', describe(api.create, createBody))
@@ -458,6 +584,16 @@ export function connectionRoutes(
             return invalid(c, `Some settings do not fit ${manifest.displayName} connections.`, misfits)
         }
 
+        const open: ConnectionLimits = { projectIds: null, protectedOnly: false }
+        const limits: ConnectionLimits = {
+            projectIds: keptProjectIds(body.value.projectIds) ?? null,
+            protectedOnly: body.value.protectedOnly ?? false
+        }
+        const projects = limits.projectIds?.length ? await projectsOf(orgId) : []
+        const unknownProject = unknownProjects(c, projects, limits.projectIds ?? [])
+
+        if (unknownProject) return unknownProject
+
         const id = ids.next()
         const secrets = Object.entries(body.value.secrets ?? {}).map(([secretName, value]) =>
             seal(orgId, secretName, 1, value)
@@ -473,7 +609,8 @@ export function connectionRoutes(
                 connectorVersion: manifest.version,
                 createdBy: session.user.id,
                 now: clock.now(),
-                secrets
+                secrets,
+                ...limits
             })
         } catch (error) {
             if (isConnectionNameClash(error)) {
@@ -498,7 +635,9 @@ export function connectionRoutes(
             secretsWritten: secrets.map((item) => item.name),
             ...callerOf(c, clientIp)
         })
-        return c.json(view(row), 201)
+        // A new connection had no limit, so one made with any is recorded as limited too.
+        limited(c, row, projects, open, limits)
+        return c.json(view(row, true), 201)
     })
 
     app.patch('/:id', describe(api.update, updateBody))
@@ -643,15 +782,40 @@ export function connectionRoutes(
             }
         }
 
+        // The limits as they would be, judged against the ones stored, whose version the write names.
+        const limits: ConnectionLimits = {
+            projectIds:
+                body.value.projectIds === undefined
+                    ? current.projectIds
+                    : (keptProjectIds(body.value.projectIds) ?? null),
+            protectedOnly: body.value.protectedOnly ?? current.protectedOnly
+        }
+        const lists = !sameProjects(current.projectIds, limits.projectIds)
+        const protects = current.protectedOnly !== limits.protectedOnly
+
         // Nothing to change: answered as it is, so it neither moves the version under someone else's edit
         // nor reads as an update.
-        if (
+        const edited = !(
             (body.value.name === undefined || body.value.name === current.name) &&
             (config === undefined || sameJson(config, current.config)) &&
             put.length === 0 &&
             remove.length === 0
-        ) {
-            return c.json(view(current))
+        )
+
+        if (!edited && !lists && !protects) {
+            return c.json(view(current, true))
+        }
+
+        const projects = lists || protects ? await projectsOf(orgId) : []
+        const unknownProject = unknownProjects(c, projects, lists ? (limits.projectIds ?? []) : [])
+
+        if (unknownProject) return unknownProject
+
+        if (loosens(current, limits) && !isFresh(c.get('access').session, clock.now())) {
+            const what = 'Loosening who may use a connection'
+            const refusal = await stepUpRefusal(options.auth, session.user.id, what, 'send it again')
+
+            return problem(c, wordedStepUp(refusal, 'limits'))
         }
 
         // Sent as it is stored, it is not a change: the last test still holds.
@@ -681,6 +845,8 @@ export function connectionRoutes(
                     ...settings,
                     put,
                     remove,
+                    ...(lists && { projectIds: limits.projectIds }),
+                    ...(protects && { protectedOnly: limits.protectedOnly }),
                     by: session.user.id,
                     now: clock.now()
                 }
@@ -709,23 +875,24 @@ export function connectionRoutes(
         // Told before the read below: they are gone whatever it finds.
         tellRemoved(c, current.id, result.projectSecrets)
 
+        // As are these: what was saved is recorded even where the connection is deleted meanwhile.
+        if (edited) {
+            options.onEvent?.({
+                type: 'connection.updated',
+                connectionId: current.id,
+                orgId,
+                actor: `user:${session.user.id}`,
+                kind: current.kind,
+                secretsWritten: put.map((item) => item.name),
+                secretsRemoved: remove,
+                ...callerOf(c, clientIp)
+            })
+        }
+        limited(c, { id: current.id, name: body.value.name ?? current.name }, projects, current, limits)
+
         const row = await store.getConnection({ orgId }, current.id)
 
-        if (!row) {
-            return notFound(c)
-        }
-
-        options.onEvent?.({
-            type: 'connection.updated',
-            connectionId: current.id,
-            orgId,
-            actor: `user:${session.user.id}`,
-            kind: current.kind,
-            secretsWritten: put.map((item) => item.name),
-            secretsRemoved: remove,
-            ...callerOf(c, clientIp)
-        })
-        return c.json(view(row))
+        return row ? c.json(view(row, true)) : notFound(c)
     })
 
     // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
@@ -804,7 +971,7 @@ export function connectionRoutes(
             checks: result.checks,
             checkedAt: result.checkedAt.toISOString(),
             recorded,
-            ...(tested && { connection: view(tested) })
+            ...(tested && { connection: view(tested, true) })
         } satisfies z.infer<typeof api.tested>)
     })
 

@@ -36,6 +36,9 @@ docker compose --profile sqlite pull
 docker compose --profile sqlite up -d
 ```
 
+A server of a version before the limits on who may use a connection ignores them, so do not run one beside or
+roll back to one after setting a limit.
+
 ## Or with docker run
 
 The server writes to `/data` only, so the rest of the container can be read-only. Put the settings in a file

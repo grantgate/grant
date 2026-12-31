@@ -39,6 +39,28 @@ function listed(value: unknown, t: AuditT): ReactNode {
     )
 }
 
+/** Who could use a connection: every project, or the ones listed by their slugs as they were then. */
+function projectList(value: unknown, t: AuditT): ReactNode {
+    if (value === null) return <>{t('payload.everyProject')}</>
+    if (!Array.isArray(value)) return jsonNode(value)
+
+    return listed(
+        value.map((each) => (isRecord(each) ? (each.slug ?? each.id) : each)),
+        t
+    )
+}
+
+/** A limit, from and to; anything else is shown as JSON. */
+function change(value: unknown, said: (side: unknown) => ReactNode, t: AuditT): ReactNode {
+    if (!isRecord(value) || !('before' in value) || !('after' in value)) return jsonNode(value)
+
+    return (
+        <>
+            {said(value.before)} {t('payload.became')} {said(value.after)}
+        </>
+    )
+}
+
 /** A change summary, where it is written as one; anything else is shown as JSON. */
 function changeSummary(value: unknown, t: AuditT): ReactNode {
     if (!isRecord(value)) return jsonNode(value)
@@ -126,6 +148,10 @@ function payloadLabel(key: string, t: AuditT): ReactNode {
             return t('payload.releaseTag')
         case 'rules':
             return t('payload.rules')
+        case 'projects':
+            return t('payload.projects')
+        case 'protectedOnly':
+            return t('payload.protectedOnly')
         case 'tag':
             return t('payload.tag')
         default:
@@ -154,6 +180,10 @@ function payloadValue(key: string, value: unknown, action: string, t: AuditT): R
             return listed(value, t)
         case 'summary':
             return changeSummary(value, t)
+        case 'projects':
+            return change(value, (side) => projectList(side, t), t)
+        case 'protectedOnly':
+            return change(value, (side) => t(side === true ? 'payload.on' : 'payload.off'), t)
         case 'source':
             return source(value, t)
         case 'expiresAt':

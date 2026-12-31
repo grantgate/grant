@@ -131,6 +131,12 @@ export const connection = z.strictObject({
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
     everyProject: z.boolean().describe('Every project may use it, also one that is created later.'),
+    projectIds: z
+        .array(z.string())
+        .nullable()
+        .optional()
+        .describe('For owners and admins: the projects that may use it, null for every project.'),
+    protectedOnly: z.boolean().describe('Its actions are sent only to protected environments.'),
     // Where the service sends this connection's events; null for a connector that takes none.
     hookUrl: z.string().nullable(),
     // Never a value: which secrets are kept, and which version of each.
@@ -167,7 +173,9 @@ export const connectionList = z.strictObject({
             projectMayUse: z
                 .boolean()
                 .optional()
-                .describe('In the list asked with `?project=`: whether that project may use the connection.')
+                .describe(
+                    'In the list asked with `?project=`, for who configures that project: whether it may use the connection.'
+                )
         })
     )
 })
@@ -186,7 +194,8 @@ export const list: RouteDoc = {
     query: [
         {
             name: 'project',
-            description: 'The id or slug of a project: says of each connection whether it may use it.'
+            description:
+                'The id or slug of a project: says of each connection whether it may use it, to who configures it.'
         }
     ],
     answers: { 200: connectionList },
@@ -215,7 +224,7 @@ export const update: RouteDoc = {
     caller: 'member',
     answers: { 200: connection },
     errors: {
-        403: ['auth.forbidden'],
+        403: ['auth.forbidden', 'auth.step_up_required', 'auth.passkey_required', 'auth.passkey_unavailable'],
         404: ['not_found'],
         409: ['connection.changed', 'connection.name_taken', 'connection.project_secrets']
     }
