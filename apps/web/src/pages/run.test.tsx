@@ -61,6 +61,8 @@ const event = (createdAt: string, patch: Partial<RunEvent> = {}): RunEvent => ({
     createdAt,
     ...patch
 })
+/** In the year of the runs above: a day of another year is written with its year. */
+const inTheirYear = () => vi.setSystemTime('2026-12-20T12:00:00.000Z')
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 const justNow = () => new Date(Date.now() - 5000).toISOString()
 const unsent = {
@@ -106,6 +108,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+    vi.useRealTimers()
     await chooseLocale('en', false)
 })
 
@@ -128,6 +131,7 @@ const note = () => text('.note__title')
 
 describe('the page of a run', () => {
     it('says what runs where, how far it came, what it was given and where to look', async () => {
+        inTheirYear()
         await open({
             reason: 'Holiday campaign',
             inputs: [
@@ -276,6 +280,7 @@ describe('the page of a run', () => {
     })
 
     it('says a run cancelled before it was sent never was', async () => {
+        inTheirYear()
         await open({ status: 'cancelled', ...unsent })
 
         expect(text('.runhead__clock')).toMatch(/^Not sentTue 8 Dec, /)
@@ -300,6 +305,7 @@ describe('the page of a run', () => {
     })
 
     it('gives the day wherever a run crosses into another', async () => {
+        inTheirYear()
         await open({ startedAt: '2026-12-10T09:00:10.000Z', finishedAt: '2026-12-11T09:02:58.000Z' })
 
         // Asked on the 8th, sent on the 10th, ended on the 11th.
