@@ -31,7 +31,7 @@
             },
             "secrets": {
                 "title": "ต้องมีสิทธิ์ secret.write",
-                "detail": "เฉพาะ project admin และ builder ของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
+                "detail": "เฉพาะผู้ดูแลโปรเจกต์และ `builder` ของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
             }
         },
         "session_changed": {
@@ -507,6 +507,10 @@
         "secret_project": {
             "title": "ไม่พบโปรเจกต์",
             "detail": "ไม่มีโปรเจกต์นี้ในองค์กร"
+        },
+        "secret_connection": {
+            "title": "ไม่พบ Connection",
+            "detail": "ไม่มี Connection นี้ในองค์กร"
         }
     },
     "validation": {
@@ -522,6 +526,14 @@
             "reason": {
                 "title": "ต้องกรอกเหตุผล",
                 "detail": "กรอกเหตุผลอย่างน้อย {min} ตัวอักษรก่อนรัน Action นี้"
+            },
+            "secret": {
+                "title": "Secret ไม่ถูกต้อง",
+                "detail": "ยังไม่บันทึกอะไร แก้ส่วนที่ระบุไว้ใน errors"
+            },
+            "secret_name": {
+                "title": "ชื่อ Secret ไม่ถูกต้อง",
+                "detail": "ชื่อยาวไม่เกิน 64 ตัว ใช้อักษรอังกฤษตัวใหญ่ ตัวเลข และ _ โดยขึ้นต้นด้วยตัวอักษร เช่น API_TOKEN"
             }
         }
     },
@@ -534,6 +546,10 @@
             "decision": {
                 "title": "โปรเจกต์ถูก Archive",
                 "detail": "อนุมัติ Run นี้ไม่ได้ขณะโปรเจกต์ถูก Archive ให้ปฏิเสธหรือยกเลิก Run หรือกู้คืนโปรเจกต์"
+            },
+            "secret": {
+                "title": "โปรเจกต์ถูก Archive แล้ว",
+                "detail": "โปรเจกต์ {slug} ถูก Archive จึงเปลี่ยน Secret ไม่ได้ กู้คืนโปรเจกต์ก่อน"
             }
         }
     },
@@ -1370,6 +1386,10 @@
             "run": {
                 "title": "คำขอรันใหญ่เกินไป",
                 "detail": "ส่ง input และข้อมูลของ Run รวมกันได้ไม่เกิน 64 KB"
+            },
+            "secret": {
+                "title": "ข้อมูลที่ส่งใหญ่เกินไป",
+                "detail": "คำขอตั้ง Secret ต้องไม่เกิน {max} KB"
             }
         }
     },
@@ -1388,6 +1408,29 @@
             "title": "โปรเจกต์เก็บ Secret ของที่อยู่นี้อยู่",
             "detail": "การเปลี่ยนที่อยู่จะลบค่า Secret ที่โปรเจกต์เก็บไว้สำหรับ Connection นี้ (ค่า {values} รายการ จากโปรเจกต์ {projects} รายการ) จึงยังไม่บันทึกอะไร",
             "hint": "ถ้าต้องการลบแล้วบันทึก ให้ส่งการเปลี่ยนอีกครั้งพร้อม \"confirmRemovedProjectSecrets\": {values} จากนั้นแต่ละโปรเจกต์ต้องตั้งค่าใหม่"
+        },
+        "changed": {
+            "secret": {
+                "title": "Connection ถูกเปลี่ยน",
+                "detail": "Connection ถูกเปลี่ยนหลังจากที่คุณเปิดดู และที่อยู่อาจเป็นที่อื่นแล้ว จึงยังไม่บันทึกอะไร",
+                "hint": "ตรวจที่อยู่ของ Connection แล้วบันทึกอีกครั้ง"
+            }
+        }
+    },
+    "secret": {
+        "invalid": {
+            "value": {
+                "message": "ค่าต้องเป็นข้อความยาว 1 ตัวอักษรถึง {max} KB และไม่มี surrogate pair ครึ่งเดียว"
+            },
+            "connection": {
+                "message": "ส่ง rowVersion ของ Connection ตามที่คุณเห็น"
+            },
+            "replaces": {
+                "message": "ส่ง null ถ้าชื่อนี้ยังไม่มีค่า หรือส่ง id, version และ fingerprint ของค่าที่คุณเห็น"
+            },
+            "body": {
+                "message": "ส่งเฉพาะ value, connectionRowVersion และ replaces"
+            }
         }
     }
 }
