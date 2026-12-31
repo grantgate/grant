@@ -17,12 +17,19 @@ import {
     releasePlaces
 } from '@grantgate/core'
 import type { GuardedCallbackResultStore, ProjectRow, ReleaseStore, RunReadStore } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { type ConfigToolPorts, configInvalid, configurableProject, triedConfig } from './config-tools.ts'
+import {
+    type ConfigToolPorts,
+    configInvalid,
+    configurableProject,
+    INVALID,
+    triedConfig
+} from './config-tools.ts'
 import { NO_ID, sampleRelease } from './dry-run-sample.ts'
 import { problem } from './problem.ts'
 import { CONFIG_BODY_LIMIT } from './project-config.ts'
@@ -197,7 +204,9 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
         revisionId: string | null
     ) {
         const releases: ReleaseRecord[] = []
-        const warnings = project.archived ? [ARCHIVED] : []
+        const warnings: Array<{ message: string; words?: Words }> = project.archived
+            ? [said('project.archived.rules_test', { message: ARCHIVED })]
+            : []
         const known = config.releaseTypes.map(({ id }) => id)
         const unknown = (releaseTypes ?? []).flatMap((id, index) =>
             known.includes(id)
@@ -221,7 +230,10 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             if (tooLarge) {
                 return configInvalid(
                     c,
-                    'The patterns that match a tag are over what a configuration may have, so the sample was not made. Correct this first, or leave the sample out.',
+                    said('config.invalid.sample_patterns', {
+                        title: INVALID,
+                        detail: 'The patterns that match a tag are over what a configuration may have, so the sample was not made. Correct this first, or leave the sample out.'
+                    }),
                     [tooLarge]
                 )
             }
@@ -284,7 +296,8 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             revisionId,
             releases: tested,
             rules,
-            warnings
+            warnings: warnings.map(({ message }) => message),
+            warningWords: warnings.map(({ words }) => words ?? null)
         } satisfies z.infer<typeof api.rulesTested>)
     }
 
@@ -336,7 +349,10 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
                 if (!parsed.config) {
                     return configInvalid(
                         c,
-                        'The document cannot be read as a configuration, so no rule was tried. Fix these errors first.',
+                        said('config.invalid.rule_document', {
+                            title: INVALID,
+                            detail: 'The document cannot be read as a configuration, so no rule was tried. Fix these errors first.'
+                        }),
                         parsed.issues
                     )
                 }

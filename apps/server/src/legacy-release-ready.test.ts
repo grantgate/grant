@@ -710,7 +710,13 @@ describe('release-ready', () => {
             message: 'the older release route announced a release with warnings',
             project: 'web',
             tag: 'v1.2.3',
-            warnings: [{ field: 'build', message: expect.stringContaining('default') }]
+            warnings: [
+                {
+                    field: 'build',
+                    message: expect.stringContaining('default'),
+                    words: { id: 'release.default_unfit.number' }
+                }
+            ]
         })
     })
 

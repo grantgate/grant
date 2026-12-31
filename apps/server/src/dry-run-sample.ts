@@ -7,6 +7,7 @@ import {
     type AnnounceError,
     announceRelease,
     type Clock,
+    type FieldIssue,
     type ReleaseRecord,
     type ReleaseRepository
 } from '@grantgate/core'
@@ -49,7 +50,9 @@ export async function sampleRelease(
         actor: string
         clock: Clock
     }
-): Promise<{ ok: true; release: ReleaseRecord; warnings: string[] } | { ok: false; error: AnnounceError }> {
+): Promise<
+    { ok: true; release: ReleaseRecord; warnings: FieldIssue[] } | { ok: false; error: AnnounceError }
+> {
     let made: ReleaseRecord | undefined
     // Holds what the announcement would have written, and nothing else: there is no release before it.
     const releases: ReleaseRepository = {
@@ -91,5 +94,5 @@ export async function sampleRelease(
     if (!result.ok) return { ok: false, error: result.error }
     if (!made) throw new Error('A sample release was not made.')
 
-    return { ok: true, release: made, warnings: result.warnings.map(({ message }) => message) }
+    return { ok: true, release: made, warnings: result.warnings }
 }

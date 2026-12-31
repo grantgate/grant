@@ -3,6 +3,7 @@
 import { RELEASE_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { words } from './words.docs.ts'
 
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()])
 
@@ -38,7 +39,7 @@ export const release = z.strictObject({
 export const announced = z.strictObject({
     outcome: z.enum(['created', 'unchanged', 'updated', 'status_changed', 'reannounced']),
     release,
-    warnings: z.array(z.strictObject({ field: z.string(), message: z.string() }))
+    warnings: z.array(z.strictObject({ field: z.string(), message: z.string(), words: words.optional() }))
 })
 
 export const announce: RouteDoc = {

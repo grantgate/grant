@@ -7,6 +7,7 @@ import { Link } from '@tanstack/react-router'
 import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TriedTag } from '../api.ts'
+import { kept } from '../said.tsx'
 import { type Mark, type Table, type Tried, type TriedRow, tableOf } from '../tried.ts'
 import type { CheckView } from './rule-check.ts'
 
@@ -100,9 +101,9 @@ export function RuleTester({
                         </p>
                     )}
                     {sampleMatches &&
-                        tried?.warnings.map((warning) => (
+                        tried?.warnings.map((warning, at) => (
                             <p key={warning} className="soft">
-                                {warning}
+                                {kept(tried.warningWords?.[at], 'message', warning)}
                             </p>
                         ))}
                     <Releases project={project} table={table} showClash={sampleMatches}>

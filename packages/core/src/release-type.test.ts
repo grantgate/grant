@@ -197,7 +197,12 @@ describe('matchReleaseType', () => {
         expect(match([brokenCalver], 'c1.2')).toMatchObject({
             reason: 'invalid_pattern',
             types: [
-                { type: 'calver', part: 'version format', message: expect.stringMatching(/calverFormat/) }
+                {
+                    type: 'calver',
+                    part: 'version format',
+                    message: expect.stringMatching(/calverFormat/),
+                    words: { id: expect.stringMatching(/^CFG-103\.calver_/) }
+                }
             ]
         })
         // The broken type might have been the one: the tag is not handed to another type that matches.
@@ -217,7 +222,14 @@ describe('matchReleaseType', () => {
             )
         ).toMatchObject({
             reason: 'invalid_pattern',
-            types: [{ type: 'groups', part: 'version format', message: expect.stringMatching(/named group/) }]
+            types: [
+                {
+                    type: 'groups',
+                    part: 'version format',
+                    message: expect.stringMatching(/named group/),
+                    words: { id: 'release.version_group' }
+                }
+            ]
         })
     })
 
@@ -265,7 +277,15 @@ describe('resolveFields', () => {
         const resolved = resolveFields([field({ default: '{{ release.tag | nope }}' })], {}, { tag: 'v1' })
 
         expect(resolved.fields).toEqual({})
-        expect(resolved.warnings).toEqual([expect.objectContaining({ field: 'artifact' })])
+        const [warning] = resolved.warnings
+        const why = warning?.message.replace('default could not render: ', '')
+        expect(resolved.warnings).toEqual([
+            {
+                field: 'artifact',
+                message: `default could not render: ${why}`,
+                words: { id: 'release.default_not_rendered', params: { why } }
+            }
+        ])
     })
 
     it('lists missing required fields', () => {
@@ -381,6 +401,37 @@ describe('resolveFields', () => {
         expect(resolved).toMatchObject({ fields: {}, issues: [], warnings: [{ field: 'artifact' }] })
     })
 
+    it.each([
+        ['long', { type: 'text' }, 'a'.repeat(2001), { max: 2000 }],
+        ['unsafe', { type: 'text' }, 'a\u0001', undefined],
+        ['url', { type: 'url' }, 'v1', undefined],
+        ['number', { type: 'number' }, 'v1', undefined],
+        [
+            'enum',
+            { type: 'enum', options: ['internal', 'public'] },
+            'v1',
+            { options: ['internal', 'public'] }
+        ],
+        ['image_ref', { type: 'image_ref' }, 'not an image', undefined],
+        ['json_size', { type: 'json' }, 'a'.repeat(17_000), { kb: 16 }],
+        ['json_unsafe', { type: 'json' }, 'a\u0000', undefined],
+        ['datetime', { type: 'datetime' }, 'v1', undefined]
+    ] as const)('names the warning of a default that is %s', (name, def, tag, params) => {
+        const { warnings } = resolveFields(
+            [field({ ...def, default: '{{ release.tag }}' } as Parameters<typeof field>[0])],
+            {},
+            { tag }
+        )
+
+        expect(warnings).toEqual([
+            {
+                field: 'artifact',
+                message: expect.stringMatching(/^default must /),
+                words: { id: `release.default_unfit.${name}`, ...(params && { params }) }
+            }
+        ])
+    })
+
     it('warns about a field the type does not have', () => {
         expect(
             resolveFields(
@@ -391,7 +442,11 @@ describe('resolveFields', () => {
                 {}
             ).warnings
         ).toEqual([
-            { field: 'artifcat', message: 'artifcat is not a field of this release type and was ignored' }
+            {
+                field: 'artifcat',
+                message: 'artifcat is not a field of this release type and was ignored',
+                words: { id: 'release.field_unknown', params: { field: 'artifcat' } }
+            }
         ])
         expect(
             resolveFields(

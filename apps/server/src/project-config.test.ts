@@ -1314,6 +1314,7 @@ describe('projects and their configuration over HTTP', () => {
             expect(await refused.json()).toMatchObject({
                 code: 'config.invalid',
                 detail: expect.stringContaining('no tag was tested'),
+                words: { id: 'config.invalid.tag_patterns' },
                 errors: [{ code: 'CFG-409', path: 'releaseTypes[web-3].matching.tagPattern.value' }]
             })
             // What is published is tested as before.
@@ -1481,12 +1482,21 @@ describe('projects and their configuration over HTTP', () => {
         it.each([
             [
                 { kind: 'ci_run', source: 'app', workflow: 'build.yml' },
-                'does not detect releases from `ci_run`'
+                'does not detect releases from `ci_run`',
+                'release.tag_test.undetected'
             ],
-            [{ kind: 'scm_tag', source: 'app' }, 'does not detect releases from `scm_tag`'],
-            [{ kind: 'api', source: 'app' }, 'An announcement names no `source`'],
-            [{ kind: 'manual', workflow: 'build.yml' }, 'A release made by hand names no `workflow`']
-        ])('says that no release comes from %o, though a type takes the tag', async (source, said) => {
+            [
+                { kind: 'scm_tag', source: 'app' },
+                'does not detect releases from `scm_tag`',
+                'release.tag_test.undetected'
+            ],
+            [{ kind: 'api', source: 'app' }, 'An announcement names no `source`', 'release.tag_test.fields'],
+            [
+                { kind: 'manual', workflow: 'build.yml' },
+                'A release made by hand names no `workflow`',
+                'release.tag_test.fields'
+            ]
+        ])('says that no release comes from %o, though a type takes the tag', async (source, said, id) => {
             const owner = person('owner')
             await drafted(owner, type('web', 'v*', { detection: { sources: [source] } }))
 
@@ -1497,6 +1507,7 @@ describe('projects and their configuration over HTTP', () => {
 
             expect(answer.results[0]).toMatchObject({ type: 'web', refusal: null })
             expect(answer.warning).toContain(said)
+            expect(answer).toMatchObject({ warningWords: { message: [{ id }] } })
         })
 
         it.each(['api', 'manual'])(
@@ -1511,6 +1522,11 @@ describe('projects and their configuration over HTTP', () => {
 
                 expect(answer.results[0]).toMatchObject({ type: 'web', refusal: null })
                 expect(answer.warning).toContain('says no `conclusion`, so it was left out')
+                expect(answer).toMatchObject({
+                    warningWords: {
+                        message: [{ id: 'release.tag_test.conclusion', params: { sender: kind } }]
+                    }
+                })
             }
         )
 
@@ -1574,7 +1590,11 @@ describe('projects and their configuration over HTTP', () => {
             await write(owner, { schemaVersion: SCHEMA_VERSION, project: { slug: 'web', name: 'Web' } })
             const unread = await test(owner, { tags: ['v1'] })
             expect(unread.status).toBe(422)
-            expect(await unread.json()).toMatchObject({ code: 'config.invalid', errors: expect.any(Array) })
+            expect(await unread.json()).toMatchObject({
+                code: 'config.invalid',
+                words: { id: 'config.invalid.tried' },
+                errors: expect.any(Array)
+            })
 
             await write(owner, documentOf(), await tagOf(owner))
             const revisionId = await (async () => {
@@ -1584,7 +1604,17 @@ describe('projects and their configuration over HTTP', () => {
             const stored = (await store.getRevision(revisionId)) as RevisionRow
             app = build({ getPublished: async () => ({ ...stored, document: { schemaVersion: 999 } }) })
             const newer = await test(owner, { tags: ['v1'], config: 'published' })
-            expect([newer.status, await codeOf(newer)]).toEqual([409, 'config.unreadable'])
+            expect(newer.status).toBe(409)
+            const answer = (await newer.json()) as { detail: string; words: { params: { why: string } } }
+            const { why } = answer.words.params
+            expect(answer.detail.endsWith(`(schemaVersion ${stored.schemaVersion}): ${why}`)).toBe(true)
+            expect(answer).toMatchObject({
+                code: 'config.unreadable',
+                words: {
+                    id: 'config.unreadable.published',
+                    params: { project: 'web', version: stored.schemaVersion }
+                }
+            })
         })
 
         it('limits what it takes', async () => {

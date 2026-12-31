@@ -49,6 +49,7 @@ export const tested = z.strictObject({
         .describe(
             'Set when the source asked about is not one that is sent today: nothing sends a release from it, or a part of it that no sender says was left out.'
         ),
+    warningWords: joinedWords.optional().describe('What names each sentence of `warning`, in `message`.'),
     results: z.array(tagResult)
 })
 

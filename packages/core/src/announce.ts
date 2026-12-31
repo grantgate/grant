@@ -601,7 +601,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             warnings.push(
                 ...resolved.missing.map((field) => ({
                     field,
-                    message: `${field} is required before the release can be ready: it stays building until ${byHand ? 'you create it again with it' : 'an announce sends it'}`
+                    ...said('release.field_waits', {
+                        params: { field, by: byHand ? 'hand' : 'announce' },
+                        message: `${field} is required before the release can be ready: it stays building until ${byHand ? 'you create it again with it' : 'an announce sends it'}`
+                    })
                 }))
             )
         }

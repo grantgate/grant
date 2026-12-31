@@ -2,6 +2,7 @@
 // The table of the rule tester: what one rule does to each button of each release. What is offered, whose
 // recommendation shows and why another came to nothing is the server's to say; this puts it in words.
 
+import type { Words } from '@grantgate/words'
 import type { TFunction } from 'i18next'
 import { actionsOf, environmentsOf, inShownOrder, releaseTypesOf } from './action-facts.ts'
 import type { Judged, TestedPlace, TestedRelease, TriedTag } from './api.ts'
@@ -13,6 +14,8 @@ import { ruleName, rulesOf } from './rule-words.ts'
 export interface Tried {
     releases: TestedRelease[]
     warnings: string[]
+    /** What names each of `warnings`, in their order. */
+    warningWords?: Array<Words | null> | undefined
     document: unknown
     /** The tag typed by hand that was asked about, and why it is no release. */
     sample?: TriedTag | undefined

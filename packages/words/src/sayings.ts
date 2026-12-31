@@ -1253,5 +1253,36 @@ export const SAYINGS = {
     'config.unreadable.compare': { fields: hinted, params: {} },
     'config.unreadable.compare_newer': { fields: hinted, params: { version: 'number', supported: 'number' } },
     'config.compare_unavailable': { fields: titled, params: {} },
-    'config.history_unavailable': { fields: titled, params: {} }
+    'config.history_unavailable': { fields: titled, params: {} },
+    // What a tester says of a configuration it cannot try.
+    'config.invalid.tried': { fields: titled, params: {} },
+    'config.invalid.tag_patterns': { fields: titled, params: {} },
+    'config.invalid.sample_patterns': { fields: titled, params: {} },
+    'config.invalid.route_document': { fields: titled, params: {} },
+    'config.invalid.rule_document': { fields: titled, params: {} },
+    'config.unreadable.published': {
+        fields: hinted,
+        params: { project: 'string', version: 'number', why: 'quoted' }
+    },
+    // A release type whose version cannot be read, and a field whose default cannot be made.
+    'release.version_group': { fields: message, params: {} },
+    'release.default_not_rendered': { fields: message, params: { why: 'quoted' } },
+    // What a tester adds to its answer.
+    'project.archived.rules_test': { fields: message, params: {} },
+    'release.tag_test.undetected': { fields: message, params: { kind: 'string' } },
+    'release.tag_test.conclusion': { fields: message, params: { sender: ['api', 'manual'] } },
+    'release.tag_test.fields': { fields: message, params: { sender: ['api', 'manual'], fields: 'list' } },
+    'release.field_waits': { fields: message, params: { field: 'string', by: ['hand', 'announce'] } },
+    'route.unexpected_error': { fields: message, params: {} },
+    // A default that renders and does not fit its field, and a field the type does not have.
+    'release.default_unfit.long': { fields: message, params: { max: 'number' } },
+    'release.default_unfit.unsafe': { fields: message, params: {} },
+    'release.default_unfit.url': { fields: message, params: {} },
+    'release.default_unfit.number': { fields: message, params: {} },
+    'release.default_unfit.enum': { fields: message, params: { options: 'list' } },
+    'release.default_unfit.image_ref': { fields: message, params: {} },
+    'release.default_unfit.json_size': { fields: message, params: { kb: 'number' } },
+    'release.default_unfit.json_unsafe': { fields: message, params: {} },
+    'release.default_unfit.datetime': { fields: message, params: {} },
+    'release.field_unknown': { fields: message, params: { field: 'string' } }
 } as const satisfies Record<string, Saying>

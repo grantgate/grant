@@ -342,7 +342,8 @@ export const builderArea: Area = {
                     unreadable: []
                 }
             ],
-            warnings: []
+            warnings: [],
+            warningWords: []
         })),
         endpoint('POST', 'projects/shop/routes/test', routesTested, () => ({
             revisionId: 'r-1',

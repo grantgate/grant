@@ -5,6 +5,7 @@
 
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import {
     alert,
     button,
@@ -411,6 +412,33 @@ describe('sending a release', () => {
                 'It stays building until these are filled in: Image, Notes. Create it again with them, under the same tag.' +
                 'Replicas: default must be a numberNotes: default is too long'
         )
+    })
+
+    it("says in Thai why a default could not be made, the server's reason marked as English", async () => {
+        const why = 'There is no filter `nope`'
+        server.releaseMade = {
+            release: releaseAt('v1.2.3'),
+            warnings: [
+                {
+                    field: 'replicas',
+                    message: `default could not render: ${why}`,
+                    words: { id: 'release.default_not_rendered', params: { why } }
+                }
+            ]
+        }
+        await open()
+        await fill('tag', 'v1.2.3')
+        await press('Create release')
+
+        await act(async () => {
+            await chooseLocale('th', false)
+        })
+        const quoted = [...(status()?.querySelectorAll('[lang="en"]') ?? [])].map((each) => each.textContent)
+        expect(quoted).toEqual([why])
+        expect(status()?.textContent).toContain(`Replicas: สร้างค่าเริ่มต้นไม่ได้: ${why}`)
+        await act(async () => {
+            await chooseLocale('en', false)
+        })
     })
 
     it('says what became of a send once, not again on the way back', async () => {

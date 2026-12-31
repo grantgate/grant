@@ -398,7 +398,11 @@ describe('release cards', () => {
         }
 
         expect(routeEvent(config, hostile).failed).toEqual([
-            { routeId: 'broken', message: 'The route condition met an unexpected error.' }
+            {
+                routeId: 'broken',
+                message: 'The route condition met an unexpected error.',
+                words: { id: 'route.unexpected_error' }
+            }
         ])
     })
 
@@ -417,7 +421,8 @@ describe('release cards', () => {
             {
                 routeId: 'broken',
                 errorName: 'TypeError',
-                message: 'The route condition met an unexpected error.'
+                message: 'The route condition met an unexpected error.',
+                words: { id: 'route.unexpected_error' }
             }
         ])
     })

@@ -353,6 +353,23 @@ describe('the rules page in Thai', () => {
         expect(page()).toContain('หยุดตรวจชั่วคราว')
     })
 
+    it('says the warnings of a test in Thai, one without words marked as English', async () => {
+        await chooseLocale('th')
+        server.ruleTest = () =>
+            answer(200, {
+                rules: [],
+                releases: [],
+                warnings: ['The project is archived.', 'Something new.'],
+                warningWords: [{ id: 'project.archived.rules_test' }, null]
+            })
+        await open()
+        await checked()
+
+        expect(page()).toContain('โปรเจกต์นี้ Archive อยู่')
+        expect(page()).not.toContain('The project is archived.')
+        expect(window.document.querySelector('main [lang="en"]')?.textContent).toBe('Something new.')
+    })
+
     it('re-translates a rule sentence after a language switch', async () => {
         await chooseLocale('en', false)
         await open()

@@ -5,6 +5,7 @@
 import { type ConfigIssue, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import type { Context } from 'hono'
 import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -106,28 +107,47 @@ export async function triedConfig(
 
     if (parsed.config) return { ok: true, revisionId: revision.id, config: parsed.config, revision }
 
+    if (which === 'draft') {
+        return no(
+            configInvalid(
+                c,
+                said('config.invalid.tried', {
+                    title: INVALID,
+                    detail: 'The draft cannot be read as a configuration, so nothing can be tried against it. Fix these errors first.'
+                }),
+                parsed.issues
+            )
+        )
+    }
+    // Each issue's own sentence is in English here: the detail lists them as one text.
+    const why = parsed.issues.map((issue) => issue.message).join('; ')
+
     return no(
-        which === 'draft'
-            ? configInvalid(
-                  c,
-                  'The draft cannot be read as a configuration, so nothing can be tried against it. Fix these errors first.',
-                  parsed.issues
-              )
-            : problem(c, {
-                  status: 409,
-                  code: 'config.unreadable',
-                  title: 'Published configuration unreadable',
-                  detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${revision.schemaVersion}): ${parsed.issues.map((issue) => issue.message).join('; ')}`,
-                  hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
-              })
+        problem(c, {
+            status: 409,
+            code: 'config.unreadable',
+            ...said('config.unreadable.published', {
+                params: { project: project.slug, version: revision.schemaVersion, why },
+                title: 'Published configuration unreadable',
+                detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${revision.schemaVersion}): ${why}`,
+                hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
+            })
+        })
     )
 }
 
-export const configInvalid = (c: Context, detail: string, errors: readonly ConfigIssue[]) =>
+export const INVALID = 'The configuration has errors'
+
+/** `text` is what was not done, with its id where a tester page asks for it. */
+export const configInvalid = (
+    c: Context,
+    text: string | { detail: string; words: Words },
+    errors: readonly ConfigIssue[]
+) =>
     problem(c, {
         status: 422,
         code: 'config.invalid',
-        title: 'The configuration has errors',
-        detail,
+        title: INVALID,
+        ...(typeof text === 'string' ? { detail: text } : text),
         errors: [...errors]
     })

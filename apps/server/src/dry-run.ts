@@ -190,7 +190,7 @@ export function dryRunRoutes(ports: DryRunOptions): Hono {
                     })
                 }
                 release = made.release
-                warnings.push(...made.warnings)
+                warnings.push(...made.warnings.map(({ message }) => message))
             }
 
             // A made-up release has not been anywhere.
