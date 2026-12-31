@@ -116,7 +116,13 @@ const paths = (issues: ReadonlyArray<{ path: string }>) => [...new Set(issues.ma
 describe('a config whose patterns are over the cap', () => {
     const over = documentOf(bad, badGlob, spenders)
     const at = 'actions[spend-7].availability.visibleWhen'
-    const refused = { code: 'CFG-409', path: at, message: PATTERNS_TOO_LARGE, severity: 'error' }
+    const refused = {
+        code: 'CFG-409',
+        path: at,
+        message: PATTERNS_TOO_LARGE.message,
+        words: PATTERNS_TOO_LARGE.words,
+        severity: 'error'
+    }
 
     it('says so once, at the first field left out, and compiles no pattern of any field after it', () => {
         const checked = checkConfig(over, context)
@@ -300,7 +306,7 @@ describe('how much a config may hold', () => {
         ])
         // Some 84,000 instructions: a search of this text takes many seconds.
         expect(checkConfig(withDefault(long, '[ab]{0,1000}'.repeat(42)), context).errors).toMatchObject([
-            { code: 'CFG-409', path: at, message: PATTERNS_TOO_LARGE }
+            { code: 'CFG-409', path: at, message: PATTERNS_TOO_LARGE.message }
         ])
     })
 
@@ -360,7 +366,8 @@ describe('the patterns that matching a tag compiles', () => {
 
         expect((await judged(releaseTypes)).issue).toMatchObject({
             code: 'CFG-409',
-            path: 'releaseTypes[web].version.pattern'
+            path: 'releaseTypes[web].version.pattern',
+            words: { id: 'CFG-409.matching' }
         })
         expect((await judged(releaseTypes.slice(0, 3))).issue).toBeUndefined()
     })

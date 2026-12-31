@@ -3,12 +3,16 @@
 // one that cannot be is to be refused at publish, not at the first announce or run.
 
 import { type ConfigIssue, configIssue, type ProjectConfig, type Segment } from '@grantgate/config-model'
-import { checkGlobRegex, ExpressionError, globToRe2, re2GroupNames } from '@grantgate/expression'
+import { checkGlobRegex, ExpressionError, globToRe2, re2GroupNames, TOO_LARGE } from '@grantgate/expression'
+import { type Joined, said, type Words } from '@grantgate/words'
 import { isUnbound } from './executor-check.ts'
 import { type PatternCheck, patternCap } from './pattern-cap.ts'
 
+/** Why a pattern is refused: `This pattern can't be read: …`, said whole. */
+type Refusal = { message: string; words: Words | Joined }
+
 export interface PatternReading {
-    refused: Array<{ pointer: Segment[]; message: string }>
+    refused: Array<{ pointer: Segment[] } & Refusal>
     /** The inputs whose default is not to be judged by their pattern, as `action.input` by position. */
     unread: Set<string>
 }
@@ -26,50 +30,93 @@ function attempt<T>(run: () => T): Attempt<T> {
     }
 }
 
+const unreadable = (detail: string) => `This pattern can't be read: ${detail}.`
+
+/** A refusal that says why in the compiler's own words, or that a regex is too large, which Grant says. */
+function itSays(detail: string): Refusal {
+    if (detail === TOO_LARGE) return said('CFG-306.too_large', { message: unreadable(detail) })
+    const { words } = said('CFG-306.unreadable', { message: "This pattern can't be read:" })
+
+    return { message: unreadable(detail), words: { message: [words, { english: `${detail}.` }] } }
+}
+
 /** What to do about a regex that is refused, by RE2's own reason where it has one. */
-function regexDetail(pattern: string, { message, reason }: ExpressionError): string {
+function regexRefusal(pattern: string, { message, reason }: ExpressionError): Refusal {
     // A refusal without a reason, such as of a size, says why itself.
-    if (reason === undefined) return message
+    if (reason === undefined) return itSays(message)
 
     // The reason ends with the part RE2 stopped at, unless that is the whole pattern. Reading from left to
     // right, it has told the escapes and the sets apart.
-    const [, said = reason, part = pattern] = /^(.*?) `(.*)`$/.exec(reason) ?? []
+    const [, why = reason, part = pattern] = /^(.*?) `(.*)`$/.exec(reason) ?? []
 
     if (/^\(\?<?[=!]/.test(part)) {
-        return 'RE2 has no lookahead or lookbehind, such as `(?=…)`; write the pattern without it'
+        return said('CFG-306.lookaround', {
+            message: unreadable(
+                'RE2 has no lookahead or lookbehind, such as `(?=…)`; write the pattern without it'
+            )
+        })
     }
-    const [, escaped] = said === 'invalid escape sequence' ? (/^\\([1-9k])/.exec(part) ?? []) : []
+    const [, escaped] = why === 'invalid escape sequence' ? (/^\\([1-9k])/.exec(part) ?? []) : []
 
     if (escaped === 'k') {
-        return 'RE2 has no backreferences, such as `\\k<name>`; write out again what is to be matched again'
+        return said('CFG-306.named_backreference', {
+            message: unreadable(
+                'RE2 has no backreferences, such as `\\k<name>`; write out again what is to be matched again'
+            )
+        })
     }
     // In a set it is no backreference but the start of an octal escape, which RE2 takes with more digits only.
     if (escaped) {
-        return `RE2 has no backreferences, so write out again what is to be matched again instead of \`\\${escaped}\`; for the character of that number, as in a set, write \`\\x0${escaped}\``
+        return said('CFG-306.backreference', {
+            params: { n: escaped },
+            message: unreadable(
+                `RE2 has no backreferences, so write out again what is to be matched again instead of \`\\${escaped}\`; for the character of that number, as in a set, write \`\\x0${escaped}\``
+            )
+        })
     }
 
     const [count, least, most] = /^\{(\d+)(?:,(\d*))?\}/.exec(part) ?? []
 
     // Counts in the right order are refused for their number only.
-    if (said === 'invalid repeat count' && count && !(most && Number(most) < Number(least))) {
-        return `\`${count}\` asks for too many repeats: RE2 takes at most 1000, repeats inside repeats multiplied`
+    if (why === 'invalid repeat count' && count && !(most && Number(most) < Number(least))) {
+        return said('CFG-306.repeats', {
+            params: { count },
+            message: unreadable(
+                `\`${count}\` asks for too many repeats: RE2 takes at most 1000, repeats inside repeats multiplied`
+            )
+        })
     }
 
-    return `RE2 reports ${reason}; correct the pattern`
+    return said('CFG-306.re2', {
+        params: { reason },
+        message: unreadable(`RE2 reports ${reason}; correct the pattern`)
+    })
 }
 
-function globDetail({ code, message, reason }: ExpressionError): string {
+function globRefusal({ code, message, reason }: ExpressionError): Refusal {
     // Only a bracket that is not closed is refused before the regex of a glob is compiled.
-    if (code === 'EXP-403') return 'a `[` has no `]` after it; close it, or write `[[]` for a `[` itself'
+    if (code === 'EXP-403') {
+        return said('CFG-306.bracket', {
+            message: unreadable('a `[` has no `]` after it; close it, or write `[[]` for a `[` itself')
+        })
+    }
     // All else in a glob is taken as written, so what RE2 cannot read is a set.
     if (reason !== undefined) {
-        return 'what stands between `[` and `]` is no set of characters, such as `[a-z]` or `[!0-9]`'
+        return said('CFG-306.set', {
+            message: unreadable(
+                'what stands between `[` and `]` is no set of characters, such as `[a-z]` or `[!0-9]`'
+            )
+        })
     }
     if (message.startsWith('Regex is longer than')) {
-        return 'this glob is too long: the regex it makes may have at most 512 characters; write a shorter one'
+        return said('CFG-306.glob_long', {
+            message: unreadable(
+                'this glob is too long: the regex it makes may have at most 512 characters; write a shorter one'
+            )
+        })
     }
 
-    return message
+    return itSays(message)
 }
 
 /** `requireBound` is false where placeholders may still be bound: a pattern that is one is left unread. */
@@ -87,8 +134,7 @@ export function readPatterns(
     const compiled = new Map<string, Attempt<string[]>>()
     const globbed = new Map<string, Attempt<string[]>>()
 
-    const cannot = (pointer: Segment[], detail: string) =>
-        refused.push({ pointer, message: `This pattern can't be read: ${detail}.` })
+    const cannot = (pointer: Segment[], refusal: Refusal) => refused.push({ pointer, ...refusal })
 
     /** What `ask` answers of `regex`, or its refusal; nothing where the cap left it out. */
     const compile = (
@@ -109,7 +155,7 @@ export function readPatterns(
     const regex = (pointer: Segment[], pattern: string) => {
         const read = unbound(pattern) ? undefined : compile(pointer, pattern)
 
-        if (read && 'error' in read) cannot(pointer, regexDetail(pattern, read.error))
+        if (read && 'error' in read) cannot(pointer, regexRefusal(pattern, read.error))
 
         return read
     }
@@ -126,7 +172,7 @@ export function readPatterns(
                       return []
                   })
 
-        if (read && 'error' in read) cannot(pointer, globDetail(read.error))
+        if (read && 'error' in read) cannot(pointer, globRefusal(read.error))
     }
 
     for (const [t, type] of config.releaseTypes.entries()) {
@@ -146,7 +192,11 @@ export function readPatterns(
             if (read && 'value' in read && !read.value.some((name) => name === 'major' || name === 'value')) {
                 cannot(
                     pointer,
-                    'RE2 finds no group named `major` or `value` in it, so no tag would have a version; write one, such as `(?P<major>\\d+)`'
+                    said('CFG-306.groups', {
+                        message: unreadable(
+                            'RE2 finds no group named `major` or `value` in it, so no tag would have a version; write one, such as `(?P<major>\\d+)`'
+                        )
+                    })
                 )
             }
         }
@@ -171,8 +221,10 @@ export function readPatterns(
     return { refused, unread }
 }
 
-const MATCHING_TOO_LARGE =
-    'The tag, branch and version patterns here are too many or too large together to match a tag by. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first.'
+const MATCHING_TOO_LARGE = said('CFG-409.matching', {
+    message:
+        'The tag, branch and version patterns here are too many or too large together to match a tag by. Shorten some or take some out, those with `(?i)` and wide ranges, or large counts such as `{1000}`, first.'
+})
 
 /**
  * CFG-409 where what matching a tag compiles (the tag, branch and version patterns of every release type) is

@@ -34,6 +34,7 @@ import {
     parseTemplate,
     type Target
 } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { conditionListCheck } from './condition-lists.ts'
 import { type ConditionPlace, conditionNameCheck, reasonNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
@@ -507,9 +508,9 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
     const patterns = readPatterns(config, requireBound, cap)
 
-    for (const { pointer, message } of patterns.refused) {
+    for (const refusal of patterns.refused) {
         // Published before anything compiled them, so the new draft is to repair them.
-        report(configIssue(config, 'CFG-306', pointer, message), true)
+        report(configIssue(config, 'CFG-306', refusal.pointer, refusal), true)
     }
 
     for (const [a, action] of config.actions.entries()) {
@@ -599,15 +600,12 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     }
 
     if (jsonByteLength(config) > LIMITS.documentBytes) {
-        issues.push(
-            configIssue(
-                null,
-                'CFG-407',
-                [],
-                `The configuration with defaults exceeds ${LIMITS.documentBytes / 1024} KiB. Shorten it before publishing.`,
-                { normalized: true }
-            )
-        )
+        const kb = LIMITS.documentBytes / 1024
+        const tooLarge = said('CFG-407.normalized', {
+            params: { kb },
+            message: `The configuration with defaults exceeds ${kb} KiB. Shorten it before publishing.`
+        })
+        issues.push(configIssue(null, 'CFG-407', [], tooLarge, { normalized: true }))
     }
 
     const moved = (issue: ConfigIssue): ConfigIssue =>

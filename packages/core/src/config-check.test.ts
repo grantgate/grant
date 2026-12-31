@@ -426,7 +426,10 @@ describe('preparePublish', () => {
             errors: [{ code: 'CFG-407', message: expect.stringContaining('with defaults') }]
         })
         expect(checkConfig(document, context).errors).toContainEqual(
-            expect.objectContaining({ code: 'CFG-407' })
+            expect.objectContaining({
+                code: 'CFG-407',
+                words: { id: 'CFG-407.normalized', params: { kb: LIMITS.documentBytes / 1024 } }
+            })
         )
         document.variables.pop()
         expect(preparePublish(document, undefined, approval)).toMatchObject({ ok: true })

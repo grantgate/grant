@@ -105,6 +105,12 @@ const sourceAdvice = ['listed', 'add', 'source', 'workflow', 'both'] as const
 /** And before a person can create one, where that is offered at all. */
 const manualAdvice = [...sourceAdvice, 'none'] as const
 
+/** The kinds of value a condition compares, and of the items of a list of them. */
+const valueKinds = ['string', 'number', 'bool', 'timestamp', 'duration', 'list', 'map', 'null'] as const
+const itemKinds = [...valueKinds, 'none'] as const
+/** A side of a comparison: written out, or `the list`, or `the other side`. */
+const sideNamed = ['code', 'list', 'other'] as const
+
 export const SAYINGS = {
     // Why a button cannot be pressed.
     'auth.forbidden.action_run': { fields: titled, params: {} },
@@ -762,5 +768,68 @@ export const SAYINGS = {
     'condition.effect.warned': { fields: message, params: { actions: 'list' } },
     'condition.effect.approval': { fields: message, params: { actions: 'list' } },
     'condition.effect.not_recommended': { fields: message, params: { actions: 'list' } },
-    'condition.reason_so': { fields: message, params: { written: ['default', 'nothing'] } }
+    'condition.reason_so': { fields: message, params: { written: ['default', 'nothing'] } },
+    // Of the types a condition compares (EXP-120, CFG-302).
+    'types.side': {
+        fields: message,
+        params: {
+            code: 'string',
+            what: sideNamed,
+            kind: valueKinds,
+            items: itemKinds,
+            lead: ['none', 'and']
+        }
+    },
+    'types.and_keys': { fields: message, params: { code: 'string', what: sideNamed } },
+    'types.holds': { fields: message, params: { code: 'string', what: sideNamed, items: valueKinds } },
+    'types.never_in': { fields: message, params: {} },
+    'types.not_found': { fields: message, params: { code: 'string', what: sideNamed } },
+    'types.unordered': { fields: message, params: { op: 'string' } },
+    'types.never': {
+        fields: message,
+        params: { op: 'string', answer: ['true', 'false'], unset: ['yes', 'no'] }
+    },
+    'types.since': { fields: message, params: {} },
+    'types.same': { fields: message, params: {} },
+    'types.write': { fields: message, params: { code: 'string' } },
+    'EXP-120.no_environment': { fields: message, params: { id: 'string', shown: ['yes', 'no'] } },
+    'CFG-302': {
+        fields: message,
+        params: {
+            name: 'string',
+            kind: valueKinds,
+            since: ['yes', 'no'],
+            rest: ['yes', 'no'],
+            instead: ['list', 'map', 'other']
+        }
+    },
+    // Of a value that may be null (EXP-121).
+    'nulls.under': { fields: message, params: { list: 'string', name: 'string' } },
+    'nulls.taken': { fields: message, params: { name: 'string', by: 'string', named: ['yes', 'no'] } },
+    'nulls.or': { fields: message, params: {} },
+    // Of the lists of a release, which may be left out or cut (EXP-123).
+    'EXP-123.compared': {
+        fields: message,
+        params: { fact: 'string', list: ['authors', 'changes'], op: 'string' }
+    },
+    'EXP-123.present': { fields: message, params: { fact: 'string', list: ['authors', 'changes'] } },
+    'EXP-123.missed': { fields: message, params: { max: 'number' } },
+    'EXP-123.past': { fields: message, params: { max: 'number' } },
+    'lists.guard_rule': { fields: message, params: {} },
+    'lists.guard_shown': { fields: message, params: {} },
+    // Why a pattern or a glob cannot be read (CFG-306), and patterns that are too much together (CFG-409).
+    'CFG-306.unreadable': { fields: message, params: {} },
+    'CFG-306.too_large': { fields: message, params: {} },
+    'CFG-306.lookaround': { fields: message, params: {} },
+    'CFG-306.named_backreference': { fields: message, params: {} },
+    'CFG-306.backreference': { fields: message, params: { n: 'string' } },
+    'CFG-306.repeats': { fields: message, params: { count: 'string' } },
+    'CFG-306.re2': { fields: message, params: { reason: 'string' } },
+    'CFG-306.bracket': { fields: message, params: {} },
+    'CFG-306.set': { fields: message, params: {} },
+    'CFG-306.glob_long': { fields: message, params: {} },
+    'CFG-306.groups': { fields: message, params: {} },
+    'CFG-409.patterns': { fields: message, params: {} },
+    'CFG-409.matching': { fields: message, params: {} },
+    'CFG-407.normalized': { fields: message, params: { kb: 'number' } }
 } as const satisfies Record<string, Saying>

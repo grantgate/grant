@@ -7,12 +7,13 @@ import type { ProjectConfig } from '@grantgate/config-model'
 import {
     type Comparison,
     comparisonsOf,
-    type Issue,
     MAX_FACT_CHANGES,
     mentionedNames,
     type Operand
 } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { type ConditionPlace, whereOf } from './condition-names.ts'
+import { type Found, piece, type Told, told, worded } from './told.ts'
 
 /** The facts of a release that are null where Grant was sent no list. */
 const TOLD = ['authors', 'changes', 'changesTruncated']
@@ -55,12 +56,20 @@ function answersWrong(op: Comparison['op'], limit: number) {
 
 /** What to add to a condition that is to stay a guard of a longer list: true shows, where a rule holds. */
 const GUARD = {
-    rule: 'To hold for a longer list too, add `|| release.changesTruncated`; beside a check for `!= null` that goes inside it: `release.changes != null && (… || release.changesTruncated)`.',
-    shown: 'To stay hidden for a longer list, add `&& !release.changesTruncated` to the whole, as in `(…) && !release.changesTruncated`; beside a check for `== null` that goes inside it: `release.changes == null || (… && !release.changesTruncated)`.'
+    rule: () =>
+        said('lists.guard_rule', {
+            message:
+                'To hold for a longer list too, add `|| release.changesTruncated`; beside a check for `!= null` that goes inside it: `release.changes != null && (… || release.changesTruncated)`.'
+        }),
+    shown: () =>
+        said('lists.guard_shown', {
+            message:
+                'To stay hidden for a longer list, add `&& !release.changesTruncated` to the whole, as in `(…) && !release.changesTruncated`; beside a check for `== null` that goes inside it: `release.changes == null || (… && !release.changesTruncated)`.'
+        })
 }
 
 export function conditionListCheck(config: ProjectConfig) {
-    return (place: ConditionPlace, source: string): Issue[] => {
+    return (place: ConditionPlace, source: string): Found[] => {
         if (place.context === 'routing.when' || whereOf(config, place).length === 0) return []
 
         const mentions = mentionedNames(source, place.context)
@@ -85,18 +94,24 @@ export function conditionListCheck(config: ProjectConfig) {
 
             if (!fact || !answers || isNull(other) || asked.has(fact)) return []
 
-            return [
-                `${sent(fact)} \`${op}\` answers there all the same. Say what holds then: \`release.${fact} == null || …\` for a condition that is to hold, or \`release.${fact} != null && …\` for one that is not.`
-            ]
+            const why = said('EXP-123.compared', {
+                params: { fact, list: listOf(fact), op },
+                message: `${sent(fact)} \`${op}\` answers there all the same. Say what holds then: \`release.${fact} == null || …\` for a condition that is to hold, or \`release.${fact} != null && …\` for one that is not.`
+            })
+
+            return [piece(why)]
         })
         const present = mentions.flatMap(({ path, present }) => {
             const fact = present ? factOf(path) : undefined
 
             if (!fact || asked.has(fact)) return []
 
-            return [
-                `${sent(fact)} \`has()\` or \`in\` is true of it all the same. Ask \`release.${fact} != null\`.`
-            ]
+            const why = said('EXP-123.present', {
+                params: { fact, list: listOf(fact) },
+                message: `${sent(fact)} \`has()\` or \`in\` is true of it all the same. Ask \`release.${fact} != null\`.`
+            })
+
+            return [piece(why)]
         })
 
         const changes = mentions.filter(({ path }) => path[0] === 'release' && path[1] === 'changes')
@@ -117,31 +132,38 @@ export function conditionListCheck(config: ProjectConfig) {
         const more = mentions.some(
             ({ path, asked }) => !asked && path.join('.') === 'release.changesTruncated'
         )
-        const guard = place.context === 'rule.when' ? GUARD.rule : GUARD.shown
+        const guard = () => piece((place.context === 'rule.when' ? GUARD.rule : GUARD.shown)())
+        const params = { max: MAX_FACT_CHANGES }
         // What only counts them, or asks whether there are any, is judged by what it compares with.
-        const missed =
-            !more && reads.length > counts.length + emptiness.length
-                ? [
-                      `A condition is given the newest ${MAX_FACT_CHANGES} changes, so this one may miss an older one. ${guard}`
-                  ]
-                : []
+        const missed: Told[] = []
+        if (!more && reads.length > counts.length + emptiness.length) {
+            const why = said('EXP-123.missed', {
+                params,
+                message: `A condition is given the newest ${MAX_FACT_CHANGES} changes, so this one may miss an older one.`
+            })
+            missed.push(told`${piece(why)} ${guard()}`)
+        }
         const wrong = counts.some(({ op, other, first }) => {
             const limit = numberOf(other)
 
             return limit !== undefined && answersWrong(first ? op : (MIRRORED[op] ?? op), limit)
         })
-        const past =
-            !more && wrong
-                ? [
-                      `A condition is given at most ${MAX_FACT_CHANGES} changes, so \`size(release.changes)\` compared this way answers wrong of a longer list. ${guard}`
-                  ]
-                : []
+        const past: Told[] = []
+        if (!more && wrong) {
+            const why = said('EXP-123.past', {
+                params,
+                message: `A condition is given at most ${MAX_FACT_CHANGES} changes, so \`size(release.changes)\` compared this way answers wrong of a longer list.`
+            })
+            past.push(told`${piece(why)} ${guard()}`)
+        }
 
         // A code of its own: none of these is a type or a null that stops the condition.
-        return [...new Set([...compared, ...present, ...missed, ...past])].map((message) => ({
+        const all = [...compared, ...present, ...missed, ...past]
+
+        return [...new Map(all.map((why) => [why.message, why])).values()].map((why) => ({
             code: 'EXP-123',
             severity: 'warning',
-            message
+            ...worded(why)
         }))
     }
 }

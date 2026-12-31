@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 
@@ -61,6 +62,9 @@ const input = (validation: Record<string, unknown>, rest: Record<string, unknown
 
 const checked = (parts: Parts, how: { transfer?: boolean; requireBound?: boolean } = {}) => {
     const { errors, warnings } = checkConfig(documentOf(parts), { ...context, ...how })
+    // Every pattern that cannot be read is named, and told nothing its English does not say.
+    const patterns = [...errors, ...warnings].filter(({ code }) => code === 'CFG-306' || code === 'CFG-409')
+    expect(patterns.flatMap(untold)).toEqual([])
     const lines = (issues: typeof errors) =>
         issues
             // The document routes no event anywhere, which is not what is asked here.
@@ -174,6 +178,13 @@ describe('CFG-306: a pattern that cannot be read', () => {
         ]
     ])('refuses %s, at its path', (_, parts, path, detail) => {
         expect(checked(parts).errors).toEqual([unreadable(path, detail)])
+    })
+
+    it('says a regex that is too large by its own id, as the sentence is Grant’s', () => {
+        const pattern = tag('(?:abcdefghij){1000}'.repeat(11), 'regex')
+        const { errors } = checkConfig(documentOf(pattern), context)
+
+        expect(errors.find(({ code }) => code === 'CFG-306')?.words).toEqual({ id: 'CFG-306.too_large' })
     })
 
     it('refuses a glob of changed paths, besides saying that paths are not matched yet', () => {
