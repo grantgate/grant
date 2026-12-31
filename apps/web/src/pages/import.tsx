@@ -4,7 +4,7 @@
 // with the file as its draft. Nothing is published: the draft goes through review and publish (04 D-04.8).
 
 import { TEMPLATE_ID } from '@grantgate/config-model'
-import { Button } from '@grantgate/ui'
+import { Button, Field } from '@grantgate/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import type { TOptions } from 'i18next'
@@ -216,6 +216,10 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         error instanceof ApiError && Array.isArray(error.body.errors)
             ? (error.body.errors as ConfigIssue[])
             : []
+    // What is wrong with the slug or name is said at its field, not as the server's pattern in the list.
+    const badSlug = refused.some((issue) => issue.path === 'project.slug')
+    const badName = refused.some((issue) => issue.path === 'project.name')
+    const listed = refused.filter((issue) => issue.path !== 'project.slug' && issue.path !== 'project.name')
 
     const check = async () => {
         const seq = ++checkSeq.current
@@ -557,22 +561,18 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
 
                         <section className="sections narrow">
                             <h2 className="h">{t('import.project')}</h2>
-                            <label className="control">
-                                <span className="label">{t('import.name')}</span>
-                                <input
-                                    className="input"
-                                    value={name}
-                                    onChange={(event) => setName(event.target.value)}
-                                />
-                            </label>
-                            <label className="control">
-                                <span className="label">{t('import.slug')}</span>
-                                <input
-                                    className="input"
-                                    value={slug}
-                                    onChange={(event) => setSlug(event.target.value)}
-                                />
-                            </label>
+                            <Field
+                                label={t('import.name')}
+                                value={name}
+                                onChange={(event) => setName(event.target.value)}
+                                error={badName ? t('import.nameRefused') : undefined}
+                            />
+                            <Field
+                                label={t('import.slug')}
+                                value={slug}
+                                onChange={(event) => setSlug(event.target.value)}
+                                error={badSlug ? t('import.slugRefused') : undefined}
+                            />
                         </section>
 
                         {valuesNeeded.length > 0 && (
@@ -665,8 +665,8 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 )}
 
                 <ImportErrorNote error={error} />
-                {refused.length > 0 && (
-                    <Issues title={t('import.whatToFix')} issues={refused} whole={t('import.exportWhole')} />
+                {listed.length > 0 && (
+                    <Issues title={t('import.whatToFix')} issues={listed} whole={t('import.exportWhole')} />
                 )}
                 {notes && (
                     <section
