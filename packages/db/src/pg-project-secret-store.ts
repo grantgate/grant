@@ -4,7 +4,7 @@
 // lock is read at read committed, as it is once the other write has committed.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -12,9 +12,10 @@ import {
     type ProjectSecretPlace,
     type ProjectSecretStore,
     type ProjectSecretWrite,
-    projectSecretScope
+    projectSecretScope,
+    UNSENT_RUN_STATUSES
 } from './project-secret-store.ts'
-import { connection, project, secret } from './schema/pg.ts'
+import { configRevision, connection, project, run, secret } from './schema/pg.ts'
 
 /** Ids are uuid columns: anything else is not found, as on SQLite and D1. */
 const placed = (orgId: string, { projectId, connectionId }: ProjectSecretPlace) =>
@@ -208,6 +209,29 @@ export function createPgProjectSecretStore(db: PgDb): ProjectSecretStore {
             const [left] = await db.select({ id: secret.id }).from(secret).where(row)
 
             return left ? ('stale' as const) : ('not_found' as const)
+        },
+
+        async unsentRunDocuments(scope: OrgScope, projectId: string) {
+            if (!isUuid(scope.orgId) || !isUuid(projectId)) {
+                return []
+            }
+
+            const started = db
+                .select({ id: run.configRevisionId })
+                .from(run)
+                .where(
+                    and(
+                        eq(run.orgId, sameId(scope.orgId)),
+                        eq(run.projectId, sameId(projectId)),
+                        inArray(run.status, [...UNSENT_RUN_STATUSES])
+                    )
+                )
+            const rows = await db
+                .select({ document: configRevision.document })
+                .from(configRevision)
+                .where(inArray(configRevision.id, started))
+
+            return rows.map((row) => row.document)
         },
 
         async readProjectSecret(scope: OrgScope, place) {

@@ -152,8 +152,8 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
     }
 
     /**
-     * What a change is made to, after every check of who may make it: against the published configuration
-     * and the open draft together, so that neither unprotects what the other protects.
+     * What a change is made to, after every check of who may make it: against the published configuration,
+     * the open draft and what runs not sent yet go by, so that none unprotects what another protects.
      */
     async function targetOf(c: Context): Promise<Found<Target>> {
         const writer = await writerFor(c)
@@ -183,10 +183,15 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }
 
         // The open draft first: published between the two reads, it is then the published one. Read the other
-        // way round, a draft published in between would be seen in neither.
+        // way round, a draft published in between would be seen in neither. The runs not sent yet last: each
+        // goes by the document it was started with, and one started just before a publish is found here.
         const draft = await store.getOpenRevision(project.id)
         const published = await store.getPublished(project.id)
-        const documents = [draft, published].flatMap((revision) => (revision ? [revision.document] : []))
+        const waiting = await store.unsentRunDocuments({ orgId: access.orgId }, project.id)
+        const documents = [
+            ...[draft, published].flatMap((revision) => (revision ? [revision.document] : [])),
+            ...waiting
+        ]
 
         if (secretUse(documents, connection.id, name).protected) {
             if (!admin) {

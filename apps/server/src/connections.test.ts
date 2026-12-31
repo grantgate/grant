@@ -1179,7 +1179,11 @@ describe('connections over HTTP', () => {
                 const owner = person({ [org]: 'owner' })
                 const captured = capturedLog()
                 const runtime = {
-                    store: { readConnectionSecret: store.readConnectionSecret, ...broken },
+                    store: {
+                        readConnectionSecret: store.readConnectionSecret,
+                        readProjectSecret: store.readProjectSecret,
+                        ...broken
+                    },
                     vault,
                     http: createTestContext().http,
                     baseUrl: BASE,

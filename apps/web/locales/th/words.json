@@ -920,7 +920,11 @@
         },
         "connection_moved": {
             "message": "Connection ถูกเปลี่ยนระหว่างเตรียมส่ง จึงยังไม่ได้ส่งอะไร",
-            "hint": "ลองอีกครั้ง ถ้าเป็น Run ระบบจะส่งใหม่เอง"
+            "hint": "ลองอีกครั้ง Run ที่ยังรอคิวอยู่ ระบบจะส่งใหม่เอง"
+        },
+        "secret_missing": {
+            "message": "ทั้งโปรเจกต์และ Connection ไม่มี Secret ชื่อ {name}",
+            "hint": "ตั้ง {name} ที่หน้า Secrets ของโปรเจกต์ หรือที่หน้า Connection"
         },
         "connector_missing": {
             "message": "Grant นี้ถามสถานะ Run แบบ `{kind}` บน Connection `{name}` ไม่ได้",
@@ -1327,7 +1331,7 @@
         },
         "secret_empty": {
             "message": "secret {secret} ว่างเปล่าหรือมีการขึ้นบรรทัดหรืออักขระควบคุม",
-            "hint": "ตั้ง {secret} ใหม่ในหน้าของ Connection"
+            "hint": "ตั้ง {secret} ใหม่ที่เก็บค่าไว้ คือหน้า Secrets ของโปรเจกต์ หรือหน้า Connection"
         },
         "header_unsendable": {
             "message": "ส่ง header {name} ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",

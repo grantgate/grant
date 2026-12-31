@@ -23,7 +23,7 @@ import {
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore, GuardedCallbackResultStore, RunStore } from '@grantgate/db'
 import { said, type Words } from '@grantgate/words'
-import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
+import { type ConnectorRuntimeOptions, runContext } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
@@ -162,6 +162,7 @@ export function runReconcileHandler({
                 )
             )
 
+        const { projectId } = snapshot.admission
         const { kind, connection: connectionId } = snapshot.action.executor
         const manifest = [...modules.values()]
             .flatMap((module) => module.manifest.executors ?? [])
@@ -196,9 +197,19 @@ export function runReconcileHandler({
                 )
 
             try {
-                const ctx = connectorContext(runtime, connection, calls.signal)
-                const executor = modules.get(connection.kind)?.create(watched(ctx, calls.seen, run.id))
-                    .executors?.[kind]
+                const module = modules.get(connection.kind)
+                const executor =
+                    module &&
+                    module.create(
+                        watched(
+                            runContext(runtime, connection, calls.signal, {
+                                projectId,
+                                manifest: module.manifest
+                            }),
+                            calls.seen,
+                            run.id
+                        )
+                    ).executors?.[kind]
                 if (executor) return executor
             } catch (error) {
                 calls.warn(error)

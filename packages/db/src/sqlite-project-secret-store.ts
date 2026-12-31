@@ -5,16 +5,17 @@
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import {
     MAX_PROJECT_SECRETS,
     type ProjectSecretPlace,
     type ProjectSecretStore,
     type ProjectSecretWrite,
-    projectSecretScope
+    projectSecretScope,
+    UNSENT_RUN_STATUSES
 } from './project-secret-store.ts'
-import { connection, project, secret } from './schema/sqlite.ts'
+import { configRevision, connection, project, run, secret } from './schema/sqlite.ts'
 import { iso, type SqliteDriver } from './sqlite-store.ts'
 
 export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSecretStore {
@@ -181,6 +182,29 @@ export function createSqliteProjectSecretStore(driver: SqliteDriver): ProjectSec
             const [left] = await db.select({ id: secret.id }).from(secret).where(row)
 
             return left ? ('stale' as const) : ('not_found' as const)
+        },
+
+        async unsentRunDocuments(scope: OrgScope, projectId: string) {
+            if (!isUuid(scope.orgId) || !isUuid(projectId)) {
+                return []
+            }
+
+            const started = db
+                .select({ id: run.configRevisionId })
+                .from(run)
+                .where(
+                    and(
+                        eq(run.orgId, sameId(scope.orgId)),
+                        eq(run.projectId, sameId(projectId)),
+                        inArray(run.status, [...UNSENT_RUN_STATUSES])
+                    )
+                )
+            const rows = await db
+                .select({ document: configRevision.document })
+                .from(configRevision)
+                .where(inArray(configRevision.id, started))
+
+            return rows.map((row) => JSON.parse(row.document) as unknown)
         },
 
         async readProjectSecret(scope: OrgScope, place) {

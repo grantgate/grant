@@ -17,13 +17,15 @@ import {
     type Logger,
     type SafeFetch
 } from '@grantgate/connector-sdk'
-import type { ConfigStore, ConnectionStore } from '@grantgate/db'
+import type { ConfigStore, ConnectionStore, ProjectSecretStore } from '@grantgate/db'
 import { said } from '@grantgate/words'
+import { keepsProjectSecrets } from './connection-form.ts'
 import { grantText, logFields, withCode } from './error-text.ts'
+import { projectSecretSlot } from './project-secret-vault.ts'
 import type { SecretVault } from './secret-vault.ts'
 
 export interface ConnectorRuntimeOptions {
-    store: Pick<ConnectionStore, 'readConnectionSecret'>
+    store: Pick<ConnectionStore, 'readConnectionSecret'> & Pick<ProjectSecretStore, 'readProjectSecret'>
     vault: Pick<SecretVault, 'open'>
     http: SafeFetch
     /** GRANT_BASE_URL. */
@@ -147,7 +149,7 @@ function asRead(connection: ReadConnection, kept: { connectionRowVersion: number
 
     const { message, hint, words } = said('failure.connection_moved', {
         message: 'The connection changed while this was being prepared, so nothing was sent.',
-        hint: 'Try again. A run is sent again by itself.'
+        hint: 'Try again. A run that is still queued is sent again by itself.'
     })
 
     throw new ConnectorError('unavailable', message, { retryable: true, sentToProvider: 'no', hint, words })
@@ -156,20 +158,26 @@ function asRead(connection: ReadConnection, kept: { connectionRowVersion: number
 export function connectorContext(
     options: ConnectorRuntimeOptions,
     connection: ReadConnection,
-    signal: AbortSignal
+    signal: AbortSignal,
+    /** The project whose own values are read before the connection's: only for the work of its run. */
+    projectId?: string
 ): ConnectorContext {
-    const opening = async <T>(name: string, step: () => T | Promise<T>): Promise<T> => {
+    const opening = async <T>(
+        name: string,
+        whose: 'connection' | 'project',
+        step: () => T | Promise<T>
+    ): Promise<T> => {
         try {
             return await step()
         } catch (error) {
             // Before any request: whatever failed (the database, the vault), nothing was sent to the provider,
             // so a caller deciding whether a message may already be there is not misled.
-            const failed = `Grant could not open the connection's secret ${name}`
+            const failed = `Grant could not open the ${whose}'s secret ${name}`
             const known = grantText(error)
 
             // Here, or nowhere: a check shows the ConnectorError below without logging it. The field is
             // `name` because the logger redacts a field whose name holds "secret".
-            options.log.warn('Could not open a connection’s secret', {
+            options.log.warn(`Could not open a ${whose}’s secret`, {
                 connectionId: connection.id,
                 name,
                 ...logFields(error)
@@ -188,8 +196,29 @@ export function connectorContext(
         }
     }
 
-    const read = async (name: string) => {
-        const kept = await opening(name, () =>
+    /** The project's value of the name, or nothing when it keeps none: one that cannot be opened is not that. */
+    const readOwn = async (projectId: string, name: string) => {
+        const { orgId, id: connectionId } = connection
+        const kept = await opening(name, 'project', () =>
+            options.store.readProjectSecret({ orgId }, { projectId, connectionId, name })
+        )
+
+        asRead(connection, kept)
+
+        const sealed = kept?.secret
+
+        return sealed
+            ? opening(name, 'project', () => {
+                  const { id: secretId, name, version } = sealed
+                  const slot = projectSecretSlot({ orgId, projectId, connectionId, name, secretId, version })
+
+                  return options.vault.open(slot, sealed)
+              })
+            : undefined
+    }
+
+    const readShared = async (name: string) => {
+        const kept = await opening(name, 'connection', () =>
             options.store.readConnectionSecret({ orgId: connection.orgId }, connection.id, name)
         )
 
@@ -198,13 +227,36 @@ export function connectorContext(
         const sealed = kept?.secret
 
         return sealed
-            ? opening(name, () =>
+            ? opening(name, 'connection', () =>
                   options.vault.open(
                       { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
                       sealed
                   )
               )
             : undefined
+    }
+
+    const read = async (name: string) =>
+        (projectId === undefined ? undefined : await readOwn(projectId, name)) ?? (await readShared(name))
+
+    /** A name a send needs and nothing keeps. */
+    const missing = (name: string) => {
+        const unsent = { retryable: false, sentToProvider: 'no' as const }
+
+        if (projectId === undefined) {
+            return new ConnectorError('auth_failed', `The connection has no secret ${name}.`, {
+                ...unsent,
+                hint: `Set ${name} on the connection’s page.`
+            })
+        }
+
+        const { message, hint, words } = said('failure.secret_missing', {
+            params: { name },
+            message: `Neither the project nor the connection has a secret ${name}.`,
+            hint: `Set ${name} on the project’s Secrets page or the connection’s page.`
+        })
+
+        return new ConnectorError('auth_failed', message, { ...unsent, hint, words })
     }
 
     // GRANT_BASE_URL may end in a slash: joined as it is, the hook URL Google signs for would not match.
@@ -225,11 +277,7 @@ export function connectorContext(
                 const value = await read(name)
 
                 if (value === undefined) {
-                    throw new ConnectorError('auth_failed', `The connection has no secret ${name}.`, {
-                        retryable: false,
-                        sentToProvider: 'no',
-                        hint: `Set ${name} on the connection’s page.`
-                    })
+                    throw missing(name)
                 }
 
                 return value
@@ -245,6 +293,17 @@ export function connectorContext(
         hookUrl: hookUrlOf(baseUrl, connection.id)
     }
 }
+
+/**
+ * The context a run is sent or followed up with: its project's own values are read before the connection's,
+ * where the connector's connections can have them. Nothing else reads a project's value.
+ */
+export const runContext = (
+    options: ConnectorRuntimeOptions,
+    connection: ReadConnection,
+    signal: AbortSignal,
+    { projectId, manifest }: { projectId: string; manifest: ConnectorManifest }
+) => connectorContext(options, connection, signal, keepsProjectSecrets(manifest) ? projectId : undefined)
 
 /** Whether the service of this kind sends events to a connection's `/hooks/{id}`. */
 export const takesHooks = (manifest: ConnectorManifest) =>

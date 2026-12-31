@@ -162,6 +162,7 @@ export async function startServer({
     const record = (fields: object, message: string) => logs.push({ fields, message })
     const chat = await fakeGoogleChat({ hookUrl: `${BASE}/hooks/c`, spaces: [SPACE], now: clock.now })
     const github = await fakeGitHub({ repos: reports ? reporting() : REPOS, now: clock.now })
+    const projectVault = createSecretVault([Buffer.alloc(32, 5).toString('base64')])
     const shimVault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
     const connect = async (kind: 'github' | 'google_chat', config: Record<string, unknown>) => {
         const id = ids.next()
@@ -190,6 +191,7 @@ export async function startServer({
     const logger = (message: string, fields: object = {}) => logs.push({ fields, message })
     const runtime: ConnectorRuntimeOptions = {
         store: {
+            readProjectSecret: (scope, place) => store.readProjectSecret(scope, place),
             readConnectionSecret: async (scope, connectionId, name) => {
                 const connection = await store.getConnection(scope, connectionId)
                 const sealed = { id: name, name, version: 1, ciphertext: '', wrappedDek: '', kekId: '' }
@@ -202,7 +204,11 @@ export async function startServer({
                 )
             }
         },
-        vault: { open: ({ secretId }) => secrets[secretId] as string },
+        // A project's value is sealed for real, as the routes keep it; a connection's is stood in for.
+        vault: {
+            open: (slot, sealed) =>
+                slot.scope ? projectVault.open(slot, sealed) : (secrets[slot.secretId] as string)
+        },
         http: createTestContext({ fakes: [...chat.servers, github] }).http,
         baseUrl: BASE,
         clock,

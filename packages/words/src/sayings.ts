@@ -293,6 +293,7 @@ export const SAYINGS = {
     'failure.connection_gone': { fields: advised, params: {} },
     'failure.connection_disabled': { fields: advised, params: { name: 'string' } },
     'failure.connection_moved': { fields: advised, params: {} },
+    'failure.secret_missing': { fields: advised, params: { name: 'string' } },
     'failure.connector_missing': { fields: advised, params: { kind: 'string', name: 'string' } },
     'failure.cannot_look': { fields: advised, params: { kind: 'string' } },
     'failure.cannot_ask': { fields: advised, params: { kind: 'string' } },
