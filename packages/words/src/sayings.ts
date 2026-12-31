@@ -294,6 +294,8 @@ export const SAYINGS = {
     'failure.connection_disabled': { fields: advised, params: { name: 'string' } },
     'failure.connection_moved': { fields: advised, params: {} },
     'failure.secret_missing': { fields: advised, params: { name: 'string' } },
+    'failure.secret_unopened.project': { fields: hint, params: {} },
+    'failure.secret_unopened.connection': { fields: hint, params: {} },
     'failure.connector_missing': { fields: advised, params: { kind: 'string', name: 'string' } },
     'failure.cannot_look': { fields: advised, params: { kind: 'string' } },
     'failure.cannot_ask': { fields: advised, params: { kind: 'string' } },

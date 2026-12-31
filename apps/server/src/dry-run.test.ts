@@ -805,7 +805,7 @@ describe('what a send would find', () => {
         const shown = await tried(onStaging())
 
         expect(outcomes(shown)).toMatchObject({ connection: 'blocks', request: 'passes' })
-        expect(messageOf(shown, 'connection')).toMatch(/has no secret API_TOKEN, so a send would fail/)
+        expect(messageOf(shown, 'connection')).toMatch(/has a secret API_TOKEN, so a send would fail/)
     })
 
     it('says that a connection turned off sends nothing, and still shows the request', async () => {

@@ -128,7 +128,7 @@ function facts(action: object): RequestFacts {
 }
 
 const ports = (more: Partial<PreviewPorts> = {}): PreviewPorts => ({
-    store: { getConnection: async () => connection },
+    store: { listProjectSecrets: async () => [], getConnection: async () => connection },
     clock: { now: () => now },
     baseUrl: 'https://grant.example/',
     privateAccess: { cidrs: [], hostnames: [] },
@@ -283,7 +283,7 @@ describe('the request of a preview', () => {
         [
             'the connection is gone',
             http(),
-            ports({ store: { getConnection: async () => undefined } }),
+            ports({ store: { listProjectSecrets: async () => [], getConnection: async () => undefined } }),
             'The action has no connection, or it is gone. Choose one for the action.'
         ],
         [
@@ -324,7 +324,13 @@ describe('where a preview says a request would not go', () => {
     const at = (baseUrl: string, more: Partial<PreviewPorts> = {}) =>
         requestOf(
             facts(http()),
-            ports({ store: { getConnection: async () => ({ ...connection, config: { baseUrl } }) }, ...more })
+            ports({
+                store: {
+                    listProjectSecrets: async () => [],
+                    getConnection: async () => ({ ...connection, config: { baseUrl } })
+                },
+                ...more
+            })
         )
 
     const notSent = (why: string) => `Grant would not send this: ${why}`
@@ -377,15 +383,52 @@ describe('where a preview says a request would not go', () => {
 describe('the connection of a preview', () => {
     it.each([
         ['turned off', { status: 'disabled' as const }, /is turned off, so a run would not be sent/],
-        ['of another kind', { kind: 'github' }, /cannot run `http\.request`/],
-        ['without the secret the request names', { secrets: [] }, /has no secret API_TOKEN/]
+        ['of another kind', { kind: 'github' }, /cannot run `http\.request`/]
     ])('blocks one that is %s', async (_, change, why) => {
         const made = await requestOf(
             facts(http({ auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' } })),
-            ports({ store: { getConnection: async () => ({ ...connection, ...change }) } })
+            ports({
+                store: {
+                    listProjectSecrets: async () => [],
+                    getConnection: async () => ({ ...connection, ...change })
+                }
+            })
         )
 
         expect(made.blocked).toEqual(expect.arrayContaining([expect.stringMatching(why)]))
+    })
+})
+
+describe('a secret the request names', () => {
+    const action = http({ auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' } })
+    /** A connection with no secret of its own, and what the project keeps. */
+    const made = (own: { connectionId: string; name: string }[]) =>
+        requestOf(
+            facts(action),
+            ports({
+                store: {
+                    listProjectSecrets: async () => own as never,
+                    getConnection: async () => ({ ...connection, secrets: [] })
+                }
+            })
+        )
+
+    it('blocks where neither the project nor the connection keeps it', async () => {
+        const { blocked, secrets } = await made([])
+
+        expect(blocked).toEqual([expect.stringMatching(/has a secret API_TOKEN, so a send would fail/)])
+        expect(secrets).toEqual([{ name: 'API_TOKEN', set: false }])
+    })
+
+    it('is set where the project keeps it for this connection, and for no other', async () => {
+        const own = await made([{ connectionId: connection.id, name: 'API_TOKEN' }])
+
+        expect(own.blocked).toEqual([])
+        expect(own.secrets).toEqual([{ name: 'API_TOKEN', set: true }])
+
+        const elsewhere = await made([{ connectionId: 'another', name: 'API_TOKEN' }])
+
+        expect(elsewhere.secrets).toEqual([{ name: 'API_TOKEN', set: false }])
     })
 })
 
@@ -408,7 +451,7 @@ describe('a connection judged without a request', () => {
         const judged = await connectionOf(
             facts(workflow).action,
             ORG,
-            ports({ store: { getConnection: async () => github } })
+            ports({ store: { listProjectSecrets: async () => [], getConnection: async () => github } })
         )
 
         // Not WEBHOOK_SECRET, which nothing needs, nor the web address, which nothing is sent to.
@@ -424,7 +467,7 @@ describe('a connection judged without a request', () => {
         const judged = await connectionOf(
             facts(workflow).action,
             ORG,
-            ports({ store: { getConnection: async () => other } })
+            ports({ store: { listProjectSecrets: async () => [], getConnection: async () => other } })
         )
 
         expect(judged.problems).toEqual([expect.stringContaining('is turned off'), judged.unusable as string])

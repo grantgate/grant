@@ -13,7 +13,7 @@ export interface SecretUse {
 }
 
 /** The secrets a text names; undefined when it speaks of secrets and cannot be read. */
-function named(source: string): string[] | undefined {
+export function named(source: string): string[] | undefined {
     if (!source.includes('{{')) return []
 
     const { ast } = parseTemplate(source)

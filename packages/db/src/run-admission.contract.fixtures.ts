@@ -4165,9 +4165,13 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
 
         expect(await cancelRun(cancellationOf(run, await liveSession()))).toBe(true)
         expect(await unsent()).toEqual([document])
-        const sent = { id: queued.id, from: ['queued' as const], to: 'running' as const, now: queued.now }
-        expect(await store.transition(sent)).toBe(true)
-        expect(await unsent()).toEqual([])
+        const walk = ['queued', 'blocked', 'created', 'queued', 'running'] as const
+        for (const [step, from] of walk.slice(0, -1).entries()) {
+            const to = walk[step + 1] as (typeof walk)[number]
+            const moved = { id: queued.id, from: [from], to, now: queued.now }
+            expect(await store.transition(moved)).toBe(true)
+            expect(await unsent(), to).toEqual(to === 'running' ? [] : [document])
+        }
     })
 
     it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {

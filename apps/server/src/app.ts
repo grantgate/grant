@@ -29,6 +29,7 @@ import { type DryRunOptions, dryRunRoutes } from './dry-run.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
 import { type InvitationRouteOptions, invitationRoutes, orgInvitationRoutes } from './invitations.ts'
+import { keptSecretNames } from './kept-secret-names.ts'
 import { type LegacyDeployResultOptions, legacyDeployResult } from './legacy-release-deploy.ts'
 import { type LegacyReleaseReadyOptions, legacyReleaseReady } from './legacy-release-ready.ts'
 import { type LegacyReleaseOptions, legacyReleaseRoutes } from './legacy-release-routes.ts'
@@ -99,7 +100,7 @@ export interface AppOptions {
                 ProjectRouteOptions['projects'] &
                 ProjectAccessOptions['store'] &
                 ProjectSecretOptions['store'] &
-                Pick<ConnectionStore, 'listConnectionKinds'>
+                Pick<ConnectionStore, 'listConnectionKinds' | 'listConnections'>
             clock: Clock
             ids: IdGenerator
             onProjectEvent?: ProjectRouteOptions['onEvent']
@@ -390,6 +391,7 @@ export function createApp(options: AppOptions): Hono {
                     clock,
                     ids,
                     connections,
+                    keptSecrets: keptSecretNames(store, identity.connections?.registry),
                     checks,
                     clientIp,
                     onEvent: identity.projects.onConfigEvent,

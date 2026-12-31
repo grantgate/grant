@@ -44,6 +44,7 @@ import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
+import { named } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { unavailableIssues } from './unavailable.ts'
 import { variableNameCheck } from './variable-names.ts'
@@ -71,6 +72,12 @@ export interface ConfigCheckContext {
     executorKinds?: ReadonlySet<ExecutorKind>
     /** What the members may do, for CFG-700 and CFG-713; without it they are not asked. */
     members?: ConfigMembers
+    /**
+     * By connection id, the secret names a value is kept of for this project, by the project or by the
+     * connection: a name read through one of them and not among these is warned of (CFG-208). Leave it out
+     * where no project is in question.
+     */
+    keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 export interface ConfigCheck {
@@ -267,6 +274,14 @@ function* mappingTemplates(
     }
 }
 
+/** The names a setting reads through its action's connection that nothing is kept of. */
+function unkept({ secrets, run, source }: Expression, kept: ConfigCheckContext['keptSecrets']): string[] {
+    const connection = secrets ? run?.action.executor.connection : undefined
+    const names = connection === undefined ? undefined : kept?.get(connection)
+
+    return names ? [...new Set(named(source))].filter((name) => !names.has(name)) : []
+}
+
 /** Reads one expression of `config` as publishing does; `forDraft` marks what only a new draft must repair. */
 function expressionJudge(config: ProjectConfig, requireBound: boolean) {
     const names = runNameCheck(config)
@@ -433,10 +448,16 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     const judge = expressionJudge(config, requireBound)
 
     const variables = variableNameCheck(config)
+    const kept = context.keptSecrets
 
     for (const expression of expressionsOf(config)) {
         const { pointer, source, context } = expression
         judge(expression, (found, forDraft) => add(pointer, found, forDraft))
+        for (const name of unkept(expression, kept)) {
+            // A warning, never a refusal: the value can be set after publishing, and before a run.
+            const why = `Neither this project nor the action’s connection has a secret \`${name}\`, so a send would fail. Set it on the project’s Secrets page or the connection’s page.`
+            report(configIssue(config, 'CFG-208', pointer, why, undefined, 'warning'))
+        }
         if (expression.target === undefined) cap.checked(pointer)
 
         // Of these, nothing above speaks of a variable that is not there.

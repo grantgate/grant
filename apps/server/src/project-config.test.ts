@@ -2243,6 +2243,64 @@ describe('projects and their configuration over HTTP', () => {
             }
         )
 
+        it('warns, and refuses nothing, where a secret an action reads is kept nowhere', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'http',
+                name: 'api',
+                config: { baseUrl: 'https://api.example.com' },
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const reading = documentOf('web', (document) => {
+                const auth = { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' }
+                document.actions[0].executor = {
+                    kind: 'http.request',
+                    connection,
+                    config: { path: '/deploy', auth }
+                }
+                delete document.actions[0].result
+            })
+            expect((await write(owner, reading)).status).toBe(201)
+            const warned = async () => {
+                const checked = (await (await call(owner, 'POST', '/web/config/validate')).json()) as {
+                    valid: boolean
+                    warnings: { code: string; message: string }[]
+                }
+                expect(checked.valid).toBe(true)
+                return checked.warnings.filter(({ code }) => code === 'CFG-208').map(({ message }) => message)
+            }
+
+            expect(await warned()).toEqual([expect.stringContaining('has a secret `API_TOKEN`')])
+            expect(await codeOf(await publish(owner, await tagOf(owner), false))).toBe(
+                'config.unacknowledged_warnings'
+            )
+
+            const place = { projectId: (await store.findProject(org, 'web'))?.id as string }
+            const secret = {
+                id: ids.next(),
+                name: 'API_TOKEN',
+                version: 1,
+                ciphertext: 'v1.nonce.value',
+                wrappedDek: 'v1.nonce.dek',
+                kekId: 'a1b2c3d4e5f60718',
+                fingerprint: '0a1b2c3d'
+            }
+            const kept = { ...place, connectionId: connection, connectionRowVersion: 1, secret }
+            expect(await store.writeProjectSecret({ orgId: org }, { ...kept, by: owner.id, now })).toBe(
+                'written'
+            )
+
+            expect(await warned()).toEqual([])
+            expect((await publish(owner, await tagOf(owner))).status).toBe(200)
+        })
+
         it('publishes a checked draft the caller has read, and serves it', async () => {
             const owner = person('owner')
             await create(owner)

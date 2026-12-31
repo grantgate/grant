@@ -155,6 +155,16 @@ function asRead(connection: ReadConnection, kept: { connectionRowVersion: number
     throw new ConnectorError('unavailable', message, { retryable: true, sentToProvider: 'no', hint, words })
 }
 
+/** What helps where a secret of a connection, or of a project, does not open. */
+const unopened = (whose: 'connection' | 'project') =>
+    whose === 'project'
+        ? said('failure.secret_unopened.project', {
+              hint: 'If it keeps happening, check the database and GRANT_MASTER_KEY. A single damaged value is fixed by setting it again on the project’s Secrets page.'
+          })
+        : said('failure.secret_unopened.connection', {
+              hint: 'If it keeps happening, check the database and GRANT_MASTER_KEY. A single damaged value is fixed by setting it again on the connection’s page.'
+          })
+
 export function connectorContext(
     options: ConnectorRuntimeOptions,
     connection: ReadConnection,
@@ -189,7 +199,7 @@ export function connectorContext(
                 {
                     retryable: true,
                     sentToProvider: 'no',
-                    hint: 'If it keeps happening, check the database and GRANT_MASTER_KEY.'
+                    ...unopened(whose)
                 },
                 error
             )

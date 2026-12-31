@@ -114,7 +114,9 @@ export const dryRun = z.strictObject({
     request: z.union([httpRequest, checklist]).nullable().describe('•••• stands where a secret goes.'),
     requestError: z.string().optional().describe('Why there is no request.'),
     grantContext: z.record(z.string(), z.unknown()).optional(),
-    secrets: z.array(z.strictObject({ name: z.string(), set: z.boolean() })),
+    secrets: z
+        .array(z.strictObject({ name: z.string(), set: z.boolean() }))
+        .describe('The names the request reads. `set`: the project or the connection keeps a value.'),
     result: z.strictObject({ mode: z.string(), timeoutMs: z.number() }),
     notes: z.array(z.string())
 })

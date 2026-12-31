@@ -197,7 +197,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             if (!admin) {
                 const text = said('auth.forbidden.secret_protected', {
                     title: 'Needs a project admin',
-                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
+                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. A run still waiting counts too: it keeps the configuration it was started with, until it is finished or cancelled. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
                 })
 
                 return refused(forbidden(c, 'secret.write', text.detail, text.words))

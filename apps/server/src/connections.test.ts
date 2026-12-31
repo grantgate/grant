@@ -1163,7 +1163,7 @@ describe('connections over HTTP', () => {
                 'a secret that cannot be opened',
                 MODULES.get('github'),
                 { readConnectionSecret: () => Promise.reject(driverError()) },
-                "Grant could not open the connection's secret PRIVATE_KEY. (code ECONNREFUSED) If it keeps happening, check the database and GRANT_MASTER_KEY.",
+                "Grant could not open the connection's secret PRIVATE_KEY. (code ECONNREFUSED) If it keeps happening, check the database and GRANT_MASTER_KEY. A single damaged value is fixed by setting it again on the connection’s page.",
                 [{ msg: 'Could not open a connection’s secret', name: 'PRIVATE_KEY', ...DRIVER }]
             ],
             [

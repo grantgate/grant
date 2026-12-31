@@ -316,6 +316,36 @@ describe('checkConfig', () => {
         expect(http.errors.filter((issue) => issue.code.startsWith('TPL'))).toEqual([])
     })
 
+    it('warns of a secret kept nowhere for the action’s connection, where a project is in question', () => {
+        const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
+        const document = documentOf((document) => {
+            const authorization = 'Bearer {{ secrets.TOKEN }}'
+            document.actions[0].executor = {
+                connection: HTTP,
+                kind: 'http.request',
+                config: { headers: { authorization, 'x-key': `{{ secrets.KEPT }} ${authorization}` } }
+            }
+        })
+        const connections = new Map([
+            [HTTP, { kind: 'http', capabilities: ['executor'], executorKinds: ['http.request'] }]
+        ])
+        const warned = (keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>) => {
+            const checked = checkConfig(document, { ...context, connections, keptSecrets })
+            expect(checked.errors.filter((issue) => issue.code === 'CFG-208')).toEqual([])
+            return checked.warnings.filter((issue) => issue.code === 'CFG-208')
+        }
+
+        // Once for each setting that reads it, and never of the name that is kept.
+        expect(warned(new Map([[HTTP, new Set(['KEPT'])]]))).toMatchObject([
+            { severity: 'warning', message: expect.stringContaining('`TOKEN`') },
+            { severity: 'warning', message: expect.stringContaining('`TOKEN`') }
+        ])
+        expect(warned(new Map([[HTTP, new Set(['KEPT', 'TOKEN'])]]))).toEqual([])
+        // A connection that is not told of is not judged, nor is anything without a project.
+        expect(warned(new Map())).toEqual([])
+        expect(warned()).toEqual([])
+    })
+
     it('checks card templates against the actions and environments of the document', () => {
         const checked = checkConfig(
             documentOf((document) => {
