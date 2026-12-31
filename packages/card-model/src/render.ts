@@ -6,6 +6,7 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import { parseTemplate, parseTimestamp, render, stringify } from '@grantgate/expression'
+import { said } from '@grantgate/words'
 import { strings } from './i18n.ts'
 import {
     type Piece,
@@ -159,11 +160,33 @@ function statusLabel(status: RunStatus, state: State): string {
     return truncate(label, VALUE_LIMITS.status).text
 }
 
+/** A warning that names the engine's code where there is one: the code only, its words go in `detail`. */
+function replaced(cause: { code: string } | undefined) {
+    const sentence = 'A value could not be rendered and was replaced with "—"'
+
+    if (!cause) return said('CARD-208.value', { message: sentence })
+
+    const params = { code: cause.code }
+
+    return said('CARD-208.value_code', { params, message: `${sentence} (${cause.code})` })
+}
+
+/** The same of a URL, which is left out whole. */
+function dropped(cause: { code: string } | undefined) {
+    const sentence = 'A URL could not be rendered and was left out'
+
+    if (!cause) return said('CARD-208.url', { message: sentence })
+
+    const params = { code: cause.code }
+
+    return said('CARD-208.url_code', { params, message: `${sentence} (${cause.code})` })
+}
+
 const unrenderable = (state: State, path: string, cause?: { code: string; message: string }) =>
     state.warnings.push({
         code: 'CARD-208',
         // The code only: the engine's words may quote what it was given, and go in `detail`.
-        message: `A value could not be rendered and was replaced with "—"${cause ? ` (${cause.code})` : ''}`,
+        ...replaced(cause),
         ...(cause && { detail: cause.message }),
         path
     })
@@ -179,11 +202,30 @@ function validTimezone(timezone: string | undefined, warnings: CardIssue[]): str
     } catch {
         warnings.push({
             code: 'CARD-209',
-            message: `The channel's time zone "${timezone}" is not valid; times are shown in UTC. Set an IANA time zone such as Asia/Bangkok on the channel.`
+            ...said('CARD-209', {
+                params: { zone: timezone },
+                message: `The channel's time zone "${timezone}" is not valid; times are shown in UTC. Set an IANA time zone such as Asia/Bangkok on the channel.`
+            })
         })
         return 'UTC'
     }
 }
+
+const shortened = () => said('CARD-200', { message: 'Text was shortened to fit the card' })
+
+const notSafe = () =>
+    said('CARD-208.url_shape', {
+        message:
+            'A URL must use https and either have its scheme and host written in the template or be a single value; it was left out'
+    })
+
+const tooLong = () =>
+    said('CARD-208.url_long', {
+        params: { max: URL_LIMIT },
+        message: `A URL longer than ${URL_LIMIT} characters was left out`
+    })
+
+const movedOn = () => said('CARD-201', { message: 'Too many buttons; extra actions moved to "More actions"' })
 
 /**
  * A template as pieces: the builder's text, and each interpolated value as plain text. A line of the
@@ -277,7 +319,7 @@ function text(
     const cut = truncate(joined, limit)
 
     if (cut.cut) {
-        state.warnings.push({ code: 'CARD-200', message: 'Text was shortened to fit the card', path })
+        state.warnings.push({ code: 'CARD-200', ...shortened(), path })
     }
 
     return cut.text
@@ -295,7 +337,7 @@ function rich(
     const cut = truncateRich(trimmed, limit)
 
     if (cut.cut) {
-        state.warnings.push({ code: 'CARD-200', message: 'Text was shortened to fit the card', path })
+        state.warnings.push({ code: 'CARD-200', ...shortened(), path })
     }
 
     return cut.text
@@ -312,7 +354,7 @@ function url(source: string, state: State, path: string): string | undefined {
         failed = true
         state.warnings.push({
             code: 'CARD-208',
-            message: `A URL could not be rendered and was left out${cause ? ` (${cause.code})` : ''}`,
+            ...dropped(cause),
             ...(cause && { detail: cause.message }),
             path
         })
@@ -327,15 +369,10 @@ function url(source: string, state: State, path: string): string | undefined {
     }
 
     const safe = safeUrl(parts)
-    const problem =
-        safe === undefined
-            ? 'A URL must use https and either have its scheme and host written in the template or be a single value; it was left out'
-            : safe.length > URL_LIMIT
-              ? `A URL longer than ${URL_LIMIT} characters was left out`
-              : undefined
+    const problem = safe === undefined ? notSafe() : safe.length > URL_LIMIT ? tooLong() : undefined
 
     if (problem) {
-        state.warnings.push({ code: 'CARD-208', message: problem, path })
+        state.warnings.push({ code: 'CARD-208', ...problem, path })
         return undefined
     }
 
@@ -535,11 +572,10 @@ function renderFacts(
         // Release fields can add more than the 10 facts a block allows: the rest are a link away.
         const more = strings(state.locale).moreFacts
 
-        state.warnings.push({
-            code: 'CARD-203',
-            message: `Too many facts; the first ${CARD_LIMITS.facts - 1} are shown and the rest are in Grant`,
-            path
-        })
+        const max = CARD_LIMITS.facts - 1
+        const message = `Too many facts; the first ${max} are shown and the rest are in Grant`
+
+        state.warnings.push({ code: 'CARD-203', ...said('CARD-203', { params: { max }, message }), path })
         facts.splice(CARD_LIMITS.facts - 1, Infinity, {
             label: more,
             value: more,
@@ -594,10 +630,7 @@ function linkItems(
             } else if (url) {
                 state.warnings.push({
                     code: 'CARD-208',
-                    message:
-                        item === 'open_in_grant'
-                            ? `The "${label}" link was left out: its URL must be http or https; check GRANT_BASE_URL`
-                            : `The "${label}" link was left out: its URL must use https`,
+                    ...linkLeftOut(label, item === 'open_in_grant'),
                     path: `${path}.items[${i}]`
                 })
             }
@@ -613,9 +646,11 @@ function linkItems(
         }
 
         if (label === '') {
+            const message = 'A link whose label renders empty was left out; give it a label'
+
             state.warnings.push({
                 code: 'CARD-208',
-                message: 'A link whose label renders empty was left out; give it a label',
+                ...said('CARD-208.no_label', { message }),
                 path: `${path}.items[${i}]`
             })
             continue
@@ -625,6 +660,17 @@ function linkItems(
     }
 
     return out.slice(0, CARD_LIMITS.links)
+}
+
+function linkLeftOut(label: string, grant: boolean) {
+    const left = `The "${label}" link was left out: its URL must`
+
+    return grant
+        ? said('CARD-208.grant_link', {
+              params: { label },
+              message: `${left} be http or https; check GRANT_BASE_URL`
+          })
+        : said('CARD-208.https_link', { params: { label }, message: `${left} use https` })
 }
 
 /** Where the release is read: what a card has no room for is of its release. */
@@ -653,10 +699,7 @@ function limitButtons(buttons: RenderedButton[], state: State, room: number): Re
 
     if (state.moreActions) {
         // "More actions" is already on the card: the rest of the actions are behind it too.
-        state.warnings.push({
-            code: 'CARD-201',
-            message: 'Too many buttons; extra actions moved to "More actions"'
-        })
+        state.warnings.push({ code: 'CARD-201', ...movedOn() })
 
         return labelled.filter((button) => button.payload === null)
     }
@@ -671,10 +714,7 @@ function limitButtons(buttons: RenderedButton[], state: State, room: number): Re
         ].slice(0, Math.max(0, room - 1))
     )
 
-    state.warnings.push({
-        code: 'CARD-201',
-        message: 'Too many buttons; extra actions moved to "More actions"'
-    })
+    state.warnings.push({ code: 'CARD-201', ...movedOn() })
 
     return [
         ...labelled.filter((button) => button.payload === null || keep.has(button)),
@@ -708,11 +748,9 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
             case 'header': {
                 if (blocks.some((other) => other.type === 'header')) {
                     // A card has one header (CARD-109); Google Chat could not show a second one.
-                    state.warnings.push({
-                        code: 'CARD-109',
-                        message: 'A card has one header block; this one was left out',
-                        path
-                    })
+                    const message = 'A card has one header block; this one was left out'
+
+                    state.warnings.push({ code: 'CARD-109', ...said('CARD-109.left_out', { message }), path })
                     break
                 }
 
@@ -777,11 +815,9 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                 if (src && alt !== '') {
                     blocks.push({ type: 'image', url: src, alt })
                 } else if (src) {
-                    state.warnings.push({
-                        code: 'CARD-208',
-                        message: 'An image whose alt text renders empty was left out; give it alt text',
-                        path
-                    })
+                    const message = 'An image whose alt text renders empty was left out; give it alt text'
+
+                    state.warnings.push({ code: 'CARD-208', ...said('CARD-208.no_alt', { message }), path })
                 }
                 break
             }

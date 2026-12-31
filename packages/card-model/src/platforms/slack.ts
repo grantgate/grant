@@ -5,7 +5,8 @@
 // Slack limit is fitted by grapheme or by whole list items, never cut through its markup.
 
 import type { ChannelMode } from '@grantgate/config-model'
-import { fitToBudget } from '../fit.ts'
+import { said } from '@grantgate/words'
+import { fitToBudget, linksOnly } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
 import { graphemeLength, plainText, truncate, truncateRich } from '../text.ts'
 import type {
@@ -288,10 +289,8 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
                 break
             case 'collapsible': {
                 // Slack cannot collapse: show a preview and a way to see all (08 §8.2).
-                warnings.push({
-                    code: 'CARD-202',
-                    message: 'Slack cannot collapse sections; showing a preview instead'
-                })
+                const message = 'Slack cannot collapse sections; showing a preview instead'
+                warnings.push({ code: 'CARD-202', ...said('CARD-202', { message }) })
                 blocks.push({
                     type: 'section',
                     text: {
@@ -320,11 +319,7 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
                 if (options.mode === 'webhook') {
                     // No interactivity without the app: presses open Grant's confirm page as links (D-08.9).
                     if (block.buttons.some((item) => item.payload)) {
-                        warnings.push({
-                            code: 'CARD-301',
-                            message:
-                                'Interactive buttons are not available in webhook mode; buttons open Grant instead'
-                        })
+                        warnings.push({ code: 'CARD-301', ...linksOnly() })
                     }
 
                     blocks.push(

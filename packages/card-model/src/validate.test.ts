@@ -137,6 +137,10 @@ describe('validateCardTemplate', () => {
                     severity: 'warning',
                     message:
                         '`deploy` runs in more than one environment, so this button is left off the card; set `environmentId` to one of `staging`, `production`',
+                    words: {
+                        id: 'CARD-110',
+                        params: { action: 'deploy', environments: ['`staging`', '`production`'] }
+                    },
                     path: 'blocks[0].items[0]'
                 }
             ])

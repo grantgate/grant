@@ -3015,6 +3015,9 @@
     "TPL-110": {
         "namespace": {
             "message": "ใช้ `{name}` ตรงนี้ไม่ได้"
+        },
+        "item": {
+            "message": "`item` ใช้ได้เฉพาะใน template ของ `item` ของรายการ"
         }
     },
     "TPL-120": {
@@ -3292,5 +3295,171 @@
         "modulo": {
             "message": "หาเศษจากการหารด้วยศูนย์ไม่ได้"
         }
+    },
+    "CARD-100": {
+        "message": "ไม่รู้จักบล็อกชนิด `{type}`"
+    },
+    "CARD-101": {
+        "text": {
+            "message": "`{path}` ต้องเป็นข้อความ"
+        },
+        "property": {
+            "message": "บล็อก `{type}` ไม่มี property `{key}`"
+        },
+        "needs": {
+            "message": "บล็อก `{type}` ต้องมี `{key}`"
+        },
+        "cannot_hold": {
+            "message": "บล็อกที่พับได้ใส่ได้เฉพาะบล็อก text, list และ facts ไม่ใช่ `{type}`"
+        },
+        "facts": {
+            "message": "`items` ต้องเป็นรายการข้อมูลไม่เกิน {max} รายการ"
+        },
+        "fact_needs": {
+            "message": "ข้อมูลแต่ละรายการต้องมี `label` กับ `value`"
+        },
+        "fact_property": {
+            "message": "ข้อมูลไม่มี property `{key}`"
+        },
+        "include_fields": {
+            "message": "`includeReleaseFields` ต้องเป็น true หรือ false"
+        },
+        "source": {
+            "message": "`source` ต้องเป็นหนึ่งใน {sources}"
+        },
+        "max_items": {
+            "message": "`maxItems` ต้องเป็นจำนวนเต็มตั้งแต่ 1 ถึง {max}"
+        },
+        "custom_items": {
+            "message": "รายการที่เขียนเองต้องมี `items` ตั้งแต่ 1 ถึง {max} บรรทัด"
+        },
+        "items_custom": {
+            "message": "`items` ใช้ได้กับรายการที่เขียนเองเท่านั้น"
+        },
+        "count_source": {
+            "message": "`countSource` ต้องเป็นหนึ่งใน {sources}"
+        },
+        "preview": {
+            "message": "`preview` ต้องเป็นจำนวนเต็มตั้งแต่ 0 ถึง {max}"
+        },
+        "folded_blocks": {
+            "message": "บล็อกที่พับได้ต้องมีบล็อกข้างใน 1 ถึง {max} บล็อก"
+        },
+        "buttons": {
+            "message": "`items` ต้องเป็น `auto` หรือรายการปุ่ม 1 ถึง {max} ปุ่ม"
+        },
+        "button_op": {
+            "message": "ปุ่มต้องมี `op` เป็นหนึ่งใน {ops}"
+        },
+        "button_property": {
+            "message": "ปุ่มไม่มี property `{key}` ใช้ได้เฉพาะ op, actionId หรือ environmentId"
+        },
+        "links": {
+            "message": "`items` ต้องเป็นรายการลิงก์ 1 ถึง {max} ลิงก์"
+        },
+        "link_shape": {
+            "message": "ลิงก์ต้องเป็นหนึ่งใน {kinds} หรือเขียนเป็น `'{ label, url }'`"
+        },
+        "empty": {
+            "message": "การ์ดต้องมีอย่างน้อยหนึ่งบล็อก"
+        }
+    },
+    "CARD-102": {
+        "message": "การ์ดมีได้ไม่เกิน {max} บล็อก"
+    },
+    "CARD-103": {
+        "message": "ใส่บล็อกที่พับได้ซ้อนกันไม่ได้"
+    },
+    "CARD-104": {
+        "message": "URL ของรูปภาพต้องใช้ https"
+    },
+    "CARD-105": {
+        "message": "รูปภาพต้องมีข้อความแทนรูป (alt)"
+    },
+    "CARD-106": {
+        "message": "ไม่มี `{name}`"
+    },
+    "CARD-107": {
+        "message": "ใช้ปุ่ม `{op}` บนการ์ด `{event}` ไม่ได้"
+    },
+    "CARD-108": {
+        "https": {
+            "message": "URL ของลิงก์ต้องใช้ https"
+        },
+        "host": {
+            "message": "ให้เขียน scheme กับ host ของ URL ไว้ใน template (`https://host/…`) หรือให้ทั้ง URL เป็นค่าเดียว"
+        }
+    },
+    "CARD-109": {
+        "remove": {
+            "message": "การ์ดมีบล็อกหัวเรื่องได้บล็อกเดียว ให้ลบบล็อกนี้"
+        },
+        "left_out": {
+            "message": "การ์ดมีบล็อกหัวเรื่องได้บล็อกเดียว บล็อกนี้จึงไม่ถูกใส่"
+        }
+    },
+    "CARD-110": {
+        "message": "`{action}` รันได้มากกว่าหนึ่ง Environment ปุ่มนี้จึงไม่ถูกใส่บนการ์ด ให้ตั้ง `environmentId` เป็นหนึ่งใน {environments}"
+    },
+    "CARD-200": {
+        "message": "ย่อข้อความให้พอดีกับการ์ดแล้ว"
+    },
+    "CARD-201": {
+        "message": "ปุ่มมากเกินไป ปุ่มที่เหลือย้ายไปอยู่ใน \"More actions\""
+    },
+    "CARD-202": {
+        "message": "Slack พับส่วนของข้อความไม่ได้ จึงแสดงตัวอย่างแทน"
+    },
+    "CARD-203": {
+        "message": "ข้อมูลมากเกินไป แสดง {max} รายการแรก ที่เหลือดูได้ใน Grant"
+    },
+    "CARD-206": {
+        "removed": {
+            "message": "การ์ดใหญ่เกินที่ {platform} รับได้ จึงตัดบางบล็อกออก"
+        },
+        "chat_cut": {
+            "message": "การ์ดใหญ่เกินที่ Google Chat รับได้ จึงย่อข้อความหรือรายการ หรือตัดบางบล็อกออก"
+        },
+        "chat_large": {
+            "message": "การ์ดใหญ่เกินที่ Google Chat รับได้ แม้จะย่อและตัดทุกอย่างที่ทำได้แล้ว Chat อาจไม่รับการ์ดนี้"
+        }
+    },
+    "CARD-208": {
+        "value": {
+            "message": "แสดงค่าหนึ่งไม่ได้ จึงใส่ \"—\" แทน"
+        },
+        "value_code": {
+            "message": "แสดงค่าหนึ่งไม่ได้ จึงใส่ \"—\" แทน ({code})"
+        },
+        "url": {
+            "message": "สร้าง URL หนึ่งไม่ได้ จึงไม่ใส่"
+        },
+        "url_code": {
+            "message": "สร้าง URL หนึ่งไม่ได้ จึงไม่ใส่ ({code})"
+        },
+        "url_shape": {
+            "message": "URL ต้องใช้ https และต้องเขียน scheme กับ host ไว้ใน template หรือเป็นค่าเดียวทั้ง URL จึงไม่ใส่ URL นี้"
+        },
+        "url_long": {
+            "message": "URL ที่ยาวเกิน {max} อักขระจึงไม่ถูกใส่"
+        },
+        "grant_link": {
+            "message": "ไม่ใส่ลิงก์ \"{label}\" เพราะ URL ต้องเป็น http หรือ https ให้ตรวจ GRANT_BASE_URL"
+        },
+        "https_link": {
+            "message": "ไม่ใส่ลิงก์ \"{label}\" เพราะ URL ต้องใช้ https"
+        },
+        "no_label": {
+            "message": "ไม่ใส่ลิงก์ที่ชื่อออกมาว่าง ให้ตั้งชื่อให้ลิงก์"
+        },
+        "no_alt": {
+            "message": "ไม่ใส่รูปที่ข้อความแทนรูปออกมาว่าง ให้ใส่ข้อความแทนรูป"
+        }
+    },
+    "CARD-209": {
+        "message": "เขตเวลา \"{zone}\" ของ Channel ใช้ไม่ได้ เวลาจึงแสดงเป็น UTC ให้ตั้งเขตเวลาแบบ IANA เช่น Asia/Bangkok ที่ Channel"
+    },
+    "CARD-301": {
+        "message": "โหมด webhook ใช้ปุ่มที่กดสั่งงานไม่ได้ ปุ่มจะเปิดหน้า Grant แทน"
     }
 }

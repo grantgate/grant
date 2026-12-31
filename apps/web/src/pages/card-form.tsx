@@ -5,7 +5,6 @@
 import {
     type BlockKind,
     CARD_LIMITS,
-    type CardIssue,
     CHILD_KINDS,
     isHowToApprove,
     LINK_KINDS,
@@ -19,7 +18,7 @@ import { itemsAt } from '../card-facts.ts'
 import { inOrder, runsIn } from '../card-sample.ts'
 import { isItemList, isObject, keyOf, type Path } from '../draft-document.ts'
 import { asWritten, textOf } from '../environment-facts.ts'
-import { BlockList, found, LINK_WORDS } from './card-list.tsx'
+import { BlockList, found, LINK_WORDS, type Told } from './card-list.tsx'
 import { useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
@@ -34,7 +33,7 @@ export interface FormProps {
     at: string
     /** And in the draft. */
     path: Path
-    issues: CardIssue[]
+    issues: Told[]
     names: Names
     /** What one entry of each source of a list holds, for the line of a list. */
     itemNames: Readonly<Record<string, readonly string[]>>

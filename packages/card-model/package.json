@@ -26,7 +26,8 @@
     },
     "dependencies": {
         "@grantgate/config-model": "workspace:*",
-        "@grantgate/expression": "workspace:*"
+        "@grantgate/expression": "workspace:*",
+        "@grantgate/words": "workspace:*"
     },
     "publishConfig": {
         "access": "public",

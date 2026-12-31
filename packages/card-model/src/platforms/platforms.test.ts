@@ -646,7 +646,13 @@ describe('the size of a Google Chat message', () => {
         expect(sized(message)).toBeLessThanOrEqual(CHAT_TAKES - 1000)
         // No more is left out than has to be.
         expect(sized(message)).toBeGreaterThan(CHAT_TAKES - 4000)
-        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('Google Chat') }])
+        expect(warnings).toEqual([
+            {
+                code: 'CARD-206',
+                message: expect.stringContaining('Google Chat'),
+                words: { id: 'CARD-206.chat_cut' }
+            }
+        ])
         expect([
             (first?.lines ?? 0) + (first?.more ?? 0),
             (second?.lines ?? 0) + (second?.more ?? 0)
@@ -720,7 +726,13 @@ describe('the size of a Google Chat message', () => {
         expect(message.fallbackText.length).toBeGreaterThan(0)
         // No character of two halves was cut through.
         expect(JSON.stringify(message)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i)
-        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('shortened') }])
+        expect(warnings).toEqual([
+            {
+                code: 'CARD-206',
+                message: expect.stringContaining('shortened'),
+                words: { id: 'CARD-206.chat_cut' }
+            }
+        ])
     })
 
     it('says of a card it cannot make small enough that Chat may refuse it', () => {
@@ -731,6 +743,12 @@ describe('the size of a Google Chat message', () => {
         ]
         const { warnings } = renderGoogleChat({ ...typical(), blocks }, chatApp)
 
-        expect(warnings).toEqual([{ code: 'CARD-206', message: expect.stringContaining('may refuse') }])
+        expect(warnings).toEqual([
+            {
+                code: 'CARD-206',
+                message: expect.stringContaining('may refuse'),
+                words: { id: 'CARD-206.chat_large' }
+            }
+        ])
     })
 })

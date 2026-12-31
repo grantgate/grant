@@ -60,7 +60,7 @@ export const kindOf = (block: unknown): BlockKind | undefined => {
 }
 
 /** A card's finding, with what names its sentence where the server's check named it. */
-export type Told = CardIssue & { words?: ConfigIssue['words'] }
+export type Told = Omit<CardIssue, 'words'> & { words?: ConfigIssue['words'] }
 
 export const found = (issues: Told[], at: string) =>
     issues
@@ -90,7 +90,7 @@ function saysOf(
 }
 
 /** What a closed line has to tell of the block's problems: the worst of them. */
-function worstOf(issues: CardIssue[], at: string) {
+function worstOf(issues: Told[], at: string) {
     const under = issues.filter(({ path }) => path === at || path?.startsWith(`${at}.`))
 
     if (under.some(({ severity }) => severity !== 'warning')) return 'error'
@@ -111,7 +111,7 @@ export interface ListProps {
     path: Path
     kinds: readonly BlockKind[]
     max: number
-    issues: CardIssue[]
+    issues: Told[]
     change: (path: Path, value: unknown, how?: 'typing' | 'choice') => void
     form: (block: { block: Item; kind: BlockKind | undefined; at: string; path: Path }) => ReactNode
 }

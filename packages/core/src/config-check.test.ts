@@ -369,6 +369,8 @@ describe('checkConfig', () => {
         )
 
         expect(codes(checked.errors)).toEqual(['CARD-101 cards[release.ready@*:*].blocks'])
+        // As the card check names it, so that a page can say it.
+        expect(checked.errors[0]?.words).toEqual({ id: 'CARD-101.empty' })
     })
 
     it('warns, and does not refuse, a card button that names none of its action’s environments', () => {

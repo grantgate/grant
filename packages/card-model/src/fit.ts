@@ -2,6 +2,7 @@
 // Fitting a card into a platform's budget (.plan/08 §12.2–§12.3, D-08.13). Content is reduced in a fixed
 // order until the card fits; the header, status, buttons and the link back to Grant are never removed.
 
+import { said } from '@grantgate/words'
 import { strings } from './i18n.ts'
 import { truncateRich } from './text.ts'
 import type { CardDocument, CardIssue, RenderedBlock, RenderedChild } from './types.ts'
@@ -130,8 +131,17 @@ export function fitToBudget(
                 : [
                       {
                           code: 'CARD-206',
-                          message: `Card was larger than ${platform} allows; some blocks were removed`
+                          ...said('CARD-206.removed', {
+                              params: { platform },
+                              message: `Card was larger than ${platform} allows; some blocks were removed`
+                          })
                       }
                   ]
     }
 }
+
+/** Of a platform's card in webhook mode, which has no buttons that act. */
+export const linksOnly = () =>
+    said('CARD-301', {
+        message: 'Interactive buttons are not available in webhook mode; buttons open Grant instead'
+    })

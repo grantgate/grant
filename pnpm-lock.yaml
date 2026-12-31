@@ -413,6 +413,9 @@ importers:
       '@grantgate/expression':
         specifier: workspace:*
         version: link:../expression
+      '@grantgate/words':
+        specifier: workspace:*
+        version: link:../words
     devDependencies:
       fast-check:
         specifier: 4.11.0

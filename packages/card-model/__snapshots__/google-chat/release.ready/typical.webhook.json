@@ -141,7 +141,10 @@
   "warnings": [
     {
       "code": "CARD-301",
-      "message": "Interactive buttons are not available in webhook mode; buttons open Grant instead"
+      "message": "Interactive buttons are not available in webhook mode; buttons open Grant instead",
+      "words": {
+        "id": "CARD-301"
+      }
     }
   ]
 }
