@@ -594,6 +594,8 @@ export interface ExecutorFinding {
     code: string
     severity: 'error' | 'warning'
     message: string
+    /** Which sentence the message is, or which sentences, where Grant has ids for them. */
+    words?: Words | Joined
     /** From the action's executor, such as `config.ref`; or `mapping`, for the action's mapping. */
     path?: string
 }

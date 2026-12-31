@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Limits of the github.workflow_dispatch executor (.plan/11 §17.4).
 
+import { said, type Words } from '@grantgate/connector-sdk'
+
 export const GRANT_CONTEXT_INPUT = 'grant_context'
 export const MAX_INPUTS = 25
 /** Grant's own limit, below GitHub's, for every input key and value together. */
@@ -22,6 +24,8 @@ export interface InputNameProblem {
         | 'executor.github.reserved_input'
         | 'executor.github.input_name_collision'
     message: string
+    /** Which sentence the message is, where Grant has an id for it. */
+    words?: Words
 }
 
 /**
@@ -36,7 +40,10 @@ export function inputNameProblems(keys: readonly string[]): InputNameProblem[] {
         if (!INPUT_NAME.test(key)) {
             problems.push({
                 code: 'executor.github.invalid_input_name',
-                message: `"${key}" cannot be a GitHub workflow input. Use letters, digits, - and _, starting with a letter or _.`
+                ...said('executor.github.invalid_input_name', {
+                    params: { key },
+                    message: `"${key}" cannot be a GitHub workflow input. Use letters, digits, - and _, starting with a letter or _.`
+                })
             })
             continue
         }
@@ -47,15 +54,22 @@ export function inputNameProblems(keys: readonly string[]): InputNameProblem[] {
         if (other === GRANT_CONTEXT_INPUT) {
             problems.push({
                 code: 'executor.github.reserved_input',
-                message:
-                    key === GRANT_CONTEXT_INPUT
-                        ? `"${GRANT_CONTEXT_INPUT}" is set by Grant. Rename this input.`
-                        : `"${key}" is too close to "${GRANT_CONTEXT_INPUT}", which Grant sets. Rename this input.`
+                ...(key === GRANT_CONTEXT_INPUT
+                    ? said('executor.github.reserved_input.set_by_grant', {
+                          message: `"${GRANT_CONTEXT_INPUT}" is set by Grant. Rename this input.`
+                      })
+                    : said('executor.github.reserved_input.too_close', {
+                          params: { key },
+                          message: `"${key}" is too close to "${GRANT_CONTEXT_INPUT}", which Grant sets. Rename this input.`
+                      }))
             })
         } else if (other !== undefined) {
             problems.push({
                 code: 'executor.github.input_name_collision',
-                message: `"${other}" and "${key}" would both be read as ${env} in the workflow. Rename one of them.`
+                ...said('executor.github.input_name_collision', {
+                    params: { other, key, env },
+                    message: `"${other}" and "${key}" would both be read as ${env} in the workflow. Rename one of them.`
+                })
             })
         } else {
             seen.set(env, key)

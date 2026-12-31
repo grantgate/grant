@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { untold } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { readChecklist, validateChecklist } from './checklist.ts'
 
@@ -124,7 +125,21 @@ describe('readChecklist', () => {
             'config.requireAllRequired'
         ]
     ])('refuses %j, naming the setting', (config, problem, path) => {
-        expect(readChecklist(config)).toEqual({ ok: false, problem: expect.stringContaining(problem), path })
+        const read = readChecklist(config)
+
+        expect(read).toEqual({
+            ok: false,
+            problem: expect.stringContaining(problem),
+            path,
+            words: {
+                id: expect.stringMatching(/^executor\.manual\.unusable_checklist\./),
+                params: expect.anything()
+            }
+        })
+        // And a configuration is told the same, by the same name, with nothing its English does not say.
+        const [issue] = validateChecklist({ config, mappingKeys: [] })
+        expect(issue?.words).toEqual((read as { words: unknown }).words)
+        expect(untold(issue as NonNullable<typeof issue>)).toEqual([])
     })
 
     // What is kept of a run must be storable, whatever the key that was refused.
@@ -136,7 +151,8 @@ describe('readChecklist', () => {
             ok: false,
             problem: `\`config.${named}\` is not a setting`,
             // The object that holds it: a written key may have dots, which a path cannot carry.
-            path: 'config'
+            path: 'config',
+            words: { id: 'executor.manual.unusable_checklist.unknown', params: { at: 'config', key: named } }
         })
     })
 
@@ -171,6 +187,10 @@ describe('validateChecklist', () => {
                 code: 'executor.manual.unusable_checklist',
                 severity: 'error',
                 message: '`config.items[1].id` is used by an earlier item: give each its own.',
+                words: {
+                    id: 'executor.manual.unusable_checklist.duplicate',
+                    params: { at: 'config.items[1].id' }
+                },
                 path: 'config.items.1.id'
             }
         ])

@@ -2342,5 +2342,206 @@
         "gone": {
             "message": "บัญชีที่ระบุชื่อไม่ได้แล้ว"
         }
+    },
+    "CFG-502": {
+        "templated_branch": {
+            "message": "การตั้งค่า executor ไม่ถูกต้อง default branch ของ source ถูกใช้ตามที่เขียน จึงเป็น template ไม่ได้ ให้เขียนชื่อ branch"
+        },
+        "unchecked": {
+            "message": "การตั้งค่า executor ไม่ถูกต้อง ตรวจการตั้งค่าของ Action แบบ `{kind}` นี้ไม่ได้ จึง Publish ไม่ได้ ยกเลิกการแก้ล่าสุด ถ้ายังไม่หายให้แจ้งว่าเป็นข้อบกพร่องของ Grant"
+        }
+    },
+    "executor": {
+        "setting": {
+            "secret": {
+                "message": "ใช้ Secret ใน {setting} ไม่ได้"
+            },
+            "template": {
+                "message": "{setting} ต้องเลือกค่าโดยตรง เขียนเป็น template ไม่ได้"
+            }
+        },
+        "http": {
+            "invalid_flag": {
+                "message": "{key} ต้องเป็น true หรือ false"
+            },
+            "invalid_method": {
+                "message": "method ต้องเป็นค่าใดค่าหนึ่งจาก {methods}"
+            },
+            "url_unsupported": {
+                "message": "Action แบบ HTTP ใช้ `path` ต่อท้าย base URL ของ Connection ใช้ `url` ไม่ได้"
+            },
+            "invalid_path": {
+                "message": "path ต้องขึ้นต้นด้วย / ตัวเดียว ใช้ได้เฉพาะอักขระของ URL (อักขระอื่นให้ percent-encode) และห้ามมี Secret, backslash, # หรือส่วนที่เป็น . และ .."
+            },
+            "invalid_header": {
+                "map": {
+                    "message": "headers ต้องเป็น map ของชื่อกับค่า"
+                },
+                "long_name": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) ยาวเกิน 100 อักขระ ใช้ได้เฉพาะตัวอักษร ตัวเลข และ !#$%&'*+.^_`|~- เช่น X-Request-Source"
+                },
+                "name": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) มีอักขระที่ HTTP ไม่อนุญาต ใช้ได้เฉพาะตัวอักษร ตัวเลข และ !#$%&'*+.^_`|~- เช่น X-Request-Source"
+                },
+                "twice": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) เขียนไว้สองครั้ง เก็บไว้อันเดียว"
+                },
+                "value": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) ต้องเป็นข้อความไม่เกิน 8 KB ไม่มีการขึ้นบรรทัดใหม่ อักขระควบคุม หรืออักขระนอก Latin-1"
+                }
+            },
+            "reserved_header": {
+                "set_by_grant": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) Grant ตั้งเอง เอาออกจาก headers"
+                },
+                "auth": {
+                    "message": "auth.name เป็นชื่อ Header ที่ Grant ตั้งเอง เลือก Header อื่น"
+                }
+            },
+            "standard_webhooks_unsupported": {
+                "message": "ยังใช้การลงลายเซ็นแบบ standard_webhooks ไม่ได้ เพราะ Grant ยังไม่เก็บ webhook key ใช้ auth แบบ bearer, basic หรือ header"
+            },
+            "invalid_auth": {
+                "no_secret": {
+                    "message": "auth.secret ต้องอ้างถึง Secret เช่น '{{ secrets.API_TOKEN }}' การตั้งค่าไม่เก็บค่าของ Secret"
+                },
+                "username": {
+                    "message": "ต้องใส่ auth.username เป็นข้อความที่ไม่มีเครื่องหมาย : และไม่มีการขึ้นบรรทัดใหม่"
+                },
+                "basic": {
+                    "message": "auth.username และ auth.secret ต้องไม่เกิน 8 KB และไม่มีการขึ้นบรรทัดใหม่หรืออักขระควบคุม"
+                },
+                "secret": {
+                    "message": "auth.secret ต้องไม่เกิน 8 KB และไม่มีการขึ้นบรรทัดใหม่ อักขระควบคุม หรืออักขระนอก Latin-1"
+                },
+                "name": {
+                    "message": "auth.name ต้องเป็นชื่อ Header ที่ใช้ส่ง Secret"
+                },
+                "type": {
+                    "message": "auth.type ต้องเป็น none, bearer, basic หรือ header"
+                },
+                "keys": {
+                    "message": "auth รับได้เฉพาะ type, secret, username และ name เอาที่เหลือออก"
+                }
+            },
+            "auth_header_conflict": {
+                "header": {
+                    "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ) ถูกตั้งด้วย auth อยู่แล้ว เอาออกจากที่ใดที่หนึ่ง"
+                },
+                "authorization": {
+                    "message": "ทั้ง auth และ headers ตั้ง authorization เอาออกจากที่ใดที่หนึ่ง"
+                }
+            },
+            "invalid_content_type": {
+                "message": "contentType ต้องเป็น json หรือ form"
+            },
+            "invalid_timeout": {
+                "message": "timeoutMs ต้องอยู่ระหว่าง 1 ถึง {max}"
+            },
+            "invalid_success_codes": {
+                "message": "success.statusCodes ต้องเป็นรายการ HTTP status หรือช่วง เช่น 200-299"
+            },
+            "invalid_run_ref": {
+                "message": "runRef ต้องมี JSON Pointer เช่น /id ใน pointer และอาจมีอีกตัวใน urlPointer"
+            },
+            "invalid_links": {
+                "message": "links มีได้ไม่เกิน {max} รายการ แต่ละรายการมี JSON Pointer เช่น /url และ label ไม่เกิน 100 อักขระ ห้ามมี Secret อักขระควบคุม หรืออักขระที่มองไม่เห็น"
+            },
+            "status_unsupported": {
+                "message": "Grant ยังไม่ poll ปลายทาง HTTP เอา status ออก แล้วใช้การรู้ผลแบบ callback หรือ manual"
+            },
+            "header_without_secret": {
+                "message": "{name} ไม่ได้อ้างถึง Secret ค่าที่พิมพ์ตรงนั้นจึงถูกเก็บในการตั้งค่า ใช้ Secret เช่น '{{ secrets.API_TOKEN }}'"
+            },
+            "provider_status_unsupported": {
+                "message": "Grant อ่านสถานะจากปลายทาง HTTP ไม่ได้ ใช้การรู้ผลแบบ callback, manual หรือ fire_and_forget"
+            },
+            "callback_needs_context": {
+                "message": "การรู้ผลแบบ callback ต้องใช้ grant_context เปิด includeGrantContext"
+            },
+            "get_has_no_body": {
+                "message": "คำขอแบบ GET ไม่มี body เอา mapping ออก หรือเปลี่ยน method"
+            }
+        },
+        "github": {
+            "invalid_repo": {
+                "message": "เลือก Repository ในแบบ owner/name"
+            },
+            "workflow_required": {
+                "message": "เลือกไฟล์ workflow เช่น deploy.yml"
+            },
+            "ref_required": {
+                "message": "ตั้ง branch ที่ workflow จะรัน หรือเว้น ref ไว้เพื่อใช้ default branch"
+            },
+            "invalid_include_grant_context": {
+                "message": "includeGrantContext ต้องเป็น true หรือ false"
+            },
+            "too_many_inputs": {
+                "message": "GitHub รับ input ได้ไม่เกิน {max} ตัว แต่ Action นี้ส่ง {n} ตัว{context, select, yes { (นับ grant_context ด้วย)} other {}} ให้รวบบางตัวเป็น input แบบ JSON ตัวเดียว"
+            },
+            "inputs_too_large": {
+                "message": "input รวมกันเกิน {kb} KB ส่งให้น้อยลง หรือให้ workflow ดึงเอง"
+            },
+            "callback_needs_context": {
+                "message": "การรู้ผลแบบ callback ต้องใช้ grant_context เปิด includeGrantContext"
+            },
+            "correlation_needs_context": {
+                "message": "ถ้าไม่มี grant_context Grant จะติดตาม Run ได้เฉพาะบน GitHub ที่บอกได้ว่า dispatch เริ่ม run ไหน (github.com บอกได้ ส่วน GitHub Enterprise Server รุ่นเก่าบอกไม่ได้) เปิด includeGrantContext"
+            },
+            "ref_is_tag": {
+                "message": "workflow_dispatch จะรันไฟล์ workflow จาก ref นี้ ให้ใช้ branch แล้วส่ง Tag เป็น input"
+            },
+            "invalid_input_name": {
+                "message": "\"{key}\" ใช้เป็น input ของ GitHub workflow ไม่ได้ ใช้ตัวอักษร ตัวเลข - และ _ โดยขึ้นต้นด้วยตัวอักษรหรือ _"
+            },
+            "reserved_input": {
+                "set_by_grant": {
+                    "message": "\"grant_context\" Grant ตั้งเอง เปลี่ยนชื่อ input นี้"
+                },
+                "too_close": {
+                    "message": "\"{key}\" คล้าย \"grant_context\" ที่ Grant ตั้งเองมากเกินไป เปลี่ยนชื่อ input นี้"
+                }
+            },
+            "input_name_collision": {
+                "message": "\"{other}\" กับ \"{key}\" จะถูกอ่านเป็น {env} เหมือนกันใน workflow เปลี่ยนชื่อตัวใดตัวหนึ่ง"
+            }
+        },
+        "manual": {
+            "unusable_checklist": {
+                "object": {
+                    "message": "`{at}` ต้องเป็น object"
+                },
+                "unknown": {
+                    "message": "`{at}.{key}` ไม่ใช่การตั้งค่าที่มี"
+                },
+                "text": {
+                    "message": "`{at}` ต้องเป็นข้อความไม่เกิน {limit} อักขระ"
+                },
+                "unstorable": {
+                    "message": "`{at}` มี NUL หรืออักขระครึ่งตัว (surrogate ที่ไม่มีคู่) เขียนใหม่โดยไม่ใช้"
+                },
+                "flag": {
+                    "message": "`{at}` ต้องเป็น true หรือ false"
+                },
+                "id": {
+                    "message": "`{at}` ต้องเป็นข้อความ 1 ถึง {max} อักขระ"
+                },
+                "proto": {
+                    "message": "`{at}` เป็น `__proto__` ไม่ได้ ตั้งชื่ออื่นให้รายการนี้"
+                },
+                "items": {
+                    "message": "`config.items` ต้องเป็นรายการที่มีไม่เกิน {max} ข้อ"
+                },
+                "duplicate": {
+                    "message": "`{at}` ซ้ำกับข้อก่อนหน้า ตั้งให้ไม่ซ้ำกัน"
+                },
+                "no_text": {
+                    "message": "`{at}` ต้องบอกว่าให้ทำอะไร"
+                },
+                "completed_by": {
+                    "message": "`config.completedBy` ต้องเป็น `requester`, `runners` หรือรายการบทบาท ({roles})"
+                }
+            }
+        }
     }
 }

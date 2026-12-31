@@ -287,6 +287,7 @@ describe('executor settings in the checks', () => {
 
         expect(found.said).toEqual(['CFG-502 sources[repo].defaultBranch'])
         expect(found.errors[0]?.message).toContain('cannot be a template')
+        expect(found.errors[0]?.words).toEqual({ id: 'CFG-502.templated_branch' })
         // Not handed on as a branch, so a connector does not speak of it again.
         expect(found.asked['github.workflow_dispatch']?.config).not.toHaveProperty('ref')
         expect(check(templated, {}, { requireBound: false, transfer: true }).warned).toEqual(found.said)
@@ -364,7 +365,20 @@ describe('executor settings in the checks', () => {
 
         expect(found.said).toEqual(['CFG-502 actions[hook].executor.config'])
         expect(found.errors[0]?.message).toMatch(/could not be checked/)
+        expect(found.errors[0]?.words).toEqual({
+            id: 'CFG-502.unchecked',
+            params: { kind: 'http.request' }
+        })
         expect(JSON.stringify(found.errors)).not.toMatch(/sentinel|hunter2/)
+    })
+
+    it('keeps what a connector names its finding by', () => {
+        const words = { id: 'executor.http.get_has_no_body' }
+        const found = check(documentOf(), {
+            'http.request': () => [{ ...finding('config.path'), words }]
+        })
+
+        expect(found.errors[0]?.words).toEqual(words)
     })
 
     it('asks nothing of a kind without a check, or when none is given', () => {

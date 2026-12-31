@@ -869,5 +869,83 @@ export const SAYINGS = {
     'setter.name': { fields: message, params: { name: 'string' } },
     'setter.email': { fields: message, params: { email: 'string' } },
     'setter.no_name': { fields: message, params: {} },
-    'setter.gone': { fields: message, params: {} }
+    'setter.gone': { fields: message, params: {} },
+    // What publishing says of an action’s executor settings (CFG-502, and each connector’s own checks).
+    'CFG-502.templated_branch': { fields: message, params: {} },
+    'CFG-502.unchecked': { fields: message, params: { kind: 'string' } },
+    'executor.setting.secret': { fields: message, params: { setting: 'string' } },
+    'executor.setting.template': { fields: message, params: { setting: 'string' } },
+    // An HTTP request.
+    'executor.http.invalid_flag': { fields: message, params: { key: 'string' } },
+    'executor.http.invalid_method': { fields: message, params: { methods: 'list' } },
+    'executor.http.url_unsupported': { fields: message, params: {} },
+    'executor.http.invalid_path': { fields: message, params: {} },
+    'executor.http.invalid_header.map': { fields: message, params: {} },
+    'executor.http.invalid_header.long_name': { fields: message, params: { at: 'number', length: 'number' } },
+    'executor.http.invalid_header.name': { fields: message, params: { at: 'number', length: 'number' } },
+    'executor.http.invalid_header.twice': { fields: message, params: { at: 'number', length: 'number' } },
+    'executor.http.invalid_header.value': { fields: message, params: { at: 'number', length: 'number' } },
+    'executor.http.reserved_header.set_by_grant': {
+        fields: message,
+        params: { at: 'number', length: 'number' }
+    },
+    'executor.http.reserved_header.auth': { fields: message, params: {} },
+    'executor.http.standard_webhooks_unsupported': { fields: message, params: {} },
+    'executor.http.invalid_auth.no_secret': { fields: message, params: {} },
+    'executor.http.invalid_auth.username': { fields: message, params: {} },
+    'executor.http.invalid_auth.basic': { fields: message, params: {} },
+    'executor.http.invalid_auth.secret': { fields: message, params: {} },
+    'executor.http.invalid_auth.name': { fields: message, params: {} },
+    'executor.http.invalid_auth.type': { fields: message, params: {} },
+    'executor.http.invalid_auth.keys': { fields: message, params: {} },
+    'executor.http.auth_header_conflict.header': {
+        fields: message,
+        params: { at: 'number', length: 'number' }
+    },
+    'executor.http.auth_header_conflict.authorization': { fields: message, params: {} },
+    'executor.http.invalid_content_type': { fields: message, params: {} },
+    'executor.http.invalid_timeout': { fields: message, params: { max: 'number' } },
+    'executor.http.invalid_success_codes': { fields: message, params: {} },
+    'executor.http.invalid_run_ref': { fields: message, params: {} },
+    'executor.http.invalid_links': { fields: message, params: { max: 'number' } },
+    'executor.http.status_unsupported': { fields: message, params: {} },
+    'executor.http.header_without_secret': { fields: message, params: { name: 'string' } },
+    'executor.http.provider_status_unsupported': { fields: message, params: {} },
+    'executor.http.callback_needs_context': { fields: message, params: {} },
+    'executor.http.get_has_no_body': { fields: message, params: {} },
+    // A GitHub workflow.
+    'executor.github.invalid_repo': { fields: message, params: {} },
+    'executor.github.workflow_required': { fields: message, params: {} },
+    'executor.github.ref_required': { fields: message, params: {} },
+    'executor.github.invalid_include_grant_context': { fields: message, params: {} },
+    'executor.github.too_many_inputs': {
+        fields: message,
+        params: { max: 'number', n: 'number', context: ['yes', 'no'] }
+    },
+    'executor.github.inputs_too_large': { fields: message, params: { kb: 'number' } },
+    'executor.github.callback_needs_context': { fields: message, params: {} },
+    'executor.github.correlation_needs_context': { fields: message, params: {} },
+    'executor.github.ref_is_tag': { fields: message, params: {} },
+    'executor.github.invalid_input_name': { fields: message, params: { key: 'string' } },
+    'executor.github.reserved_input.set_by_grant': { fields: message, params: {} },
+    'executor.github.reserved_input.too_close': { fields: message, params: { key: 'string' } },
+    'executor.github.input_name_collision': {
+        fields: message,
+        params: { other: 'string', key: 'string', env: 'string' }
+    },
+    // A checklist a run could not be worked through.
+    'executor.manual.unusable_checklist.object': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.unknown': {
+        fields: message,
+        params: { at: 'string', key: 'string' }
+    },
+    'executor.manual.unusable_checklist.text': { fields: message, params: { at: 'string', limit: 'number' } },
+    'executor.manual.unusable_checklist.unstorable': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.flag': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.id': { fields: message, params: { at: 'string', max: 'number' } },
+    'executor.manual.unusable_checklist.proto': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.items': { fields: message, params: { max: 'number' } },
+    'executor.manual.unusable_checklist.duplicate': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.no_text': { fields: message, params: { at: 'string' } },
+    'executor.manual.unusable_checklist.completed_by': { fields: message, params: { roles: 'list' } }
 } as const satisfies Record<string, Saying>

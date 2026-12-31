@@ -432,6 +432,21 @@ describe('dispatch', () => {
         expect(fake.runs[0]?.inputs).toEqual({ release_tag: 'v1.4.2' })
     })
 
+    it('names what is wrong with a setting or an input by the sayings publishing uses', async () => {
+        const incomplete = await dispatchError(executor.dispatch(request({ repo: 'not a repo' })))
+        const named = await dispatchError(executor.dispatch(request({}, { 'release version': 'v1' })))
+
+        expect(incomplete.options.words).toMatchObject({
+            message: [{ id: 'github.incomplete' }, { id: 'executor.github.invalid_repo' }]
+        })
+        expect(named.options.words).toMatchObject({
+            message: [
+                { id: 'executor.github.invalid_input_name', params: { key: 'release version' } },
+                { id: 'github.in_mapping' }
+            ]
+        })
+    })
+
     it.each([
         ['an incomplete config', request({ repo: 'not a repo' }), /owner\/name/],
         ['a mapped grant_context', request({}, { grant_context: 'mine' }), /set by Grant/],
