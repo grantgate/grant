@@ -5,7 +5,7 @@
 
 import type { OrgScope } from '@grantgate/core'
 import { sameId } from './config-store.ts'
-import type { SealedSecretRow, SecretMeta } from './connection-store.ts'
+import type { KeptSecret, SealedSecretRow, SecretMeta } from './connection-store.ts'
 
 /** The most values one project keeps for one connection. */
 export const MAX_PROJECT_SECRETS = 50
@@ -79,11 +79,11 @@ export interface ProjectSecretStore {
     ): Promise<ProjectSecretDeleteResult>
     /**
      * A value, sealed, with the row version of its connection read in the same statement: who sends it
-     * compares that with the version it took the address from. `secret` is null when the project keeps none
-     * of this name; undefined when the project or the connection is not there.
+     * compares that with the version it took the address from. Undefined when the project or the connection
+     * is not there.
      */
     readProjectSecret(
         scope: OrgScope,
         place: ProjectSecretPlace & { name: string }
-    ): Promise<{ connectionRowVersion: number; secret: SealedSecretRow | null } | undefined>
+    ): Promise<KeptSecret | undefined>
 }

@@ -326,6 +326,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             orgId,
             projectId: project.id,
             connectionId: connection.id,
+            name,
             secretId,
             version: at
         })

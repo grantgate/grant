@@ -22,6 +22,7 @@ import { fakeAuth, heldBack, type Person, seatMember } from './auth.fixtures.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { capturedLog } from './leak.fixtures.ts'
 import type { ProjectSecretEvent } from './project-secret-event.ts'
+import { projectSecretVault } from './project-secret-vault.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.example.com'
@@ -134,8 +135,8 @@ describe("a project's secrets over HTTP", () => {
     /** A value put in the store directly, sealed as the routes seal one. */
     const seed = async (name: string, value = MARK) => {
         const id = ids.next()
-        const scope = projectSecretScope(project, api)
-        const sealed = vault.seal({ orgId: org, secretId: id, version: 1, scope }, value)
+        const place = { orgId: org, projectId: project, connectionId: api, name }
+        const sealed = projectSecretVault(vault).sealFor({ ...place, secretId: id, version: 1 }, value)
         const result = await store.writeProjectSecret(
             { orgId: org },
             {
@@ -374,7 +375,9 @@ describe("a project's secrets over HTTP", () => {
 
         const slot = { orgId: org, secretId: sealed.id, version: 1 }
 
-        expect(vault.open({ ...slot, scope: projectSecretScope(project, api) }, sealed)).toBe(MARK)
+        const scope = `${projectSecretScope(project, api)}:name:API_TOKEN`
+
+        expect(vault.open({ ...slot, scope }, sealed)).toBe(MARK)
         expect(() => vault.open(slot, sealed)).toThrow()
         expect(events).toEqual([
             {

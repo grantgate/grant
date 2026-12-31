@@ -5,12 +5,13 @@ import { createRunTokens } from '@grantgate/auth'
 import { github as githubModule } from '@grantgate/connector-github'
 import type { ConnectorModule } from '@grantgate/connector-sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { exec, setUp, tearDown } from './run-decision.fixtures.ts'
+import { exec, requester, setUp, store, tearDown } from './run-decision.fixtures.ts'
 import {
     deliver,
     eventsOf,
     forgetRetryDeadline,
     github,
+    HTTP_URL,
     issued,
     job,
     logs,
@@ -21,6 +22,7 @@ import {
     received,
     redeliver,
     run,
+    runtime,
     SECRET,
     sends,
     startProviders,
@@ -284,5 +286,47 @@ describe('what a claim keeps for a later lookup', () => {
         await deliver()
 
         expect(await claimOf(runId)).toEqual({ attempt: 1 })
+    })
+})
+
+describe('a connection changed while its run is being prepared', () => {
+    it('sends nothing to the address it was read with, and sends to the new one on the retry', async () => {
+        const runId = await queuedFor('http')
+        const read = runtime.store.readConnectionSecret
+        let moved = false
+        const moving: typeof runtime = {
+            ...runtime,
+            store: {
+                ...runtime.store,
+                // Another person changes the base URL, and types the secret for it, after the run was claimed.
+                async readConnectionSecret(scope, connectionId, name) {
+                    if (!moved) {
+                        moved = true
+                        await store.updateConnection(scope, {
+                            id: connectionId,
+                            expectedRowVersion: 1,
+                            config: { baseUrl: `${HTTP_URL}/moved` },
+                            movesAddress: { confirmed: 0 },
+                            by: requester,
+                            now: new Date()
+                        })
+                    }
+
+                    return read(scope, connectionId, name)
+                }
+            }
+        }
+
+        await deliver({ runtime: moving })
+
+        expect(received).toEqual([])
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: false })
+
+        forgetRetryDeadline()
+        redeliver()
+        await deliver({ runtime: moving })
+
+        expect(received.map((request) => request.url)).toEqual([`${HTTP_URL}/moved/deploy`])
+        expect(await run(runId)).toMatchObject({ status: 'running' })
     })
 })

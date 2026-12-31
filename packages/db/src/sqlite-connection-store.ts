@@ -371,24 +371,30 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
         },
 
         async readConnectionSecret(scope: OrgScope, connectionId: string, name: string) {
+            const id = sameId(connectionId)
             const [row] = await db
                 .select({
-                    id: secret.id,
-                    name: secret.name,
-                    version: secret.version,
-                    ciphertext: secret.ciphertext,
-                    wrappedDek: secret.wrappedDek,
-                    kekId: secret.kekId,
-                    fingerprint: secret.fingerprint
+                    connectionRowVersion: connection.rowVersion,
+                    secret: {
+                        id: secret.id,
+                        name: secret.name,
+                        version: secret.version,
+                        ciphertext: secret.ciphertext,
+                        wrappedDek: secret.wrappedDek,
+                        kekId: secret.kekId,
+                        fingerprint: secret.fingerprint
+                    }
                 })
-                .from(secret)
-                .where(
+                .from(connection)
+                .leftJoin(
+                    secret,
                     and(
-                        eq(secret.orgId, sameId(scope.orgId)),
-                        eq(secret.scope, connectionScope(sameId(connectionId))),
+                        eq(secret.orgId, connection.orgId),
+                        eq(secret.scope, connectionScope(id)),
                         eq(secret.name, name)
                     )
                 )
+                .where(and(eq(connection.orgId, sameId(scope.orgId)), eq(connection.id, id)))
                 .limit(1)
 
             return row

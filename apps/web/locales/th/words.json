@@ -918,6 +918,10 @@
             "message": "Connection `{name}` ปิดอยู่ Grant จึงถามผู้ให้บริการไม่ได้",
             "hint": "เปิด Connection หรือตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"
         },
+        "connection_moved": {
+            "message": "Connection ถูกเปลี่ยนระหว่างเตรียมส่ง จึงยังไม่ได้ส่งอะไร",
+            "hint": "ลองอีกครั้ง ถ้าเป็น Run ระบบจะส่งใหม่เอง"
+        },
         "connector_missing": {
             "message": "Grant นี้ถามสถานะ Run แบบ `{kind}` บน Connection `{name}` ไม่ได้",
             "hint": "ตรวจ Run ที่ผู้ให้บริการก่อนรัน Action อีกครั้ง"

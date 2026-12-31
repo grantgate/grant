@@ -44,6 +44,7 @@ export {
     connectionScope,
     type InboundConnection,
     isConnectionNameClash,
+    type KeptSecret,
     type NewConnection,
     type SealedSecretRow,
     type SecretMeta

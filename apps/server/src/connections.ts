@@ -603,7 +603,7 @@ export function connectionRoutes(
             if (value === null) {
                 remove.push(secretName)
             } else if (before) {
-                const sealed = await store.readConnectionSecret({ orgId }, current.id, secretName)
+                const sealed = (await store.readConnectionSecret({ orgId }, current.id, secretName))?.secret
 
                 // The value it already holds (a form saved with the secret typed again) changes nothing.
                 if (

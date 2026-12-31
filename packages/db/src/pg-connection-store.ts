@@ -395,22 +395,27 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
 
             const [row] = await db
                 .select({
-                    id: secret.id,
-                    name: secret.name,
-                    version: secret.version,
-                    ciphertext: secret.ciphertext,
-                    wrappedDek: secret.wrappedDek,
-                    kekId: secret.kekId,
-                    fingerprint: secret.fingerprint
+                    connectionRowVersion: connection.rowVersion,
+                    secret: {
+                        id: secret.id,
+                        name: secret.name,
+                        version: secret.version,
+                        ciphertext: secret.ciphertext,
+                        wrappedDek: secret.wrappedDek,
+                        kekId: secret.kekId,
+                        fingerprint: secret.fingerprint
+                    }
                 })
-                .from(secret)
-                .where(
+                .from(connection)
+                .leftJoin(
+                    secret,
                     and(
-                        eq(secret.orgId, scope.orgId),
+                        eq(secret.orgId, connection.orgId),
                         eq(secret.scope, connectionScope(connectionId)),
                         eq(secret.name, name)
                     )
                 )
+                .where(and(eq(connection.orgId, scope.orgId), eq(connection.id, connectionId)))
                 .limit(1)
 
             return row
