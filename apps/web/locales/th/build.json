@@ -1701,6 +1701,7 @@
         "secretRunProject": "Run จะใช้ค่าของโปรเจกต์นี้",
         "secretRunConnection": "Run จะใช้ Secret ของ Connection",
         "secretRunNone": "Run ไม่มีค่าให้ใช้ จึงจะล้มเหลว",
+        "secretNotAllowed": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้แล้ว ค่านี้จึงไม่ถูกส่งไปที่ใด ลบค่าได้ หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
         "secretProtected": "ค่านี้ไปถึงหรืออาจไปถึง Environment แบบ Protected จึงเปลี่ยนได้เฉพาะผู้ดูแลโปรเจกต์",
         "secretStepUp": "การเปลี่ยนค่านี้ต้องยืนยันด้วย passkey",
         "secretArchived": "โปรเจกต์นี้ถูก Archive แล้ว จึงเปลี่ยน Secret ไม่ได้",
@@ -1771,6 +1772,7 @@
             "none": "เมื่อไม่มี Connection จะไม่มีอะไรไปถึง",
             "gone": "จะไม่มีอะไรไปถึงจนกว่าจะมี Connection ที่มีอยู่จริง",
             "off": "Connection ถูกปิดอยู่ จึงไม่มีอะไรไปถึง",
+            "not_allowed": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้ จึงไม่มีอะไรไปถึง ให้เลือก Connection อื่น หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
             "other": "Connection นี้ไม่ใช่ของ {kind} จึงไม่มีอะไรไปถึง",
             "failing": "การตรวจ Connection ครั้งล่าสุดพบปัญหา",
             "unchecked": "ยังไม่ได้ตรวจ Connection นี้"

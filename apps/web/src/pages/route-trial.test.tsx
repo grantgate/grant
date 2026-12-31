@@ -183,13 +183,16 @@ describe('trying where an event would go', () => {
         expect(answer()).toContain('because the action Deploy sends to it')
     })
 
-    it('does not count a channel no card can get to', async () => {
+    it.each([
+        ['has no connection that is there', []],
+        ['posts through a connection the project may not use', [{ ...chat, projectMayUse: false }]]
+    ])('does not count a channel that %s', async (_, connections) => {
         server.routeTest = () =>
             json(200, {
                 routes: [],
                 channels: [{ id: 'oncall', sure: true, routes: [], default: true, actions: [] }]
             })
-        await open(document_, [])
+        await open(document_, connections)
         await go()
 
         expect(answer()).toContain('No channel gets it.')

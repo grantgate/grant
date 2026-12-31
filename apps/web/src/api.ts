@@ -517,6 +517,8 @@ export interface ProjectSecretConnection {
     rowVersion: number
     /** The names the connection keeps a secret of itself. */
     secrets: string[]
+    /** False: the project may no longer use it, so what is kept for it is sent nowhere. */
+    allowed: boolean
 }
 
 export interface ProjectSecretsView {
@@ -540,6 +542,8 @@ export interface ConnectionView extends ConnectionSummary {
     updatedAt: string
     /** Where the service sends this connection's events; null for a connector that takes none. */
     hookUrl: string | null
+    /** In a list asked for one project: whether it may use this connection. */
+    projectMayUse?: boolean
     secrets: Array<{ name: string; version: number; fingerprint: string; updatedAt: string }>
 }
 
@@ -1502,9 +1506,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 method: 'PUT',
                 body: JSON.stringify({ value })
             }),
-        /** The organization's connections, by name. */
-        connections: async () =>
-            (await call<{ items: ConnectionView[] }>(`${API_BASE_PATH}/connections`)).items,
+        /** The organization's connections, by name. With `project`, each says if that one may use it. */
+        connections: async (project?: string) => {
+            const asked = project === undefined ? '' : `?${new URLSearchParams({ project })}`
+
+            return (await call<{ items: ConnectionView[] }>(`${API_BASE_PATH}/connections${asked}`)).items
+        },
         /** One list a connection offers to choose from, such as repositories. */
         lookup: (connection: string, resource: string, query: Record<string, string>) =>
             call<LookupList>(

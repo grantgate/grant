@@ -7,7 +7,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ConnectorKindView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
-import { connectionAt, draftAt, render, scriptedPages, server, settle } from './project-pages.fixtures.tsx'
+import {
+    connectionAt,
+    draftAt,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle
+} from './project-pages.fixtures.tsx'
 import { asPublished } from './published.fixtures.ts'
 
 scriptedPages()
@@ -172,6 +180,25 @@ describe('the channels of a project', () => {
         await open(withChannels([releases]), [{ ...chat, ...change }])
 
         expect(cell('Releases', 'Connection')).toBe(`Acme Chat${words}`)
+    })
+
+    const notAllowed =
+        'This project may not use the connection, so nothing reaches it. Choose another, or ask an owner or admin of the organization to allow the project.'
+
+    it('asks for the connections as this project may use them, and says of one it may not', async () => {
+        await open(withChannels([releases]), [{ ...chat, projectMayUse: false }])
+
+        expect(cell('Releases', 'Connection')).toBe(`Acme Chat${notAllowed}`)
+        expect(sent('GET', '/api/v1/connections?project=web')).not.toEqual([])
+        expect(sent('GET', '/api/v1/connections')).toEqual([])
+    })
+
+    it('says first that a connection is off, as the card job asks that first', async () => {
+        await open(withChannels([releases]), [{ ...chat, status: 'disabled', projectMayUse: false }])
+
+        expect(cell('Releases', 'Connection')).toBe(
+            'Acme ChatThe connection is turned off, so nothing reaches it.'
+        )
     })
 
     it('finds a connection by its id written in capitals', async () => {

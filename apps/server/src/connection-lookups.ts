@@ -3,6 +3,7 @@
 // list, what is kept of it for a while, and the limits on asking the provider. Every text in a list is the
 // provider's; the connector has cleaned it.
 
+import { connectionRefusal } from '@grantgate/config-model'
 import {
     ConnectorError,
     type ConnectorModule,
@@ -12,6 +13,7 @@ import {
 } from '@grantgate/connector-sdk'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectRoleStore } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { describe } from './api-docs.ts'
 import * as api from './connection-lookups.docs.ts'
@@ -313,6 +315,37 @@ export function lookupRoutes(
                 title: 'Connection not found',
                 detail: 'There is no such connection in this organization.'
             })
+        }
+
+        // With a project named, whoever asks, its limit counts: before the provider is asked, and before a
+        // kept list is answered. Whoever reads for a project only has had to name one.
+        const ref = c.req.query('project')
+
+        if (ref !== undefined) {
+            const project = await store.findProject(access.orgId, ref)
+
+            if (!project) {
+                return problem(c, {
+                    status: 404,
+                    code: 'not_found',
+                    ...said('not_found.project', {
+                        title: 'Project not found',
+                        detail: 'There is no such project in this organization.'
+                    })
+                })
+            }
+
+            if (connectionRefusal(row, project.id, 'not_judged')) {
+                return problem(c, {
+                    status: 403,
+                    code: 'connection.not_allowed',
+                    ...said('connection.not_allowed.lists', {
+                        title: 'Not for this project',
+                        detail: 'This project may not use this connection, so Grant reads none of its lists for it.',
+                        hint: 'Ask an owner or admin of the organization to allow the project, or choose another connection.'
+                    })
+                })
+            }
         }
 
         if (row.status === 'disabled') {

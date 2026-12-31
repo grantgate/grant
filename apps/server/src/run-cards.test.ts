@@ -295,6 +295,26 @@ describe('a run that waits for approval', () => {
         expect(links()).toEqual(['approve', 'reject'])
     })
 
+    it.each([
+        ['gets no card', false],
+        ['has its card edited no more', true]
+    ])('%s once its project may not use the channel’s connection', async (_what, posted) => {
+        const runId = await waiting()
+        if (posted) await show(runId)
+        await store.updateConnection(
+            { orgId },
+            { id: connection, expectedRowVersion: 1, projectIds: [], by: 'u-1', now: clock.now() }
+        )
+        // Something new for a card that is there to say.
+        if (posted) await decide(approver, runId, 'approve')
+
+        await expect(show(runId)).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining('The project may not use the connection of channel releases')
+        })
+        expect(sent.map(({ op }) => op)).toEqual(posted ? ['post'] : [])
+    })
+
     it('has no button once its deadline has passed, though nothing has expired it yet', async () => {
         const runId = await waiting()
         exec('UPDATE run SET expires_at = ? WHERE id = ?', after(-1).toISOString(), runId)

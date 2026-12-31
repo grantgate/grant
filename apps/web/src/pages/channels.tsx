@@ -33,10 +33,10 @@ import { Problems } from './problems.tsx'
 import { RouteTrial } from './route-trial.tsx'
 
 /** The organization's connections, and which kinds of them this server posts cards with. */
-function useSenders({ client, organization }: Builder) {
+function useSenders({ client, organization, project }: Builder) {
     const connections = useQuery({
-        queryKey: ['connections', organization],
-        queryFn: () => client.connections()
+        queryKey: ['connections', organization, project],
+        queryFn: () => client.connections(project)
     })
     const kinds = useQuery({ queryKey: ['executor-kinds', organization], queryFn: client.executorKinds })
     const senders =
@@ -382,6 +382,7 @@ const REACH_WORDS = {
     none: 'channels.reach.none',
     gone: 'channels.reach.gone',
     off: 'channels.reach.off',
+    not_allowed: 'channels.reach.not_allowed',
     other: 'channels.reach.other',
     failing: 'channels.reach.failing',
     unchecked: 'channels.reach.unchecked'

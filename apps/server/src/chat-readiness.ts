@@ -9,7 +9,7 @@
 // another space in it, and read for that person the ready tags of that space's projects: read-only, and no
 // more than they may read in Grant.
 
-import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
+import { connectionRefusal, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { InteractionReply, NormalizedEvent } from '@grantgate/connector-sdk'
 import { type Clock, grantPage } from '@grantgate/core'
 import type {
@@ -25,7 +25,7 @@ import { memberAccess, type OrgAuth } from './org-access.ts'
 import { rateLimit } from './rate-limit.ts'
 
 export type ReadinessReads = Pick<ConfigStore, 'listProjects' | 'listProjectsByChannel' | 'getPublished'> &
-    Pick<ConnectionStore, 'listConnections'> &
+    Pick<ConnectionStore, 'getConnection' | 'listConnections'> &
     Pick<ProjectRoleStore, 'memberByVerifiedEmail'> &
     Pick<ReleaseStore, 'listReleases'>
 
@@ -143,6 +143,11 @@ async function report(
                   { connectionId: connection.id, target: space },
                   LOOKED_AT + 1
               )
+    // A project that may not use this connection is sent nothing through it, so nothing of it is told here.
+    const limits = await store.getConnection(scope, connection.id)
+    const allowed = projects
+        .slice(0, LOOKED_AT)
+        .filter(({ id }) => limits && !connectionRefusal(limits, id, 'not_judged'))
     const posting: { project: ProjectRow; block: string; idle: boolean }[] = []
     const unchecked: string[] = []
 
@@ -165,7 +170,7 @@ async function report(
         )
     }
 
-    for (const project of projects.slice(0, LOOKED_AT)) {
+    for (const project of allowed) {
         if (late()) return undefined
 
         try {
@@ -222,10 +227,15 @@ async function report(
     const uncertain = unchecked.length > 0 || projects.length > LOOKED_AT
 
     if (shown.length === 0 && !uncertain) {
+        const left =
+            allowed.length < projects.length
+                ? 'archived projects, and those that may not use this connection, are left out'
+                : 'archived projects are left out'
+
         notes.push(
             space === undefined
-                ? 'No project has a published configuration yet (archived projects are left out).'
-                : 'No project posts cards to this space through this connection (archived projects are left out). To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.'
+                ? `No project has a published configuration yet (${left}).`
+                : `No project posts cards to this space through this connection (${left}). To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.`
         )
     }
     if (rest.length > 0) {

@@ -29,7 +29,7 @@ const RESULTS = {
 } as const
 
 /** The reasons a card cannot get to a channel at all. */
-const CUT_OFF = ['unsent', 'none', 'gone', 'off', 'other']
+const CUT_OFF = ['unsent', 'none', 'gone', 'off', 'not_allowed', 'other']
 
 /** What tells whether a channel gets a card at all. */
 export interface Senders {

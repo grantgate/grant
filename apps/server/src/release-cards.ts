@@ -425,7 +425,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return { kind: 'busy', channel: channel.id }
         }
 
-        const { connection, card } = await channelCard(scope, channel, context.signal)
+        const { connection, card } = await channelCard(scope, context.project.id, channel, context.signal)
 
         // Per run: any later run of this job waits for the lease to lapse, so it never sends beside an earlier
         // one still running (its claim may have lapsed while it waits on the platform or the database), nor

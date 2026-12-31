@@ -22,7 +22,12 @@ const connection = z.strictObject({
     name: z.string(),
     address: z.string().nullable().describe('Where its secrets are sent.'),
     rowVersion: z.int().describe('Send it back with a value: the value goes to the address shown here.'),
-    secrets: z.array(z.string()).describe('The names the connection keeps a secret of itself.')
+    secrets: z.array(z.string()).describe('The names the connection keeps a secret of itself.'),
+    allowed: z
+        .boolean()
+        .describe(
+            'False: this project may no longer use it, so what is kept for it is sent nowhere. Such a value can be deleted, not set.'
+        )
 })
 
 const place = z.strictObject({
@@ -67,7 +72,7 @@ export const set: RouteDoc = {
     caller: 'member',
     answers: { 200: secret },
     errors: {
-        403: WRITE_REFUSALS,
+        403: [...WRITE_REFUSALS, 'secret.connection_not_allowed'],
         404: ['not_found'],
         409: ['connection.changed', 'project.archived', 'secret.changed'],
         422: ['secret.connection_unsupported', 'secret.limit', 'validation.failed']

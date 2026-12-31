@@ -11,7 +11,7 @@
 // meanwhile, and waits longer for each limit in a row that names no time.
 
 import { createHash } from 'node:crypto'
-import type { Channel } from '@grantgate/config-model'
+import { type Channel, connectionRefusal } from '@grantgate/config-model'
 import {
     ConnectorError,
     type MessageRef,
@@ -272,7 +272,12 @@ export function cardDelivery(options: CardDeliveryOptions) {
     const { store, clock, ids, log, wait = timerWait, noun = 'release card', pace = channelPace() } = options
 
     /** The channel's connection and its notifier; throws, in words for the user, where it cannot get cards. */
-    async function channelCard(scope: { orgId: string }, channel: Channel, signal: AbortSignal) {
+    async function channelCard(
+        scope: { orgId: string },
+        projectId: string,
+        channel: Channel,
+        signal: AbortSignal
+    ) {
         if (!channel.connection) {
             throw new PermanentJobError(
                 'channel_unsupported',
@@ -286,6 +291,14 @@ export function cardDelivery(options: CardDeliveryOptions) {
             throw new PermanentJobError(
                 'connection_unavailable',
                 `The connection of channel ${channel.id} is ${connection ? 'turned off' : 'gone'}; choose another one for the channel.`
+            )
+        }
+
+        // A channel is of no environment, so only which projects may use the connection is asked.
+        if (connectionRefusal(connection, projectId, 'not_judged')) {
+            throw new PermanentJobError(
+                'connection_not_allowed',
+                `The project may not use the connection of channel ${channel.id}; choose another one for the channel, or ask an owner or admin of the organization to allow the project.`
             )
         }
 
