@@ -11,7 +11,7 @@ Give the project a name and a slug, fill in the values, and choose your connecti
 
 Tick that you have read what it would run. The project is created with the file as its draft. Check it, then [publish](revision.publish) it like any other change.
 
-A file holds the names of secrets, never their values. Add each value to the connection that uses it.
+A file holds the names of secrets, never their values. Add each value to the connection that uses it, or set it on the project's Variables and secrets page.
 
 It takes an owner or admin of the organization.
 

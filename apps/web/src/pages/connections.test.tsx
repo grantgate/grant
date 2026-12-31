@@ -1111,3 +1111,180 @@ describe('the help of connections', () => {
         await reads(['GitHub connection', 'Secrets of a connection'])
     })
 })
+
+/** A kind that projects may keep values of their own for. */
+const HTTP: ConnectorKindView = {
+    kind: 'http',
+    name: 'HTTP',
+    version: '0.0.0',
+    capabilities: ['executor'],
+    executorKinds: ['http.request'],
+    connection: {
+        fields: [{ key: 'baseUrl', label: 'Base URL', help: '', type: 'url', sendsSecrets: ['*'] }],
+        secrets: [],
+        otherSecrets: { help: 'What actions read.' },
+        setup: { kind: 'form' }
+    }
+}
+
+describe('the values projects keep for a connection', () => {
+    const open = async (kind = HTTP) => {
+        manage()
+        server.connectorKinds = [kind]
+        server.connections = [connectionAt({ kind: kind.kind, name: 'Deploy API', config: {}, secrets: [] })]
+        await render('/connections/c-1')
+    }
+    const refusal = (projects: number, values: number) => ({
+        status: 409,
+        body: {
+            code: 'connection.project_secrets',
+            detail: 'Nothing was saved.',
+            projectSecrets: { projects, values }
+        }
+    })
+    const dialog = () => document.querySelector('dialog')
+    const patches = () => sent('PATCH', '/connections/c-1').map((request) => request.body)
+    const moved = async () => {
+        await type(field('Base URL (optional)') as HTMLInputElement, 'https://moved.example.com')
+        await submit()
+    }
+
+    it('are removed with a change of address only once the person says so', async () => {
+        await open()
+        server.connectionProblem = refusal(2, 3)
+        await moved()
+
+        expect(dialog()?.textContent).toContain('3 values in 2 projects')
+        expect(alert()).toBe('')
+
+        await press('Cancel')
+        expect(dialog()).toBeNull()
+        expect(patches()).toHaveLength(1)
+        expect((field('Base URL (optional)') as HTMLInputElement).value).toBe('https://moved.example.com')
+
+        server.connectionProblem = refusal(2, 3)
+        await submit()
+        // Another count since: asked again, with what it is now.
+        server.connectionProblem = refusal(1, 1)
+        await press('Remove them and save')
+        expect(patches().at(-1)).toMatchObject({ confirmRemovedProjectSecrets: 3 })
+        expect(dialog()?.textContent).toContain('1 value in 1 project.')
+
+        await press('Remove them and save')
+        expect(patches().at(-1)).toMatchObject({
+            config: { baseUrl: 'https://moved.example.com' },
+            confirmRemovedProjectSecrets: 1
+        })
+        expect(dialog()).toBeNull()
+        expect(patches()[0]).not.toHaveProperty('confirmRemovedProjectSecrets')
+    })
+
+    const inDialog = (label: string) =>
+        [...(dialog()?.querySelectorAll('button') ?? [])].find((each) => each.textContent === label)
+    const off = (element?: Element) =>
+        (element as HTMLButtonElement | undefined)?.disabled === true ||
+        element?.getAttribute('aria-disabled') === 'true'
+
+    it('start each asking on Cancel, one with other numbers too', async () => {
+        await open()
+        server.connectionProblem = refusal(2, 3)
+        await moved()
+        expect(document.activeElement).toBe(inDialog('Cancel'))
+
+        const first = dialog()
+        inDialog('Remove them and save')?.focus()
+        server.connectionProblem = refusal(1, 1)
+        await press('Remove them and save')
+
+        // Opened afresh, so that it is read out again as a new question.
+        expect(dialog()).not.toBe(first)
+        expect(document.activeElement).toBe(inDialog('Cancel'))
+        expect(document.activeElement?.closest('dialog')?.textContent).toContain('1 value in 1 project.')
+    })
+
+    it('leave the keyboard on Save once they are removed', async () => {
+        await open()
+        server.connectionProblem = refusal(1, 2)
+        await moved()
+        inDialog('Remove them and save')?.focus()
+        await press('Remove them and save')
+
+        expect(dialog()).toBeNull()
+        expect(document.activeElement).toBe(button('Save'))
+    })
+
+    it('send what was typed of a secret with the confirmed change, and keep it when not confirmed', async () => {
+        await open()
+        await press('Add another secret')
+        await type(field('Name 1') as HTMLInputElement, 'DEPLOY_TOKEN')
+        const value = () => field('Value 1') as HTMLInputElement
+        await type(value(), 'typed-again')
+        server.connectionProblem = refusal(1, 1)
+        await moved()
+        await press('Cancel')
+        expect(value().value).toBe('typed-again')
+
+        server.connectionProblem = refusal(1, 1)
+        await submit()
+        await press('Remove them and save')
+
+        expect(patches().at(-1)).toMatchObject({
+            secrets: { DEPLOY_TOKEN: 'typed-again' },
+            confirmRemovedProjectSecrets: 1
+        })
+    })
+
+    it('stay while the change is on its way, and take it once', async () => {
+        await open()
+        server.connectionProblem = refusal(1, 1)
+        await moved()
+        let release = () => {}
+        server.holdConnectionWrite = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        await press('Remove them and save')
+
+        expect(off(inDialog('Remove them and save'))).toBe(true)
+        expect(off(inDialog('Cancel'))).toBe(true)
+        await act(async () => dialog()?.close())
+        await settle()
+        expect(dialog()?.open).toBe(true)
+        await act(async () => inDialog('Remove them and save')?.click())
+        expect(patches()).toHaveLength(2)
+
+        release()
+        await settle()
+        expect(dialog()).toBeNull()
+    })
+
+    it('are asked about no more once the change is refused for another reason, which is said', async () => {
+        await open()
+        server.connectionProblem = refusal(1, 1)
+        await moved()
+        server.connectionProblem = {
+            status: 409,
+            body: { code: 'connection.changed', detail: 'The connection was changed meanwhile.' }
+        }
+        await press('Remove them and save')
+
+        expect(dialog()).toBeNull()
+        expect(alert()).toContain('The connection was changed meanwhile.')
+        expect(document.activeElement).toBe(button('Save'))
+    })
+
+    it.each([
+        ['says', HTTP, true],
+        ['does not say', GITHUB, false]
+    ])('%s before deleting that they go with it', async (_, kind, says) => {
+        await open(kind)
+        await press('Delete…')
+
+        expect(container.textContent?.includes('Secret values that projects keep')).toBe(says)
+        // Told with the buttons that ask, to someone who hears only those.
+        for (const label of ['Cancel', 'Delete Deploy API and its secrets']) {
+            const by = button(label)?.getAttribute('aria-describedby')
+            const told = by ? document.getElementById(by)?.textContent : undefined
+            expect(told?.includes('Secret values that projects keep') ?? false).toBe(says)
+        }
+    })
+})

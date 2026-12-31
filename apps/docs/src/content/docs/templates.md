@@ -36,7 +36,9 @@ inputs and variables are always text.
 ## With a secret
 
 A secret may stand in the headers and credentials of an HTTP request, and nowhere else. It is read when the
-request is sent; wherever the settings are shown before that, it is hidden.
+request is sent; wherever the settings are shown before that, it is hidden. The value is the one the project
+keeps for the action's connection, or else the connection's own: see
+[HTTP connection](/connectors/http/#secrets-a-project-keeps).
 
 | To send        | Write                                    | Gives         |
 | -------------- | ---------------------------------------- | ------------- |

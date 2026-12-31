@@ -253,6 +253,8 @@ export const server = {
     kindsDown: false,
     /** What testing a connection finds. */
     connectionTest: testedOk as (connection: ConnectionView) => Record<string, unknown>,
+    /** Holds the answer to a change of a connection until released. */
+    holdConnectionWrite: null as Promise<void> | null,
     /** Holds a read of one connection, answered as the server had it when asked, until released. */
     holdConnectionGet: null as Promise<void> | null,
     /** What importing answers when it does not create the project. */
@@ -470,6 +472,7 @@ async function connections(url: string, method: string, body: Record<string, any
         const answer = await (server.lookups[looked[1] as string] ?? { items: [], incomplete: false })
         return json('code' in answer ? 403 : 200, answer)
     }
+    if (method !== 'GET') await server.holdConnectionWrite
     if (method !== 'GET' && server.connectionProblem) {
         const { status, body: problem } = server.connectionProblem
 
@@ -1761,6 +1764,7 @@ export function scriptedPages() {
             localExecutors: [],
             lookups: {},
             connectionProblem: null,
+            holdConnectionWrite: null,
             projectSecrets: null,
             projectSecretsDown: false,
             projectSecretProblem: null,

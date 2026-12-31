@@ -491,6 +491,20 @@ export const builderArea: Area = {
         },
         { name: 'variables', path: '/projects/shop/configure/variables', ready: has('TEAM_HOOK') },
         {
+            name: 'variables secret',
+            path: '/projects/shop/configure/variables',
+            ready: has('Deploy API'),
+            act: opens('main [data-at] button'),
+            after: 'dialog[open] input[type="password"]'
+        },
+        {
+            name: 'variables secret delete',
+            path: '/projects/shop/configure/variables',
+            ready: has('Deploy API'),
+            act: opens('main [data-at] button >> nth=1'),
+            after: 'dialog[open] button[type="submit"]'
+        },
+        {
             name: 'variables empty',
             path: '/projects/shop/configure/variables',
             state: { empty: true },
