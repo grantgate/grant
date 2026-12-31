@@ -2046,5 +2046,113 @@
         "no_environment": {
             "message": "Action `{action}` ไม่มี Environment การ์ดของ Run ที่จบแล้วจึงไม่มีค่าของ `{name}` และแสดงเป็นค่าว่าง เอาออก หรือกำหนด Environment ให้ Action"
         }
+    },
+    "condition": {
+        "env_some": {
+            "message": "Action บางตัวใน Rule นี้ไม่มี Environment"
+        },
+        "env_action": {
+            "message": "Action `{action}` ไม่มี Environment"
+        },
+        "env_rule": {
+            "message": "ไม่มี Action ใดใน Rule นี้ที่มี Environment"
+        },
+        "unrecorded": {
+            "message": "Grant ยังไม่บันทึก `{name}`"
+        },
+        "publish_anyway": {
+            "message": "Publish ได้ถ้าต้องการให้ Rule ทำแบบนั้นไปก่อน"
+        },
+        "no_part": {
+            "message": "เหตุการณ์ของ Release ไม่มี `{name}` และ `in` กับสิ่งที่ไม่มีจะล้มเหลว"
+        },
+        "in_nothing": {
+            "message": "และ `in` กับสิ่งที่ไม่มีจะล้มเหลว"
+        },
+        "in_text": {
+            "message": "และ `in` กับข้อความจะล้มเหลว"
+        },
+        "use_has": {
+            "message": "ใช้ `{has}` ซึ่งตอบ false ในกรณีนั้น"
+        },
+        "use_has_map": {
+            "message": "ตรงที่เป็น map ให้ใช้ `{has}` ซึ่งตอบ false เมื่อเป็นข้อความ"
+        },
+        "check_null": {
+            "message": "ตรวจ `{name} != null` ก่อน"
+        },
+        "neither": {
+            "message": "`in` ใช้หาใน map หรือรายการ แต่ `{name}` ไม่ใช่ทั้งสองอย่าง"
+        },
+        "use_contains": {
+            "message": "ถ้าจะหาข้อความข้างใน ใช้ `{code}`"
+        },
+        "use_contains_on": {
+            "message": "ถ้าจะหาข้อความข้างใน ใช้ `.contains()` กับ `{name}`"
+        },
+        "use_contains_after": {
+            "message": "ถ้าจะหาข้อความข้างใน ใช้ `.contains()` กับ `{name}` ต่อจาก `{check}`"
+        },
+        "compare": {
+            "message": "เปรียบเทียบด้วย `==` แทน"
+        },
+        "guard_bare": {
+            "message": "ป้องกันด้วย `has()`"
+        },
+        "guard": {
+            "message": "ป้องกันด้วย `{code}`"
+        },
+        "unready": {
+            "message": "แต่ตรงนี้เห็น Release ที่สถานะ {statuses} ด้วย"
+        },
+        "empty_list": {
+            "message": "`{name}` ว่างเสมอในเหตุการณ์ของ Release เพราะ Grant ยังไม่บันทึก"
+        },
+        "uncarried_list": {
+            "message": "เหตุการณ์ไม่มีรายการการเปลี่ยนแปลง `{name}` จึงว่างเสมอ"
+        },
+        "uncarried": {
+            "message": "เหตุการณ์ไม่มีรายการการเปลี่ยนแปลง `{name}` จึง{held, select, empty {ว่าง} other {เป็น false }}เสมอ เอาออก"
+        },
+        "no_groups": {
+            "message": "Grant ยังไม่เก็บกลุ่มจาก identity provider"
+        },
+        "use_roles": {
+            "message": "เอาออก หรือใช้ `actor.roles`"
+        },
+        "so": {
+            "asked": {
+                "message": "การถามด้วย `has()` หรือ `in` จึงไม่มีทางเป็นจริง"
+            },
+            "rule": {
+                "message": "{fails, select, always {เงื่อนไขนี้จึงล้มเหลวทุกครั้ง และ Rule จะกันไว้ก่อนกับทุก Release ที่ Rule นี้ใช้ คือ} other {เงื่อนไขนี้จึงอาจล้มเหลว แล้ว Rule จะกันไว้ก่อน คือ}}"
+            },
+            "action": {
+                "message": "{fails, select, always {เงื่อนไขนี้จึงล้มเหลวทุกครั้ง และ Action จะไม่มีวันแสดง} other {เงื่อนไขนี้จึงอาจล้มเหลว แล้ว Action จะถูกซ่อน}}"
+            },
+            "input": {
+                "message": "{fails, select, always {เงื่อนไขนี้จึงล้มเหลวทุกครั้ง และอินพุตจะแสดงเสมอ} other {เงื่อนไขนี้จึงอาจล้มเหลว แล้วอินพุตจะแสดง}}"
+            },
+            "route": {
+                "message": "{fails, select, always {เงื่อนไขนี้จึงล้มเหลวทุกครั้ง และ Route จะไม่ส่งอะไรเลย{held, select, default { และ Channel เริ่มต้นไม่ถูกใช้กับเหตุการณ์ใดเลย} after { และ Route ที่อยู่หลังจากนี้ทั้งหมดไม่ถูกใช้กับเหตุการณ์ใดเลย} both { และ Channel เริ่มต้นกับ Route ที่อยู่หลังจากนี้ทั้งหมดไม่ถูกใช้กับเหตุการณ์ใดเลย} other {}}} other {เงื่อนไขนี้จึงอาจล้มเหลว แล้ว Route จะไม่ส่งไปไหน{held, select, default { และ Channel เริ่มต้นไม่ถูกใช้กับเหตุการณ์นั้น} after { และ Route ที่อยู่หลังจากนี้ทั้งหมดไม่ถูกใช้กับเหตุการณ์นั้น} both { และ Channel เริ่มต้นกับ Route ที่อยู่หลังจากนี้ทั้งหมดไม่ถูกใช้กับเหตุการณ์นั้น} other {}}}}"
+            }
+        },
+        "effect": {
+            "disabled": {
+                "message": "{actions} กดไม่ได้"
+            },
+            "warned": {
+                "message": "{actions} ถูกเตือน"
+            },
+            "approval": {
+                "message": "{actions} ต้องอนุมัติ"
+            },
+            "not_recommended": {
+                "message": "{actions} ไม่ถูกแนะนำ"
+            }
+        },
+        "reason_so": {
+            "message": "{written, select, default {ตรงนั้นจึงเขียนได้แค่ค่า `default`} other {ตรงนั้นจึงไม่มีอะไรเขียน}}"
+        }
     }
 }
