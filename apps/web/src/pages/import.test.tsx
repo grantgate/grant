@@ -536,7 +536,11 @@ describe('importing a project', () => {
         await act(async () => container.querySelector('form')?.requestSubmit())
         await settle()
         expect(alert()).toContain('The slug is lowercase letters')
-        expect(container.textContent).toContain('project.slug')
+        // Said at the field, in the page's words: the server's own message and path are not listed.
+        expect(field('Slug').getAttribute('aria-invalid')).toBe('true')
+        expect(container.textContent).toContain('Start with a lowercase letter')
+        expect(container.textContent).not.toContain('project.slug')
+        expect(container.textContent).not.toContain('Invalid string')
     })
 
     it('offers a box per option when several may be chosen', async () => {

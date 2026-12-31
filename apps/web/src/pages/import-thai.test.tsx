@@ -199,6 +199,47 @@ describe('the import page in Thai', () => {
         expect(alert()).not.toContain(body.detail)
     })
 
+    it.each([
+        ['slug', 'Slug', 'ขึ้นต้นด้วยตัวพิมพ์เล็ก ตามด้วยตัวพิมพ์เล็ก ตัวเลข หรือขีดกลาง ยาวไม่เกิน 40 ตัวอักษร'],
+        ['name', 'ชื่อ', 'ใช้ 1 ถึง 60 ตัวอักษรในบรรทัดเดียว']
+    ])('says at its field in Thai what a refused %s has to be', async (wrong, label, said) => {
+        server.importCheck = { ...checked, placeholders: [] }
+        server.importProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                words: { id: 'validation.failed.import_project' },
+                errors: [
+                    {
+                        pointer: `/project/${wrong}`,
+                        path: `project.${wrong}`,
+                        code: 'invalid_format',
+                        message: 'Invalid string: must match pattern /^[a-z]/'
+                    }
+                ]
+            }
+        }
+        await chooseLocale('th')
+        await render('/import')
+        await settle()
+        await type(source(), '{"kind":"grant.project"}')
+        await press('ตรวจหาปัญหา')
+        await act(async () =>
+            (container.querySelector('form input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        const fields = [...container.querySelectorAll('form .control')]
+        const of = (name: string) =>
+            fields.find((each) => each.querySelector('label')?.textContent === name) as Element
+        expect(of(label).querySelector('input')?.getAttribute('aria-invalid')).toBe('true')
+        expect(of(label).querySelector('.fault')?.textContent).toContain(said)
+        expect(container.querySelectorAll('form .fault')).toHaveLength(1)
+        expect(container.textContent).not.toContain('Invalid string')
+    })
+
     it('says why a template id is not one Grant ships, in Thai', async () => {
         await chooseLocale('th')
         await render('/import?template=Bad_Id')

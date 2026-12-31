@@ -81,6 +81,8 @@
         "project": "The project",
         "name": "Name",
         "slug": "Slug",
+        "nameRefused": "Use 1 to 60 characters on one line.",
+        "slugRefused": "Start with a lowercase letter, then lowercase letters, digits and dashes, 40 characters at most (such as web-app).",
         "values": "Values",
         "connections": "Connections",
         "connectionsHelp": "Choose which of this organization's connections each one is. One left for later stays as it is in the draft, and publishing reports it until it is chosen.",
