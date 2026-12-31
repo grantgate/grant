@@ -1460,6 +1460,9 @@
         },
         "header_at": {
             "message": "Header ลำดับที่ {at} ใน headers (ชื่อยาว {length} อักขระ):"
+        },
+        "already_published": {
+            "message": "การตั้งค่าที่ Publish แล้วก็เป็นแบบนี้อยู่ จึงยัง Publish ได้"
         }
     },
     "connection": {
@@ -1548,6 +1551,21 @@
         },
         "least": {
             "message": "ต้องมีอย่างน้อย {min}"
+        },
+        "source": {
+            "message": "ต้องระบุ `source` สำหรับ {kind}"
+        },
+        "workflow": {
+            "message": "ต้องระบุ `workflow` สำหรับ ci_run"
+        },
+        "options": {
+            "message": "ฟิลด์ชนิด enum ต้องมีตัวเลือก (`options`)"
+        },
+        "outcome": {
+            "message": "Rule ต้องมีผลอย่างน้อยหนึ่งอย่างใน `then`"
+        },
+        "connection": {
+            "message": "`{kind}` ต้องใช้ Connection เลือก Connection ก่อน"
         }
     },
     "CFG-103": {
@@ -1589,6 +1607,48 @@
         },
         "unstorable_import": {
             "message": "ข้อความมีอักขระ U+0000 หรือ surrogate pair เพียงครึ่งเดียว ซึ่งบันทึกไม่ได้ ให้ลบออก"
+        },
+        "single_line": {
+            "message": "ใส่ข้อความบรรทัดเดียวที่ไม่มีอักขระควบคุม"
+        },
+        "control": {
+            "message": "ข้อความมีอักขระควบคุม ให้ลบออก"
+        },
+        "connection_id": {
+            "message": "ต้องเป็น id ของ Connection"
+        },
+        "email": {
+            "message": "ใส่อีเมลให้ถูกต้อง"
+        },
+        "freeze_end": {
+            "message": "`end` ต้องอยู่หลัง `start` และห่างกันไม่เกิน 30 วัน"
+        },
+        "hours": {
+            "message": "`from` ต้องมาก่อน `to`"
+        },
+        "repo": {
+            "message": "ใส่ในรูปแบบ `owner/name`"
+        },
+        "branch": {
+            "message": "ชื่อ Branch มี `..` ไม่ได้"
+        },
+        "version_group": {
+            "message": "Version pattern ต้องมี named group `major` หรือ `value` เช่น (?P<major>\\d+)"
+        },
+        "calver_stray": {
+            "message": "รูปแบบ CalVer มี \"{literal}\" อยู่นอก token ใช้ YYYY YY MM 0M DD 0D MINOR หรือ MICRO แล้วคั่นด้วยตัวคั่น เช่น \".\" หรือ \"-\""
+        },
+        "calver_none": {
+            "message": "รูปแบบ CalVer ไม่มี token เลย ใช้ YYYY YY MM 0M DD 0D MINOR หรือ MICRO"
+        },
+        "calver_twice": {
+            "message": "รูปแบบ CalVer {role, select, year {ระบุปีซ้ำสองครั้ง} month {ระบุเดือนซ้ำสองครั้ง} day {ระบุวันซ้ำสองครั้ง} minor {มี MINOR ซ้ำสองครั้ง} micro {มี MICRO ซ้ำสองครั้ง} other {มี token ซ้ำ}}"
+        },
+        "calver_separator": {
+            "message": "รูปแบบ CalVer ต้องมีตัวคั่น เช่น \".\" ข้าง {token}"
+        },
+        "calver_separator_fixed": {
+            "message": "รูปแบบ CalVer ต้องมีตัวคั่น เช่น \".\" ข้าง {token} หรือใช้ {fixed} ซึ่งเป็นแบบสองหลักแทน"
         }
     },
     "CFG-104": {
@@ -1621,6 +1681,12 @@
     "CFG-108": {
         "format": {
             "message": "ระยะเวลาไม่ถูกต้อง เขียนแบบ `90s` `2h` หรือ `1h30m`"
+        },
+        "range": {
+            "message": "ระยะเวลาต้องอยู่ระหว่าง {min} ถึง {max}"
+        },
+        "least": {
+            "message": "ระยะเวลาต้องไม่น้อยกว่า {min}"
         }
     },
     "CFG-113": {
@@ -1634,6 +1700,12 @@
     "CFG-114": {
         "reserved_key": {
             "message": "คีย์ `{key}` สงวนไว้ ใช้ชื่ออื่น"
+        },
+        "reserved_id": {
+            "message": "id นี้สงวนไว้ อย่าใช้ {ids}"
+        },
+        "grant_context": {
+            "message": "Grant เพิ่ม `grant_context` เอง เลือกชื่ออื่น"
         }
     },
     "CFG-400": {
@@ -1678,5 +1750,147 @@
         "items": {
             "message": "Channel หรือ Route มากเกินไป มีได้ไม่เกิน {max}"
         }
+    },
+    "CFG-109": {
+        "cron": {
+            "message": "ใส่ cron แบบ 5 ช่อง เช่น `0 18 * * FRI`"
+        },
+        "no_date": {
+            "message": "ไม่มีวันไหนในเดือนที่เลือกตรงตามนี้ เลือกวันที่มีจริงในเดือนที่เลือกอย่างน้อยหนึ่งเดือน ถ้าช่องวันช่องใดช่องหนึ่งขึ้นต้นด้วย `*` วันต้องตรงทั้งสองช่อง"
+        },
+        "fields": {
+            "message": "ใส่ cron 5 ช่อง เช่น `0 18 * * FRI` แต่ละรายการใช้ `-` และ `/` ได้อย่างละครั้งเดียว ใช้ step กับ `*` หรือช่วงเท่านั้น และอย่าใส่ wildcard ในรายการของวัน"
+        }
+    },
+    "CFG-110": {
+        "message": "ใส่เขตเวลาแบบ IANA เช่น `Asia/Bangkok`"
+    },
+    "CFG-111": {
+        "message": "ใช้ได้เฉพาะสี {colors}"
+    },
+    "CFG-112": {
+        "message": "ใส่ชื่อไอคอน เช่น `rocket`"
+    },
+    "CFG-200": {
+        "message": "องค์กรนี้ไม่มี Connection `{id}` เลือก Connection อื่น"
+    },
+    "CFG-201": {
+        "gone": {
+            "message": "Connection `{id}` เป็นชนิด {kind} ซึ่ง Grant ตัวนี้ไม่มีให้แล้ว เลือก Connection อื่น"
+        },
+        "health": {
+            "message": "Connection `{id}` ตรวจสุขภาพของ Environment ไม่ได้ เพราะไม่มี connector ของ {kind} ที่ทำได้ ใช้ `health.kind: http` กับ URL ที่ตอบเมื่อ Environment ยังทำงานอยู่"
+        },
+        "unusable": {
+            "message": "ใช้ Connection `{id}` เป็น {use} ไม่ได้ เลือก Connection อื่น"
+        }
+    },
+    "CFG-202": {
+        "message": "โปรเจกต์นี้ไม่มี source `{id}` เลือกอันที่มีอยู่ หรือเพิ่มอันนี้เข้าไป"
+    },
+    "CFG-203": {
+        "message": "โปรเจกต์นี้ไม่มี Environment `{id}` เลือกอันที่มีอยู่ หรือเพิ่มอันนี้เข้าไป"
+    },
+    "CFG-204": {
+        "message": "โปรเจกต์นี้ไม่มี Release type `{id}` เลือกอันที่มีอยู่ หรือเพิ่มอันนี้เข้าไป"
+    },
+    "CFG-205": {
+        "message": "โปรเจกต์นี้ไม่มี Action `{id}` เลือกอันที่มีอยู่ หรือเพิ่มอันนี้เข้าไป"
+    },
+    "CFG-206": {
+        "message": "โปรเจกต์นี้ไม่มี Channel `{id}` เลือกอันที่มีอยู่ หรือเพิ่มอันนี้เข้าไป"
+    },
+    "CFG-215": {
+        "message": "โปรเจกต์นี้ใช้ Connection `{name}` ไม่ได้ จึงไม่มีอะไรส่งผ่านจาก {place, select, source {source `{item}`} health {การตรวจสุขภาพของ `{item}`} input {ตัวเลือกของ `{input}` ใน Action `{item}`} action {Action `{item}`} channel {Channel `{item}`} other {`{item}`}} เลือก Connection อื่น หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้"
+    },
+    "CFG-216": {
+        "some": {
+            "message": "Connection `{name}` ส่งได้เฉพาะ Environment แบบ Protected จึงไม่มีอะไรจาก {place, select, source {source `{item}`} health {การตรวจสุขภาพของ `{item}`} input {ตัวเลือกของ `{input}` ใน Action `{item}`} action {Action `{item}`} channel {Channel `{item}`} other {`{item}`}} ส่งไปที่ {envs} ทำให้ Environment เหล่านั้นเป็น Protected หรือเอาออก เลือก Connection อื่น หรือขอให้เจ้าของหรือผู้ดูแลองค์กรเปลี่ยน Connection นี้"
+        },
+        "none": {
+            "message": "Connection `{name}` ส่งได้เฉพาะ Environment แบบ Protected แต่ {place, select, source {source `{item}`} health {การตรวจสุขภาพของ `{item}`} input {ตัวเลือกของ `{input}` ใน Action `{item}`} action {Action `{item}`} channel {Channel `{item}`} other {`{item}`}} ไม่มี Environment แบบนั้นเลย จึงไม่มีอะไรถูกส่ง เพิ่ม Environment แบบ Protected ให้ เลือก Connection อื่น หรือขอให้เจ้าของหรือผู้ดูแลองค์กรเปลี่ยน Connection นี้"
+        }
+    },
+    "CFG-213": {
+        "channel": {
+            "message": "เทมเพลตการ์ดของ `{event}` บน `{channel}` ซ้อนกันที่ Release type `{type}`"
+        },
+        "every": {
+            "message": "เทมเพลตการ์ดของ `{event}` บนทุก Channel ซ้อนกันที่ Release type `{type}`"
+        }
+    },
+    "CFG-214": {
+        "message": "การ์ดของ `environment.frozen` กรองตาม Release type ไม่ได้"
+    },
+    "CFG-211": {
+        "message": "Lock แบบ `{scope}` ต้องมี Environment อย่างน้อยหนึ่งแห่ง"
+    },
+    "CFG-212": {
+        "message": "Action ในกลุ่ม Lock `{group}` ต้องใช้ขอบเขตเดียวกัน (`{action}` ใช้ `{scope}`)"
+    },
+    "CFG-402": {
+        "message": "GitHub รับอินพุตของ workflow ได้ไม่เกิน {max} ตัว แต่ `{action}` แมปไว้ {n} ตัว{context, select, yes { และยังมี grant_context} other {}}"
+    },
+    "CFG-500": {
+        "message": "`{kind}` รู้ผลของ Run แบบ `{mode}` ไม่ได้ ใช้ได้เฉพาะ {modes}"
+    },
+    "CFG-505": {
+        "message": "`{kind}` รู้ผลของ Run แบบ `{mode}` ไม่ได้ ใช้ได้เฉพาะ {modes}"
+    },
+    "CFG-501": {
+        "none": {
+            "message": "`{kind}` ใช้การแมปไม่ได้ ลบการแมปออก"
+        },
+        "key": {
+            "message": "คีย์ `{key}` ในการแมปสงวนไว้ หรือใช้เป็นชื่ออินพุตไม่ได้"
+        }
+    },
+    "CFG-601": {
+        "message": "จำนวนผู้อนุมัติน้อยกว่าที่องค์กรกำหนด ต้องมีอย่างน้อย {min} คน"
+    },
+    "CFG-602": {
+        "message": "`{env}` เป็น Environment แบบ Protected ต้องยืนยันแบบ `dialog` หรือ `typed`"
+    },
+    "CFG-603": {
+        "message": "คนที่ขอ Run ใน Environment แบบ Protected `{env}` อนุมัติของตัวเองไม่ได้ ปิดการอนุญาตนี้"
+    },
+    "CFG-604": {
+        "message": "ยังไม่ได้เติมช่องว่าง `{name}`"
+    },
+    "CFG-701": {
+        "message": "ข้อความบนปุ่มของ `{action}` ยาวเกิน 30 อักขระ จะถูกย่อบนการ์ดในแชต"
+    },
+    "CFG-703": {
+        "message": "`{action}` ถูกทั้งแนะนำและเตือน เลือกอย่างใดอย่างหนึ่ง"
+    },
+    "CFG-704": {
+        "message": "ยังไม่มี Action ใดใช้ `{env}`"
+    },
+    "CFG-705": {
+        "message": "`{env}` เป็น Environment แบบ Protected แต่ไม่ต้องมีการอนุมัติเลย"
+    },
+    "CFG-708": {
+        "message": "Release type `{type}` ยังไม่มีแหล่งที่ตรวจจับ Release"
+    },
+    "CFG-709": {
+        "message": "`{action}` บน `{env}` ซึ่งเป็น Environment แบบ Protected ใช้ Lock แบบ `none`"
+    },
+    "CFG-710": {
+        "message": "tag pattern ของ `{a}` กับ `{b}` อาจซ้อนกัน"
+    },
+    "CFG-711": {
+        "message": "เหตุการณ์ไม่มีที่ส่งไป เพราะไม่มี Route ใดรับ และไม่มี Channel เริ่มต้น"
+    },
+    "CFG-712": {
+        "message": "Rule `{rule}` ใช้กับ `{action}` นอก Release type หรือ Environment ที่ Action นี้ใช้ได้"
+    },
+    "CFG-714": {
+        "message": "Grant ยังตรวจจับ Release จาก `{kind}` ไม่ได้ {api, select, listed {แหล่งนี้จึงไม่สร้าง Release ให้ ให้ CI แจ้ง Release ของ `{type}` ผ่าน API{manual, select, listed { หรือสร้างเอง} other {}}} other {{manual, select, listed {แหล่งนี้จึงไม่สร้าง Release ให้ สร้าง Release ของ `{type}` เอง หรือ{api, select, source {เอา `source` ออกจากแหล่ง `api`} workflow {เอา `workflow` ออกจากแหล่ง `api`} both {เอา `source` และ `workflow` ออกจากแหล่ง `api`} other {เพิ่มแหล่ง `api`}} เพื่อให้ CI แจ้งผ่าน API} other {จึงไม่มีอะไรสร้าง Release ของ `{type}` ได้ {api, select, source {เอา `source` ออกจากแหล่ง `api`} workflow {เอา `workflow` ออกจากแหล่ง `api`} both {เอา `source` และ `workflow` ออกจากแหล่ง `api`} other {เพิ่มแหล่ง `api`}} เพื่อให้ CI แจ้งผ่าน API หรือ{manual, select, source {เอา `source` ออกจากแหล่ง `manual`} workflow {เอา `workflow` ออกจากแหล่ง `manual`} both {เอา `source` และ `workflow` ออกจากแหล่ง `manual`} other {เพิ่มแหล่ง `manual`}} เพื่อสร้างเอง}}}}"
+    },
+    "CFG-715": {
+        "message": "Grant ยังไม่อ่าน `paths` จึงเลือก Release type ของ Tag โดยไม่ดูค่านี้ แยก Release type ด้วย tag pattern หรือ `branches` หรือระบุ Release type ในการแจ้ง"
+    },
+    "CFG-716": {
+        "message": "{kind, select, api {การแจ้ง} other {Release ที่สร้างเอง}}ไม่บอก `{field}` แหล่ง `{kind}` ของ `{type}` จึงไม่ตรงเลย เอา `{field}` ออก"
     }
 }

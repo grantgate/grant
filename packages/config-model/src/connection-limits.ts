@@ -2,7 +2,8 @@
 // The limits on who may use a connection, the one judgement of them, for every check to make, and what a
 // configuration's check says of them (CFG-215, CFG-216).
 
-import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
+import { joined, said } from '@grantgate/words'
+import { type ConfigIssue, configIssue, type Segment, type Written } from './issues.ts'
 import type { OrgConnection } from './references.ts'
 import type { ProjectConfig } from './schema.ts'
 
@@ -39,6 +40,8 @@ export function connectionRefusal(
 }
 
 type Environment = ProjectConfig['environments'][number]
+
+type Place = 'source' | 'health' | 'input' | 'action' | 'channel'
 
 /** One place where a configuration names a connection: every place CFG-200 looks. */
 export interface ConnectionUse {
@@ -152,17 +155,25 @@ export function connectionLimitIssues(
         const limits = { projectIds: found.projectIds ?? null, protectedOnly: found.protectedOnly ?? false }
         const same = before.get(keyOf(use))
         const name = `\`${found.name ?? use.connection}\``
-        const add = (code: string, severity: 'error' | 'warning', message: string) =>
+        const add = (code: string, severity: 'error' | 'warning', message: Written) =>
             issues.push(configIssue(config, code, use.pointer, message, { id: use.connection }, severity))
-        const already = 'The published configuration already does this, so it can still be published.'
+        // What the sentences name the place by: the ids its kind of place is known by.
+        const [kind, item = '', input = ''] = use.place.split(':')
+        const told = { name: found.name ?? use.connection, place: kind as Place, item, input }
+        const already = said('config.already_published', {
+            message: 'The published configuration already does this, so it can still be published.'
+        })
+        /** The finding, and after it that publishing is not stopped by it. */
+        const published = (finding: ReturnType<typeof said>, still: boolean): Written =>
+            still ? joined([finding, already], []) : finding
 
         // A new project is in no list: '' is the id of none.
         if (connectionRefusal(limits, project.id ?? '', 'not_judged')) {
-            add(
-                'CFG-215',
-                same ? 'warning' : 'error',
-                `This project may not use the connection ${name}, so nothing goes through it from ${use.named}. Choose another connection, or ask an owner or admin of the organization to allow the project.${same ? ` ${already}` : ''}`
-            )
+            const refused = said('CFG-215', {
+                params: told,
+                message: `This project may not use the connection ${name}, so nothing goes through it from ${use.named}. Choose another connection, or ask an owner or admin of the organization to allow the project.`
+            })
+            add('CFG-215', same ? 'warning' : 'error', published(refused, !!same))
             continue
         }
         if (!limits.protectedOnly || use.environments === 'not_judged') continue
@@ -174,12 +185,16 @@ export function connectionLimitIssues(
         const only = `The connection ${name} sends only to protected environments`
 
         if (some) {
-            const names = open.map((env) => `\`${env.id}\``).join(', ')
+            const envs = open.map((env) => env.id)
+            const names = envs.map((id) => `\`${id}\``).join(', ')
 
             add(
                 'CFG-216',
                 'warning',
-                `${only}, so from ${use.named} nothing is sent for ${names}. Make those protected or leave them out, choose another connection, or ask an owner or admin of the organization to change this one.`
+                said('CFG-216.some', {
+                    params: { ...told, envs },
+                    message: `${only}, so from ${use.named} nothing is sent for ${names}. Make those protected or leave them out, choose another connection, or ask an owner or admin of the organization to change this one.`
+                })
             )
             continue
         }
@@ -187,11 +202,11 @@ export function connectionLimitIssues(
         const was =
             same && same.environments !== 'not_judged' && !same.environments.some((env) => env.protected)
 
-        add(
-            'CFG-216',
-            was ? 'warning' : 'error',
-            `${only}, and ${use.named} is for none, so nothing would be sent. Give it a protected environment, choose another connection, or ask an owner or admin of the organization to change this one.${was ? ` ${already}` : ''}`
-        )
+        const none = said('CFG-216.none', {
+            params: told,
+            message: `${only}, and ${use.named} is for none, so nothing would be sent. Give it a protected environment, choose another connection, or ask an owner or admin of the organization to change this one.`
+        })
+        add('CFG-216', was ? 'warning' : 'error', published(none, !!was))
     }
 
     return issues

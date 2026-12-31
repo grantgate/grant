@@ -75,6 +75,37 @@ describe('a finding the browser makes itself', () => {
     })
 })
 
+// The longest of them: one sentence whose ending goes by two things, each chosen in Thai as in English.
+describe('the advice about a way in that Grant does not detect yet', () => {
+    it.each([
+        [[], 'จึงไม่มีอะไรสร้าง Release ของ site ได้ เพิ่มแหล่ง api เพื่อให้ CI แจ้งผ่าน API หรือเพิ่มแหล่ง manual'],
+        [[{ kind: 'manual' }], 'สร้าง Release ของ site เอง หรือเพิ่มแหล่ง api'],
+        [[{ kind: 'api' }, { kind: 'manual' }], 'ให้ CI แจ้ง Release ของ site ผ่าน API หรือสร้างเอง'],
+        [[{ kind: 'manual' }, { kind: 'api', workflow: 'a.yml' }], 'หรือเอา workflow ออกจากแหล่ง api']
+    ])('is said in Thai beside %j', async (others, expected) => {
+        const issues = browserCheck({
+            schemaVersion: 1,
+            project: { slug: 'docs', name: 'Docs' },
+            sources: [{ id: 'repo', connection: '${CONNECTION}', kind: 'github', repo: 'acme/docs' }],
+            environments: [{ id: 'production', name: 'Production' }],
+            releaseTypes: [
+                {
+                    id: 'site',
+                    name: 'Site',
+                    detection: { sources: [{ kind: 'scm_tag', source: 'repo' }, ...others] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ]
+        }).filter((issue) => issue.code === 'CFG-714')
+
+        await thai()
+        render(<Problems found={located({}, issues)} />)
+
+        expect(page.querySelector('.fault')?.textContent).toContain(expected)
+        expect(english()).toEqual([])
+    })
+})
+
 describe('a finding with a sentence this page cannot word', () => {
     const quoted = {
         code: 'CFG-103',

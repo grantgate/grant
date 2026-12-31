@@ -94,6 +94,17 @@ export const collections = [
     'checklist_items'
 ] as const
 
+/** What a token of a calverFormat stands for. */
+const calverRoles = ['year', 'month', 'day', 'minor', 'micro'] as const
+
+/** Where a configuration names a connection. */
+const places = ['source', 'health', 'input', 'action', 'channel'] as const
+
+/** What a release type's sources need before CI can announce a release of it. */
+const sourceAdvice = ['listed', 'add', 'source', 'workflow', 'both'] as const
+/** And before a person can create one, where that is offered at all. */
+const manualAdvice = [...sourceAdvice, 'none'] as const
+
 export const SAYINGS = {
     // Why a button cannot be pressed.
     'auth.forbidden.action_run': { fields: titled, params: {} },
@@ -573,5 +584,90 @@ export const SAYINGS = {
     'CFG-406.items': { fields: message, params: { max: 'number' } },
     'CFG-407.size': { fields: message, params: { kb: 'number' } },
     'CFG-407.depth': { fields: message, params: { max: 'number' } },
-    'CFG-408.items': { fields: message, params: { max: 'number' } }
+    'CFG-408.items': { fields: message, params: { max: 'number' } },
+    // And of the formats of its fields.
+    'CFG-102.source': { fields: message, params: { kind: 'string' } },
+    'CFG-102.workflow': { fields: message, params: {} },
+    'CFG-102.options': { fields: message, params: {} },
+    'CFG-102.outcome': { fields: message, params: {} },
+    'CFG-103.single_line': { fields: message, params: {} },
+    'CFG-103.control': { fields: message, params: {} },
+    'CFG-103.connection_id': { fields: message, params: {} },
+    'CFG-103.email': { fields: message, params: {} },
+    'CFG-103.freeze_end': { fields: message, params: {} },
+    'CFG-103.hours': { fields: message, params: {} },
+    'CFG-103.repo': { fields: message, params: {} },
+    'CFG-103.branch': { fields: message, params: {} },
+    'CFG-103.version_group': { fields: message, params: {} },
+    'CFG-103.calver_stray': { fields: message, params: { literal: 'string' } },
+    'CFG-103.calver_none': { fields: message, params: {} },
+    'CFG-103.calver_twice': { fields: message, params: { role: calverRoles } },
+    'CFG-103.calver_separator': { fields: message, params: { token: 'string' } },
+    'CFG-103.calver_separator_fixed': { fields: message, params: { token: 'string', fixed: 'string' } },
+    'CFG-108.range': { fields: message, params: { min: 'string', max: 'string' } },
+    'CFG-108.least': { fields: message, params: { min: 'string' } },
+    'CFG-109.cron': { fields: message, params: {} },
+    'CFG-110': { fields: message, params: {} },
+    'CFG-111': { fields: message, params: { colors: 'list' } },
+    'CFG-112': { fields: message, params: {} },
+    'CFG-114.reserved_id': { fields: message, params: { ids: 'list' } },
+    'CFG-114.grant_context': { fields: message, params: {} },
+    // What it refers to and cannot use.
+    'CFG-102.connection': { fields: message, params: { kind: 'string' } },
+    'CFG-109.no_date': { fields: message, params: {} },
+    'CFG-109.fields': { fields: message, params: {} },
+    'CFG-200': { fields: message, params: { id: 'string' } },
+    'CFG-201.gone': { fields: message, params: { id: 'string', kind: 'string' } },
+    'CFG-201.health': { fields: message, params: { id: 'string', kind: 'string' } },
+    'CFG-201.unusable': { fields: message, params: { id: 'string', use: 'string' } },
+    'CFG-202': { fields: message, params: { id: 'string' } },
+    'CFG-203': { fields: message, params: { id: 'string' } },
+    'CFG-204': { fields: message, params: { id: 'string' } },
+    'CFG-205': { fields: message, params: { id: 'string' } },
+    'CFG-206': { fields: message, params: { id: 'string' } },
+    'CFG-215': {
+        fields: message,
+        params: { name: 'string', place: places, item: 'string', input: 'string' }
+    },
+    'CFG-216.some': {
+        fields: message,
+        params: { name: 'string', place: places, item: 'string', input: 'string', envs: 'list' }
+    },
+    'CFG-216.none': {
+        fields: message,
+        params: { name: 'string', place: places, item: 'string', input: 'string' }
+    },
+    'config.already_published': { fields: message, params: {} },
+    'CFG-213.channel': { fields: message, params: { event: 'string', channel: 'string', type: 'string' } },
+    'CFG-213.every': { fields: message, params: { event: 'string', type: 'string' } },
+    'CFG-214': { fields: message, params: {} },
+    'CFG-211': { fields: message, params: { scope: 'string' } },
+    'CFG-212': { fields: message, params: { group: 'string', action: 'string', scope: 'string' } },
+    'CFG-402': {
+        fields: message,
+        params: { max: 'number', action: 'string', n: 'number', context: ['yes', 'no'] }
+    },
+    'CFG-500': { fields: message, params: { mode: 'string', kind: 'string', modes: 'list' } },
+    'CFG-505': { fields: message, params: { mode: 'string', kind: 'string', modes: 'list' } },
+    'CFG-501.none': { fields: message, params: { kind: 'string' } },
+    'CFG-501.key': { fields: message, params: { key: 'string' } },
+    'CFG-601': { fields: message, params: { min: 'number' } },
+    'CFG-602': { fields: message, params: { env: 'string' } },
+    'CFG-603': { fields: message, params: { env: 'string' } },
+    'CFG-604': { fields: message, params: { name: 'string' } },
+    'CFG-701': { fields: message, params: { action: 'string' } },
+    'CFG-703': { fields: message, params: { action: 'string' } },
+    'CFG-704': { fields: message, params: { env: 'string' } },
+    'CFG-705': { fields: message, params: { env: 'string' } },
+    'CFG-708': { fields: message, params: { type: 'string' } },
+    'CFG-709': { fields: message, params: { action: 'string', env: 'string' } },
+    'CFG-710': { fields: message, params: { a: 'string', b: 'string' } },
+    'CFG-711': { fields: message, params: {} },
+    'CFG-712': { fields: message, params: { rule: 'string', action: 'string' } },
+    'CFG-714': {
+        fields: message,
+        params: { kind: 'string', type: 'string', api: sourceAdvice, manual: manualAdvice }
+    },
+    'CFG-715': { fields: message, params: {} },
+    'CFG-716': { fields: message, params: { kind: ['api', 'manual'], field: 'string', type: 'string' } }
 } as const satisfies Record<string, Saying>

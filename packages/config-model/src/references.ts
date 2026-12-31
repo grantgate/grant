@@ -3,10 +3,11 @@
 // Checks that need CEL or templates (CFG-209, CFG-210, CFG-3xx, secret use) or members (CFG-700, CFG-713)
 // run in core's publish pipeline, which has @grantgate/expression and the database.
 
+import { said } from '@grantgate/words'
 import { connectionLimitIssues, type ProjectInQuestion } from './connection-limits.ts'
 import { isSentKind, narrowedFields, type SentKind, takesSent, unsentFields } from './detection.ts'
 import type { ExecutorKind, ResultMode } from './enums.ts'
-import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
+import { type ConfigIssue, configIssue, type Segment, type Written } from './issues.ts'
 import { analyzeCron, PLACEHOLDER } from './primitives.ts'
 import { LIMITS, type ProjectConfig } from './schema.ts'
 
@@ -86,37 +87,53 @@ export interface ReferenceContext {
 
 const KEY = (pointer: Segment[]) => pointer
 
+/** The code of a name that nothing in the document has. */
+type Unknown = 'CFG-202' | 'CFG-203' | 'CFG-204' | 'CFG-205' | 'CFG-206'
+
 type DetectionSource = ProjectConfig['releaseTypes'][number]['detection']['sources'][number]
 
 /** What lets releases of `kind` in: taking from its source what nothing sends, or adding one. */
-function opening(sources: readonly DetectionSource[], kind: SentKind): string {
+function opening(sources: readonly DetectionSource[], kind: SentKind) {
     const fields = narrowedFields(sources, kind)
-        .map((field) => `\`${field}\``)
-        .join(' and ')
+    const named = fields.map((field) => `\`${field}\``).join(' and ')
+    const how = fields.length > 1 ? ('both' as const) : (fields[0] ?? ('add' as const))
 
-    return fields ? `remove ${fields} from its \`${kind}\` source` : `add the source \`${kind}\``
+    return { how, text: named ? `remove ${named} from its \`${kind}\` source` : `add the source \`${kind}\`` }
 }
 
 /** What to do about a source that nothing acts on, by what else its release type lists. */
-function instead(type: string, sources: readonly DetectionSource[]): string {
+function instead(type: string, sources: readonly DetectionSource[]) {
     const announced = 'from CI over the API'
     const byHand = sources.some((source) => takesSent(source, 'manual'))
 
     if (sources.some((source) => takesSent(source, 'api'))) {
         const also = byHand ? ', or create them by hand' : ''
+        const text = `this source creates nothing: announce releases of \`${type}\` ${announced}${also}`
 
-        return `this source creates nothing: announce releases of \`${type}\` ${announced}${also}`
+        return { text, api: 'listed' as const, manual: byHand ? ('listed' as const) : ('none' as const) }
     }
+    const api = opening(sources, 'api')
     if (byHand) {
-        return `this source creates nothing: create releases of \`${type}\` by hand, or ${opening(sources, 'api')} to announce them ${announced}`
-    }
+        const text = `this source creates nothing: create releases of \`${type}\` by hand, or ${api.text} to announce them ${announced}`
 
-    return `nothing can create a release of \`${type}\`: ${opening(sources, 'api')} to announce them ${announced}, or ${opening(sources, 'manual')} to create them by hand`
+        return { text, api: api.how, manual: 'listed' as const }
+    }
+    const manual = opening(sources, 'manual')
+    const text = `nothing can create a release of \`${type}\`: ${api.text} to announce them ${announced}, or ${manual.text} to create them by hand`
+
+    return { text, api: api.how, manual: manual.how }
 }
+
+/** An environment that is protected lets nobody approve their own run. */
+const selfApproval = (env: string) =>
+    said('CFG-603', {
+        params: { env },
+        message: `Self-approval cannot be allowed on protected environment \`${env}\``
+    })
 
 export function validateReferences(config: ProjectConfig, context: ReferenceContext = {}): ConfigIssue[] {
     const issues: ConfigIssue[] = []
-    const add = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
+    const add = (code: string, pointer: Segment[], message: Written, params?: Record<string, unknown>) =>
         issues.push(configIssue(config, code, KEY(pointer), message, params))
 
     const environments = new Map(config.environments.map((env) => [env.id, env]))
@@ -127,18 +144,18 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
 
     const ref = (
         set: { has(id: string): boolean },
-        code: string,
+        code: Unknown,
         what: string,
         id: string | null | undefined,
         pointer: Segment[]
     ) => {
         if (id !== null && id !== undefined && !set.has(id)) {
-            add(code, pointer, `Unknown ${what} \`${id}\``, { id })
+            add(code, pointer, said(code, { params: { id }, message: `Unknown ${what} \`${id}\`` }), { id })
         }
     }
     const refs = (
         set: { has(id: string): boolean },
-        code: string,
+        code: Unknown,
         what: string,
         ids: readonly string[],
         pointer: Segment[]
@@ -159,12 +176,16 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         }
         const found = context.connections.get(id)
         if (!found) {
-            add('CFG-200', pointer, `Connection \`${id}\` does not exist in this organization`, { id })
+            const message = `Connection \`${id}\` does not exist in this organization`
+            add('CFG-200', pointer, said('CFG-200', { params: { id }, message }), { id })
         } else if (found.offered === false) {
             add(
                 'CFG-201',
                 pointer,
-                `Connection \`${id}\` is a ${found.kind} connection, which this Grant no longer offers: choose another connection`,
+                said('CFG-201.gone', {
+                    params: { id, kind: found.kind },
+                    message: `Connection \`${id}\` is a ${found.kind} connection, which this Grant no longer offers: choose another connection`
+                }),
                 { id, capability, kind }
             )
         } else if (capability === 'health' && !found.capabilities.includes('health')) {
@@ -172,14 +193,19 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-201',
                 pointer,
-                `Connection \`${id}\` cannot check environment health: no ${found.kind} connector does. Use \`health.kind: http\` with a URL that answers when the environment is up`,
+                said('CFG-201.health', {
+                    params: { id, kind: found.kind },
+                    message: `Connection \`${id}\` cannot check environment health: no ${found.kind} connector does. Use \`health.kind: http\` with a URL that answers when the environment is up`
+                }),
                 { id, capability, kind }
             )
         } else if (
             (capability !== undefined && !found.capabilities.includes(capability)) ||
             (kind !== undefined && found.kind !== kind && !found.executorKinds?.includes(kind))
         ) {
-            add('CFG-201', pointer, `Connection \`${id}\` cannot be used as ${kind ?? capability}`, {
+            const use = String(kind ?? capability)
+            const message = `Connection \`${id}\` cannot be used as ${use}`
+            add('CFG-201', pointer, said('CFG-201.unusable', { params: { id, use }, message }), {
                 id,
                 capability,
                 kind
@@ -211,8 +237,14 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
                         'CFG-109',
                         ['environments', index, 'policies', 'freeze', windowIndex, 'cron'],
                         cron === 'no_date'
-                            ? 'No selected month contains a selected day. Choose a day that exists in at least one selected month. When either day field begins with `*`, both day fields must match.'
-                            : 'Use five cron fields such as `0 18 * * FRI`. Use `-` and `/` at most once per item, apply steps only to `*` or a range, and keep wildcards out of day lists.',
+                            ? said('CFG-109.no_date', {
+                                  message:
+                                      'No selected month contains a selected day. Choose a day that exists in at least one selected month. When either day field begins with `*`, both day fields must match.'
+                              })
+                            : said('CFG-109.fields', {
+                                  message:
+                                      'Use five cron fields such as `0 18 * * FRI`. Use `-` and `/` at most once per item, apply steps only to `*` or a range, and keep wildcards out of day lists.'
+                              }),
                         undefined,
                         context.allowLegacyFreezeCron ? 'warning' : 'error'
                     )
@@ -226,7 +258,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-705',
                 ['environments', index, 'policies', 'approvals', 'required'],
-                `Protected environment \`${env.id}\` requires no approvals`,
+                said('CFG-705', {
+                    params: { env: env.id },
+                    message: `Protected environment \`${env.id}\` requires no approvals`
+                }),
                 { env: env.id }
             )
         }
@@ -235,7 +270,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-601',
                 ['environments', index, 'policies', 'approvals', 'required'],
-                `Approvals are weaker than the organization guardrail (at least ${min})`,
+                said('CFG-601', {
+                    params: { min },
+                    message: `Approvals are weaker than the organization guardrail (at least ${min})`
+                }),
                 { guardrail: min }
             )
         }
@@ -247,7 +285,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-603',
                 ['environments', index, 'policies', 'approvals', 'preventSelfApproval'],
-                `Self-approval cannot be allowed on protected environment \`${env.id}\``,
+                selfApproval(env.id),
                 { env: env.id }
             )
         }
@@ -259,7 +297,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-708',
                 ['releaseTypes', index, 'detection', 'sources'],
-                `Release type \`${type.id}\` has no detection source`,
+                said('CFG-708', {
+                    params: { type: type.id },
+                    message: `Release type \`${type.id}\` has no detection source`
+                }),
                 { type: type.id }
             )
         }
@@ -269,21 +310,28 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             ref(sources, 'CFG-202', 'source', source.source, [...at, 'source'])
 
             if (!isSentKind(source.kind)) {
+                const { kind } = source
+                const { text, api, manual } = instead(type.id, type.detection.sources)
+                const message = `Grant does not detect releases from \`${kind}\` yet, so ${text}`
                 add(
                     'CFG-714',
                     [...at, 'kind'],
-                    `Grant does not detect releases from \`${source.kind}\` yet, so ${instead(type.id, type.detection.sources)}`,
+                    said('CFG-714', { params: { kind, type: type.id, api, manual }, message }),
                     { type: type.id, kind: source.kind }
                 )
                 return
             }
-            const sent = source.kind === 'api' ? 'An announcement' : 'A release made by hand'
+            const { kind } = source
+            const sent = kind === 'api' ? 'An announcement' : 'A release made by hand'
 
             for (const field of unsentFields(source)) {
                 add(
                     'CFG-716',
                     [...at, field],
-                    `${sent} names no \`${field}\`, so this \`${source.kind}\` source of \`${type.id}\` never matches: remove \`${field}\``,
+                    said('CFG-716', {
+                        params: { kind, field, type: type.id },
+                        message: `${sent} names no \`${field}\`, so this \`${source.kind}\` source of \`${type.id}\` never matches: remove \`${field}\``
+                    }),
                     { type: type.id, kind: source.kind, field }
                 )
             }
@@ -292,7 +340,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-715',
                 ['releaseTypes', index, 'matching', 'paths'],
-                'Grant does not read `paths` yet: which release types a tag goes to is decided without them. Tell types apart by their tag patterns or `branches`, or name the type in the announcement',
+                said('CFG-715', {
+                    message:
+                        'Grant does not read `paths` yet: which release types a tag goes to is decided without them. Tell types apart by their tag patterns or `branches`, or name the type in the announcement'
+                }),
                 { type: type.id }
             )
         }
@@ -306,7 +357,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-710',
                 ['releaseTypes', index, 'matching', 'tagPattern'],
-                `Tag patterns of \`${other}\` and \`${type.id}\` may overlap`,
+                said('CFG-710', {
+                    params: { a: other, b: type.id },
+                    message: `Tag patterns of \`${other}\` and \`${type.id}\` may overlap`
+                }),
                 { a: other, b: type.id }
             )
         }
@@ -370,25 +424,31 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         })
 
         if (capabilities.connection && !action.executor.connection) {
-            add('CFG-102', at('executor', 'connection'), `\`${action.executor.kind}\` needs a connection`)
+            const { kind } = action.executor
+            const message = `\`${kind}\` needs a connection`
+            add(
+                'CFG-102',
+                at('executor', 'connection'),
+                said('CFG-102.connection', { params: { kind }, message })
+            )
         }
         connection(action.executor.connection, 'executor', at('executor', 'connection'), action.executor.kind)
 
         const mode = action.result.mode
         if (mode !== undefined && !capabilities.modes.includes(mode)) {
-            add(
-                action.executor.kind === 'manual.checklist' ? 'CFG-505' : 'CFG-500',
-                at('result', 'mode'),
-                `Result mode \`${mode}\` is not supported by \`${action.executor.kind}\`; use ${capabilities.modes.join(', ')}`,
-                { mode, kind: action.executor.kind }
-            )
+            const { kind } = action.executor
+            const code = kind === 'manual.checklist' ? 'CFG-505' : 'CFG-500'
+            const modes = [...capabilities.modes]
+            const message = `Result mode \`${mode}\` is not supported by \`${kind}\`; use ${modes.join(', ')}`
+            const refused = said(code, { params: { mode, kind, modes }, message })
+            add(code, at('result', 'mode'), refused, { mode, kind })
         }
 
         const keys = Object.keys(action.mapping)
         if (capabilities.mapping === null && keys.length > 0) {
-            add('CFG-501', at('mapping'), `Mapping is not allowed for \`${action.executor.kind}\``, {
-                kind: action.executor.kind
-            })
+            const { kind } = action.executor
+            const message = `Mapping is not allowed for \`${kind}\``
+            add('CFG-501', at('mapping'), said('CFG-501.none', { params: { kind }, message }), { kind })
         }
         if (capabilities.mapping === 'inputs' || capabilities.mapping === 'variables') {
             for (const key of keys) {
@@ -399,7 +459,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
                     add(
                         'CFG-501',
                         at('mapping', key),
-                        `Mapping key \`${key}\` is reserved or not a valid input name`,
+                        said('CFG-501.key', {
+                            params: { key },
+                            message: `Mapping key \`${key}\` is reserved or not a valid input name`
+                        }),
                         { key }
                     )
                 }
@@ -410,12 +473,11 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             action.executor.kind === 'github.workflow_dispatch' &&
             keys.length + (withContext ? 1 : 0) > LIMITS.githubInputs
         ) {
-            add(
-                'CFG-402',
-                at('mapping'),
-                `GitHub allows ${LIMITS.githubInputs} workflow inputs; \`${action.id}\` maps ${keys.length}${withContext ? ' plus grant_context' : ''}`,
-                { action: action.id, n: keys.length }
-            )
+            const [max, n] = [LIMITS.githubInputs, keys.length]
+            const message = `GitHub allows ${max} workflow inputs; \`${action.id}\` maps ${n}${withContext ? ' plus grant_context' : ''}`
+            const context = withContext ? 'yes' : 'no'
+            const over = said('CFG-402', { params: { max, action: action.id, n, context }, message })
+            add('CFG-402', at('mapping'), over, { action: action.id, n })
         }
 
         if (
@@ -425,7 +487,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-211',
                 at('lock', 'scope'),
-                `Lock scope \`${action.lock.scope}\` needs at least one environment`,
+                said('CFG-211', {
+                    params: { scope: action.lock.scope },
+                    message: `Lock scope \`${action.lock.scope}\` needs at least one environment`
+                }),
                 { scope: action.lock.scope }
             )
         }
@@ -435,7 +500,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-212',
                 at('lock', 'group'),
-                `Actions in lock group \`${group}\` must share the same scope (\`${seen.action}\` uses \`${seen.scope}\`)`,
+                said('CFG-212', {
+                    params: { group, action: seen.action, scope: seen.scope },
+                    message: `Actions in lock group \`${group}\` must share the same scope (\`${seen.action}\` uses \`${seen.scope}\`)`
+                }),
                 { group }
             )
         } else if (!seen) {
@@ -446,7 +514,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-602',
                 at('guards', 'confirm'),
-                `Protected environment \`${protectedEnvs[0]}\` requires confirmation \`dialog\` or \`typed\``,
+                said('CFG-602', {
+                    params: { env: protectedEnvs[0] as string },
+                    message: `Protected environment \`${protectedEnvs[0]}\` requires confirmation \`dialog\` or \`typed\``
+                }),
                 { env: protectedEnvs[0] }
             )
         }
@@ -454,7 +525,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-709',
                 at('lock', 'scope'),
-                `\`${action.id}\` on protected environment \`${protectedEnvs[0]}\` has lock scope \`none\``,
+                said('CFG-709', {
+                    params: { action: action.id, env: protectedEnvs[0] as string },
+                    message: `\`${action.id}\` on protected environment \`${protectedEnvs[0]}\` has lock scope \`none\``
+                }),
                 { action: action.id, env: protectedEnvs[0] }
             )
         }
@@ -466,7 +540,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-603',
                 at('guards', 'approvals', 'preventSelfApproval'),
-                `Self-approval cannot be allowed on protected environment \`${protectedEnvs[0]}\``,
+                selfApproval(protectedEnvs[0] as string),
                 { env: protectedEnvs[0] }
             )
         }
@@ -474,7 +548,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-701',
                 at('label'),
-                `Label of \`${action.id}\` is longer than 30 characters and will be shortened on chat cards`,
+                said('CFG-701', {
+                    params: { action: action.id },
+                    message: `Label of \`${action.id}\` is longer than 30 characters and will be shortened on chat cards`
+                }),
                 { action: action.id }
             )
         }
@@ -482,9 +559,17 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
 
     config.environments.forEach((env, index) => {
         if (!config.actions.some((action) => action.availability.environments.includes(env.id))) {
-            add('CFG-704', ['environments', index], `\`${env.id}\` is not used by any action`, {
-                env: env.id
-            })
+            add(
+                'CFG-704',
+                ['environments', index],
+                said('CFG-704', {
+                    params: { env: env.id },
+                    message: `\`${env.id}\` is not used by any action`
+                }),
+                {
+                    env: env.id
+                }
+            )
         }
     })
 
@@ -512,9 +597,17 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         }
 
         if (rule.then.recommend && rule.then.warn.includes(rule.then.recommend)) {
-            add('CFG-703', at('then'), `\`${rule.then.recommend}\` is both recommended and warned`, {
-                action: rule.then.recommend
-            })
+            add(
+                'CFG-703',
+                at('then'),
+                said('CFG-703', {
+                    params: { action: rule.then.recommend },
+                    message: `\`${rule.then.recommend}\` is both recommended and warned`
+                }),
+                {
+                    action: rule.then.recommend
+                }
+            )
         }
 
         const targets = [
@@ -537,10 +630,18 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             const envOverlap =
                 envs.length === 0 || envs.some((env) => action.availability.environments.includes(env))
             if (!typeOverlap || !envOverlap) {
-                add('CFG-712', at('then'), `Rule \`${rule.id}\` targets \`${id}\` outside its availability`, {
-                    rule: rule.id,
-                    action: id
-                })
+                add(
+                    'CFG-712',
+                    at('then'),
+                    said('CFG-712', {
+                        params: { rule: rule.id, action: id as string },
+                        message: `Rule \`${rule.id}\` targets \`${id}\` outside its availability`
+                    }),
+                    {
+                        rule: rule.id,
+                        action: id
+                    }
+                )
             }
         }
     })
@@ -548,10 +649,12 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
     // channels, routing, cards
     config.channels.forEach((channel, index) => {
         if (channel.kind !== 'webhook' && !channel.connection) {
+            const { kind } = channel
+            const message = `\`${kind}\` channels need a connection`
             add(
                 'CFG-102',
                 ['channels', index, 'connection'],
-                `\`${channel.kind}\` channels need a connection`
+                said('CFG-102.connection', { params: { kind }, message })
             )
         }
         connection(channel.connection, 'notifier', ['channels', index, 'connection'], channel.kind)
@@ -564,7 +667,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         add(
             'CFG-711',
             ['project', 'defaultChannel'],
-            'Events have nowhere to go: no route matches and no default channel'
+            said('CFG-711', { message: 'Events have nowhere to go: no route matches and no default channel' })
         )
     }
 
@@ -577,7 +680,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             add(
                 'CFG-214',
                 ['cards', index, 'releaseTypes'],
-                '`environment.frozen` cards cannot be filtered by release type',
+                said('CFG-214', { message: '`environment.frozen` cards cannot be filtered by release type' }),
                 { event: card.event }
             )
         }
@@ -586,10 +689,14 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         const seen = cardTypes.get(key) ?? new Set<string>()
         for (const type of card.releaseTypes.length > 0 ? card.releaseTypes : ['*']) {
             if (seen.has(type)) {
+                const { event, channel } = card
+                const message = `Card templates for \`${event}\` on \`${channel ?? 'every channel'}\` overlap on release type \`${type}\``
                 add(
                     'CFG-213',
                     ['cards', index, 'releaseTypes'],
-                    `Card templates for \`${card.event}\` on \`${card.channel ?? 'every channel'}\` overlap on release type \`${type}\``,
+                    channel === null
+                        ? said('CFG-213.every', { params: { event, type }, message })
+                        : said('CFG-213.channel', { params: { event, channel, type }, message }),
                     {
                         event: card.event,
                         channel: card.channel,
@@ -610,7 +717,15 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
                 // padded one is no plain text either. Publish and import then agree on what a placeholder is.
                 const match = PLACEHOLDER.exec(value.trim())
                 if (match) {
-                    add('CFG-604', pointer, `Placeholder \`${match[1]}\` is not bound`, { name: match[1] })
+                    add(
+                        'CFG-604',
+                        pointer,
+                        said('CFG-604', {
+                            params: { name: match[1] as string },
+                            message: `Placeholder \`${match[1]}\` is not bound`
+                        }),
+                        { name: match[1] }
+                    )
                 }
             } else if (Array.isArray(value)) {
                 value.forEach((item, index) => {

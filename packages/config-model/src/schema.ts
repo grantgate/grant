@@ -2,6 +2,7 @@
 // The project config document (.plan/03 §2–§13, §17). Strict everywhere: an unknown field is an error, so a
 // typo never silently does nothing (D-03.10). Limits follow §16.
 
+import { said } from '@grantgate/words'
 import { z } from 'zod'
 import { parseCalverFormat } from './calver.ts'
 import {
@@ -25,6 +26,7 @@ import {
 import {
     BUSINESS_HOURS_END,
     cel,
+    cfg,
     colorToken,
     connectionRef,
     cron,
@@ -103,8 +105,10 @@ const freezeDate = z.strictObject({ id: slug, start: rfc3339, end: rfc3339, reas
         return span > 0 && span <= 30 * 86_400_000
     },
     {
-        message: '`end` must be after `start` and at most 30 days later',
-        params: { cfg: 'CFG-103' },
+        ...cfg(
+            'CFG-103',
+            said('CFG-103.freeze_end', { message: '`end` must be after `start` and at most 30 days later' })
+        ),
         path: ['end']
     }
 )
@@ -120,10 +124,12 @@ const businessHours = z.strictObject({
         z.enum(WEEKDAYS),
         z
             .array(
-                z.tuple([hhmm, businessHoursEnd]).refine(([from, to]) => from < to, {
-                    message: '`from` must be before `to`',
-                    params: { cfg: 'CFG-103' }
-                })
+                z
+                    .tuple([hhmm, businessHoursEnd])
+                    .refine(
+                        ([from, to]) => from < to,
+                        cfg('CFG-103', said('CFG-103.hours', { message: '`from` must be before `to`' }))
+                    )
             )
             .max(10)
     ),
@@ -196,16 +202,20 @@ const detectionSource = z
             ctx.addIssue({
                 code: 'custom',
                 path: ['source'],
-                message: `\`source\` is required for ${value.kind}`,
-                params: { cfg: 'CFG-102' }
+                ...cfg(
+                    'CFG-102',
+                    said('CFG-102.source', {
+                        params: { kind: value.kind },
+                        message: `\`source\` is required for ${value.kind}`
+                    })
+                )
             })
         }
         if (value.kind === 'ci_run' && !value.workflow) {
             ctx.addIssue({
                 code: 'custom',
                 path: ['workflow'],
-                message: '`workflow` is required for ci_run',
-                params: { cfg: 'CFG-102' }
+                ...cfg('CFG-102', said('CFG-102.workflow', { message: '`workflow` is required for ci_run' }))
             })
         }
     })
@@ -223,8 +233,7 @@ const fieldDef = z
         showOnList: z.boolean().default(false)
     })
     .refine((value) => value.type !== 'enum' || value.options !== undefined, {
-        message: '`options` is required for enum fields',
-        params: { cfg: 'CFG-102' },
+        ...cfg('CFG-102', said('CFG-102.options', { message: '`options` is required for enum fields' })),
         path: ['options']
     })
 
@@ -249,17 +258,27 @@ const releaseType = z.strictObject({
                         const format = parseCalverFormat(value)
 
                         if (!format.ok) {
-                            ctx.addIssue({ code: 'custom', message: `calverFormat ${format.message}` })
+                            const { message, words } = format
+                            ctx.addIssue({
+                                code: 'custom',
+                                ...cfg('CFG-103', { message: `calverFormat ${message}`, words })
+                            })
                         }
                     })
             }),
             z.strictObject({
                 scheme: z.literal('regex'),
                 // The version is read from a named group (03 §7.4): without one, no tag has a version.
-                pattern: pattern.refine((value) => /\(\?P?<(?:major|value)>/.test(value), {
-                    message:
-                        'The version pattern needs a named group `major` or `value`, such as (?P<major>\\d+)'
-                })
+                pattern: pattern.refine(
+                    (value) => /\(\?P?<(?:major|value)>/.test(value),
+                    cfg(
+                        'CFG-103',
+                        said('CFG-103.version_group', {
+                            message:
+                                'The version pattern needs a named group `major` or `value`, such as (?P<major>\\d+)'
+                        })
+                    )
+                )
             }),
             z.strictObject({ scheme: z.literal('none') })
         ])
@@ -480,7 +499,10 @@ const rule = z.strictObject({
             (then) =>
                 then.recommend !== undefined ||
                 [then.warn, then.disable, then.hide, then.requireApproval].some((list) => list.length > 0),
-            { message: 'A rule needs at least one outcome in `then`', params: { cfg: 'CFG-102' } }
+            cfg(
+                'CFG-102',
+                said('CFG-102.outcome', { message: 'A rule needs at least one outcome in `then`' })
+            )
         ),
     reason: template.min(1)
 })
@@ -532,16 +554,13 @@ export const projectConfigSchema = z.strictObject({
                 kind: z.enum(SOURCE_KINDS),
                 repo: line(255, 3).refine(
                     (value) => /^[\w.-]+(?:\/[\w.-]+)+$/.test(value) || /^\$\{[A-Z][A-Z0-9_]*\}$/.test(value),
-                    {
-                        message: 'Expected `owner/name`',
-                        params: { cfg: 'CFG-103' }
-                    }
+                    cfg('CFG-103', said('CFG-103.repo', { message: 'Expected `owner/name`' }))
                 ),
                 defaultBranch: line(255, 1)
-                    .refine((value) => !value.includes('..'), {
-                        message: 'Branch cannot contain `..`',
-                        params: { cfg: 'CFG-103' }
-                    })
+                    .refine(
+                        (value) => !value.includes('..'),
+                        cfg('CFG-103', said('CFG-103.branch', { message: 'Branch cannot contain `..`' }))
+                    )
                     .optional()
             })
         )
