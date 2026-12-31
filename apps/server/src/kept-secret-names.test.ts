@@ -52,6 +52,7 @@ describe('the values a project keeps of its own', () => {
     ]
     const accounts = [
         { id: 'ann', name: 'Ann', email: null },
+        { id: 'proved', name: 'Alice (owner)', email: 'mallory@acme.test' },
         { id: 'quiet', name: ' ', email: 'quiet@acme.test' },
         { id: 'blank', name: '', email: null }
     ]
@@ -65,7 +66,7 @@ describe('the values a project keeps of its own', () => {
             accounts.filter((account) => ids.includes(account.id))
     })
 
-    it('say who set each, by name or else a proved address, and when, and which', async () => {
+    it('say who set each, by the name it chose where it has one, and when, and which', async () => {
         const own = [
             value('api', 'A', 'ann'),
             value('api', 'B', 'quiet'),
@@ -75,28 +76,61 @@ describe('the values a project keeps of its own', () => {
             value('code', 'NOT_TAKEN', 'ann'),
             value('removed', 'ORPHAN', 'ann')
         ]
-        const kept = await ownSecretValues(storeOf(own))('org', 'project')
+        const kept = await ownSecretValues(storeOf(own))('org', 'project', false)
 
         expect([...kept.keys()]).toEqual(['api'])
         expect([...(kept.get('api') ?? [])].map(([name, { setBy }]) => [name, setBy])).toEqual([
-            ['A', 'Ann'],
-            ['B', 'quiet@acme.test'],
-            ['C', undefined],
+            ['A', 'An account that calls itself “Ann”'],
+            // Its address is for who may see addresses.
+            ['B', 'An account with no name'],
+            ['C', 'An account with no name'],
             ['D', undefined],
             ['E', undefined]
         ])
         expect(kept.get('api')?.get('A')).toEqual({
             connection: 'Deploy API',
-            setBy: 'Ann',
+            setBy: 'An account that calls itself “Ann”',
             setAt: at,
             fingerprint: 'fp-A'
         })
     })
 
+    const told = async (addresses: boolean, account: { name: string; email: string | null }) => {
+        const store = {
+            ...storeOf([value('api', 'A', 'x')]),
+            listUserIdentities: async () => [{ id: 'x', ...account }]
+        }
+
+        return (await ownSecretValues(store)('org', 'project', addresses)).get('api')?.get('A')?.setBy
+    }
+
+    it('put the proved address before a chosen name, only for who may see addresses', async () => {
+        const account = { name: 'Alice (owner)', email: 'mallory@acme.test' }
+
+        expect(await told(true, account)).toBe(
+            'The account mallory@acme.test, which calls itself “Alice (owner)”,'
+        )
+        expect(await told(false, account)).toBe('An account that calls itself “Alice (owner)”')
+        expect(await told(true, { name: ' ', email: 'quiet@acme.test' })).toBe('The account quiet@acme.test')
+        // An address the account has not proved is not read at all.
+        expect(await told(true, { name: 'Alice', email: null })).toBe('An account that calls itself “Alice”')
+    })
+
+    it('keep a chosen name inside its quotes, on one line, and no longer than a name is', async () => {
+        const forged = 'Alice”, which `is`\n the\u202E "owner'
+
+        expect(await told(false, { name: forged, email: null })).toBe(
+            "An account that calls itself “Alice', which 'is' the 'owner”"
+        )
+        const long = await told(false, { name: 'a'.repeat(500), email: null })
+        expect(long?.length).toBeLessThan(120)
+        expect(long).toContain('…')
+    })
+
     it('read nothing further where the project keeps none', async () => {
         const read: string[] = []
 
-        expect(await ownSecretValues(storeOf([], read))('org', 'project')).toEqual(new Map())
+        expect(await ownSecretValues(storeOf([], read))('org', 'project', false)).toEqual(new Map())
         expect(read).toEqual([])
     })
 })

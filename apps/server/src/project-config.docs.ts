@@ -120,7 +120,11 @@ export const checked = z.union([
         errors: issues,
         warnings: issues,
         summary,
-        requiresApproval: z.boolean()
+        requiresApproval: z.boolean(),
+        confirmProductionValues: z
+            .string()
+            .optional()
+            .describe('With a CFG-719 warning: what publishing or approving takes to confirm it.')
     }),
     z.strictObject({ valid: z.literal(false), errors: issues, warnings: issues })
 ])
@@ -176,7 +180,7 @@ const publishing = merged(ifMatched, {
         'config.rebase_required',
         'project.slug_taken'
     ],
-    422: ['config.invalid', 'config.unacknowledged_warnings'],
+    422: ['config.invalid', 'config.unacknowledged_warnings', 'config.unconfirmed_values'],
     429: ['rate_limited'],
     503: ['config.base_read_unavailable', 'config.connections_unavailable', 'config.members_unavailable']
 })

@@ -85,6 +85,8 @@ export interface ConfigCheck {
     warnings: ConfigIssue[]
     summary?: ChangeSummary
     requiresApproval?: boolean
+    /** With a CFG-719 warning: what publishing or approving takes to confirm it. */
+    confirmProductionValues?: string
 }
 
 /** What is wrong with the condition or the reason of a rule, as the rule tester says it. */
@@ -1738,16 +1740,27 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/release-types/test`,
                 test
             ),
-        publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
+        publishConfig: (
+            project: string,
+            etag: string,
+            acknowledgeWarnings: boolean,
+            confirmProductionValues?: string
+        ) =>
             post<PublishOutcome>(
                 configPath(project, '/publish'),
-                { acknowledgeWarnings },
+                { acknowledgeWarnings, confirmProductionValues },
                 { 'if-match': etag }
             ),
-        approveRevision: (project: string, revisionId: string, etag: string, acknowledgeWarnings: boolean) =>
+        approveRevision: (
+            project: string,
+            revisionId: string,
+            etag: string,
+            acknowledgeWarnings: boolean,
+            confirmProductionValues?: string
+        ) =>
             post<PublishOutcome>(
                 configPath(project, `/revisions/${encodeURIComponent(revisionId)}/approve`),
-                { acknowledgeWarnings },
+                { acknowledgeWarnings, confirmProductionValues },
                 { 'if-match': etag }
             ),
         /** Sends a revision back with a reason; its author may send none, to withdraw it. */

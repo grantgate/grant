@@ -5,10 +5,12 @@
 // draft, which is then published like any other. Project roles arrive in Phase 2: until then the
 // organization role decides (owners and admins configure and publish).
 
+import { createHash } from 'node:crypto'
 import { type AuthSession, isFresh } from '@grantgate/auth'
 import {
     type Change,
     type ChangeSummary,
+    type ConfigIssue,
     canonicalJson,
     configIssue,
     DEFAULT_GUARDRAILS,
@@ -32,6 +34,7 @@ import {
     storedText
 } from '@grantgate/core'
 import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow, RunReadStore } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -158,7 +161,37 @@ const restoreBody = z.strictObject({
     baseRevisionId: z.string().min(1).max(100)
 })
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
-const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
+const publishBody = z.strictObject({
+    acknowledgeWarnings: z
+        .boolean()
+        .optional()
+        .describe(
+            'Needed where there are warnings other than CFG-719, which have a confirmation of their own.'
+        ),
+    confirmProductionValues: z
+        .string()
+        .max(64)
+        .optional()
+        .describe(
+            'Where a project’s own value would be newly sent to a protected environment (CFG-719): the code given with those warnings. Refused again when they are others by now.'
+        )
+})
+
+/** A warning that a value of the project's own would newly be sent: it is confirmed by itself. */
+const isProductionValue = ({ code }: ConfigIssue) => code === 'CFG-719'
+
+/** What confirms exactly the values of a project's own told as newly sent (CFG-719); none where none is. */
+function productionValues(warnings: readonly ConfigIssue[]) {
+    // Each message names the value, who set it, when and which, so a yes is to those and no others.
+    const told = warnings
+        .filter(isProductionValue)
+        .map(({ path, message }) => JSON.stringify([path, message]))
+        .sort()
+
+    return told.length > 0
+        ? createHash('sha256').update(JSON.stringify(told)).digest('hex').slice(0, 32)
+        : undefined
+}
 const MAX_SCHEMA_VERSION = 2_147_483_647
 const MAX_REJECT_REASON = 2000
 const rejectBody = z.strictObject({
@@ -324,6 +357,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         return draftView(revision, names)
     }
+
+    /** Whoever a check is made for, and the project it is of. */
+    type CheckReader = { access: OrgAccess; project: ProjectRow }
 
     /** The caller, the project they name in their organization, and whether they hold `permission`. */
     async function projectFor(
@@ -547,18 +583,41 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             : conflict(c, orgId, { id: tag.id, projectId: current.projectId }, current)
     }
 
-    const warningsToAcknowledge = (
+    /** Why warnings that were not said to be read stop a publish; nothing where each was. */
+    function unread(
         c: Context,
-        prepared: Extract<PreparedPublish, { ok: true }>,
+        { warnings }: Extract<PreparedPublish, { ok: true }>,
+        body: z.infer<typeof publishBody>,
         what: string
-    ) =>
-        problem(c, {
+    ) {
+        const values = productionValues(warnings)
+        const told = { warnings, ...(values && { confirmProductionValues: values }) }
+
+        // The values have a confirmation of their own, and this yes is not to them.
+        if (warnings.some((warning) => !isProductionValue(warning)) && !body.acknowledgeWarnings) {
+            return problem(c, {
+                status: 422,
+                code: 'config.unacknowledged_warnings',
+                title: 'Warnings to acknowledge',
+                detail: `The configuration has warnings. Read them, then ${what} again with "acknowledgeWarnings": true.`,
+                ...told
+            })
+        }
+        // It names the values as they were told, so it is no yes to others.
+        if (!values || body.confirmProductionValues === values) return undefined
+
+        return problem(c, {
             status: 422,
-            code: 'config.unacknowledged_warnings',
-            title: 'Warnings to acknowledge',
-            detail: `The configuration has warnings. Read them, then ${what} again with "acknowledgeWarnings": true.`,
-            warnings: prepared.warnings
+            code: 'config.unconfirmed_values',
+            ...said('config.unconfirmed_values', {
+                params: { confirm: values },
+                title: 'Values to confirm',
+                detail: 'This would newly send a protected environment values that the project set itself (CFG-719), so nothing was done. Read those warnings, then send the request again.',
+                hint: `Send "confirmProductionValues": "${values}" with it.`
+            }),
+            ...told
         })
+    }
 
     const invalid = (c: Context, prepared: Extract<PreparedPublish, { ok: false }>) =>
         problem(c, {
@@ -1373,7 +1432,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             draft?.status === 'pending_approval'
         )
         if (!base.ok) return base.response
-        const checks = await readCheckContext(c, refreshed.access.orgId, refreshed.project.id)
+        const checks = await readCheckContext(c, refreshed)
         if (!checks.ok) return checks.response
         const prepared = preparePublish(document, base.document, checks.context)
 
@@ -1428,7 +1487,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                       errors: [],
                       warnings: prepared.warnings,
                       summary: prepared.summary,
-                      requiresApproval: prepared.requiresApproval
+                      requiresApproval: prepared.requiresApproval,
+                      confirmProductionValues: productionValues(prepared.warnings)
                   }
                 : { valid: false, errors: prepared.errors, warnings: prepared.warnings }) satisfies z.infer<
                 typeof api.checked
@@ -1437,7 +1497,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     /** What publishing checks a project's document against, as it is now. */
-    async function readCheckContext(c: Context, orgId: string, projectId: string) {
+    async function readCheckContext(c: Context, { access, project: { id: projectId } }: CheckReader) {
+        const { orgId } = access
+        // Who is told may see the addresses of the accounts named to them, or may not.
+        const addresses = access.permissions.has('project.access.manage')
         // Validate, publish and approve all ask: the words are true of each.
         const unavailable = (
             error: unknown,
@@ -1465,7 +1528,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         try {
             connections = await options.connections(orgId)
             keptSecrets = await options.keptSecrets(orgId, projectId)
-            ownSecrets = await options.ownSecrets(orgId, projectId)
+            ownSecrets = await options.ownSecrets(orgId, projectId, addresses)
         } catch (error) {
             return unavailable(error, 'connections', 'config.connections_unavailable')
         }
@@ -1589,7 +1652,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const base = await readPublishBase(c, current.project, access.orgId, draft.baseRevisionId)
         if (!base.ok) return base.response
-        const checks = await readCheckContext(c, access.orgId, current.project.id)
+        const checks = await readCheckContext(c, current)
         if (!checks.ok) return checks.response
         const prepared = preparePublish(draft.document, base.document, checks.context)
 
@@ -1597,9 +1660,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return invalid(c, prepared)
         }
 
-        if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
-            return warningsToAcknowledge(c, prepared, 'publish')
-        }
+        const stopped = unread(c, prepared, body.value, 'publish')
+        if (stopped) return stopped
 
         const userId = access.session.user.id
 
@@ -1725,7 +1787,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const base = await readPublishBase(c, current.project, access.orgId, revision.baseRevisionId, true)
         if (!base.ok) return base.response
-        const checks = await readCheckContext(c, access.orgId, current.project.id)
+        const checks = await readCheckContext(c, current)
         if (!checks.ok) return checks.response
         const prepared = preparePublish(revision.document, base.document, checks.context)
 
@@ -1733,9 +1795,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return invalid(c, prepared)
         }
 
-        if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
-            return warningsToAcknowledge(c, prepared, 'approve')
-        }
+        const stopped = unread(c, prepared, body.value, 'approve')
+        if (stopped) return stopped
 
         const actor = { orgId: access.orgId, userId, session: current.access.session }
         return publishRevision(c, project, revision, prepared, actor, true)

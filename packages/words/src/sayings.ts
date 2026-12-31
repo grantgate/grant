@@ -503,5 +503,6 @@ export const SAYINGS = {
     'validation.failed.connection_limits': { fields: titled, params: {} },
     'validation.failed.connection_project': { fields: message, params: { id: 'string' } },
     'auth.step_up_required.limits': { fields: titled, params: { minutes: 'number' } },
-    'auth.passkey_required.limits': { fields: titled, params: { minutes: 'number' } }
+    'auth.passkey_required.limits': { fields: titled, params: { minutes: 'number' } },
+    'config.unconfirmed_values': { fields: hinted, params: { confirm: 'string' } }
 } as const satisfies Record<string, Saying>

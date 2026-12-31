@@ -164,6 +164,8 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
             return say('config.error.pending', 'config.error.pendingHint')
         case 'config.unacknowledged_warnings':
             return say('config.error.warnings', 'config.error.warningsHint')
+        case 'config.unconfirmed_values':
+            return say('config.error.values', 'config.error.valuesHint')
         case 'config.rebase_required':
             if (standing === 'starting') {
                 return say('config.error.rebaseStarting', 'config.error.rebaseStartingHint')
@@ -343,6 +345,8 @@ function ConfigEditor({
     // lands after the editor moved on, or a tick given before, says nothing about what is shown now.
     const [check, setCheckFor] = useState<{ key: string; result: ConfigCheck } | null>(null)
     const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null)
+    // The yes to newly sent values is to one set of them: the code the server gave with those.
+    const [confirmedFor, setConfirmedFor] = useState<{ key: string; code: string } | null>(null)
     // The project itself is gone (renamed by a publish, say): loading it again cannot help.
     const [gone, setGone] = useState(false)
     // A reason is written for one revision as it was shown: another one (resubmitted, say) starts empty.
@@ -367,6 +371,8 @@ function ConfigEditor({
     const shown = check?.key === key ? check.result : null
     const acknowledged = acknowledgedFor === key
     const setAcknowledged = (value: boolean) => setAcknowledgedFor(value ? key : null)
+    const confirmed = confirmedFor?.key === key ? confirmedFor.code : undefined
+    const setConfirmed = (code: string | undefined) => setConfirmedFor(code ? { key, code } : null)
     // What an import found belongs, as `check` does, to the text and version it was found in: the draft it
     // made, as that was written.
     const ofImport =
@@ -412,6 +418,7 @@ function ConfigEditor({
         setDirty(false)
         setCheckFor(null)
         setAcknowledgedFor(null)
+        setConfirmedFor(null)
         void queryClient.invalidateQueries({
             queryKey: ['setup-checklist', organization.id, project, me.user.id]
         })
@@ -432,7 +439,7 @@ function ConfigEditor({
 
     // A step refused for want of a confirmation can be sent again after one, while the page still shows
     // what the step was asked over; the page is held still while the passkey is asked for.
-    const holds = `${key}\n${reason}\n${acknowledged}`
+    const holds = `${key}\n${reason}\n${acknowledged}\n${confirmed}`
     const lastStep = useRef<{ step: () => Promise<void>; holds: string }>(undefined)
     const [confirming, setConfirming] = useState(false)
     const held = busy || confirming
@@ -472,7 +479,8 @@ function ConfigEditor({
                     result: {
                         valid: !Array.isArray(caught.body.errors) || caught.body.errors.length === 0,
                         errors: (caught.body.errors as ConfigIssue[] | undefined) ?? [],
-                        warnings: caught.body.warnings as ConfigIssue[]
+                        warnings: caught.body.warnings as ConfigIssue[],
+                        confirmProductionValues: caught.body.confirmProductionValues as string | undefined
                     }
                 })
             }
@@ -835,6 +843,8 @@ function ConfigEditor({
                     check={shown}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
+                    confirmed={confirmed}
+                    onConfirmed={setConfirmed}
                     onSave={() =>
                         run(async () => {
                             await adopt(
@@ -852,9 +862,14 @@ function ConfigEditor({
                             setCheckFor({ key: forKey, result: await client.checkConfig(project, parsed()) })
                         })
                     }
-                    onPublish={() =>
+                    onPublish={(said) =>
                         run(async () => {
-                            const outcome = await client.publishConfig(project, base.etag, acknowledged)
+                            const outcome = await client.publishConfig(
+                                project,
+                                base.etag,
+                                said.acknowledge,
+                                said.values
+                            )
 
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
@@ -907,16 +922,19 @@ function ConfigEditor({
                     asksPasskey={asksPasskey}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
+                    confirmed={confirmed}
+                    onConfirmed={setConfirmed}
                     reason={reason}
                     onReason={setReason}
                     onReload={() => run(loadLatest)}
-                    onApprove={() =>
+                    onApprove={(said) =>
                         run(async () => {
                             const outcome = await client.approveRevision(
                                 project,
                                 draft.id,
                                 base.etag,
-                                acknowledged
+                                said.acknowledge,
+                                said.values
                             )
 
                             if (outcome.status === 'published') {
@@ -1038,6 +1056,55 @@ function ConfigEditor({
     )
 }
 
+/** A value of the project's own that would newly be sent (CFG-719): it has a list and a tick of its own. */
+const isValue = (issue: ConfigIssue) => issue.code === 'CFG-719'
+
+/** What of the findings shown was said to be read, as publishing and approving take it. */
+function consent(
+    check: ConfigCheck | null | undefined,
+    acknowledged: boolean,
+    confirmed: string | undefined
+) {
+    const values = confirmed === check?.confirmProductionValues ? confirmed : undefined
+
+    return { acknowledge: acknowledged, values }
+}
+
+type Consent = ReturnType<typeof consent>
+
+function ValuesToConfirm({
+    check,
+    confirmed,
+    onConfirmed
+}: {
+    check: ConfigCheck | null | undefined
+    confirmed: string | undefined
+    onConfirmed: (code: string | undefined) => void
+}) {
+    const { t } = useTranslation('settings')
+    const values = check?.warnings.filter(isValue) ?? []
+    const code = check?.confirmProductionValues
+
+    if (values.length === 0) return null
+
+    return (
+        <div className="space-y-2">
+            <Issues title={t('config.valuesTitle')} tone="care" issues={values} />
+            {/* No code comes with errors: there is nothing to confirm until they are fixed. */}
+            {code !== undefined && (
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={confirmed === code}
+                        onChange={(event) => onConfirmed(event.target.checked ? code : undefined)}
+                    />
+                    {t('config.confirmValues')}
+                </label>
+            )}
+        </div>
+    )
+}
+
 function DraftForm(props: {
     controls: SetupControls
     draft: Draft
@@ -1052,14 +1119,17 @@ function DraftForm(props: {
     check: ConfigCheck | null
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
+    confirmed: string | undefined
+    onConfirmed: (code: string | undefined) => void
     onSave: () => void
     onCheck: () => void
-    onPublish: () => void
+    onPublish: (said: Consent) => void
     onDiscard: () => void
 }) {
     const { t } = useTranslation('settings')
     const { draft, check, busy, dirty, behind } = props
     const failing = check !== null && (!check.valid || check.errors.length > 0)
+    const warnings = check?.warnings.filter((issue) => !isValue(issue)) ?? []
 
     return (
         <section className="sections draft" data-help="revision.publish">
@@ -1101,7 +1171,7 @@ function DraftForm(props: {
                 <UiButton
                     id={props.controls.publish}
                     variant={dirty || behind || failing || props.asksPasskey ? 'default' : 'main'}
-                    onClick={props.onPublish}
+                    onClick={() => props.onPublish(consent(check, props.acknowledged, props.confirmed))}
                     disabled={busy || dirty}
                 >
                     {t('config.publish')}
@@ -1121,11 +1191,16 @@ function DraftForm(props: {
                     )}
                     {(check.errors.length > 0 || check.warnings.length > 0) && (
                         <div id={props.controls.problems} className="space-y-2">
+                            <ValuesToConfirm
+                                check={check}
+                                confirmed={props.confirmed}
+                                onConfirmed={props.onConfirmed}
+                            />
                             <Issues title={t('config.errors')} issues={check.errors} />
-                            <Issues title={t('config.warnings')} tone="care" issues={check.warnings} />
+                            <Issues title={t('config.warnings')} tone="care" issues={warnings} />
                         </div>
                     )}
-                    {check.warnings.length > 0 && (
+                    {warnings.length > 0 && (
                         <label className="check">
                             <input
                                 type="checkbox"
@@ -1156,10 +1231,12 @@ function Pending(props: {
     asksPasskey: boolean
     acknowledged: boolean
     onAcknowledged: (value: boolean) => void
+    confirmed: string | undefined
+    onConfirmed: (code: string | undefined) => void
     reason: string
     onReason: (reason: string) => void
     onReload: () => void
-    onApprove: () => void
+    onApprove: (said: Consent) => void
     onReject: (withdraw: boolean) => void
 }) {
     const { t } = useTranslation('settings')
@@ -1178,8 +1255,10 @@ function Pending(props: {
     })
     const summary = draft.changeSummary
     const findings = props.refused ?? check.data
-    const warnings = findings?.warnings ?? []
+    const warnings = findings?.warnings.filter((issue) => !isValue(issue)) ?? []
     const errors = findings?.errors ?? []
+    const values = findings?.warnings.filter(isValue) ?? []
+    const said = consent(findings, props.acknowledged, props.confirmed)
 
     return (
         <section className="sections draft" data-help="revision.approval">
@@ -1232,8 +1311,13 @@ function Pending(props: {
                                         {t('config.retryCheck')}
                                     </UiButton>
                                 ))}
-                            {(errors.length > 0 || warnings.length > 0) && (
+                            {(errors.length > 0 || warnings.length > 0 || values.length > 0) && (
                                 <div id={props.controls.problems} className="space-y-2">
+                                    <ValuesToConfirm
+                                        check={findings}
+                                        confirmed={props.confirmed}
+                                        onConfirmed={props.onConfirmed}
+                                    />
                                     <Issues title={t('config.errors')} issues={errors} />
                                     <Issues title={t('config.warnings')} tone="care" issues={warnings} />
                                 </div>
@@ -1255,14 +1339,15 @@ function Pending(props: {
                                         ? 'default'
                                         : 'main'
                                 }
-                                onClick={props.onApprove}
+                                onClick={() => props.onApprove(said)}
                                 disabled={
                                     busy ||
                                     check.isFetching ||
                                     check.isError ||
                                     !findings ||
                                     errors.length > 0 ||
-                                    (warnings.length > 0 && !props.acknowledged)
+                                    (warnings.length > 0 && !props.acknowledged) ||
+                                    (values.length > 0 && said.values === undefined)
                                 }
                             >
                                 {t('config.approvePublish')}

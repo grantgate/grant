@@ -4,6 +4,7 @@
 
 import type { OwnSecret } from '@grantgate/core'
 import type { ConnectionStore, ProjectSecretStore, RunReadStore } from '@grantgate/db'
+import { accountName } from './account-name.ts'
 import { keepsProjectSecrets } from './connection-form.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 
@@ -39,10 +40,30 @@ export const keptSecretNames =
         )
     }
 
+/** `addresses` is whether whoever is to be told may see addresses in the project. */
 export type OwnSecretValues = (
     orgId: string,
-    projectId: string
+    projectId: string,
+    addresses: boolean
 ) => Promise<ReadonlyMap<string, ReadonlyMap<string, OwnSecret>>>
+
+type Identity = Awaited<ReturnType<RunReadStore['listUserIdentities']>>[number]
+
+/** What “set it on …” begins with; undefined where nothing names the account. */
+function whoSet(identity: Identity | undefined, addresses: boolean) {
+    const { name, email } = accountName(identity, addresses)
+    const chosen = name && `“${name}”`
+
+    if (chosen) {
+        return email
+            ? `The account ${email}, which calls itself ${chosen},`
+            : `An account that calls itself ${chosen}`
+    }
+
+    if (email) return `The account ${email}`
+
+    return identity && 'An account with no name'
+}
 
 /** The values the project keeps of its own: who set each and when, and its fingerprint. Never a value. */
 export const ownSecretValues =
@@ -52,14 +73,13 @@ export const ownSecretValues =
             Pick<RunReadStore, 'listUserIdentities'>,
         registry: ConnectorRegistry = CONNECTORS
     ): OwnSecretValues =>
-    async (orgId, projectId) => {
+    async (orgId, projectId, addresses) => {
         const own = await store.listProjectSecrets({ orgId }, projectId)
         if (own.length === 0) return new Map()
 
         const connections = await store.listConnections({ orgId })
         const writers = await store.listUserIdentities(own.flatMap(({ updatedBy }) => updatedBy ?? []))
-        // An account with no name is named by an address it has proved, as a card names one.
-        const names = new Map(writers.map(({ id, name, email }) => [id, name.trim() || (email ?? undefined)]))
+        const names = new Map(writers.map((writer) => [writer.id, whoSet(writer, addresses)]))
 
         return new Map(
             connections.flatMap((connection) => {

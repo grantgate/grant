@@ -2301,7 +2301,8 @@ describe('projects and their configuration over HTTP', () => {
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
-        it('warns at validate, publish and approve of a project’s value production would newly send', async () => {
+        /** A value of the project's own, set while no action reached production with it. */
+        async function valueKept() {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
@@ -2340,30 +2341,187 @@ describe('projects and their configuration over HTTP', () => {
                 change(document)
                 return document
             }
+            return { owner, admin, connection, projectId, secret, kept, sending }
+        }
+
+        type Told = {
+            code?: string
+            confirmProductionValues: string
+            warnings: { code: string; message: string }[]
+        }
+        const valuesTold = async (response: Response) => {
+            const body = (await response.json()) as Told
+            const messages = body.warnings.flatMap((each) => (each.code === 'CFG-719' ? [each.message] : []))
+
+            return { ...body, message: messages.join('\n') }
+        }
+
+        it('names who set a value by the proved address only to who may see addresses', async () => {
+            const { owner, projectId, sending } = await valueKept()
+            const builder = person('member')
+            seatMember(store, { id: ids.next(), userId: builder.id, organizationId: org, role: 'member' })
+            await store.setProjectRoles(
+                { orgId: org },
+                {
+                    projectId,
+                    userId: builder.id,
+                    roles: ['builder'],
+                    expiresAt: null,
+                    ids: [ids.next()],
+                    by: owner.id,
+                    now
+                }
+            )
+            // The one who set it takes another's title for a name; the address is what the provider vouched.
+            const address = 'mallory@acme.test'
+            const account = { id: owner.id, name: 'Alice (owner)', email: address, emailVerified: true }
+            // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect's auth database as unknown.
+            const { db, schema } = store.authDatabase as any
+            db.insert(schema.auth_user)
+                .values({ ...account, createdAt: now, updatedAt: now })
+                .onConflictDoUpdate({ target: schema.auth_user.id, set: account })
+                .run()
+            expect((await write(owner, sending())).status).toBe(201)
+
+            const check = async (who: Who) => valuesTold(await call(who, 'POST', '/web/config/validate'))
+            const seen = await check(owner)
+            expect(seen.message).toContain(
+                `The account ${address}, which calls itself “Alice (owner)”, set it on`
+            )
+            const unseen = await check(builder)
+            expect(unseen.message).toContain('An account that calls itself “Alice (owner)” set it on')
+            expect(JSON.stringify(unseen)).not.toContain(address)
+            expect(unseen.confirmProductionValues).not.toBe(seen.confirmProductionValues)
+
+            // Each confirms what they were told, and the refusal tells them no more than validate did.
+            const send = async (who: Who, confirmProductionValues: string) =>
+                call(
+                    who,
+                    'POST',
+                    '/web/config/publish',
+                    { acknowledgeWarnings: true, confirmProductionValues },
+                    { 'if-match': await tagOf(who) }
+                )
+            const refused = await valuesTold(await send(builder, seen.confirmProductionValues))
+            expect(refused).toMatchObject({
+                code: 'config.unconfirmed_values',
+                confirmProductionValues: unseen.confirmProductionValues
+            })
+            expect(JSON.stringify(refused)).not.toContain(address)
+            expect((await send(builder, unseen.confirmProductionValues)).status).toBe(202)
+
+            // Neither what is kept of the change nor what is recorded of it holds the address.
+            expect(JSON.stringify(await store.getOpenRevision(projectId))).not.toContain(address)
+            expect(events.map((each) => each.type)).toContain('config.revision.submitted')
+            expect(JSON.stringify(events)).not.toContain(address)
+        })
+
+        it('takes the values’ own confirmation alone where there is no other warning', async () => {
+            const { owner, sending } = await valueKept()
+            const chat = ids.next()
+            await store.createConnection({
+                id: chat,
+                orgId: org,
+                kind: 'google_chat',
+                name: 'Room',
+                config: {},
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const quiet = sending((document) => {
+                document.channels = [
+                    { id: 'room', name: 'Room', kind: 'google_chat', connection: chat, target: 'spaces/AAAA' }
+                ]
+                document.project.defaultChannel = 'room'
+            })
+            expect((await write(owner, quiet)).status).toBe(201)
+
+            const checked = await valuesTold(await call(owner, 'POST', '/web/config/validate'))
+            expect(checked.warnings.map(({ code }) => code)).toEqual(['CFG-719'])
+            const sent = await call(
+                owner,
+                'POST',
+                '/web/config/publish',
+                { confirmProductionValues: checked.confirmProductionValues },
+                { 'if-match': await tagOf(owner) }
+            )
+            expect(sent.status).toBe(202)
+        })
+
+        it('warns at validate, publish and approve of a project’s value production would newly send', async () => {
+            const { owner, admin, secret, kept, sending } = await valueKept()
             const told = async (response: Response) =>
                 ((await response.json()) as { warnings: { code: string; message: string }[] }).warnings
                     .filter(({ code }) => code === 'CFG-719')
                     .map(({ message }) => message)
             const warning = [
                 expect.stringContaining(
-                    'value of `API_TOKEN` for the connection `Deploy API`. owner set it on 2026-12-09 10:00 UTC (fingerprint `0a1b2c3d`)'
+                    'value of `API_TOKEN` for the connection `Deploy API`. An account that calls itself “owner” set it on 2026-12-09 10:00 UTC (fingerprint `0a1b2c3d`)'
                 )
             ]
 
             expect((await write(owner, sending())).status).toBe(201)
             expect(await told(await call(owner, 'POST', '/web/config/validate'))).toEqual(warning)
+            const send = (who: Who, etag: string, body: object) =>
+                call(who, 'POST', '/web/config/publish', body, { 'if-match': etag })
+            type Told = { code: string; confirmProductionValues: string }
+            const answer = async (response: Response) => {
+                expect(response.status).toBe(422)
+                return (await response.clone().json()) as Told
+            }
+            const { confirmProductionValues } = (await (
+                await call(owner, 'POST', '/web/config/validate')
+            ).json()) as Told
             const unread = await publish(owner, await tagOf(owner), false)
-            expect(unread.status).toBe(422)
+            expect(await answer(unread)).toMatchObject({
+                code: 'config.unacknowledged_warnings',
+                confirmProductionValues
+            })
             expect(await told(unread)).toEqual(warning)
+            // One yes to all the warnings is not one to these.
+            const unconfirmed = await publish(owner, await tagOf(owner))
+            expect(await answer(unconfirmed)).toMatchObject({
+                code: 'config.unconfirmed_values',
+                confirmProductionValues
+            })
+            expect(await told(unconfirmed)).toEqual(warning)
+            const stale = await send(owner, await tagOf(owner), {
+                acknowledgeWarnings: true,
+                confirmProductionValues: 'f'.repeat(32)
+            })
+            expect((await answer(stale)).code).toBe('config.unconfirmed_values')
 
-            const submitted = await publish(owner, await tagOf(owner))
+            // The value is set again before it is confirmed: what was told is not what would be sent.
+            const { fingerprint: _, ...other } = secret
+            await store.writeProjectSecret(
+                { orgId: org },
+                {
+                    ...kept,
+                    secret: { ...other, version: 2, fingerprint: '99999999' },
+                    by: owner.id,
+                    now
+                }
+            )
+            const changed = await send(owner, await tagOf(owner), {
+                acknowledgeWarnings: true,
+                confirmProductionValues
+            })
+            const again = await answer(changed)
+            expect(again.code).toBe('config.unconfirmed_values')
+            expect(again.confirmProductionValues).not.toBe(confirmProductionValues)
+
+            const yes = { acknowledgeWarnings: true, confirmProductionValues: again.confirmProductionValues }
+            const submitted = await send(owner, await tagOf(owner), yes)
+            expect(submitted.status).toBe(202)
             const { revisionId } = (await submitted.json()) as { revisionId: string }
             const etag = await tagOf(admin)
             const unseen = await decide(admin, revisionId, 'approve', etag)
-            expect(unseen.status).toBe(422)
-            expect(await told(unseen)).toEqual(warning)
-            const seen = { acknowledgeWarnings: true }
-            expect((await decide(admin, revisionId, 'approve', etag, seen)).status).toBe(200)
+            expect((await answer(unseen)).code).toBe('config.unacknowledged_warnings')
+            const half = await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
+            expect((await answer(half)).code).toBe('config.unconfirmed_values')
+            expect((await decide(admin, revisionId, 'approve', etag, yes)).status).toBe(200)
 
             // Published as protected, it is not told of again.
             const relabeled = sending((document) => {
