@@ -14,7 +14,7 @@ import {
     ApiError,
     apiFor,
     type ConfigIssue,
-    type ConnectionSummary,
+    type ConnectionView,
     type ImportCheck,
     type ImportPlaceholder
 } from '../api.ts'
@@ -945,7 +945,7 @@ function ConnectionField({
     placeholder: ConnectionPlaceholder
     /** The connector's own name when this server knows it. */
     kindName: string
-    connections: ConnectionSummary[]
+    connections: ConnectionView[]
     /** The organization's connections could not be read, so none is not the same as none exists. */
     readFailed: boolean
     value: string
@@ -966,11 +966,17 @@ function ConnectionField({
             <select id={id} className="input" value={value} onChange={(event) => onValue(event.target.value)}>
                 <option value="">{t('import.leaveForLater')}</option>
                 {fitting.map((each) => (
-                    <option key={each.id} value={each.id}>
-                        {each.name} ({each.kindName})
+                    // A project being created is in no connection's list, so it could not use a limited one.
+                    <option key={each.id} value={each.id} disabled={!each.everyProject}>
+                        {each.everyProject
+                            ? `${each.name} (${each.kindName})`
+                            : t('import.someProjectsOnly', { name: each.name, kind: each.kindName })}
                     </option>
                 ))}
             </select>
+            {fitting.some((each) => !each.everyProject) && (
+                <p className="help">{t('import.someProjectsOnlyHelp')}</p>
+            )}
             {fitting.length === 0 && !readFailed && (
                 <p className="help">
                     <Trans

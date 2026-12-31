@@ -10,7 +10,15 @@ export {
     parseCalverFormat
 } from './calver.ts'
 export { canonicalJson, documentHash } from './canonical.ts'
-export { type ConnectionLimits, type ConnectionRefusal, connectionRefusal } from './connection-limits.ts'
+export {
+    type ConnectionLimits,
+    type ConnectionRefusal,
+    type ConnectionUse,
+    connectionLimitIssues,
+    connectionRefusal,
+    connectionUses,
+    type ProjectInQuestion
+} from './connection-limits.ts'
 export {
     isSentKind,
     narrowedFields,

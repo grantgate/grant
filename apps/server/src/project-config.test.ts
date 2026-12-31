@@ -2373,6 +2373,84 @@ describe('projects and their configuration over HTTP', () => {
             expect(await told(await call(owner, 'POST', '/web/config/validate'))).toEqual([])
         })
 
+        it('judges who may use a connection at validate, publish and approve, as the limits are then', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            seatMember(store, { id: ids.next(), userId: admin.id, organizationId: org, role: 'admin' })
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'http',
+                name: 'Deploy API',
+                config: { baseUrl: 'https://api.example.com' },
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const limit = async (projectIds: string[] | null) => {
+                const row = await store.getConnection({ orgId: org }, connection)
+                await store.updateConnection(
+                    { orgId: org },
+                    {
+                        id: connection,
+                        expectedRowVersion: row?.rowVersion as number,
+                        projectIds,
+                        by: owner.id,
+                        now
+                    }
+                )
+            }
+            const sending = (change: (document: Record<string, any>) => void = () => {}) => {
+                const document = withProduction()
+                const executor = { kind: 'http.request', connection, config: { path: '/deploy' } }
+                document.actions[0].executor = executor
+                delete document.actions[0].result
+                change(document)
+                return document
+            }
+            const found = async (response: Response) => {
+                const body = (await response.json()) as Record<'errors' | 'warnings', { code: string }[]>
+
+                return [body.errors, body.warnings].map(
+                    (issues) => (issues ?? []).filter(({ code }) => code === 'CFG-215').length
+                )
+            }
+            const validate = () => call(owner, 'POST', '/web/config/validate')
+
+            await limit([ids.next()])
+            expect((await write(owner, sending())).status).toBe(201)
+            expect(await found(await validate())).toEqual([1, 0])
+            const refused = await publish(owner, await tagOf(owner))
+            expect(refused.status).toBe(422)
+            expect(await found(refused)).toEqual([1, 0])
+
+            // Allowed as it is submitted, and no longer as it is approved.
+            await limit(null)
+            const submitted = await publish(owner, await tagOf(owner))
+            expect(submitted.status).toBe(202)
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const yes = { acknowledgeWarnings: true }
+            await limit([])
+            const late = await decide(admin, revisionId, 'approve', await tagOf(owner), yes)
+            expect(late.status).toBe(422)
+            expect(await found(late)).toEqual([1, 0])
+            await limit(null)
+            expect((await decide(admin, revisionId, 'approve', await tagOf(owner), yes)).status).toBe(200)
+
+            // Published as it is: another change goes out, told of the limit.
+            await limit([])
+            const relabeled = sending((document) => {
+                document.actions[0].label = 'Ship it'
+            })
+            expect((await write(owner, relabeled, undefined, 'web', revisionId)).status).toBe(201)
+            expect(await found(await validate())).toEqual([0, 1])
+            expect((await publish(owner, await tagOf(owner), false)).status).toBe(422)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(202)
+        })
+
         it('publishes a checked draft the caller has read, and serves it', async () => {
             const owner = person('owner')
             await create(owner)

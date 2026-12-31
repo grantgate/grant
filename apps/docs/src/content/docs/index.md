@@ -136,6 +136,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   project keeps of its own (`CFG-719`): an action that can reach it reads the name through a connection, and
   the published configuration did not protect that name there. The warning says who set the value, when, and
   its fingerprint. Like every warning, it is acknowledged, not refused.
+- A connection can be limited to some projects, or to sending only to protected environments. Validating,
+  publishing and approving refuse a configuration that newly names a connection the project may not use
+  (`CFG-215`), or gives an action with no protected environment one that sends only to those (`CFG-216`); only
+  an owner or admin of the organization can change a connection's limits. Where the published configuration
+  already does the same, it is a warning to acknowledge, so that other changes can still go out; nothing is
+  sent through the connection there either way. An action with some protected environments and some not is
+  warned of too. A new project cannot be imported with a connection that is limited to some projects.
 - Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
   fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
   approve their own run. Both count members by their roles and verified emails as they are at that moment,

@@ -4,6 +4,7 @@ import { minimal } from './examples.fixtures.ts'
 import { bindExport, findPlaceholders, isNewerVersion, placeholderSlot, readExport } from './export.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
+import type { OrgConnection } from './references.ts'
 
 const envelope = (overrides: Record<string, unknown> = {}, document: unknown = minimal) => ({
     kind: 'grant.project',
@@ -617,6 +618,17 @@ describe('bindExport', () => {
         expect(
             bindExport(read, { ...values, CONNECTION_GITHUB: '  ' }, { connections }).unboundConnections
         ).toEqual(['CONNECTION_GITHUB', 'CONNECTION_CHAT'])
+
+        // A project being created is in no connection's list, so one that has a list cannot be bound.
+        for (const projectIds of [[], ['0193f2c4-0000-7000-8000-0000000000aa']]) {
+            const limited = new Map<string, OrgConnection>([
+                ...connections,
+                [GITHUB, { kind: 'github', capabilities: ['executor'], name: 'Hub', projectIds }]
+            ])
+            expect(
+                bindExport(read, { ...values, CONNECTION_GITHUB: GITHUB }, { connections: limited }).issues
+            ).toMatchObject([{ code: 'CFG-608', message: expect.stringContaining('`Hub` is for some') }])
+        }
 
         // Another connector that provides a github executor fits a github placeholder.
         const EXPO = '0193f2c4-0000-7000-8000-00000000e790'

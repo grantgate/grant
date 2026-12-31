@@ -130,6 +130,7 @@ export const connection = z.strictObject({
     createdBy: z.string().nullable(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
+    everyProject: z.boolean().describe('Every project may use it, also one that is created later.'),
     // Where the service sends this connection's events; null for a connector that takes none.
     hookUrl: z.string().nullable(),
     // Never a value: which secrets are kept, and which version of each.

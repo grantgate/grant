@@ -690,6 +690,25 @@ describe('what publishing the draft would find', () => {
         expect(messageOf(shown, 'configuration')).toMatch(/CFG-211/)
     })
 
+    // As publishing does: what is published already only warns, and a new use is refused.
+    it.each([
+        ['passes a draft that keeps a connection the project may no longer use', false, 'passes'],
+        ['refuses a draft whose action newly goes through one', true, 'blocks']
+    ] as const)('%s', async (_, renamed, outcome) => {
+        await publishFor('http')
+        await draftDocument((document) => {
+            // Another id is another action, which publishing takes for new.
+            if (renamed) document.actions = [{ ...(document.actions?.[0] as object), id: 'ship-again' }]
+        })
+        exec("UPDATE connection SET project_ids = '[]', row_version = row_version + 1")
+        const shown = await tried(onStaging(), renamed ? { path: 'web/actions/ship-again' } : {})
+
+        if (renamed) expect(messageOf(shown, 'configuration')).toMatch(/CFG-215/)
+        expect(outcomes(shown).configuration).toBe(outcome)
+        // The send is refused either way.
+        expect(shown.checks.some(({ outcome: each }) => each === 'blocks')).toBe(true)
+    })
+
     it('says of a draft’s other errors that they are not about this action', async () => {
         await publishFor('http')
         await draftDocument((document) => {

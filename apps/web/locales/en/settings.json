@@ -111,6 +111,8 @@
         "hidingRule": "Rule {rule} can hide {hides}.",
         "inRepo": " in {repo}",
         "leaveForLater": "Leave for later",
+        "someProjectsOnly": "{name} ({kind}): some projects only",
+        "someProjectsOnlyHelp": "A new project cannot use a connection that is for some projects only. Leave it for later, and after the project is created ask an owner or admin of the organization to allow it.",
         "choose": "Choose…",
         "optional": "Optional.",
         "oneEmail": "One email per line.",

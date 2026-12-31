@@ -111,6 +111,8 @@
         "hidingRule": "Rule {rule} ซ่อน {hides} ได้",
         "inRepo": " ใน {repo}",
         "leaveForLater": "เว้นไว้ก่อน",
+        "someProjectsOnly": "{name} ({kind}): เฉพาะบางโปรเจกต์",
+        "someProjectsOnlyHelp": "โปรเจกต์ใหม่ใช้ Connection ที่ให้เฉพาะบางโปรเจกต์ไม่ได้ ให้เว้นไว้ก่อน แล้วเมื่อสร้างโปรเจกต์แล้วขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นั้น",
         "choose": "เลือก…",
         "optional": "ไม่บังคับ",
         "oneEmail": "บรรทัดละหนึ่งอีเมล",

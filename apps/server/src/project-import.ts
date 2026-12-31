@@ -143,6 +143,8 @@ export function readImport(
         ? checkConfig(read.envelope.document, {
               ...CHECK_CONTEXT,
               connections,
+              // It becomes a new project.
+              project: { id: null },
               requireBound: false,
               transfer: true
           })
@@ -329,7 +331,7 @@ export function importRoutes(options: ImportRouteOptions) {
         document.project = { ...(document.project as Record<string, unknown>), ...body.value.project }
 
         // The draft as publishing will judge it, at its own paths.
-        const publishing = checkConfig(document, { ...CHECK_CONTEXT, connections })
+        const publishing = checkConfig(document, { ...CHECK_CONTEXT, connections, project: { id: null } })
         // A value chosen for a placeholder can break the document (an email that is not one, say): the bound
         // document itself is read again, as publishing will read it, whatever the rest of the envelope is.
         const rooted = { document }

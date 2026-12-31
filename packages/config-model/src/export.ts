@@ -652,6 +652,11 @@ function connectionMisfit(
         return `Placeholder \`${name}\` needs one of this organization's connections: \`${id}\` is not one`
     }
 
+    // What is bound here goes into a project being created, which no connection's list can name.
+    if ((found.projectIds ?? null) !== null) {
+        return `Placeholder \`${name}\` needs a connection every project may use, as a new project is in no list yet: \`${found.name ?? id}\` is for some projects only. Choose another, or leave it out and ask an owner or admin of the organization to allow the project once it is created`
+    }
+
     // An executor's connector kind is its kind's prefix (`eas` of `eas.workflow`), which another connector
     // may provide: such a connection fits as publishing would take it.
     if (

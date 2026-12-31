@@ -1478,7 +1478,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
         const members = configMembers(candidates)
 
-        const context = { ...CHECK_CONTEXT, connections, keptSecrets, ownSecrets, members }
+        const project = { id: projectId }
+        const context = { ...CHECK_CONTEXT, connections, project, keptSecrets, ownSecrets, members }
 
         return { ok: true as const, context }
     }

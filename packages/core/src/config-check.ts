@@ -9,6 +9,7 @@ import {
     type ChangeSummary,
     type ConfigIssue,
     configIssue,
+    connectionRefusal,
     diffConfig,
     EXECUTOR_CAPABILITIES,
     type ExecutorKind,
@@ -65,6 +66,12 @@ export interface OwnSecret {
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
     connections: ReadonlyMap<string, OrgConnection>
+    /**
+     * The project the document is of, for the limits on connections (CFG-215, CFG-216, CFG-719): its id, or
+     * null for one being created, and its published document. `preparePublish` takes the latter from its
+     * own. Leave it out where no project is in question.
+     */
+    project?: { id: string | null; published?: unknown }
     guardrails: Guardrails
     /**
      * Whether a `${NAME}` placeholder left in the document is an error (CFG-604): always at publish; not
@@ -441,10 +448,19 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 
     const config = parsed.config
     const requireBound = context.requireBound ?? true
+    const { project } = context
     const issues = [
         ...parsed.issues,
         ...validateReferences(config, {
             connections: context.connections,
+            ...(project && {
+                project: {
+                    id: project.id,
+                    // One that cannot be read says nothing was used before.
+                    published:
+                        project.published === undefined ? undefined : parseConfig(project.published).config
+                }
+            }),
             guardrails: context.guardrails,
             requireBound,
             allowLegacyFreezeCron: context.transfer ?? false
@@ -452,6 +468,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     ]
     /** What stops publishing but not a transfer. */
     const repairable = new Set<ConfigIssue>()
+    // A limit is the organization's to change, not the file's: where it is moved to, the draft repairs it.
+    for (const issue of issues) {
+        if (issue.code === 'CFG-215' || issue.code === 'CFG-216') repairable.add(issue)
+    }
     /** Records an issue. One `forDraft` is only warned of in a transfer: the new draft is to repair it. */
     const report = (issue: ConfigIssue, forDraft = false) => {
         issues.push(issue)
@@ -605,7 +625,7 @@ function newlySent(
     config: ProjectConfig,
     published: unknown,
     before: ProjectConfig | undefined,
-    own: ConfigCheckContext['ownSecrets']
+    { ownSecrets: own, connections, project }: ConfigCheckContext
 ): ConfigIssue[] {
     if (!own?.size) return []
 
@@ -620,13 +640,26 @@ function newlySent(
         const values = through === undefined ? undefined : own.get(through)
         if (through === undefined || !values) continue
 
+        // A connection for protected environments only sends nothing of an action that has none: it is told of
+        // when one is added. A project that may not use the connection is told now, as this publish protects
+        // the place and nothing would tell of it once the project is let in.
+        const limits = connections.get(through)
+        const best = config.environments.find(
+            (env) => env.protected && run?.action.availability.environments.includes(env.id)
+        )
+        const only = { projectIds: null, protectedOnly: limits?.protectedOnly ?? false }
+        if (connectionRefusal(only, '', best ?? null)) continue
+        const listed = { projectIds: limits?.projectIds ?? null, protectedOnly: false }
+        const shut = project && connectionRefusal(listed, project.id ?? '', 'not_judged')
+        const once = shut ? ' once the project may use the connection' : ''
+
         for (const name of new Set(named(source))) {
             const value = values.get(name)
             if (!value || was?.of(through, name).protected) continue
 
             const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
             const by = value.setBy ?? 'an account that can no longer be named'
-            const why = `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`. ${by} set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
+            const why = `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`${once}. ${by} set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
 
             found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))
         }
@@ -655,11 +688,15 @@ export function preparePublish(
     published: unknown,
     context: ConfigCheckContext & { requireApprovalForProtectedScope: boolean }
 ): PreparedPublish {
-    const checked = checkConfig(document, { ...context, transfer: false })
+    const checked = checkConfig(document, {
+        ...context,
+        transfer: false,
+        ...(context.project && { project: { ...context.project, published } })
+    })
     const before = published === undefined ? undefined : parseConfig(published).config
     // Told of first, so that it is not lost among lesser ones.
     const warnings = checked.config
-        ? [...newlySent(checked.config, published, before, context.ownSecrets), ...checked.warnings]
+        ? [...newlySent(checked.config, published, before, context), ...checked.warnings]
         : checked.warnings
 
     if (!checked.config || checked.errors.length > 0) {

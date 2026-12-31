@@ -506,16 +506,17 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         }
     )
 
-    scenario('lists only the id and kind of each connection, by name', async () => {
-        const b = connection({ name: 'b' })
+    scenario('lists what a configuration is checked against, and no settings or secrets', async () => {
+        const project = ids.next()
+        const b = connection({ name: 'b', projectIds: [project.toUpperCase()], protectedOnly: true })
         const a = connection({ name: 'a', kind: 'google_chat' })
 
         await store.createConnection(b)
         await store.createConnection(a)
 
-        expect(await store.listConnectionKinds({ orgId: org })).toEqual([
-            { id: a.id, kind: 'google_chat' },
-            { id: b.id, kind: 'github' }
+        expect(await store.listConnectionKinds({ orgId: org })).toStrictEqual([
+            { id: a.id, kind: 'google_chat', name: 'a', projectIds: null, protectedOnly: false },
+            { id: b.id, kind: 'github', name: 'b', projectIds: [project], protectedOnly: true }
         ])
         expect(await store.listConnectionKinds({ orgId: ids.next() })).toEqual([])
         expect(await store.listConnectionKinds({ orgId: 'not-a-uuid' })).toEqual([])

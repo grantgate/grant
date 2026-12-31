@@ -121,6 +121,14 @@ export function orgConnectionOf(kind: string, registry: ConnectorRegistry): OrgC
     }
 }
 
+/** A stored connection as a configuration is checked against it: what it can be used as, and by whom. */
+export const orgConnectionIn = (
+    { kind, name, projectIds, protectedOnly }: ConnectionKindRow,
+    registry: ConnectorRegistry
+): OrgConnection => ({ ...orgConnectionOf(kind, registry), name, projectIds, protectedOnly })
+
+type ConnectionKindRow = Awaited<ReturnType<ConnectionStore['listConnectionKinds']>>[number]
+
 /** An organization's connections by id, as a project's configuration is checked against them. */
 export type OrgConnections = (orgId: string) => Promise<ReadonlyMap<string, OrgConnection>>
 
@@ -133,6 +141,6 @@ export const orgConnections =
         new Map(
             (await store.listConnectionKinds({ orgId })).map((row) => [
                 row.id,
-                orgConnectionOf(row.kind, registry)
+                orgConnectionIn(row, registry)
             ])
         )

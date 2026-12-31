@@ -160,8 +160,10 @@ export interface ConnectionStore {
      * its organization until it is read. Nothing else may read a connection without one.
      */
     getInboundConnection(id: string): Promise<InboundConnection | undefined>
-    /** Each connection's id and kind only: what a configuration is checked against, without its secrets. */
-    listConnectionKinds(scope: OrgScope): Promise<Array<{ id: string; kind: string }>>
+    /** What a configuration is checked against: no settings and no secrets. */
+    listConnectionKinds(
+        scope: OrgScope
+    ): Promise<Array<Pick<ConnectionRow, 'id' | 'kind' | 'name' | 'projectIds' | 'protectedOnly'>>>
     /** Throws a name clash (isConnectionNameClash) when the organization has a connection of that name. */
     createConnection(connection: NewConnection): Promise<void>
     /**

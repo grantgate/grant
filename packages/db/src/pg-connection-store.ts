@@ -175,11 +175,19 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                 return []
             }
 
-            return db
-                .select({ id: connection.id, kind: connection.kind })
+            const rows = await db
+                .select({
+                    id: connection.id,
+                    kind: connection.kind,
+                    name: connection.name,
+                    projectIds: columns.projectIds,
+                    protectedOnly: connection.protectedOnly
+                })
                 .from(connection)
                 .where(eq(connection.orgId, scope.orgId))
                 .orderBy(asc(connection.name))
+
+            return rows.map((row) => ({ ...row, projectIds: readProjectIds(row.projectIds) }))
         },
 
         async createConnection(input: NewConnection) {

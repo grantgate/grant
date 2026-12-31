@@ -747,6 +747,51 @@ describe('a project’s own value that a protected action would newly send (CFG-
         expect(told(relabeled, reading(['staging', 'production']))).toEqual([])
     })
 
+    // Production counts as protected still, as before the change; nothing would be sent there after it.
+    // Without the limit it is told of: the control is beside it.
+    it.each<[string, object]>([
+        ['its connection is for protected environments and the action is left with none', {}],
+        ['the same and the project may not use the connection', { projectIds: [] }]
+    ])('says nothing would be sent where %s', (_, limits) => {
+        // Published through another connection, so that the place is new.
+        const published = reading(['production'], (document) => {
+            document.actions[0].executor.connection = OTHER
+        })
+        const of = (connection: object) =>
+            preparePublish(reading(['production'], unprotected), published, {
+                ...approval,
+                connections: new Map([
+                    [HTTP, connection as typeof http],
+                    [OTHER, http]
+                ]),
+                project: { id: GITHUB }
+            }).warnings.filter((issue) => issue.code === 'CFG-719')
+
+        expect(of(http)).toHaveLength(1)
+        expect(of({ ...http, ...limits, protectedOnly: true })).toEqual([])
+    })
+
+    // A value written while nothing protected read it, the connection then shut to the project, and the
+    // published action moved to production.
+    it('is told of before the project may use the connection, as nothing would tell of it later', () => {
+        const shut = {
+            ...approval,
+            connections: new Map([[HTTP, { ...http, projectIds: [] }]]),
+            project: { id: GITHUB }
+        }
+        const moved = preparePublish(reading(), reading(['staging']), shut)
+
+        expect(moved.ok).toBe(true)
+        expect(moved.warnings.map((issue) => issue.code)).toEqual(
+            expect.arrayContaining(['CFG-215', 'CFG-719'])
+        )
+        expect(moved.warnings.find((issue) => issue.code === 'CFG-719')?.message).toContain(
+            'for the connection `Deploy API` once the project may use the connection. Ann set it on'
+        )
+        // Let in again: the published place is protected by then, so nothing tells of it.
+        expect(told(reading(), reading())).toEqual([])
+    })
+
     it('says nothing where no protected action would send a value of the project’s', () => {
         expect(told(reading(['staging']))).toEqual([])
         expect(told(reading(['production'], unprotected))).toEqual([])
@@ -783,5 +828,89 @@ describe('a project’s own value that a protected action would newly send (CFG-
         const prepared = preparePublish(broken, undefined, approval)
         expect(prepared.ok).toBe(false)
         expect(prepared.warnings[0]?.code).toBe('CFG-719')
+    })
+})
+
+describe('the limits on a connection, at publish (CFG-215, CFG-216)', () => {
+    const PROJECT = '0193f2c4-0000-7000-8000-0000000000cc'
+    const limited = (limits: object) => ({
+        ...context,
+        connections: new Map([[GITHUB, { ...context.connections.get(GITHUB)!, ...limits }]]),
+        project: { id: PROJECT },
+        requireApprovalForProtectedScope: true
+    })
+    const none = limited({ projectIds: [] })
+    const told = (issues: Array<{ code: string; severity: string }>) =>
+        issues
+            .filter(({ code }) => code === 'CFG-215' || code === 'CFG-216')
+            .map(({ code, severity }) => `${code} ${severity}`)
+
+    it('stops a publish that newly names a connection the project may not use', () => {
+        const published = documentOf((document) => {
+            document.actions = []
+            document.rules = []
+        })
+
+        for (const before of [undefined, published]) {
+            const prepared = preparePublish(documentOf(), before, none)
+
+            expect(prepared.ok).toBe(false)
+            expect(told(prepared.ok ? [] : prepared.errors)).toEqual(['CFG-215 error'])
+        }
+    })
+
+    it('lets another change go out where the published configuration already does', () => {
+        const relabeled = documentOf((document) => {
+            document.actions[0].label = 'Ship it'
+        })
+        const prepared = preparePublish(relabeled, documentOf(), none)
+
+        expect(prepared.ok).toBe(true)
+        expect(told(prepared.warnings)).toEqual(['CFG-215 warning'])
+    })
+
+    // What cannot be read cannot say that anything was used before.
+    it('takes every use for new where the published configuration cannot be read', () => {
+        const prepared = preparePublish(documentOf(), { schemaVersion: 'from another Grant' }, none)
+
+        expect(prepared.ok).toBe(false)
+        expect(told(prepared.ok ? [] : prepared.errors)).toEqual(['CFG-215 error'])
+    })
+
+    it('stops a publish that unprotects the environment a protected-only action goes to', () => {
+        const only = limited({ protectedOnly: true })
+        const toProduction = (change: (document: Record<string, any>) => void = () => {}) =>
+            documentOf((document) => {
+                document.actions[0].availability.environments = ['production']
+                change(document)
+            })
+        const unprotected = toProduction((document) => {
+            delete document.environments[1].protected
+        })
+        const prepared = preparePublish(unprotected, toProduction(), only)
+
+        expect(prepared.ok).toBe(false)
+        expect(told(prepared.ok ? [] : prepared.errors)).toEqual(['CFG-216 error'])
+        const kept = preparePublish(toProduction(), toProduction(), only)
+        expect(kept.ok).toBe(true)
+        expect(told(kept.warnings)).toEqual([])
+    })
+
+    it('says nothing of limits where no project is in question', () => {
+        const { project: _project, ...alone } = none
+        const prepared = preparePublish(documentOf(), undefined, alone)
+
+        expect(prepared.ok).toBe(true)
+        expect(told(prepared.warnings)).toEqual([])
+    })
+
+    it.each([
+        ['CFG-215', { projectIds: [] }],
+        ['CFG-216', { protectedOnly: true }]
+    ])('only warns of %s when a file is moved', (code, limits) => {
+        const checked = checkConfig(documentOf(), { ...limited(limits), transfer: true })
+
+        expect(told(checked.errors)).toEqual([])
+        expect(told(checked.warnings)).toEqual([`${code} warning`])
     })
 })
