@@ -23,11 +23,14 @@ import {
     store
 } from './run-decision.fixtures.ts'
 import { type RunDispatchJobOptions, runDispatchHandler } from './run-dispatch-job.ts'
+import { createSecretVault } from './secret-vault.ts'
 
 export const PROVIDERS = ['github', 'http'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 export const HTTP_URL = 'https://deploy.acme.example'
+/** The vault of the values projects keep, which tests seal with. */
+export const projectVault = createSecretVault([Buffer.alloc(32, 5).toString('base64')])
 /** What the HTTP connection's secret holds: nothing may keep or say it. */
 export const SECRET = 'sentinel-secret-5c1f'
 
@@ -126,6 +129,7 @@ export async function startProviders() {
     }
     runtime = {
         store: {
+            readProjectSecret: (scope, place) => store.readProjectSecret(scope, place),
             readConnectionSecret: async (scope, connectionId, name) => {
                 const connection = await store.getConnection(scope, connectionId)
                 const sealed = { id: name, name, version: 1, ciphertext: '', wrappedDek: '', kekId: '' }
@@ -138,7 +142,11 @@ export async function startProviders() {
                 )
             }
         },
-        vault: { open: ({ secretId }) => secrets[secretId] as string },
+        // A project's value is sealed for real, as the routes keep it; a connection's is stood in for.
+        vault: {
+            open: (slot, sealed) =>
+                slot.scope ? projectVault.open(slot, sealed) : (secrets[slot.secretId] as string)
+        },
         http,
         baseUrl: BASE,
         clock,

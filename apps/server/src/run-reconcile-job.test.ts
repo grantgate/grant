@@ -14,13 +14,16 @@ import { LOCK_SECONDS, runJobKey } from '@grantgate/db'
 import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner } from './jobs.ts'
+import { projectSecretVault } from './project-secret-vault.ts'
 import {
     answer,
     appFor,
     clock,
     exec,
     ids,
+    orgId,
     post,
+    projectId,
     publish,
     requester,
     setUp,
@@ -41,6 +44,7 @@ import {
     logs,
     PROVIDERS,
     type Provider,
+    projectVault,
     queueClock,
     queuedFor,
     queuedRun,
@@ -1173,5 +1177,71 @@ describe('a send answered with a status that does not only say no', () => {
         })
         expect(ended.result?.error?.hint).not.toContain('API URL')
         await startsAgain()
+    })
+})
+
+describe('a run whose project keeps a value of its own', () => {
+    it('is asked about with that value', async () => {
+        const connectionId = await connect('github')
+        const runId = await queuedRun(actionFor('github', connectionId, { rerun: 'always' }))
+
+        await deliver()
+        makeDue()
+
+        const secretId = ids.next()
+        const at = { orgId, projectId, connectionId, name: 'DEPLOY_KEY', secretId, version: 1 }
+        const written = await store.writeProjectSecret(
+            { orgId },
+            {
+                projectId,
+                connectionId,
+                connectionRowVersion: 1,
+                secret: {
+                    id: secretId,
+                    name: 'DEPLOY_KEY',
+                    version: 1,
+                    ...projectSecretVault(projectVault).sealFor(at, 'the project’s own')
+                },
+                by: 'alice',
+                now: new Date()
+            }
+        )
+        let read: string | undefined
+        const { connection, executors } = githubModule.manifest
+
+        if (!connection || !executors) throw new Error('expected the GitHub connector')
+
+        // As a connector whose connections keep project values: secrets of any name, sent to one address.
+        const module: ConnectorModule = {
+            manifest: {
+                ...githubModule.manifest,
+                connection: {
+                    ...connection,
+                    otherSecrets: { help: 'Any name.' },
+                    fields: connection.fields.map((field) => ({ ...field, sendsSecrets: ['*'] }))
+                },
+                executors: executors.map((executor) => ({
+                    ...executor,
+                    mapping: { ...executor.mapping, secretsAllowed: 'headers_auth' }
+                }))
+            },
+            create: (ctx) => ({
+                executors: {
+                    'github.workflow_dispatch': {
+                        dispatch: async () => ({}),
+                        status: async () => {
+                            read = await ctx.secrets.get('DEPLOY_KEY')
+                            return { status: 'running', providerStatus: 'in_progress' }
+                        }
+                    }
+                }
+            })
+        }
+
+        expect(written).toBe('written')
+        await reconcile({ modules: new Map([['github', module]]) })
+
+        expect(read).toBe('the project’s own')
+        expect(await run(runId)).toMatchObject({ status: 'running' })
     })
 })

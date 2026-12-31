@@ -8,24 +8,29 @@ import { join } from 'node:path'
 import {
     type ConnectionUses,
     ConnectorError,
+    type ConnectorManifest,
     type ConnectorModule,
     type HealthCheck,
     type NotifierManifest
 } from '@grantgate/connector-sdk'
 import { uuidv7Generator } from '@grantgate/core'
-import { openSqlite } from '@grantgate/db'
-import { describe, expect, it } from 'vitest'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+    type ConnectorRuntimeOptions,
     connectorContext,
     connectorLogger,
     limitedLog,
     memoryKv,
     redact,
+    runContext,
     TEST_TIMEOUT_MS,
     testConnection
 } from './connector-runtime.ts'
+import { CONNECTORS } from './connectors.ts'
 import { JOB_TIMEOUT_MS } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
+import { projectSecretVault } from './project-secret-vault.ts'
 import { createSecretVault, KekMissingError } from './secret-vault.ts'
 
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
@@ -51,7 +56,9 @@ const options = {
         readConnectionSecret: async (scope: { orgId: string }, id: string, name: string) =>
             scope.orgId === ORG && id === ID
                 ? { connectionRowVersion: 1, secret: name === 'PRIVATE_KEY' ? sealed : null }
-                : undefined
+                : undefined,
+        // No project keeps a value here.
+        readProjectSecret: async () => ({ connectionRowVersion: 1, secret: null })
     },
     vault,
     http: (async () => new Response('')) as never,
@@ -243,6 +250,7 @@ describe('the connector runtime', () => {
             {
                 ...options,
                 store: {
+                    ...options.store,
                     readConnectionSecret: async () => {
                         throw new Error('connection terminated')
                     }
@@ -266,7 +274,10 @@ describe('the connector runtime', () => {
         const broken = connectorContext(
             {
                 ...options,
-                store: { readConnectionSecret: () => Promise.reject(new KekMissingError('0123456789abcdef')) }
+                store: {
+                    ...options.store,
+                    readConnectionSecret: () => Promise.reject(new KekMissingError('0123456789abcdef'))
+                }
             },
             connection,
             new AbortController().signal
@@ -297,7 +308,11 @@ describe('the connector runtime', () => {
     ])('logs why a secret could not be opened: %s', async (_, readConnectionSecret, why) => {
         const captured = capturedLog()
         const broken = connectorContext(
-            { ...options, store: { readConnectionSecret }, log: connectorLogger(captured.log) },
+            {
+                ...options,
+                store: { ...options.store, readConnectionSecret },
+                log: connectorLogger(captured.log)
+            },
             connection,
             new AbortController().signal
         )
@@ -544,6 +559,161 @@ describe('the secrets of a connection that changes after its address was read', 
         } finally {
             await store.close()
             rmSync(dir, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('the values a project keeps, for the work of its runs', () => {
+    const ids = uuidv7Generator()
+    const http = CONNECTORS.get('http') as ConnectorManifest
+    const signal = () => new AbortController().signal
+    let dir: string
+    let store: Store
+    let id: string
+    let web: string
+
+    /** A secret as the store keeps a connection's. */
+    const shared = (name: string, value: string) => {
+        const secretId = ids.next()
+        const slot = { orgId: ORG, secretId, version: 1 }
+
+        return { id: secretId, name, version: 1, ...vault.seal(slot, value) }
+    }
+    /** Keeps a value of the project's, sealed for `sealedFor`: the project itself unless a case says. */
+    const keep = async (name: string, value: string, sealedFor = web, connectionRowVersion = 1) => {
+        const secretId = ids.next()
+        const at = { orgId: ORG, projectId: sealedFor, connectionId: id, name, secretId, version: 1 }
+        const result = await store.writeProjectSecret(
+            { orgId: ORG },
+            {
+                projectId: web,
+                connectionId: id,
+                connectionRowVersion,
+                secret: { id: secretId, name, version: 1, ...projectSecretVault(vault).sealFor(at, value) },
+                by: 'alice',
+                now
+            }
+        )
+
+        expect(result).toBe('written')
+    }
+    const connected = async () => {
+        const row = await store.getConnection({ orgId: ORG }, id)
+
+        if (!row) throw new Error('the connection is gone')
+
+        return row
+    }
+    const ofRun = async (
+        projectId = web,
+        manifest = http,
+        runtime: ConnectorRuntimeOptions = { ...options, store }
+    ) => runContext(runtime, await connected(), signal(), { projectId, manifest })
+
+    beforeEach(async () => {
+        dir = mkdtempSync(join(tmpdir(), 'grant-runtime-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        id = ids.next()
+        web = ids.next()
+        await store.createProject({ id: web, orgId: ORG, slug: 'web', name: 'Web', now })
+        await store.createConnection({
+            id,
+            orgId: ORG,
+            kind: 'http',
+            name: 'Deploys',
+            config: { baseUrl: 'https://deploy.acme.example' },
+            connectorVersion: '0.0.0',
+            createdBy: 'alice',
+            now,
+            secrets: [shared('TOKEN', 'the shared one'), shared('SHARED', 'only shared')]
+        })
+        await keep('TOKEN', 'the project’s own')
+        await keep('OWN', 'only the project’s')
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('are read before the connection’s, and only for the run’s own project', async () => {
+        const ctx = await ofRun()
+
+        expect(await ctx.secrets.get('TOKEN')).toBe('the project’s own')
+        expect(await ctx.secrets.get('OWN')).toBe('only the project’s')
+        expect(await ctx.secrets.get('SHARED')).toBe('only shared')
+        expect(await ctx.secrets.getOptional('NONE')).toBeUndefined()
+        await expect(ctx.secrets.get('NONE')).rejects.toMatchObject({
+            code: 'auth_failed',
+            message: 'Neither the project nor the connection has a secret NONE.',
+            options: { sentToProvider: 'no', words: { id: 'failure.secret_missing' } }
+        })
+
+        const docs = ids.next()
+
+        await store.createProject({ id: docs, orgId: ORG, slug: 'docs', name: 'Docs', now })
+        expect(await (await ofRun(docs)).secrets.get('TOKEN')).toBe('the shared one')
+        expect(await (await ofRun(docs)).secrets.getOptional('OWN')).toBeUndefined()
+    })
+
+    it('are read by nothing else, nor for a connector that keeps none', async () => {
+        const plain = connectorContext({ ...options, store }, await connected(), signal())
+        const github = await ofRun(web, CONNECTORS.get('github') as ConnectorManifest)
+
+        for (const ctx of [plain, github]) {
+            expect(await ctx.secrets.get('TOKEN')).toBe('the shared one')
+            expect(await ctx.secrets.getOptional('OWN')).toBeUndefined()
+        }
+    })
+
+    it('never give way to the connection’s when one cannot be read or opened', async () => {
+        await keep('SHARED', 'moved here from another project', ids.next())
+
+        const unreadable = await ofRun(web, http, {
+            ...options,
+            store: {
+                ...store,
+                readProjectSecret: async () => {
+                    throw new Error('connection terminated')
+                }
+            }
+        })
+
+        for (const [ctx, name] of [
+            [await ofRun(), 'SHARED'],
+            [unreadable, 'TOKEN']
+        ] as const) {
+            await expect(ctx.secrets.getOptional(name)).rejects.toMatchObject({
+                code: 'unavailable',
+                message: expect.stringContaining(`the project's secret ${name}`),
+                options: { sentToProvider: 'no' }
+            })
+        }
+    })
+
+    it('are not used once the address has changed, nor is the connection’s in their place', async () => {
+        const ctx = await ofRun()
+
+        await store.updateConnection(
+            { orgId: ORG },
+            {
+                id,
+                expectedRowVersion: 1,
+                config: { baseUrl: 'https://elsewhere.example' },
+                movesAddress: { confirmed: 2 },
+                by: 'alice',
+                now
+            }
+        )
+
+        // A value set since, for the new address, must not go to the old one.
+        await keep('NEW', 'set for elsewhere', web, 2)
+
+        // The move removed the project's values: that is not their absence at the old address.
+        for (const name of ['TOKEN', 'OWN', 'SHARED', 'NEW']) {
+            await expect(ctx.secrets.getOptional(name)).rejects.toMatchObject({
+                options: { sentToProvider: 'no', words: { id: 'failure.connection_moved' } }
+            })
         }
     })
 })

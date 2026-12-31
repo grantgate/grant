@@ -592,6 +592,46 @@ describe("a project's secrets over HTTP", () => {
         expect(await names()).toEqual([])
     })
 
+    /** The app over a store with a run not sent yet, there once the published configuration has been read. */
+    const runWaiting = () => {
+        let published = false
+
+        return build({
+            store: {
+                ...store,
+                getPublished: async (id) => {
+                    const read = await store.getPublished(id)
+                    published = true
+
+                    return read
+                },
+                unsentRunDocuments: async () => (published ? [documentWith()] : [])
+            }
+        })
+    }
+
+    it('keeps a name protected while a run not sent yet reads it, whatever is published now', async () => {
+        const builder = await holding('builder')
+        const value = await kept('PROD_TOKEN')
+        const waiting = runWaiting()
+        const body = { value: MARK, connectionRowVersion: 1, replaces: sawOf(value) }
+        const query = new URLSearchParams({ ...sawOf(value), version: '1' })
+
+        for (const [method, path, sent] of [
+            ['PUT', at('PROD_TOKEN'), body],
+            ['DELETE', `${at('PROD_TOKEN')}?${query}`, undefined]
+        ] as const) {
+            expect(await code(await request(builder, method, path, sent, waiting))).toEqual([
+                403,
+                'auth.forbidden'
+            ])
+        }
+
+        // What no such run reads stays a builder's to set.
+        const free = { ...body, replaces: null }
+        expect((await request(builder, 'PUT', at('UNREAD'), free, waiting)).status).toBe(200)
+    })
+
     it('protects every name while the draft cannot be read', async () => {
         await draft({ actions: 'not a list' })
 

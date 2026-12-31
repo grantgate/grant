@@ -3,12 +3,16 @@
 // under that scope and is sent only to that connection's address: moving the address or deleting the
 // connection removes it, in the same write. The store never sees a value: what it keeps was sealed first.
 
+import { UNSTARTED_RUN_STATUSES } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { sameId } from './config-store.ts'
 import type { KeptSecret, SealedSecretRow, SecretMeta } from './connection-store.ts'
 
 /** The most values one project keeps for one connection. */
 export const MAX_PROJECT_SECRETS = 50
+
+/** A run in one of these is still to be sent, or may be. */
+export const UNSENT_RUN_STATUSES = [...UNSTARTED_RUN_STATUSES, 'queued'] as const
 
 /** The scope one project's values for one connection are kept under. */
 export const projectSecretScope = (projectId: string, connectionId: string) =>
@@ -77,6 +81,11 @@ export interface ProjectSecretStore {
         scope: OrgScope,
         remove: ProjectSecretPlace & { name: string; id: string; version: number }
     ): Promise<ProjectSecretDeleteResult>
+    /**
+     * The configuration documents that runs of the project not sent yet were started with: what such a run
+     * reads it reads by its own document, whatever has been published since.
+     */
+    unsentRunDocuments(scope: OrgScope, projectId: string): Promise<unknown[]>
     /**
      * A value, sealed, with the row version of its connection read in the same statement: who sends it
      * compares that with the version it took the address from. Undefined when the project or the connection

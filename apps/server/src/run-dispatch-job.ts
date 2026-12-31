@@ -32,7 +32,7 @@ import {
 } from '@grantgate/core'
 import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
 import { said, type Words } from '@grantgate/words'
-import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
+import { type ConnectorRuntimeOptions, runContext } from './connector-runtime.ts'
 import { type LocalExecutorKind, MODULES, registryOf, runsLocally } from './connectors.ts'
 import { errorFields, logFields } from './error-text.ts'
 import { DeferJob, JOB_TIMEOUT_MS, type JobHandler, PermanentJobError, wait } from './jobs.ts'
@@ -275,13 +275,14 @@ export function runDispatchHandler({
         }
 
         /** The executor for the judged connection; its creation sends nothing. */
-        function executorOf({ snapshot, connection }: Verdict, seen: Watch): Executor | undefined {
+        function executorOf({ snapshot, connection, project }: Verdict, seen: Watch): Executor | undefined {
             const { kind } = snapshot.action.executor
             const module = connection && modules.get(connection.kind)
             if (!connection || !module) return undefined
 
             try {
-                const ctx = connectorContext(runtime, connection, signal)
+                const run = { projectId: project.id, manifest: module.manifest }
+                const ctx = runContext(runtime, connection, signal, run)
 
                 return module.create(watched(ctx, seen, runId)).executors?.[kind]
             } catch (error) {

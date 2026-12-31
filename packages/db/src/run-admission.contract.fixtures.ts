@@ -4148,6 +4148,28 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         expect((await store.getRun(run.id))?.status).toBe('awaiting_approval')
     })
 
+    it('reads the documents of a project’s runs that are not sent yet, each once', async () => {
+        const unsent = (of = projectId, org = orgId) => store.unsentRunDocuments({ orgId: org }, of)
+        const document = (await store.getPublished(projectId))?.document
+        expect(await unsent()).toEqual([])
+
+        const { run } = await waitingRun()
+        expect(await unsent()).toEqual([document])
+        const queued = press({ rerun: 'always' })
+        expect(await store.createRun(queued)).toMatchObject({ created: true })
+        expect(await unsent()).toEqual([document])
+
+        expect(await unsent(projectId, ids.next())).toEqual([])
+        expect(await unsent(ids.next())).toEqual([])
+        expect(await unsent('not-a-uuid')).toEqual([])
+
+        expect(await cancelRun(cancellationOf(run, await liveSession()))).toBe(true)
+        expect(await unsent()).toEqual([document])
+        const sent = { id: queued.id, from: ['queued' as const], to: 'running' as const, now: queued.now }
+        expect(await store.transition(sent)).toBe(true)
+        expect(await unsent()).toEqual([])
+    })
+
     it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {
         const first = press()
         expect((await store.createRun(first)).created).toBe(true)

@@ -5,10 +5,14 @@ import { createRunTokens } from '@grantgate/auth'
 import { github as githubModule } from '@grantgate/connector-github'
 import type { ConnectorModule } from '@grantgate/connector-sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { exec, requester, setUp, store, tearDown } from './run-decision.fixtures.ts'
+import { projectSecretVault } from './project-secret-vault.ts'
+import { exec, ids, orgId, projectId, requester, setUp, store, tearDown } from './run-decision.fixtures.ts'
 import {
+    actionFor,
+    connect,
     deliver,
     eventsOf,
+    everythingKept,
     forgetRetryDeadline,
     github,
     HTTP_URL,
@@ -16,6 +20,7 @@ import {
     job,
     logs,
     PROVIDERS,
+    projectVault,
     queueClock,
     queuedFor,
     queuedRun,
@@ -328,5 +333,54 @@ describe('a connection changed while its run is being prepared', () => {
 
         expect(received.map((request) => request.url)).toEqual([`${HTTP_URL}/moved/deploy`])
         expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+})
+
+describe('a value the run’s project keeps', () => {
+    const OWN = 'sentinel-project-secret-9a2e'
+
+    it('is what is sent, and nothing kept or logged holds it', async () => {
+        const connectionId = await connect('http')
+        const runId = await queuedRun(
+            actionFor('http', connectionId, {
+                executor: {
+                    kind: 'http.request',
+                    connection: connectionId,
+                    config: {
+                        path: '/deploy',
+                        auth: { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' },
+                        runRef: { pointer: '/id', urlPointer: '/url' }
+                    }
+                }
+            })
+        )
+        const secretId = ids.next()
+        const at = { orgId, projectId, connectionId, name: 'API_TOKEN', secretId, version: 1 }
+        const written = await store.writeProjectSecret(
+            { orgId },
+            {
+                projectId,
+                connectionId,
+                connectionRowVersion: 1,
+                secret: {
+                    id: secretId,
+                    name: 'API_TOKEN',
+                    version: 1,
+                    ...projectSecretVault(projectVault).sealFor(at, OWN)
+                },
+                by: requester,
+                now: new Date()
+            }
+        )
+
+        expect(written).toBe('written')
+        // The target says back what it was sent, where Grant keeps what it is told.
+        target.answer = () => Response.json({ id: OWN, url: `${HTTP_URL}/runs/${OWN}` })
+
+        await deliver()
+
+        expect(received.map((request) => request.headers.get('authorization'))).toEqual([`Bearer ${OWN}`])
+        expect(await run(runId)).toMatchObject({ status: 'running', externalRef: { id: runId } })
+        expect(everythingKept()).not.toContain(OWN)
     })
 })

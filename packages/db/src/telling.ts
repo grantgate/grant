@@ -127,6 +127,7 @@ const TOLD: Placed = {
     writeOrgSecret: 'quiet',
     writeProjectSecret: 'quiet',
     deleteProjectSecret: 'quiet',
+    unsentRunDocuments: 'reads',
     close: 'quiet',
 
     databaseTime: 'reads',

@@ -220,7 +220,7 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
                     said('http.secret_empty', {
                         params: { secret: part.secret },
                         message: `The secret ${part.secret} is empty or holds a line break or control character.`,
-                        hint: `Set ${part.secret} again on the connection’s page.`
+                        hint: `Set ${part.secret} again where it is kept: the project’s Secrets page, or the connection’s page.`
                     })
                 )
             }
