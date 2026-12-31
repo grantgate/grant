@@ -105,4 +105,26 @@ describe("PostgreSQL writers of a connection's row and of what is kept for it", 
         expect(moved.status).toBe('updated')
         expect(moved.projectSecrets.map((removed) => removed.name)).toEqual(['REMOVED'])
     })
+
+    it('changes and removes nothing where the values are not as many as were confirmed', async () => {
+        const kept = ['FIRST', 'SINCE'].map((name) => ({ scope: projectSecretScope(id, id), id: name, name }))
+        // It can neither delete nor update: the answer is given before either is tried.
+        const tx = {
+            select: () => ({
+                from: (table: Table) => ({
+                    where: () =>
+                        getTableName(table) === 'connection'
+                            ? { for: async () => [{ id }] }
+                            : Promise.resolve(kept)
+                })
+            })
+        }
+        const moved = await createPgConnectionStore(database(tx)).updateConnection(
+            { orgId: id },
+            { ...change, config: {}, movesAddress: { confirmed: 1 } }
+        )
+
+        expect(moved.status).toBe('unconfirmed')
+        expect(moved.projectSecrets.map((value) => value.name)).toEqual(['FIRST', 'SINCE'])
+    })
 })
