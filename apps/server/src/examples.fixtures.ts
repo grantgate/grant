@@ -190,18 +190,17 @@ export async function startServer({
     const logger = (message: string, fields: object = {}) => logs.push({ fields, message })
     const runtime: ConnectorRuntimeOptions = {
         store: {
-            readConnectionSecret: async (_scope, _connectionId, name) =>
-                secrets[name] === undefined
-                    ? undefined
-                    : {
-                          id: name,
-                          name,
-                          version: 1,
-                          ciphertext: '',
-                          wrappedDek: '',
-                          kekId: '',
-                          fingerprint: ''
-                      }
+            readConnectionSecret: async (scope, connectionId, name) => {
+                const connection = await store.getConnection(scope, connectionId)
+                const sealed = { id: name, name, version: 1, ciphertext: '', wrappedDek: '', kekId: '' }
+
+                return (
+                    connection && {
+                        connectionRowVersion: connection.rowVersion,
+                        secret: secrets[name] === undefined ? null : { ...sealed, fingerprint: '' }
+                    }
+                )
+            }
         },
         vault: { open: ({ secretId }) => secrets[secretId] as string },
         http: createTestContext({ fakes: [...chat.servers, github] }).http,

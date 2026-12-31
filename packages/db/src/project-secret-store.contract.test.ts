@@ -139,7 +139,10 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
         expect(await read('TOKEN', shop, cdn)).toEqual({ connectionRowVersion: 1, secret: null })
         expect(await names(docs)).toEqual([])
         // Neither a secret of the connection nor shown with it, but its key is one the server needs.
-        expect(await store.readConnectionSecret({ orgId: org }, api, 'TOKEN')).toBeUndefined()
+        expect(await store.readConnectionSecret({ orgId: org }, api, 'TOKEN')).toEqual({
+            connectionRowVersion: 1,
+            secret: null
+        })
         expect((await store.getConnection({ orgId: org }, api))?.secrets).toEqual([])
         expect(await store.secretKekIds()).toContain(token.kekId)
     })

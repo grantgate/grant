@@ -159,7 +159,8 @@ describe('connections over HTTP', () => {
 
     /** What the code that uses a secret reads: the value, opened from the row the store keeps. */
     const opened = async (connectionId: string, name: string) => {
-        const sealed = await store.readConnectionSecret({ orgId: org }, connectionId, name)
+        const sealed =
+            (await store.readConnectionSecret({ orgId: org }, connectionId, name))?.secret ?? undefined
 
         return sealed && vault.open({ orgId: org, secretId: sealed.id, version: sealed.version }, sealed)
     }

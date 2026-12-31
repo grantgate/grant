@@ -120,6 +120,13 @@ export const untested = (update: Pick<ConnectionUpdate, 'config' | 'put' | 'remo
 /** The scope a connection's secrets are kept under (D-10.15). */
 export const connectionScope = (connectionId: string) => `connection:${connectionId}`
 
+/** A secret of a name as it is kept, with the version of the connection at the same moment. */
+export interface KeptSecret {
+    connectionRowVersion: number
+    /** Null when none of the name is kept. */
+    secret: SealedSecretRow | null
+}
+
 export interface ConnectionStore {
     /** By name. */
     listConnections(scope: OrgScope): Promise<ConnectionRow[]>
@@ -165,12 +172,12 @@ export interface ConnectionStore {
         limit: number
         unlessQueued: { prefix: string; suffix: string }
     }): Promise<Array<{ id: string; orgId: string; rowVersion: number }>>
-    /** A connection's secret, sealed, for the code that opens it to use it. */
-    readConnectionSecret(
-        scope: OrgScope,
-        connectionId: string,
-        name: string
-    ): Promise<SealedSecretRow | undefined>
+    /**
+     * A connection's secret, sealed, for the code that opens it to use it, read in one statement with the
+     * connection's version: whoever sends it checks that its address is of that version. Undefined when
+     * there is no such connection.
+     */
+    readConnectionSecret(scope: OrgScope, connectionId: string, name: string): Promise<KeptSecret | undefined>
     /** Every key that wrapped a stored secret: each must be configured, or the server does not start (13 §8.4). */
     secretKekIds(): Promise<string[]>
 }

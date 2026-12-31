@@ -2,6 +2,9 @@
 // A connection as its connector sees it (.plan/11 §5): secrets opened from the vault as asked for, a cache
 // that forgets on time, and a test's checks summed up as the connection's status.
 
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
     type ConnectionUses,
     ConnectorError,
@@ -9,6 +12,8 @@ import {
     type HealthCheck,
     type NotifierManifest
 } from '@grantgate/connector-sdk'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite } from '@grantgate/db'
 import { describe, expect, it } from 'vitest'
 import {
     connectorContext,
@@ -26,7 +31,7 @@ import { createSecretVault, KekMissingError } from './secret-vault.ts'
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
 const ID = '0193d1f2-0000-7000-8000-0000000000bb'
-const connection = { id: ID, orgId: ORG, kind: 'github', name: 'GitHub', config: {} }
+const connection = { id: ID, orgId: ORG, kind: 'github', name: 'GitHub', config: {}, rowVersion: 1 }
 let now = new Date('2026-12-11T08:00:00Z')
 const clock = { now: () => now }
 const sealed = {
@@ -36,10 +41,17 @@ const sealed = {
     ...vault.seal({ orgId: ORG, secretId: 'sec-1', version: 2 }, 'pem')
 }
 const log = { debug() {}, info() {}, warn() {}, error() {} }
+/** The secret as the store answers it, with what a case changes of it. */
+const kept = (changed: Partial<typeof sealed>) => ({
+    connectionRowVersion: 1,
+    secret: { ...sealed, ...changed }
+})
 const options = {
     store: {
         readConnectionSecret: async (scope: { orgId: string }, id: string, name: string) =>
-            scope.orgId === ORG && id === ID && name === 'PRIVATE_KEY' ? sealed : undefined
+            scope.orgId === ORG && id === ID
+                ? { connectionRowVersion: 1, secret: name === 'PRIVATE_KEY' ? sealed : null }
+                : undefined
     },
     vault,
     http: (async () => new Response('')) as never,
@@ -269,17 +281,17 @@ describe('the connector runtime', () => {
         ['a database that cannot be read', () => Promise.reject(driverError()), DRIVER],
         [
             'a secret that is cut short',
-            async () => ({ ...sealed, wrappedDek: 'v1.AAAA.AAAA' }),
+            async () => kept({ wrappedDek: 'v1.AAAA.AAAA' }),
             { errorName: 'GrantError', reason: 'A sealed secret is cut short.' }
         ],
         [
             'a secret in no known format',
-            async () => ({ ...sealed, wrappedDek: 'plain' }),
+            async () => kept({ wrappedDek: 'plain' }),
             { errorName: 'GrantError', reason: 'A sealed secret is not in the v1 format.' }
         ],
         [
             'a secret moved from where it was sealed',
-            async () => ({ ...sealed, version: 3 }),
+            async () => kept({ version: 3 }),
             { errorName: 'GrantError', reason: 'A sealed secret failed its integrity check.' }
         ]
     ])('logs why a secret could not be opened: %s', async (_, readConnectionSecret, why) => {
@@ -374,7 +386,9 @@ describe('the connector runtime', () => {
 
         expect(await at(1).kv.get('github:token')).toBe('made with the old key')
         expect(await at(2).kv.get('github:token')).toBeUndefined()
-        expect(at(2).connection).toEqual(connection)
+        const { rowVersion: _, ...told } = connection
+
+        expect(at(2).connection).toEqual(told)
     })
 
     // A connector keeps what it is doing by this object: without it, each request would fetch for itself.
@@ -447,5 +461,89 @@ describe('the connector runtime', () => {
 
         expect(JSON.stringify(redact(deep))).not.toContain('ghs_x')
         expect(JSON.stringify(redact(deep))).toContain('[truncated]')
+    })
+})
+
+describe('the secrets of a connection that changes after its address was read', () => {
+    const ids = uuidv7Generator()
+
+    it('are not used, whether it changed or is gone', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'grant-runtime-'))
+        const store = openSqlite(join(dir, 'grant.db'))
+
+        try {
+            const id = ids.next()
+            const secretId = ids.next()
+
+            await store.createConnection({
+                id,
+                orgId: ORG,
+                kind: 'http',
+                name: 'Deploys',
+                config: { baseUrl: 'https://old.acme.example' },
+                connectorVersion: '0.0.0',
+                createdBy: 'alice',
+                now,
+                secrets: [
+                    {
+                        id: secretId,
+                        name: 'TOKEN',
+                        version: 1,
+                        ...vault.seal({ orgId: ORG, secretId, version: 1 }, 'a')
+                    }
+                ]
+            })
+
+            const seen = async () => {
+                const row = await store.getConnection({ orgId: ORG }, id)
+
+                if (!row) throw new Error('the connection is gone')
+
+                return connectorContext({ ...options, store }, row, new AbortController().signal)
+            }
+            const before = await seen()
+
+            expect(await before.secrets.get('TOKEN')).toBe('a')
+
+            await store.updateConnection(
+                { orgId: ORG },
+                {
+                    id,
+                    expectedRowVersion: 1,
+                    config: { baseUrl: 'https://new.acme.example' },
+                    movesAddress: { confirmed: 0 },
+                    put: [
+                        {
+                            id: secretId,
+                            name: 'TOKEN',
+                            version: 2,
+                            ...vault.seal({ orgId: ORG, secretId, version: 2 }, 'for the new address')
+                        }
+                    ],
+                    by: 'alice',
+                    now
+                }
+            )
+
+            const unsent = {
+                code: 'unavailable',
+                options: { retryable: true, sentToProvider: 'no', words: { id: 'failure.connection_moved' } }
+            }
+
+            // One it has, one it has not, asked for either way: what it keeps now is of another address.
+            for (const name of ['TOKEN', 'OTHER']) {
+                await expect(before.secrets.get(name)).rejects.toMatchObject(unsent)
+                await expect(before.secrets.getOptional(name)).rejects.toMatchObject(unsent)
+            }
+
+            const after = await seen()
+
+            expect(await after.secrets.get('TOKEN')).toBe('for the new address')
+            await store.deleteConnection({ orgId: ORG }, id)
+            await expect(after.secrets.getOptional('TOKEN')).rejects.toMatchObject(unsent)
+        } finally {
+            await store.close()
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 })

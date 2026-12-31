@@ -18,6 +18,7 @@ import {
     type SafeFetch
 } from '@grantgate/connector-sdk'
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { grantText, logFields, withCode } from './error-text.ts'
 import type { SecretVault } from './secret-vault.ts'
 
@@ -134,26 +135,32 @@ function connectionKv(kv: Kv, connectionId: string, version: number, now: number
     return scope.kv
 }
 
+/** A connection and the version it was read at: its secrets are used only as they are at that version. */
+type ReadConnection = ConnectionInfo & { rowVersion: number }
+
+/**
+ * A secret kept at another version than the address was read at was set, perhaps, for another address: it is
+ * not used. Nor is one of a connection that is gone.
+ */
+function asRead(connection: ReadConnection, kept: { connectionRowVersion: number } | undefined) {
+    if (kept?.connectionRowVersion === connection.rowVersion) return
+
+    const { message, hint, words } = said('failure.connection_moved', {
+        message: 'The connection changed while this was being prepared, so nothing was sent.',
+        hint: 'Try again. A run is sent again by itself.'
+    })
+
+    throw new ConnectorError('unavailable', message, { retryable: true, sentToProvider: 'no', hint, words })
+}
+
 export function connectorContext(
     options: ConnectorRuntimeOptions,
-    connection: ConnectionInfo & { rowVersion?: number },
+    connection: ReadConnection,
     signal: AbortSignal
 ): ConnectorContext {
-    const read = async (name: string) => {
+    const opening = async <T>(name: string, step: () => T | Promise<T>): Promise<T> => {
         try {
-            const sealed = await options.store.readConnectionSecret(
-                { orgId: connection.orgId },
-                connection.id,
-                name
-            )
-
-            return (
-                sealed &&
-                (await options.vault.open(
-                    { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
-                    sealed
-                ))
-            )
+            return await step()
         } catch (error) {
             // Before any request: whatever failed (the database, the vault), nothing was sent to the provider,
             // so a caller deciding whether a message may already be there is not misled.
@@ -179,6 +186,25 @@ export function connectorContext(
                 error
             )
         }
+    }
+
+    const read = async (name: string) => {
+        const kept = await opening(name, () =>
+            options.store.readConnectionSecret({ orgId: connection.orgId }, connection.id, name)
+        )
+
+        asRead(connection, kept)
+
+        const sealed = kept?.secret
+
+        return sealed
+            ? opening(name, () =>
+                  options.vault.open(
+                      { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
+                      sealed
+                  )
+              )
+            : undefined
     }
 
     // GRANT_BASE_URL may end in a slash: joined as it is, the hook URL Google signs for would not match.
@@ -210,12 +236,7 @@ export function connectorContext(
             },
             getOptional: read
         },
-        kv: connectionKv(
-            options.kv,
-            connection.id,
-            connection.rowVersion ?? 0,
-            options.clock.now().getTime()
-        ),
+        kv: connectionKv(options.kv, connection.id, connection.rowVersion, options.clock.now().getTime()),
         log: options.log,
         clock: options.clock,
         crypto: connectorCrypto,
@@ -254,7 +275,7 @@ export interface TestResult {
 }
 
 /** A test's failure as members read it: Grant's own words, or a fixed sentence. */
-const said = (error: unknown) =>
+const toldOf = (error: unknown) =>
     grantText(error) ??
     withCode('Grant met an unexpected error. Test again; if it keeps failing, see the server log.', error)
 
@@ -268,7 +289,7 @@ const CHANNELS_READ = 500
 export async function testConnection(
     options: ConnectorRuntimeOptions,
     module: ConnectorModule | undefined,
-    connection: ConnectionInfo & { rowVersion?: number },
+    connection: ReadConnection,
     /** The caller's own limit, such as a job's: the test stops at whichever comes first. */
     signal?: AbortSignal,
     /** Where the channels of a chat connection are read from, for its test to check them. */
@@ -315,7 +336,7 @@ export async function testConnection(
             connectionId: connection.id,
             ...logFields(error)
         })
-        checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
+        checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${toldOf(error)}` }]
     }
 
     // A connector may turn its cancelled requests into failed checks and return: still nothing found.

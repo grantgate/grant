@@ -234,10 +234,15 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
 
         await store.createConnection(input)
 
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual(
-            input.secrets[0]
-        )
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'NOPE')).toBeUndefined()
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual({
+            connectionRowVersion: 1,
+            secret: input.secrets[0]
+        })
+        // A name it keeps none of still says at which version that is so.
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'NOPE')).toEqual({
+            connectionRowVersion: 1,
+            secret: null
+        })
         expect(await store.readConnectionSecret({ orgId: org }, 'not-a-uuid', 'PRIVATE_KEY')).toBeUndefined()
     })
 
@@ -276,8 +281,14 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             ['PRIVATE_KEY', 2],
             ['TOKEN', 1]
         ])
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual(next)
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'WEBHOOK_SECRET')).toBeUndefined()
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual({
+            connectionRowVersion: 2,
+            secret: next
+        })
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'WEBHOOK_SECRET')).toEqual({
+            connectionRowVersion: 2,
+            secret: null
+        })
     })
 
     scenario('leaves what an update does not name as it was', async () => {
@@ -291,9 +302,10 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             config: input.config,
             rowVersion: 2
         })
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual(
-            input.secrets[0]
-        )
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toEqual({
+            connectionRowVersion: 2,
+            secret: input.secrets[0]
+        })
     })
 
     scenario('an update made from an older read writes nothing, not even its secrets', async () => {
@@ -358,7 +370,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             name: 'mine',
             rowVersion: 1
         })
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeDefined()
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toMatchObject({
+            secret: { name: 'PRIVATE_KEY' }
+        })
     })
 
     scenario('deletes a connection with its secrets, only in its organization', async () => {
@@ -375,7 +389,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         expect(await store.deleteConnection({ orgId: org }, 'not-a-uuid')).toEqual(done('not_found'))
         expect(await store.getConnection({ orgId: org }, input.id)).toBeUndefined()
         expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeUndefined()
-        expect(await store.readConnectionSecret({ orgId: org }, kept.id, 'PRIVATE_KEY')).toBeDefined()
+        expect(await store.readConnectionSecret({ orgId: org }, kept.id, 'PRIVATE_KEY')).toMatchObject({
+            secret: { name: 'PRIVATE_KEY' }
+        })
         expect(await store.secretKekIds()).toEqual(expect.any(Array))
     })
 
@@ -389,9 +405,10 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             const upper = input.id.toUpperCase()
 
             expect((await store.getConnection({ orgId: org }, upper))?.id).toBe(input.id)
-            expect(await store.readConnectionSecret({ orgId: org }, upper, 'PRIVATE_KEY')).toEqual(
-                input.secrets[0]
-            )
+            expect(await store.readConnectionSecret({ orgId: org }, upper, 'PRIVATE_KEY')).toEqual({
+                connectionRowVersion: 1,
+                secret: input.secrets[0]
+            })
             expect(
                 await store.updateConnection(
                     { orgId: org },
@@ -440,7 +457,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         expect(await store.deleteConnection({ orgId: org }, input.id)).toEqual(done('in_use'))
         expect((await store.listProjectSecrets({ orgId: org }, projectId)).length).toBe(1)
         expect(await store.getConnection({ orgId: org }, input.id)).toBeDefined()
-        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeDefined()
+        expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toMatchObject({
+            secret: { name: 'PRIVATE_KEY' }
+        })
     })
 
     scenario('publishes nothing that uses a connection deleted after its check', async () => {
