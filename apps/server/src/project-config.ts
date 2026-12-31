@@ -43,6 +43,7 @@ import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { configMembers } from './config-members.ts'
 import { EXECUTOR_CHECKS, type OrgConnections, RUNNABLE_EXECUTORS } from './connectors.ts'
 import { errorFields } from './error-text.ts'
+import type { KeptSecretNames } from './kept-secret-names.ts'
 import {
     forbidden,
     inProject,
@@ -111,6 +112,8 @@ export interface ConfigRouteOptions {
     checks: RateLimit
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
     connections: OrgConnections
+    /** The secret names kept for a project, by connection: a name read and not among them is warned of. */
+    keptSecrets: KeptSecretNames
     /** GRANT_TRUST_PROXY's address of the caller, kept with each event. */
     clientIp: ClientIp
     onEvent?: (event: ConfigEvent) => void
@@ -1455,8 +1458,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             }
         }
         let connections: Awaited<ReturnType<OrgConnections>>
+        let keptSecrets: Awaited<ReturnType<KeptSecretNames>>
         try {
             connections = await options.connections(orgId)
+            keptSecrets = await options.keptSecrets(orgId, projectId)
         } catch (error) {
             return unavailable(error, 'connections', 'config.connections_unavailable')
         }
@@ -1469,7 +1474,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
         const members = configMembers(candidates)
 
-        return { ok: true as const, context: { ...CHECK_CONTEXT, connections, members } }
+        return { ok: true as const, context: { ...CHECK_CONTEXT, connections, keptSecrets, members } }
     }
 
     async function readPublishBase(

@@ -27,7 +27,8 @@ import {
     type ReleaseRecord,
     storedText
 } from '@grantgate/core'
-import type { ConnectionRow, ConnectionStore, ProjectRow } from '@grantgate/db'
+import type { ConnectionRow, ConnectionStore, ProjectRow, ProjectSecretStore } from '@grantgate/db'
+import { keepsProjectSecrets } from './connection-form.ts'
 import { memoryKv } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry, MODULES, orgConnectionOf } from './connectors.ts'
 import { NO_ID } from './dry-run-sample.ts'
@@ -39,7 +40,7 @@ const MAX_ANSWERED_BODY = 256 * 1024
 const MAX_STORED_REASON = 2000
 
 export interface PreviewPorts {
-    store: Pick<ConnectionStore, 'getConnection'>
+    store: Pick<ConnectionStore, 'getConnection'> & Pick<ProjectSecretStore, 'listProjectSecrets'>
     clock: Clock
     /** GRANT_BASE_URL. */
     baseUrl: string
@@ -180,6 +181,9 @@ export async function connectionOf(
 const lacks = ({ name }: ConnectionRow, secrets: readonly string[]) =>
     `The connection \`${name}\` has no secret ${secrets.join(', ')}, so a send would fail. Set it on the connection’s page.`
 
+const lacksBoth = ({ name }: ConnectionRow, secrets: readonly string[]) =>
+    `Neither the project nor the connection \`${name}\` has a secret ${secrets.join(', ')}, so a send would fail. Set it on the project’s Secrets page or the connection’s page.`
+
 /** Headers of a request that is not one of the connector's own making (13 §7.1). */
 const ADDED_ON_THE_WAY = 'Headers added on the way, such as `user-agent` and `content-length`, are not shown.'
 
@@ -317,7 +321,13 @@ export async function requestOf(tried: RequestFacts, ports: PreviewPorts): Promi
 
     const { body } = preview.request
     const cut = body === undefined ? undefined : startOf(body, MAX_ANSWERED_BODY)
-    const set = new Set(connection.secrets.map(({ name }) => name))
+    const keeps = module.manifest !== undefined && keepsProjectSecrets(module.manifest)
+    const own = keeps
+        ? (await ports.store.listProjectSecrets({ orgId: project.orgId }, project.id)).filter(
+              (each) => each.connectionId === connection.id
+          )
+        : []
+    const set = new Set([...connection.secrets, ...own].map(({ name }) => name))
     // Those the connector always needs are told of the connection itself.
     const always = module.manifest?.connection?.secrets.filter((secret) => secret.required) ?? []
     const missing = preview.secrets.filter(
@@ -325,7 +335,7 @@ export async function requestOf(tried: RequestFacts, ports: PreviewPorts): Promi
     )
     const address = guarded(preview.request.url, ports.privateAccess)
 
-    if (missing.length > 0) blocked.push(lacks(connection, missing))
+    if (missing.length > 0) blocked.push((keeps ? lacksBoth : lacks)(connection, missing))
     // The connection's own address is told of already, where that is what is refused.
     if (address.refused && !blocked.includes(address.refused)) blocked.push(address.refused)
 
