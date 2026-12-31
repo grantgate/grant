@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 // Tags tried on a release type (04 §8.2), with the answers of a scripted tester.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TestedTag } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
@@ -23,6 +23,11 @@ import {
 
 scriptedPages()
 movedClock()
+
+// However a test ends: the next one reads English.
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
 
 const starter = starterDocument(1, { slug: 'web', name: 'Web' })
 const mobile = {
@@ -541,6 +546,21 @@ describe('the tag tester', () => {
 
         expect(tester()).toBeNull()
         expect(asked()).toEqual([])
+    })
+
+    it('says the first error of a draft that cannot be tried in Thai', async () => {
+        await chooseLocale('th', false)
+        releases(['mobile-v2', 'mobile'])
+        const first = {
+            code: 'CFG-102',
+            message: 'Missing required field',
+            words: { id: 'CFG-102.required' }
+        }
+        server.tagTest = () => problem(422, { code: 'config.invalid', detail: 'No.', errors: [first] })
+        await open()
+
+        expect(said()).toContain('ยังไม่ได้ใส่ค่าที่ต้องมี')
+        expect(said()).not.toContain(first.message)
     })
 
     it('is said in Thai', async () => {

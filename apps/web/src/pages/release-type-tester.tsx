@@ -4,6 +4,7 @@
 // what announcing asks, by the draft as it is saved; no tag is matched here. The test names no branch, so what
 // a branch would change is worked out from the types' branch lists (`tagVerdict`) and said.
 
+import type { ConfigIssue } from '@grantgate/config-model'
 import { Button, Note, Stamp, WarnIcon } from '@grantgate/ui'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
@@ -12,6 +13,7 @@ import { ApiError, retryUnlessRefused, type TagVersion, type TestedTag } from '.
 import { joinAnd } from '../builder-words.ts'
 import { member, strings } from '../draft-document.ts'
 import { arrivalsOf, typeItems, typeName } from '../release-type-facts.ts'
+import { Finding } from '../said.tsx'
 import { type BranchSplit, tagVerdict, type Verdict } from '../tag-verdict.ts'
 import { ErrorNote } from '../ui.tsx'
 import { useBuilder } from './configure.tsx'
@@ -172,9 +174,13 @@ export function TagTester({ type }: { type: Item }) {
     const behind = saved === undefined || test.isPlaceholderData
     const failure = test.error
     const errors = member(failure instanceof ApiError ? failure.body : undefined, 'errors')
+    // The first finding, whole: what names its sentence says it in the page's language.
     const broken =
         failure instanceof ApiError && failure.code === 'config.invalid' && Array.isArray(errors)
-            ? String(member(errors[0], 'message') ?? failure.message)
+            ? {
+                  message: String(member(errors[0], 'message') ?? failure.message),
+                  words: member(errors[0], 'words') as ConfigIssue['words']
+              }
             : undefined
     const give = () => setTried(typed.trim().slice(0, MAX_TAG))
 
@@ -294,7 +300,9 @@ export function TagTester({ type }: { type: Item }) {
             {test.data?.warning && <p className="soft">{test.data.warning}</p>}
             {broken !== undefined ? (
                 <Note tone="error" title={t('releaseTypes.broken')}>
-                    <p>{broken}</p>
+                    <p>
+                        <Finding issue={broken} />
+                    </p>
                 </Note>
             ) : (
                 <ErrorNote error={failure ?? releases.error}>

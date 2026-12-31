@@ -158,7 +158,8 @@ describe('importing a project over HTTP', () => {
             secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
             errors: [],
             // What publishing would warn of too: it has no channel yet.
-            warnings: [{ code: 'CFG-711', path: 'document.project.defaultChannel' }]
+            // Said again at its place in the export, with what names it.
+            warnings: [{ code: 'CFG-711', path: 'document.project.defaultChannel', words: { id: 'CFG-711' } }]
         })
         expect(body.placeholders).toEqual([
             {
@@ -571,7 +572,13 @@ describe('importing a project over HTTP', () => {
 
         expect(await json(refused)).toMatchObject({
             code: 'import.invalid',
-            errors: [{ code: 'CFG-201', path: 'document.channels[chat].connection' }]
+            errors: [
+                {
+                    code: 'CFG-201',
+                    path: 'document.channels[chat].connection',
+                    words: { id: 'CFG-201.unusable' }
+                }
+            ]
         })
         expect(created).toEqual([])
     })

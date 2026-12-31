@@ -14,13 +14,14 @@ import { issuesAt } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { HelpButton } from '../help-button.tsx'
 
-import { failingNote, ruleName, ruleSentence, rulesOf, unsaidWords } from '../rule-words.ts'
+import { failingNote, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
 import { countsOf, type RuleHits } from '../tried.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
 import { useRuleCheck } from './rule-check.ts'
 import { NewRule } from './rule-new.tsx'
 import { Said, UnreadableRules } from './said.tsx'
+import { WhyUnsaid } from './why-unsaid.tsx'
 
 type Rule = Record<string, unknown>
 
@@ -104,7 +105,9 @@ export function ProjectRules() {
                         <div className="rules__status" role="status">
                             <p className="fault fault--care">
                                 <WarnIcon />
-                                <span>{unsaidWords(check.unsaid, t)}</span>
+                                <span>
+                                    <WhyUnsaid unsaid={check.unsaid} />
+                                </span>
                             </p>
                             {canEdit && !paused && (
                                 <Button size="s" onClick={again}>

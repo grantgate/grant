@@ -3,7 +3,7 @@
 // what it says of the latest releases. The web does not load the compiler of expressions, so the rule tester
 // is asked, one request for a change: without releases while a text is being typed.
 
-import { canonicalJson, LIMITS, slug } from '@grantgate/config-model'
+import { type ConfigIssue, canonicalJson, LIMITS, slug } from '@grantgate/config-model'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { releaseTypesOf } from '../action-facts.ts'
 import { ApiError, type RuleProblem, type TriedTag } from '../api.ts'
@@ -105,13 +105,15 @@ export interface TriedAnswer {
     tried: Tried
 }
 
+/** The finding a refusal quotes, with what names its sentence. */
+type Quoted = Pick<ConfigIssue, 'message' | 'words'>
+
 /** Why a request gave no answer, as data the page writes in its own words. */
 export type Unsaid =
     | { kind: 'paused' }
     | { kind: 'rulesFailed'; detail?: string | undefined; terms?: ErrorTerms }
     | { kind: 'checkFailed'; detail?: string | undefined; terms?: ErrorTerms }
-    | { kind: 'configUnreadable'; detail?: string | undefined; terms?: ErrorTerms }
-    | { kind: 'configOther'; detail?: string | undefined; terms?: ErrorTerms }
+    | { kind: 'configUnreadable' | 'configOther'; found?: Quoted | undefined; detail?: string | undefined }
 
 export interface RequestRecord {
     asked: Asked
@@ -253,12 +255,11 @@ const whyNot = (error: unknown, all = false): Unsaid => {
         return { kind, detail: error instanceof Error ? error.message : '' }
     }
     const errors = member(error.body, 'errors')
-    const first = Array.isArray(errors)
-        ? errors.find((each) => isObject(each) && typeof each.message === 'string')
+    const found = Array.isArray(errors)
+        ? (errors.find((each) => isObject(each) && typeof each.message === 'string') as Quoted | undefined)
         : undefined
-    const detail = isObject(first) && typeof first.message === 'string' ? first.message : undefined
 
-    return { kind: all ? 'configUnreadable' : 'configOther', detail }
+    return { kind: all ? 'configUnreadable' : 'configOther', found }
 }
 
 /** The document with a rule's texts left out: what its problems depend on apart from those texts. */

@@ -3,7 +3,8 @@
 // biome-ignore-all lint/suspicious/noThenProperty: a rule of a configuration has a `then`
 // What the page of a rule asks the rule tester, and what it says of the answers.
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { chooseLocale } from '../i18n.ts'
 import {
     draftAt,
     press,
@@ -32,6 +33,11 @@ import {
 import { CHECK_AFTER_MS } from './rule-check.ts'
 
 scriptedPages()
+
+// However a test ends: the next one reads English.
+afterEach(async () => {
+    await chooseLocale('en', false)
+})
 
 /** Long enough for the pause after typing, and the answer. */
 const checked = async (extra = 0) => {
@@ -204,6 +210,27 @@ describe('the check of a rule', () => {
 
         expect(asked()).toHaveLength(2)
         expect(page()).not.toContain('cannot be read')
+    })
+
+    // The finding it quotes is said as findings are: by its words, or else marked as the English it is.
+    it('quotes what cannot be read in the language of the page', async () => {
+        const first = { code: 'CFG-102', message: 'Missing required field' }
+        let errors: object[] = [{ ...first, words: { id: 'CFG-102.required' } }]
+        server.ruleTest = () => answer(422, { code: 'config.invalid', detail: 'No.', errors })
+        await chooseLocale('th')
+        await open()
+        await checked()
+        const english = () =>
+            [...main().querySelectorAll('.fault [lang="en"]')].map((each) => each.textContent)
+
+        expect(page()).toContain('เหตุผล ยังไม่ได้ใส่ค่าที่ต้องมี แก้ข้อผิดพลาด')
+        expect(english()).toEqual([])
+
+        errors = [first]
+        await press('ตรวจหาปัญหาอีกครั้ง')
+        await checked()
+
+        expect(english()).toEqual(['Missing required field'])
     })
 
     it('checks again when asked', async () => {

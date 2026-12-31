@@ -264,6 +264,18 @@ describe('trying where an event would go', () => {
         expect(answer()).toBe('')
     })
 
+    it('says what is wrong with such a draft in Thai', async () => {
+        const first = { code: 'CFG-102', severity: 'error', message: 'Missing required field' }
+        const errors = [{ ...first, pointer: ['project', 'name'], words: { id: 'CFG-102.required' } }]
+        server.routeTest = () => json(422, { code: 'config.invalid', title: 'No', detail: 'No.', errors })
+        await chooseLocale('th', false)
+        await open()
+        await go()
+
+        expect(section().textContent).toContain('project.name: ยังไม่ได้ใส่ค่าที่ต้องมี')
+        expect(section().textContent).not.toContain(first.message)
+    })
+
     it('shows any other refusal as it is', async () => {
         server.routeTest = () => json(429, { code: 'rate_limited', title: 'No', detail: 'One at a time.' })
         await open()

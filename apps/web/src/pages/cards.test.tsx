@@ -1056,6 +1056,20 @@ describe('the blocks of a card of one’s own', () => {
         expect(main().textContent).not.toContain(found.message)
     })
 
+    it('say of a block what no box of it holds in the language of the page', async () => {
+        const message = 'Missing required field'
+        const finding = { code: 'CFG-102', severity: 'error', message, path: 'cards' }
+        const errors = [{ ...finding, pointer: ['cards', 0, 'blocks', 0], words: { id: 'CFG-102.required' } }]
+        server.check = { valid: false, errors, warnings: [] }
+        await open(own([header]))
+        await press('Check')
+        await act(() => chooseLocale('th'))
+        await settle()
+
+        expect(form(0).textContent).toContain('ยังไม่ได้ใส่ค่าที่ต้องมี')
+        expect(form(0).textContent).not.toContain(message)
+    })
+
     it('name the arrows of two blocks of a kind by their places', async () => {
         await open(own([header, words, words]))
 
