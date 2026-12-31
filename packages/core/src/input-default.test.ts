@@ -3,6 +3,7 @@
 // run is given, so that publishing cannot take what a run would refuse.
 
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 import { validateRunInputs } from './run-inputs.ts'
@@ -87,9 +88,17 @@ describe('a literal default', () => {
                 code: 'CFG-103',
                 severity: 'error',
                 pointer: ['actions', 0, 'inputs', 0, 'default'],
-                message: `A run that keeps this default would be refused. ${refused[0]}`
+                message: `A run that keeps this default would be refused. ${refused[0]}`,
+                // Then why a run would refuse it, by the id a run itself names it with.
+                words: {
+                    message: [
+                        { id: 'CFG-103.default_refused' },
+                        expect.objectContaining({ id: expect.stringMatching(/^input\./) })
+                    ]
+                }
             })
         ])
+        expect(errors.flatMap(untold)).toEqual([])
         expect(
             preparePublish(documentWith(input), undefined, {
                 ...context,
@@ -143,6 +152,7 @@ describe('a default on a secret input', () => {
 
         expect(errors).toEqual([expect.objectContaining({ code: 'CFG-600', severity: 'error' })])
         expect(errors[0]?.message).toContain('named secret')
+        expect(errors[0]?.words).toEqual({ id: 'CFG-600' })
         expect(JSON.stringify(errors)).not.toMatch(/s3cr3t|90210/)
     })
 

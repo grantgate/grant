@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { jsonByteLength, LIMITS, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import {
+    type ConfigIssue,
+    jsonByteLength,
+    LIMITS,
+    parseConfig,
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
+import { said } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, checkRules, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 
@@ -336,6 +344,12 @@ describe('checkConfig', () => {
         }
 
         // Once for each setting that reads it, and never of the name that is kept.
+        expect(warned(new Map([[HTTP, new Set(['KEPT'])]]))[0]?.words).toEqual({
+            message: [
+                { id: 'config.header_at', params: { at: 1, length: 13 } },
+                { id: 'CFG-208', params: { name: 'TOKEN' } }
+            ]
+        })
         expect(warned(new Map([[HTTP, new Set(['KEPT'])]]))).toMatchObject([
             { severity: 'warning', message: expect.stringContaining('`TOKEN`') },
             { severity: 'warning', message: expect.stringContaining('`TOKEN`') }
@@ -681,7 +695,7 @@ describe('a project’s own value that a protected action would newly send (CFG-
     ])
     const value = {
         connection: 'Deploy API',
-        setBy: 'Ann',
+        setBy: said('setter.name', { params: { name: 'Ann' }, message: 'Ann' }),
         setAt: new Date('2026-12-30T09:05:59Z'),
         fingerprint: '1a2b3c4d'
     }
@@ -725,6 +739,19 @@ describe('a project’s own value that a protected action would newly send (CFG-
         expect(prepared.warnings[0]?.message).toContain(
             'would send the project’s own value of `TOKEN` for the connection `Deploy API`. Ann set it on 2026-12-30 09:05 UTC (fingerprint `1a2b3c4d`)'
         )
+        expect(prepared.warnings[0]?.words).toEqual({
+            message: [
+                // The header's name is left out, and its place said first.
+                { id: 'config.header_at', params: { at: 1, length: 13 } },
+                { id: 'CFG-719.value', params: { name: 'TOKEN', connection: 'Deploy API', once: 'no' } },
+                { id: 'setter.name', params: { name: 'Ann' } },
+                {
+                    id: 'CFG-719.set_at',
+                    params: { setAt: '2026-12-30T09:05:59.000Z', fingerprint: '1a2b3c4d' }
+                }
+            ]
+        })
+        expect(untold(prepared.warnings[0] as ConfigIssue)).toEqual([])
     })
 
     it('is told of where the published configuration did not protect that place', () => {
@@ -791,6 +818,11 @@ describe('a project’s own value that a protected action would newly send (CFG-
         expect(moved.warnings.find((issue) => issue.code === 'CFG-719')?.message).toContain(
             'for the connection `Deploy API` once the project may use the connection. Ann set it on'
         )
+        expect(moved.warnings.find((issue) => issue.code === 'CFG-719')?.words).toMatchObject({
+            message: expect.arrayContaining([
+                { id: 'CFG-719.value', params: { name: 'TOKEN', connection: 'Deploy API', once: 'yes' } }
+            ])
+        })
         // Let in again: the published place is protected by then, so nothing tells of it.
         expect(told(reading(), reading())).toEqual([])
     })
@@ -823,6 +855,7 @@ describe('a project’s own value that a protected action would newly send (CFG-
             'actions[deploy].executor.config.auth.secret'
         ])
         expect(found[0]?.message).toContain('An account that can no longer be named set it')
+        expect(found[0]?.words).toMatchObject({ message: [{}, {}, { id: 'setter.gone' }, {}] })
 
         const broken = reading(['production'], (document) => {
             document.actions[0].label = '{{'

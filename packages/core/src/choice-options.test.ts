@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import { validateRunInputs } from './run-inputs.ts'
@@ -48,6 +49,10 @@ describe('a choice with nothing to choose from (CFG-102)', () => {
             guardrails: DEFAULT_GUARDRAILS,
             transfer
         })
+        // Whatever is said of the choices or the default is named.
+        expect(
+            [...errors, ...warnings].filter(({ code }) => code.startsWith('CFG-1')).flatMap(untold)
+        ).toEqual([])
         const of = (issues: typeof errors) =>
             issues.filter(({ code }) => code.startsWith('CFG-1')).map((each) => `${each.code} ${each.path}`)
 
