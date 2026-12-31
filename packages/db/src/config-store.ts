@@ -492,9 +492,15 @@ export interface ConfigStore {
     readProjections(projectId: string): Promise<StoredProjections>
     /**
      * The channels that send through a connection, by the published configurations of the organization's
-     * projects that are not archived, by project and channel; at most `limit`.
+     * projects that are not archived, by project and channel; at most `limit`. With a list of projects, only
+     * theirs: none for an empty one.
      */
-    connectionChannels(scope: OrgScope, connectionId: string, limit: number): Promise<ConnectionChannel[]>
+    connectionChannels(
+        scope: OrgScope,
+        connectionId: string,
+        limit: number,
+        projectIds?: readonly string[] | null
+    ): Promise<ConnectionChannel[]>
     /** Where the organization's published configuration uses a connection, to say what keeps it; at most `limit`. */
     connectionUsages(
         scope: OrgScope,

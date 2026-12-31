@@ -36,7 +36,15 @@ import { createSecretVault, KekMissingError } from './secret-vault.ts'
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
 const ID = '0193d1f2-0000-7000-8000-0000000000bb'
-const connection = { id: ID, orgId: ORG, kind: 'github', name: 'GitHub', config: {}, rowVersion: 1 }
+const connection = {
+    id: ID,
+    orgId: ORG,
+    kind: 'github',
+    name: 'GitHub',
+    config: {},
+    rowVersion: 1,
+    projectIds: null
+}
 let now = new Date('2026-12-11T08:00:00Z')
 const clock = { now: () => now }
 const sealed = {
@@ -181,7 +189,10 @@ describe('the connector runtime', () => {
             { channels: [] }
         ])
         // One more than it gives the test, to know whether there are more.
-        expect(asked).toEqual([[{ orgId: connection.orgId }, connection.id, 501]])
+        expect(asked).toEqual([[{ orgId: connection.orgId }, connection.id, 501, null]])
+        // Only the channels of projects that may use the connection are read for its test.
+        await testConnection(options, chat, { ...connection, projectIds: ['p'] }, undefined, store)
+        expect(asked.at(-1)).toEqual([{ orgId: connection.orgId }, connection.id, 501, ['p']])
 
         const row = { projectSlug: 'web', channelId: 'releases', mode: 'app', target: 'spaces/A' }
         const many = { connectionChannels: async () => Array.from({ length: 501 }, () => row) }
@@ -401,7 +412,7 @@ describe('the connector runtime', () => {
 
         expect(await at(1).kv.get('github:token')).toBe('made with the old key')
         expect(await at(2).kv.get('github:token')).toBeUndefined()
-        const { rowVersion: _, ...told } = connection
+        const { rowVersion: _, projectIds: __, ...told } = connection
 
         expect(at(2).connection).toEqual(told)
     })
