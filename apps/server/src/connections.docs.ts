@@ -160,7 +160,16 @@ export const kindList = z.strictObject({
         .array(executor)
         .describe('Executor kinds that this server runs itself, with no connection.')
 })
-export const connectionList = z.strictObject({ items: z.array(connection) })
+export const connectionList = z.strictObject({
+    items: z.array(
+        connection.extend({
+            projectMayUse: z
+                .boolean()
+                .optional()
+                .describe('In the list asked with `?project=`: whether that project may use the connection.')
+        })
+    )
+})
 
 export const kinds: RouteDoc = {
     id: 'listConnectionKinds',
@@ -173,7 +182,14 @@ export const list: RouteDoc = {
     id: 'listConnections',
     summary: "The organization's connections.",
     caller: 'member',
-    answers: { 200: connectionList }
+    query: [
+        {
+            name: 'project',
+            description: 'The id or slug of a project: says of each connection whether it may use it.'
+        }
+    ],
+    answers: { 200: connectionList },
+    errors: { 404: ['not_found'] }
 }
 
 export const one: RouteDoc = {

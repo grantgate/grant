@@ -5,7 +5,7 @@
 
 import { postsToWebhook } from '@grantgate/config-model'
 import type { TFunction } from 'i18next'
-import type { ConnectionSummary } from './api.ts'
+import type { ConnectionSummary, ConnectionView } from './api.ts'
 import { isItemList, member } from './draft-document.ts'
 import { asWritten, type Item, textOf } from './environment-facts.ts'
 
@@ -48,11 +48,20 @@ export function hearsOf(document: unknown, id: unknown) {
  * Whether a card can get there, in the order the card job asks (apps/server/src/card-delivery.ts): the job
  * gives up without a connection that is there, turned on and posting to chats of the channel's kind.
  */
-export type Reach = 'ok' | 'unsent' | 'none' | 'gone' | 'off' | 'other' | 'failing' | 'unchecked'
+export type Reach =
+    | 'ok'
+    | 'unsent'
+    | 'none'
+    | 'gone'
+    | 'off'
+    | 'not_allowed'
+    | 'other'
+    | 'failing'
+    | 'unchecked'
 
 export function reachOf(
     channel: Item,
-    connections: readonly ConnectionSummary[],
+    connections: readonly (ConnectionSummary & Pick<ConnectionView, 'projectMayUse'>)[],
     /** The kinds of connection this server can post cards with. */
     senders: ReadonlySet<string>
 ): Reach {
@@ -61,6 +70,7 @@ export function reachOf(
     const row = connectionOf(channel, connections)
     if (!row) return 'gone'
     if (row.status === 'disabled') return 'off'
+    if (row.projectMayUse === false) return 'not_allowed'
     if (row.kind !== channel.kind) return 'other'
     if (row.status === 'error' || row.status === 'degraded') return 'failing'
 

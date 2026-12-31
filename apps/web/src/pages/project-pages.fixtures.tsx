@@ -488,7 +488,7 @@ async function connections(url: string, method: string, body: Record<string, any
         updatedAt: at
     })
 
-    if (url === '/api/v1/connections' && method === 'GET') {
+    if (url.split('?')[0] === '/api/v1/connections' && method === 'GET') {
         return server.connectionsDown
             ? json(503, { code: 'unavailable', detail: 'The connections could not be read.' })
             : json(200, { items: server.connections })

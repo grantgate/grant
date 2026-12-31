@@ -488,6 +488,10 @@
         }
     },
     "not_found": {
+        "project": {
+            "title": "ไม่พบโปรเจกต์",
+            "detail": "ไม่มีโปรเจกต์นี้ในองค์กรนี้"
+        },
         "release_to_run": {
             "title": "ไม่พบ Release",
             "detail": "ไม่พบ Release นี้ เลือก Release ในองค์กรปัจจุบันของคุณ"
@@ -835,7 +839,7 @@
             "message": "Connection `{name}` รัน `{kind}` ไม่ได้แล้ว จึงยังไม่ได้ส่ง Run ให้เลือก Connection อื่นให้ Action แล้ว Publish จากนั้นเริ่ม Run ใหม่"
         },
         "connection_not_allowed": {
-            "message": "โปรเจกต์นี้ใช้ Connection `{name}` ไม่ได้ จึงยังไม่ได้ส่ง Run ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาต โปรเจกต์นี้ แล้วเริ่ม Run ใหม่"
+            "message": "โปรเจกต์นี้ใช้ Connection `{name}` ไม่ได้ จึงยังไม่ได้ส่ง Run ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้ แล้วเริ่ม Run ใหม่"
         },
         "connection_protected_only": {
             "message": "Connection `{name}` ส่งให้เฉพาะ Environment ที่ Protected และ Run นี้ไม่ได้อยู่ใน Environment แบบนั้นตามการตั้งค่าที่ Publish อยู่ จึงยังไม่ได้ส่ง Run ให้รันใน Environment ที่ Protected หรือขอให้เจ้าของหรือผู้ดูแลองค์กรแก้ Connection"
@@ -1434,6 +1438,13 @@
         }
     },
     "connection": {
+        "not_allowed": {
+            "lists": {
+                "title": "โปรเจกต์นี้ใช้ไม่ได้",
+                "detail": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้ Grant จึงไม่อ่านรายการใดของมันให้",
+                "hint": "ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้ หรือเลือก Connection อื่น"
+            }
+        },
         "project_secrets": {
             "title": "โปรเจกต์เก็บ Secret ของที่อยู่นี้อยู่",
             "detail": "การเปลี่ยนที่อยู่จะลบค่า Secret ที่โปรเจกต์เก็บไว้สำหรับ Connection นี้ (ค่า {values} รายการ จากโปรเจกต์ {projects} รายการ) จึงยังไม่บันทึกอะไร",
@@ -1469,6 +1480,10 @@
             "title": "ค่าถูกเปลี่ยนหลังจากที่คุณเปิดดู",
             "detail": "มีการตั้ง แทนที่ หรือลบค่านี้หลังจากที่คุณเปิดดู จึงไม่ได้เปลี่ยนอะไร",
             "hint": "โหลด Secret ใหม่แล้วแก้อีกครั้ง"
+        },
+        "connection_not_allowed": {
+            "title": "โปรเจกต์นี้ใช้ไม่ได้",
+            "detail": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้ จึงตั้งค่าให้ไม่ได้ ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้"
         },
         "connection_unsupported": {
             "title": "Connection นี้ไม่รับ Secret",

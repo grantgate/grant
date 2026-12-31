@@ -4,6 +4,7 @@
 // create, change and delete them. Secrets are write-only: a value is sealed as it arrives, and nothing
 // here ever returns, logs or renders one, only its name, version and fingerprint.
 
+import { connectionRefusal } from '@grantgate/config-model'
 import type { ConnectorManifest, ExecutorManifest, Logger } from '@grantgate/connector-sdk'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import {
@@ -377,10 +378,28 @@ export function connectionRoutes(
     app.get('/', describe(api.list))
     app.get('/', member, async (c) => {
         const { orgId } = c.get('access')
+        const ref = c.req.query('project')
+        const project = ref === undefined ? undefined : await store.findProject(orgId, ref)
 
-        return c.json({
-            items: (await store.listConnections({ orgId })).map(view)
-        } satisfies z.infer<typeof api.connectionList>)
+        if (ref !== undefined && !project) {
+            return problem(c, {
+                status: 404,
+                code: 'not_found',
+                ...said('not_found.project', {
+                    title: 'Project not found',
+                    detail: 'There is no such project in this organization.'
+                })
+            })
+        }
+
+        // Of the project named, whether each may be used, and not which other projects may.
+        const rows = await store.listConnections({ orgId })
+        const items = rows.map((row) => ({
+            ...view(row),
+            ...(project && { projectMayUse: !connectionRefusal(row, project.id, 'not_judged') })
+        }))
+
+        return c.json({ items } satisfies z.infer<typeof api.connectionList>)
     })
 
     app.get('/:id', describe(api.one))

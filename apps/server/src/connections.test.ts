@@ -347,6 +347,42 @@ describe('connections over HTTP', () => {
         expect((await call({}, 'GET', '')).status).toBe(401)
     })
 
+    it('says, for a project named, whether it may use each connection, and not which others may', async () => {
+        const owner = person({ [org]: 'owner' })
+        const [web, other] = [ids.next(), ids.next()]
+        for (const [id, slug] of [
+            [web, 'web'],
+            [other, 'other']
+        ] as const) {
+            await store.createProject({ id, orgId: org, slug, name: slug, now })
+        }
+        const open = await created(owner, { name: 'open' })
+        const theirs = await created(owner, { name: 'theirs' })
+        await store.updateConnection(
+            { orgId: org },
+            { id: theirs.id, expectedRowVersion: 1, projectIds: [other], by: ids.next(), now }
+        )
+        const member = person({ [org]: 'member' })
+        const allowed = async (query: string) => {
+            const response = await call(member, 'GET', query)
+
+            expect(response.status).toBe(200)
+            const { items } = (await response.json()) as { items: (View & { projectMayUse?: boolean })[] }
+            expect(JSON.stringify(items)).not.toContain(other)
+
+            return Object.fromEntries(items.map((each) => [each.id, each.projectMayUse]))
+        }
+
+        expect(await allowed('?project=web')).toEqual({ [open.id]: true, [theirs.id]: false })
+        expect(await allowed(`?project=${other}`)).toEqual({ [open.id]: true, [theirs.id]: true })
+        // Without a project nothing is judged.
+        expect(await allowed('')).toEqual({ [open.id]: undefined, [theirs.id]: undefined })
+
+        const unknown = await call(member, 'GET', '?project=nothing')
+        expect(unknown.status).toBe(404)
+        expect(await unknown.json()).toMatchObject({ code: 'not_found' })
+    })
+
     it('keeps each organization to its own connections', async () => {
         const view = await created(person({ [org]: 'owner' }))
         const outsider = person({ [otherOrg]: 'owner' }, otherOrg)

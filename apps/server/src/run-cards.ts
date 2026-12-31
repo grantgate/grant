@@ -453,7 +453,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             return { kind: 'busy', channel: channel.id }
         }
 
-        const { connection, card } = await channelCard(scope, channel, signal)
+        const { connection, card } = await channelCard(scope, project.id, channel, signal)
         const template = selectCardTemplate(config, placement.event, channel, release.releaseTypeId)
         const mode = (channel.mode ?? 'app') as ChannelMode
         const updateMode = feasibleMode(template.updateMode, mode, card)

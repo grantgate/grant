@@ -239,7 +239,8 @@ const API = {
     name: 'Deploy API',
     address: 'https://deploy.example.com',
     rowVersion: 3,
-    secrets: ['DEPLOY_KEY']
+    secrets: ['DEPLOY_KEY'],
+    allowed: true
 }
 const VALUE = {
     id: 'v-1',
@@ -324,6 +325,20 @@ describe('the values a project keeps of its secrets', () => {
         expect(row('DEPLOY_KEY')).toContain('This project keeps no value of its own here.')
         expect(row('DEPLOY_KEY')).toContain(said)
         expect(labelled(DELETE)).toBeNull()
+    })
+
+    it('are only deleted for a connection the project may no longer use, and said to go nowhere', async () => {
+        connected()
+        listed({ items: [VALUE], connections: [{ ...API, allowed: false }] })
+        await open()
+
+        expect(row('DEPLOY_KEY')).toContain(
+            'This project may no longer use this connection, so no run sends this value. Delete it, or ask an owner or admin of the organization to allow the project.'
+        )
+        expect(row('DEPLOY_KEY')).not.toContain('A run uses')
+        expect(labelled(SET)).toBeNull()
+        expect(labelled('Replace the value of DEPLOY_KEY for Deploy API')).toBeNull()
+        expect(labelled(DELETE)).not.toBeNull()
     })
 
     it('are set and replaced, and what was typed is left nowhere', async () => {

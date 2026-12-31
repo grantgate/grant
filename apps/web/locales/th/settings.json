@@ -318,7 +318,7 @@
         "noRelease": "ยังไม่มี Release",
         "noPublish": "ยังไม่มีการ Publish",
         "uses": "{name} ใช้ {connection} ซึ่งมีสถานะ {status}",
-        "notAllowed": "{name} ใช้ {connection} ซึ่งโปรเจกต์นี้ใช้ไม่ได้ ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาต โปรเจกต์นี้",
+        "notAllowed": "{name} ใช้ {connection} ซึ่งโปรเจกต์นี้ใช้ไม่ได้ ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
         "noConnection": "{name} ไม่มี Connection",
         "withoutSource": "ชนิด Release ที่ไม่มี source ส่งเข้ามา: {names}",
         "workflowLine": "{action}: {reason}{detail}",

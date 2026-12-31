@@ -290,6 +290,74 @@ describe('a connection’s lists over HTTP', () => {
         }
     )
 
+    /** Which projects may use the connection, as it was just made. */
+    const limit = async (id: string, projectIds: string[] | null, protectedOnly = false) =>
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                { id, expectedRowVersion: 1, projectIds, protectedOnly, by: ids.next(), now }
+            )
+        ).toMatchObject({ status: 'updated' })
+
+    it.each(['builder', 'owner', 'admin'] as const)(
+        'refuses the %s who names a project that may not use it, before GitHub or what is kept',
+        async (role) => {
+            const owner = person({ [org]: 'owner' })
+            const id = await connect(owner)
+            const web = await project(owner, 'web')
+            const other = await project(owner, 'other')
+            const who = role === 'builder' ? await holding(web, 'builder') : person({ [org]: role })
+            const path = 'branches?project=web&repo=acme/shop'
+
+            await limit(id, [other])
+            // Never asked yet, then kept for who may: neither is answered.
+            const before = asked()
+            expect(await refusal(await list(who, id, path))).toMatchObject({
+                status: 403,
+                code: 'connection.not_allowed'
+            })
+            expect(asked()).toBe(before)
+
+            await values(await list(owner, id, 'branches?project=other&repo=acme/shop'))
+            const kept = asked()
+            expect(await refusal(await list(who, id, path))).toMatchObject({
+                status: 403,
+                code: 'connection.not_allowed'
+            })
+            expect(asked()).toBe(kept)
+        }
+    )
+
+    // A list is of no environment, and an owner or admin who names no project is judged by none.
+    it('lists for the project it allows, and for who names none', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const web = await project(owner, 'web')
+
+        await limit(id, [web], true)
+        expect(await values(await list(owner, id, 'branches?project=web&repo=acme/shop'))).toHaveLength(3)
+        expect(
+            await values(await list(await holding(web, 'builder'), id, 'tags?project=web&repo=acme/shop'))
+        ).toEqual(['v1.0.0'])
+
+        await store.updateConnection(
+            { orgId: org },
+            { id, expectedRowVersion: 2, projectIds: [], by: ids.next(), now }
+        )
+        expect(await values(await list(owner, id, 'repos'))).toHaveLength(2)
+    })
+
+    it('knows nothing of a project that is not there, also for an owner', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        expect(await refusal(await list(owner, id, 'repos?project=nothing'))).toMatchObject({
+            status: 404,
+            code: 'not_found'
+        })
+        expect(asked()).toBe(0)
+    })
+
     it('answers 401 to who is not signed in', async () => {
         const id = await connect(person({ [org]: 'owner' }))
 

@@ -319,7 +319,14 @@ describe("a project's secrets over HTTP", () => {
                 }
             ],
             connections: [
-                { id: api, name: 'api', address: 'https://api.example.com', rowVersion: 1, secrets: [] }
+                {
+                    id: api,
+                    name: 'api',
+                    address: 'https://api.example.com',
+                    rowVersion: 1,
+                    secrets: [],
+                    allowed: true
+                }
             ],
             places: [{ connectionId: api, name: 'API_TOKEN', change: 'allowed' }]
         })
@@ -557,6 +564,74 @@ describe("a project's secrets over HTTP", () => {
         ])
         expect(await names()).toEqual([])
         expect(events).toEqual([])
+    })
+
+    /** Which projects may use the connection, as it was made: its version moves to 2. */
+    const limit = async (projectIds: string[] | null, protectedOnly = false, id = api) =>
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                { id, expectedRowVersion: 1, projectIds, protectedOnly, by: owner.id, now }
+            )
+        ).toMatchObject({ status: 'updated' })
+
+    it('sets no value for a connection the project may not use, and replaces none', async () => {
+        const first = await kept('API_TOKEN')
+        await limit([ids.next()])
+        const seen = { connectionRowVersion: 2 }
+
+        for (const [name, body] of [
+            ['OTHER', seen],
+            ['API_TOKEN', { ...seen, value: 'another', replaces: sawOf(first) }]
+        ] as const) {
+            expect(await code(await put(owner, name, body))).toEqual([403, 'secret.connection_not_allowed'])
+        }
+
+        expect(await names()).toEqual(['API_TOKEN'])
+        expect(events.map((event) => event.type)).toEqual(['secret.written'])
+    })
+
+    // A value is of no environment, so only which projects may use the connection is asked.
+    it('sets one for the project it lists, also for protected environments only', async () => {
+        await limit([project], true)
+
+        expect((await put(owner, 'API_TOKEN', { connectionRowVersion: 2 })).status).toBe(200)
+    })
+
+    it('saves nothing where the project is left off between the checks and the write', async () => {
+        const limiting = build({
+            store: {
+                ...store,
+                async writeProjectSecret(scope, write) {
+                    await limit([])
+
+                    return store.writeProjectSecret(scope, write)
+                }
+            }
+        })
+        const body = { value: MARK, connectionRowVersion: 1, replaces: null }
+
+        expect(await code(await request(owner, 'PUT', at('API_TOKEN'), body, limiting))).toEqual([
+            409,
+            'connection.changed'
+        ])
+        expect(await names()).toEqual([])
+    })
+
+    it('lists and deletes what was kept for a connection the project may no longer use', async () => {
+        const value = await kept('API_TOKEN')
+        const other = await connect('other')
+        await limit([])
+        await limit([], false, other)
+        const connections = async () =>
+            ((await (await list(owner)).json()) as { connections: { id: string; allowed: boolean }[] })
+                .connections
+
+        // The one with nothing kept is not offered at all.
+        expect(await connections()).toEqual([expect.objectContaining({ id: api, allowed: false })])
+
+        expect((await drop(owner, 'API_TOKEN', value)).status).toBe(204)
+        expect(await connections()).toEqual([])
     })
 
     it('is set by those who may list it, and by no other', async () => {

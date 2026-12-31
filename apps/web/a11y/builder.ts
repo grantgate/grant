@@ -271,7 +271,8 @@ export const builderArea: Area = {
                 name: 'Deploy API',
                 address: 'https://deploy.acme.example',
                 rowVersion: 1,
-                secrets: []
+                secrets: [],
+                allowed: true
             }
 
             return state.empty

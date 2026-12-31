@@ -59,7 +59,9 @@ export function ValueAt({
         view.places.find((each) => each.connectionId === connection.id && each.name === name)?.change ??
         'allowed'
     const shared = connection.secrets.includes(name)
-    const run = value ? 'secretRunProject' : shared ? 'secretRunConnection' : 'secretRunNone'
+    const kept = value ? 'secretRunProject' : shared ? 'secretRunConnection' : 'secretRunNone'
+    // Where the project may not use the connection no run sends anything, and only deleting is left.
+    const run = connection.allowed ? kept : 'secretNotAllowed'
     const offered = !archived && change !== 'protected'
     // As the server takes names: a configuration may spell one that no value can be kept under.
     const taken = VAR_NAME.test(name)
@@ -81,25 +83,29 @@ export function ValueAt({
                       })
                     : t('variables.secretNoValue')}
             </p>
-            <p className={run === 'secretRunNone' ? 'fault fault--care' : 'soft'}>{t(`variables.${run}`)}</p>
+            <p className={run === 'secretRunNone' || !connection.allowed ? 'fault fault--care' : 'soft'}>
+                {t(`variables.${run}`)}
+            </p>
             {!archived && change === 'protected' && <p className="soft">{t('variables.secretProtected')}</p>}
             {offered && change === 'step_up' && <p className="soft">{t('variables.secretStepUp')}</p>}
             {!taken && <p className="soft">{t('variables.secretNameRefused')}</p>}
             {offered && taken && (
                 <p className="flex flex-wrap gap-2">
-                    <button
-                        type="button"
-                        ref={set}
-                        className="underline"
-                        disabled={stopped}
-                        aria-label={t(
-                            value ? 'variables.secretReplaceName' : 'variables.secretSetName',
-                            named
-                        )}
-                        onClick={() => setAsked({ what: 'set', connection, value })}
-                    >
-                        {t(value ? 'variables.secretReplace' : 'variables.secretSet')}
-                    </button>
+                    {connection.allowed && (
+                        <button
+                            type="button"
+                            ref={set}
+                            className="underline"
+                            disabled={stopped}
+                            aria-label={t(
+                                value ? 'variables.secretReplaceName' : 'variables.secretSetName',
+                                named
+                            )}
+                            onClick={() => setAsked({ what: 'set', connection, value })}
+                        >
+                            {t(value ? 'variables.secretReplace' : 'variables.secretSet')}
+                        </button>
+                    )}
                     {value && (
                         <button
                             type="button"

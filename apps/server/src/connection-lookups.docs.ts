@@ -80,7 +80,7 @@ export const lookup: RouteDoc = {
         }
     ],
     errors: {
-        403: ['auth.forbidden'],
+        403: ['auth.forbidden', 'connection.not_allowed'],
         404: ['lookup.unsupported', 'not_found'],
         409: ['connection.disabled'],
         422: [

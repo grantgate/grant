@@ -6,6 +6,7 @@
 // passkey.
 
 import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
+import { connectionRefusal } from '@grantgate/config-model'
 import { type Clock, type IdGenerator, secretReads, secretUse } from '@grantgate/core'
 import {
     type ConfigStore,
@@ -303,6 +304,9 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         const connections = (await store.listConnections({ orgId: access.orgId })).flatMap((connection) => {
             const manifest = registry.get(connection.kind)
             if (!manifest || !keepsProjectSecrets(manifest)) return []
+            // One the project may not use is offered only for what is kept of it, to be seen and deleted.
+            const allowed = !connectionRefusal(connection, project.id, 'not_judged')
+            if (!allowed && !kept.some((value) => value.connectionId === connection.id)) return []
             const to = manifest.connection?.fields.find((field) => field.sendsSecrets?.includes('*'))
             const address = connection.config[to?.key ?? '']
 
@@ -312,7 +316,8 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
                     name: connection.name,
                     address: typeof address === 'string' ? address : null,
                     rowVersion: connection.rowVersion,
-                    secrets: connection.secrets.map((each) => each.name)
+                    secrets: connection.secrets.map((each) => each.name),
+                    allowed
                 }
             ]
         })
@@ -371,6 +376,18 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
                 ...said('secret.connection_unsupported', {
                     title: 'No secrets for this connection',
                     detail: 'A project keeps no value for this connection. Choose an HTTP request connection.'
+                })
+            })
+        }
+
+        // Deleting stays allowed: what is kept from before is sent nowhere, and can be taken away.
+        if (connectionRefusal(connection, project.id, 'not_judged')) {
+            return problem(c, {
+                status: 403,
+                code: 'secret.connection_not_allowed',
+                ...said('secret.connection_not_allowed', {
+                    title: 'Not for this project',
+                    detail: 'This project may not use this connection, so no value is set for it. Ask an owner or admin of the organization to allow the project.'
                 })
             })
         }

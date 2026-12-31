@@ -1701,6 +1701,7 @@
         "secretRunProject": "A run uses this project’s value.",
         "secretRunConnection": "A run uses the connection’s own secret.",
         "secretRunNone": "A run has nothing to use, so it would fail.",
+        "secretNotAllowed": "This project may no longer use this connection, so no run sends this value. Delete it, or ask an owner or admin of the organization to allow the project.",
         "secretProtected": "It reaches a protected environment, or may, so only a project admin can change it.",
         "secretStepUp": "Changing it asks for your passkey.",
         "secretArchived": "This project is archived, so its secrets cannot be changed.",
@@ -1771,6 +1772,7 @@
             "none": "Without a connection nothing reaches it.",
             "gone": "Nothing reaches it until it has a connection that is there.",
             "off": "The connection is turned off, so nothing reaches it.",
+            "not_allowed": "This project may not use the connection, so nothing reaches it. Choose another, or ask an owner or admin of the organization to allow the project.",
             "other": "The connection is not a {kind} one, so nothing reaches it.",
             "failing": "The last check of the connection found a problem.",
             "unchecked": "The connection has not been checked yet."

@@ -420,6 +420,53 @@ describe('a member’s message', () => {
         expect(text).not.toContain('x'.repeat(80))
     })
 
+    const limit = async (projectIds: string[] | null) =>
+        expect(
+            await store.updateConnection(
+                { orgId },
+                { id: connection.id, expectedRowVersion: 1, projectIds, by: ids.next(), now: NOW }
+            )
+        ).toMatchObject({ status: 'updated' })
+
+    it.each([
+        ['a space', {}],
+        ['a direct message', { direct: true, space: 'spaces/DM1' }]
+    ])('leaves out in %s the projects that may not use the connection', async (_where, asked) => {
+        const web = await project('web')
+        const api = await project('api')
+
+        await release(web, 'v1.0.0')
+        await release(api, 'v2.0.0')
+        await limit([api.id])
+
+        const { text } = await ask(asked)
+
+        expect(text).toContain('v2.0.0')
+        expect(text).not.toContain('v1.0.0')
+        expect(text).not.toContain('web')
+    })
+
+    it.each([
+        [
+            'a space',
+            {},
+            'No project posts cards to this space through this connection (archived projects, and those that may not use this connection, are left out).'
+        ],
+        [
+            'a direct message',
+            { direct: true, space: 'spaces/DM1' },
+            'No project has a published configuration yet (archived projects, and those that may not use this connection, are left out).'
+        ]
+    ])('says in %s that projects were left out for it, where none is left', async (_where, asked, said) => {
+        await release(await project('web'), 'v1.0.0')
+        await limit([])
+
+        const { text } = await ask(asked)
+
+        expect(text).toContain(said)
+        expect(text).not.toContain('v1.0.0')
+    })
+
     it('tells owners and admins of failing connections, and no one else', async () => {
         member('admin@acme.test', { role: 'admin' })
         await project('web')

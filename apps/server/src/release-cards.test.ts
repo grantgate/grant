@@ -711,6 +711,61 @@ describe('release cards', () => {
         expect(await cards(release)).toMatchObject([{ lastEvent: 'release.failed', seq: 2 }])
     })
 
+    /** Who may use the connection the channel posts through, as an owner or admin of the organization sets it. */
+    const limit = async (projectIds: string[] | null, protectedOnly = false) => {
+        const row = await store.getConnection({ orgId: org }, CHAT)
+
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                {
+                    id: CHAT,
+                    expectedRowVersion: row?.rowVersion as number,
+                    projectIds,
+                    protectedOnly,
+                    by: 'u-1',
+                    now
+                }
+            )
+        ).toMatchObject({ status: 'updated' })
+    }
+    const refused = {
+        code: 'card_not_sent',
+        message: expect.stringContaining('The project may not use the connection of channel releases')
+    }
+
+    it('posts no card through a connection the project may not use, and says so', async () => {
+        await publish()
+        await limit([ids.next()])
+        const release = await announce()
+
+        await expect(run(release)).rejects.toMatchObject(refused)
+        expect(sent).toEqual([])
+        expect(await cards(release)).toEqual([])
+    })
+
+    it('edits no card once the project may no longer use its connection', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await limit([])
+        await setStatus(release, 'failed')
+
+        await expect(run(release)).rejects.toMatchObject(refused)
+        expect(sent.map(({ op }) => op)).toEqual(['post'])
+        expect(await cards(release)).toMatchObject([{ lastEvent: 'release.ready', seq: 1 }])
+    })
+
+    // A channel is of no environment: a limit to protected ones says nothing of it.
+    it('posts through a connection that lists the project, also one for protected environments only', async () => {
+        await publish()
+        await limit([project], true)
+
+        await run(await announce())
+
+        expect(sent.map(({ op }) => op)).toEqual(['post'])
+    })
+
     it('posts nothing for a release still building, nor for a project with nothing published', async () => {
         await publish()
         const building = await announce('building')
