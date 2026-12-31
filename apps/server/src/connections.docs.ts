@@ -226,7 +226,12 @@ export const update: RouteDoc = {
     errors: {
         403: ['auth.forbidden', 'auth.step_up_required', 'auth.passkey_required', 'auth.passkey_unavailable'],
         404: ['not_found'],
-        409: ['connection.changed', 'connection.name_taken', 'connection.project_secrets']
+        409: [
+            'connection.changed',
+            'connection.name_taken',
+            'connection.project_secrets',
+            'connection.limits_stop_uses'
+        ]
     }
 }
 

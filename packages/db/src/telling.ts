@@ -184,6 +184,7 @@ const TOLD: Placed = {
     listProjectRoles: 'reads',
     listProjectSecrets: 'reads',
     listProjects: 'reads',
+    projectsKeeping: 'reads',
     listProjectsByChannel: 'reads',
     listReleaseEvents: 'reads',
     listReleases: 'reads',

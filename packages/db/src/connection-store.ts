@@ -155,6 +155,8 @@ export interface ConnectionStore {
     /** By name. */
     listConnections(scope: OrgScope): Promise<ConnectionRow[]>
     getConnection(scope: OrgScope, id: string): Promise<ConnectionRow | undefined>
+    /** The ids of the projects that keep a secret value for this connection, each once, in no order. */
+    projectsKeeping(scope: OrgScope, id: string): Promise<string[]>
     /**
      * By id alone, for `/hooks/{connectionId}`: the address names the connection, and nothing is known of
      * its organization until it is read. Nothing else may read a connection without one.

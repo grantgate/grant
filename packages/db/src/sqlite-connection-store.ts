@@ -166,6 +166,19 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             return row && pickInbound(toRow(row, []))
         },
 
+        async projectsKeeping(scope: OrgScope, id: string) {
+            if (!isUuid(id)) {
+                return []
+            }
+
+            const rows = await db
+                .select({ scope: secret.scope })
+                .from(secret)
+                .where(projectValues(sameId(scope.orgId), sameId(id)))
+
+            return [...new Set(rows.map(({ scope }) => scope.split(':')[1] as string))]
+        },
+
         async listConnectionKinds(scope: OrgScope) {
             const rows = await db
                 .select({

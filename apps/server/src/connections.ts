@@ -27,7 +27,13 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { checkConfig, checkSecrets, checkSentSecrets, movesEverySecret } from './connection-form.ts'
-import { loosens, MAX_LIMIT_PROJECTS, sameProjects } from './connection-limit-writes.ts'
+import {
+    loosens,
+    MAX_LIMIT_PROJECTS,
+    type Stops,
+    sameProjects,
+    stoppedUses
+} from './connection-limit-writes.ts'
 import { type ConnectionLists, connectionLists, lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
@@ -94,7 +100,8 @@ export interface ConnectionRouteOptions {
         | 'readConnectionSecret'
         | 'recordConnectionStatus'
     > &
-        Pick<ConfigStore, 'connectionUsages' | 'findProject' | 'listProjects'> &
+        Pick<ConnectionStore, 'projectsKeeping'> &
+        Pick<ConfigStore, 'connectionUsages' | 'findProject' | 'getPublished' | 'listProjects'> &
         Pick<ProjectRoleStore, 'projectRolesOf'>
     vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
@@ -216,7 +223,14 @@ const updateBody = z.strictObject({
         .describe(
             'With a change of address: how many secret values of projects the refusal said it removes. Refused again when there are another number by now.'
         ),
-    ...limitFields
+    ...limitFields,
+    confirmStoppedUses: z
+        .string()
+        .max(64)
+        .optional()
+        .describe(
+            'With tighter limits: the code the refusal gave with what they stop. Refused again when that is something else by now.'
+        )
 })
 
 /** JSON with every object's keys in order, so two settings that differ only in key order compare equal. */
@@ -471,6 +485,25 @@ export function connectionRoutes(
                 protectedOnly: { before: before.protectedOnly, after: after.protectedOnly }
             }),
             ...callerOf(c, clientIp)
+        })
+    }
+
+    /** Nothing was saved: tighter limits stop what is published, which the request did not say it knew of. */
+    const stopsUses = (c: Context, { stops, confirm }: { stops: Stops; confirm: string }) => {
+        // Those past what was read are counted too, and said apart in `stops`.
+        const projects = stops.projects.length + stops.unread
+
+        return problem(c, {
+            status: 409,
+            code: 'connection.limits_stop_uses',
+            ...said('connection.limits_stop_uses', {
+                params: { projects, unread: stops.unread, confirm },
+                title: 'Projects would stop using it',
+                detail: `Saving this would stop what projects have published from going through this connection, so nothing was saved (projects: ${projects}, of which too many to look into, and so only possible: ${stops.unread}).`,
+                hint: `To save anyway, send the change again with "confirmStoppedUses": "${confirm}".`
+            }),
+            stops,
+            confirm
         })
     }
 
@@ -816,6 +849,15 @@ export function connectionRoutes(
             const refusal = await stepUpRefusal(options.auth, session.user.id, what, 'send it again')
 
             return problem(c, wordedStepUp(refusal, 'limits'))
+        }
+
+        const stops =
+            lists || protects
+                ? await stoppedUses(store, { orgId }, current.id, projects, current, limits)
+                : undefined
+
+        if (stops && stops.confirm !== body.value.confirmStoppedUses) {
+            return stopsUses(c, stops)
         }
 
         // Sent as it is stored, it is not a change: the last test still holds.
