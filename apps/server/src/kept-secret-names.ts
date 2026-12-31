@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Which secret names a value is kept of for a project, by connection: what publishing warns by (CFG-208).
+// What publishing is told of the secrets kept for a project, by connection: the names there is a value of
+// (CFG-208), and what may be said of the project's own values (CFG-719).
 
-import type { ConnectionStore, ProjectSecretStore } from '@grantgate/db'
+import type { OwnSecret } from '@grantgate/core'
+import type { ConnectionStore, ProjectSecretStore, RunReadStore } from '@grantgate/db'
 import { keepsProjectSecrets } from './connection-form.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 
@@ -33,6 +35,47 @@ export const keptSecretNames =
                 const names = new Set([...connection.secrets, ...theirs].map(({ name }) => name))
 
                 return [[connection.id, names] as const]
+            })
+        )
+    }
+
+export type OwnSecretValues = (
+    orgId: string,
+    projectId: string
+) => Promise<ReadonlyMap<string, ReadonlyMap<string, OwnSecret>>>
+
+/** The values the project keeps of its own: who set each and when, and its fingerprint. Never a value. */
+export const ownSecretValues =
+    (
+        store: Pick<ConnectionStore, 'listConnections'> &
+            Pick<ProjectSecretStore, 'listProjectSecrets'> &
+            Pick<RunReadStore, 'listUserIdentities'>,
+        registry: ConnectorRegistry = CONNECTORS
+    ): OwnSecretValues =>
+    async (orgId, projectId) => {
+        const own = await store.listProjectSecrets({ orgId }, projectId)
+        if (own.length === 0) return new Map()
+
+        const connections = await store.listConnections({ orgId })
+        const writers = await store.listUserIdentities(own.flatMap(({ updatedBy }) => updatedBy ?? []))
+        // An account with no name is named by an address it has proved, as a card names one.
+        const names = new Map(writers.map(({ id, name, email }) => [id, name.trim() || (email ?? undefined)]))
+
+        return new Map(
+            connections.flatMap((connection) => {
+                const manifest = registry.get(connection.kind)
+                if (!manifest || !keepsProjectSecrets(manifest)) return []
+
+                const values = own
+                    .filter((value) => value.connectionId === connection.id)
+                    .map(({ name, updatedBy, updatedAt, fingerprint }) => {
+                        const setBy = updatedBy ? names.get(updatedBy) : undefined
+                        const said = { connection: connection.name, setBy, setAt: updatedAt, fingerprint }
+
+                        return [name, said] as const
+                    })
+
+                return [[connection.id, new Map(values)] as const]
             })
         )
     }

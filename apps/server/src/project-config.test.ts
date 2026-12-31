@@ -2301,6 +2301,78 @@ describe('projects and their configuration over HTTP', () => {
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
+        it('warns at validate, publish and approve of a project’s value production would newly send', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            seatMember(store, { id: ids.next(), userId: admin.id, organizationId: org, role: 'admin' })
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'http',
+                name: 'Deploy API',
+                config: { baseUrl: 'https://api.example.com' },
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            // Set while no action reached production with it.
+            const projectId = (await store.findProject(org, 'web'))?.id as string
+            const secret = {
+                id: ids.next(),
+                name: 'API_TOKEN',
+                version: 1,
+                ciphertext: 'v1.nonce.value',
+                wrappedDek: 'v1.nonce.dek',
+                kekId: 'a1b2c3d4e5f60718',
+                fingerprint: '0a1b2c3d'
+            }
+            const kept = { projectId, connectionId: connection, connectionRowVersion: 1, secret }
+            await store.writeProjectSecret({ orgId: org }, { ...kept, by: owner.id, now })
+            const sending = (change: (document: Record<string, any>) => void = () => {}) => {
+                const document = withProduction()
+                const auth = { type: 'bearer', secret: '{{ secrets.API_TOKEN }}' }
+                const executor = { kind: 'http.request', connection, config: { path: '/deploy', auth } }
+                document.actions[0].executor = executor
+                delete document.actions[0].result
+                change(document)
+                return document
+            }
+            const told = async (response: Response) =>
+                ((await response.json()) as { warnings: { code: string; message: string }[] }).warnings
+                    .filter(({ code }) => code === 'CFG-719')
+                    .map(({ message }) => message)
+            const warning = [
+                expect.stringContaining(
+                    'value of `API_TOKEN` for the connection `Deploy API`. owner set it on 2026-12-09 10:00 UTC (fingerprint `0a1b2c3d`)'
+                )
+            ]
+
+            expect((await write(owner, sending())).status).toBe(201)
+            expect(await told(await call(owner, 'POST', '/web/config/validate'))).toEqual(warning)
+            const unread = await publish(owner, await tagOf(owner), false)
+            expect(unread.status).toBe(422)
+            expect(await told(unread)).toEqual(warning)
+
+            const submitted = await publish(owner, await tagOf(owner))
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const etag = await tagOf(admin)
+            const unseen = await decide(admin, revisionId, 'approve', etag)
+            expect(unseen.status).toBe(422)
+            expect(await told(unseen)).toEqual(warning)
+            const seen = { acknowledgeWarnings: true }
+            expect((await decide(admin, revisionId, 'approve', etag, seen)).status).toBe(200)
+
+            // Published as protected, it is not told of again.
+            const relabeled = sending((document) => {
+                document.actions[0].label = 'Ship it'
+            })
+            expect((await write(owner, relabeled, undefined, 'web', revisionId)).status).toBe(201)
+            expect(await told(await call(owner, 'POST', '/web/config/validate'))).toEqual([])
+        })
+
         it('publishes a checked draft the caller has read, and serves it', async () => {
             const owner = person('owner')
             await create(owner)

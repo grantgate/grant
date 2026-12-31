@@ -64,6 +64,7 @@ export {
     checkConfig,
     checkRules,
     DEFAULT_GUARDRAILS,
+    type OwnSecret,
     type PreparedPublish,
     preparePublish,
     type RuleProblem
