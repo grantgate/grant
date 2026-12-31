@@ -156,22 +156,33 @@ export interface ChangeSummary {
     touchesProtected: boolean
 }
 
+/**
+ * The protected scope of configurations taken together: the environments any of them marks as protected, and
+ * the actions of any of them that are there for one.
+ */
+export function protectedScope(configs: readonly ProjectConfig[]) {
+    const environments = new Set(
+        configs
+            .flatMap((config) => config.environments)
+            .filter((env) => env.protected)
+            .map((env) => env.id)
+    )
+    const actions = configs
+        .flatMap((config) => config.actions)
+        .filter((action) => action.availability.environments.some((id) => environments.has(id)))
+
+    return { environments, actions }
+}
+
 /** Summary stored with a revision (10 §7.2 `change_summary`). */
 export function summarizeChanges(
     changes: readonly Change[],
     before: ProjectConfig | undefined,
     after: ProjectConfig
 ): ChangeSummary {
-    const protectedEnvs = new Set(
-        [...(before?.environments ?? []), ...after.environments]
-            .filter((env) => env.protected)
-            .map((env) => env.id)
-    )
-    const sensitiveActions = new Set(
-        [...(before?.actions ?? []), ...after.actions]
-            .filter((action) => action.availability.environments.some((id) => protectedEnvs.has(id)))
-            .map((action) => action.id)
-    )
+    const scope = protectedScope(before ? [before, after] : [after])
+    const protectedEnvs = scope.environments
+    const sensitiveActions = new Set(scope.actions.map((action) => action.id))
     const sensitiveRules = new Set(
         [...(before?.rules ?? []), ...after.rules]
             .filter((rule) =>

@@ -86,6 +86,17 @@ export function createPgProjectSecretStore(db: PgDb): ProjectSecretStore {
                         return 'not_found' as const
                     }
 
+                    // Held too, so that the project is not archived before this write is in.
+                    const [owner] = await tx
+                        .select({ archivedAt: project.archivedAt })
+                        .from(project)
+                        .where(and(eq(project.id, write.projectId), eq(project.orgId, orgId)))
+                        .for('share')
+
+                    if (owner?.archivedAt) {
+                        return 'archived' as const
+                    }
+
                     if (held.rowVersion !== write.connectionRowVersion) {
                         return 'stale' as const
                     }

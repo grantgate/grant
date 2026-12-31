@@ -217,6 +217,7 @@ function described(event: AuditEvent): {
                     ...(event.secretsRemoved && { secretsRemoved: event.secretsRemoved })
                 }
             }
+        case 'secret.written':
         case 'secret.deleted':
             return {
                 orgId: event.orgId,

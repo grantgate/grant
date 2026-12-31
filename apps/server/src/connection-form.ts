@@ -3,7 +3,7 @@
 // settings it has, of the type it says, and the secrets it keeps. Empty settings are left out, as a form
 // left blank means; anything else that does not fit is refused with what to change.
 
-import type { ConnectionField, ConnectionManifest } from '@grantgate/connector-sdk'
+import type { ConnectionField, ConnectionManifest, ConnectorManifest } from '@grantgate/connector-sdk'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface FormIssue {
@@ -222,6 +222,18 @@ export const movesEverySecret = (
     connection.fields.some(
         (field) =>
             field.sendsSecrets?.includes('*') && canonical(before[field.key]) !== canonical(after[field.key])
+    )
+
+/**
+ * Whether a project can keep values of its own for this connector's connections: its actions read secrets of
+ * names their authors choose, and a setting says where every secret is sent (`*`). A change of that setting
+ * is what removes a project's values: without one, nothing would.
+ */
+export const keepsProjectSecrets = (manifest: ConnectorManifest) =>
+    Boolean(
+        manifest.connection?.otherSecrets &&
+            manifest.connection.fields.some((field) => field.sendsSecrets?.includes('*')) &&
+            manifest.executors?.some((executor) => executor.mapping.secretsAllowed === 'headers_auth')
     )
 
 /**

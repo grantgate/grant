@@ -174,6 +174,22 @@ describe.each(harnesses)('ProjectSecretStore on %s', (_name, make) => {
         expect(await names()).toEqual(['TOKEN'])
     })
 
+    scenario('changes nothing of an archived project, which is still read', async () => {
+        const token = sealed('TOKEN')
+
+        await write(token)
+        await store.setProjectArchived(org, shop, true, clock.now())
+
+        expect(await write(sealed('NEW'))).toBe('archived')
+        expect(await write(sealed('TOKEN', 2, token.id))).toBe('archived')
+        expect((await read('TOKEN'))?.secret).toEqual(token)
+        expect(await names()).toEqual(['TOKEN'])
+        expect(await write(sealed('NEW'), { projectId: docs })).toBe('written')
+
+        await store.setProjectArchived(org, shop, false, clock.now())
+        expect(await write(sealed('NEW'))).toBe('written')
+    })
+
     scenario('reaches the same value by ids in capitals', async () => {
         const token = sealed('TOKEN')
         const up = { projectId: shop.toUpperCase(), connectionId: api.toUpperCase() }

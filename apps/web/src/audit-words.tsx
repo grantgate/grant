@@ -54,6 +54,7 @@ export const AUDIT_GROUPS: ReadonlyArray<{
             'connection.created',
             'connection.updated',
             'connection.deleted',
+            'secret.written',
             'secret.deleted',
             'token.created',
             'token.revoked',
@@ -98,6 +99,7 @@ export const AUDIT_SENTENCE_KEYS = {
     'connection.created': 'sentence.connectionCreated',
     'connection.updated': 'sentence.connectionUpdated',
     'connection.deleted': 'sentence.connectionDeleted',
+    'secret.written': 'sentence.secretWritten',
     'secret.deleted': 'sentence.secretDeleted',
     'token.created': 'sentence.tokenCreated',
     'token.revoked': 'sentence.tokenRevoked',
@@ -136,6 +138,7 @@ export const AUDIT_ACTION_LABELS = {
     'connection.created': 'actions.connectionCreated',
     'connection.updated': 'actions.connectionUpdated',
     'connection.deleted': 'actions.connectionDeleted',
+    'secret.written': 'actions.secretWritten',
     'secret.deleted': 'actions.secretDeleted',
     'token.created': 'actions.tokenCreated',
     'token.revoked': 'actions.tokenRevoked',
@@ -580,6 +583,7 @@ export function AuditSentence({
         case 'connection.deleted':
             values = { actor, connection: <ConnectionName item={item} t={t} /> }
             break
+        case 'secret.written':
         case 'secret.deleted':
             values = { actor, secret: <SecretName item={item} t={t} /> }
             break

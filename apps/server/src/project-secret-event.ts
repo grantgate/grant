@@ -4,13 +4,13 @@
 import type { Caller } from './client-ip.ts'
 
 export type ProjectSecretEvent = {
-    type: 'secret.deleted'
+    type: 'secret.written' | 'secret.deleted'
     orgId: string
     projectId: string
     secretId: string
     connectionId: string
     name: string
-    /** The version removed. */
+    /** The version written, or removed. */
     version: number
     fingerprint: string
     actor: string
