@@ -12,7 +12,7 @@ import {
     nullRulesOutTrue,
     type WorkBudget
 } from '@grantgate/expression'
-import type { Words } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import { type TooLarge, tooLargeToRead } from './action-rules.ts'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
@@ -369,7 +369,9 @@ export function routeEvent(
                     : // Not the engine's words: whatever it is, only its class is kept.
                       {
                           errorName: classOf(error),
-                          message: 'The route condition met an unexpected error.'
+                          ...said('route.unexpected_error', {
+                              message: 'The route condition met an unexpected error.'
+                          })
                       })
             })
 

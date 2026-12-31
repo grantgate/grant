@@ -274,7 +274,13 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
                 status: 'ready',
                 fields: { image: 'registry.test/web:1.0.0', artifact: 'https://acme.test/web.zip' }
             },
-            warnings: [{ field: 'tag', message: 'tag is not a field of this release type and was ignored' }]
+            warnings: [
+                {
+                    field: 'tag',
+                    message: 'tag is not a field of this release type and was ignored',
+                    words: { id: 'release.field_unknown', params: { field: 'tag' } }
+                }
+            ]
         })
         expect(await releaseOf('web', 'v1.0.0')).toMatchObject({
             source: 'manual',
@@ -389,7 +395,8 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
                 {
                     field: 'notes',
                     message:
-                        'notes is required before the release can be ready: it stays building until you create it again with it'
+                        'notes is required before the release can be ready: it stays building until you create it again with it',
+                    words: { id: 'release.field_waits', params: { field: 'notes', by: 'hand' } }
                 }
             ]
         })

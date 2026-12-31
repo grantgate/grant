@@ -3,12 +3,19 @@
 
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import { type RouteTrial, TRIED_EVENTS, tryRoutes } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { type ConfigToolPorts, configInvalid, configurableProject, triedConfig } from './config-tools.ts'
+import {
+    type ConfigToolPorts,
+    configInvalid,
+    configurableProject,
+    INVALID,
+    triedConfig
+} from './config-tools.ts'
 import { problem } from './problem.ts'
 import { CONFIG_BODY_LIMIT } from './project-config.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -140,7 +147,10 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
                 if (!parsed.config) {
                     return configInvalid(
                         c,
-                        'The document cannot be read as a configuration, so no route was tried. Fix these errors first.',
+                        said('config.invalid.route_document', {
+                            title: INVALID,
+                            detail: 'The document cannot be read as a configuration, so no route was tried. Fix these errors first.'
+                        }),
                         parsed.issues
                     )
                 }

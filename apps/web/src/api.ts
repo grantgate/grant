@@ -168,6 +168,8 @@ export interface RuleTest {
     /** The latest releases, newest first; none where only the problems were asked for. */
     releases: TestedRelease[]
     warnings: string[]
+    /** What names each of `warnings`, in their order. */
+    warningWords?: Array<Words | null>
 }
 
 /** What one release type makes of a tag: the version it reads, or why it does not take it. */
@@ -194,6 +196,7 @@ export interface TestedTag extends TagRead {
 
 export interface TagTest {
     warning?: string
+    warningWords?: Joined
     results: TestedTag[]
 }
 
@@ -449,7 +452,7 @@ export interface NewRelease {
 export interface CreatedRelease {
     outcome: 'created' | 'unchanged' | 'updated' | 'status_changed' | 'reannounced'
     release: ReleaseView
-    warnings: Array<{ field: string; message: string }>
+    warnings: Array<{ field: string; message: string; words?: Words }>
 }
 
 /** A change as the server shows it: what it says is text from outside. */

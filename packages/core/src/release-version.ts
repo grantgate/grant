@@ -10,10 +10,18 @@ import {
     type ReleaseType
 } from '@grantgate/config-model'
 import { compilingFreely, type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
+import { said, type Words } from '@grantgate/words'
 
 /** The type's version settings cannot be used as they are: the announce reports the type, not a bug. */
 export class VersionFormatError extends Error {
     override name = 'VersionFormatError'
+    /** What names the message. */
+    readonly words: Words
+
+    constructor(message: string, words: Words) {
+        super(message)
+        this.words = words
+    }
 }
 
 export type VersionSpec = ReleaseType['version']
@@ -138,7 +146,7 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
 
     if (!parsed.ok) {
         // Publish refuses such a format; one published before that rule cannot be read either.
-        throw new VersionFormatError(`calverFormat ${parsed.message}`)
+        throw new VersionFormatError(`calverFormat ${parsed.message}`, parsed.words)
     }
 
     const tokens = parsed.parts.flatMap((part) => ('token' in part ? [part.token] : []))
@@ -221,9 +229,11 @@ function regex(tag: string, pattern: string): ReleaseVersion | undefined {
 
     if (!names.includes('major') && !names.includes('value')) {
         // Publish checks the text of the pattern; RE2 is the one that knows which groups it really has.
-        throw new VersionFormatError(
-            'version pattern has no named group major or value, such as (?P<major>\\d+)'
-        )
+        const { message, words } = said('release.version_group', {
+            message: 'version pattern has no named group major or value, such as (?P<major>\\d+)'
+        })
+
+        throw new VersionFormatError(message, words)
     }
 
     const groups = re2Groups(tag, pattern)

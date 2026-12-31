@@ -12,6 +12,7 @@ import {
     type ReleaseVersion,
     versionCaptures
 } from '@grantgate/core'
+import { type Joined, said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -21,6 +22,7 @@ import {
     type ConfigToolPorts,
     configInvalid,
     configurableProject,
+    INVALID,
     TRIED_CONFIGS,
     triedConfig
 } from './config-tools.ts'
@@ -81,26 +83,43 @@ type Asked = z.infer<typeof testBody>
  * The source to ask matching about, and what to say of the one asked for. No sender of `api` or `manual` says
  * how a build ended, so that is left out; and a source that nothing sends is said to create nothing.
  */
-function asSent(asked: Asked['source']): { source: Asked['source']; warning?: string } {
-    if (!isSentKind(asked.kind)) {
-        return {
-            source: asked,
-            warning: `Grant does not detect releases from \`${asked.kind}\` yet: no release is created from this source, whichever type takes the tag.`
-        }
+function asSent(asked: Asked['source']): {
+    source: Asked['source']
+    warning?: string
+    warningWords?: Joined
+} {
+    const warned = (source: Asked['source'], notes: Array<{ message: string; words: Words }>) => ({
+        source,
+        ...(notes.length > 0 && {
+            warning: notes.map(({ message }) => message).join(' '),
+            warningWords: { message: notes.map(({ words }) => words) }
+        })
+    })
+    const { kind } = asked
+
+    if (!isSentKind(kind)) {
+        return warned(asked, [
+            said('release.tag_test.undetected', {
+                params: { kind },
+                message: `Grant does not detect releases from \`${kind}\` yet: no release is created from this source, whichever type takes the tag.`
+            })
+        ])
     }
     const { conclusion, ...source } = asked
-    const sender = asked.kind === 'api' ? 'An announcement' : 'A release made by hand'
+    const sender = kind === 'api' ? 'An announcement' : 'A release made by hand'
     const fields = unsentFields(source).map((field) => `\`${field}\``)
-    const said = [
-        ...(conclusion ? [`${sender} says no \`conclusion\`, so it was left out of this test.`] : []),
-        ...(fields.length > 0
-            ? [
-                  `${sender} names no ${fields.join(' or ')}: no release is created from this source. Test without ${fields.join(' and ')} to see what happens.`
-              ]
-            : [])
-    ]
+    const unsaid = () =>
+        said('release.tag_test.conclusion', {
+            params: { sender: kind },
+            message: `${sender} says no \`conclusion\`, so it was left out of this test.`
+        })
+    const unnamed = () =>
+        said('release.tag_test.fields', {
+            params: { sender: kind, fields },
+            message: `${sender} names no ${fields.join(' or ')}: no release is created from this source. Test without ${fields.join(' and ')} to see what happens.`
+        })
 
-    return { source, ...(said.length > 0 && { warning: said.join(' ') }) }
+    return warned(source, [...(conclusion ? [unsaid()] : []), ...(fields.length > 0 ? [unnamed()] : [])])
 }
 
 const refusalOf = ({ code, message, words, hint }: AnnounceError) => ({
@@ -221,7 +240,7 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
             }
             testing = true
             const results: z.infer<typeof api.tagResult>[] = []
-            const { source, warning } = asSent(body.value.source)
+            const { source, warning, warningWords } = asSent(body.value.source)
 
             try {
                 // A publish judges these: a draft has had none, and matching would compile them however many
@@ -232,7 +251,10 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 if (tooLarge) {
                     return configInvalid(
                         c,
-                        'The patterns that match a tag are over what a configuration may have, so no tag was tested against the draft. Correct this first, or send "config": "published" to test what is published.',
+                        said('config.invalid.tag_patterns', {
+                            title: INVALID,
+                            detail: 'The patterns that match a tag are over what a configuration may have, so no tag was tested against the draft. Correct this first, or send "config": "published" to test what is published.'
+                        }),
                         [tooLarge]
                     )
                 }
@@ -257,7 +279,7 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
             return c.json({
                 config,
                 revisionId,
-                ...(warning && { warning }),
+                ...(warning && { warning, warningWords }),
                 results
             } satisfies z.infer<typeof api.tested>)
         }

@@ -5,6 +5,7 @@
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ReleaseView } from '../api.ts'
+import { kept } from '../said.tsx'
 import type { Created, FormType } from './release-form.ts'
 
 const OUTCOME_KEY = {
@@ -59,7 +60,7 @@ export function CreatedNote({
                     {warnings.map((warning) => (
                         <li key={`${warning.field} ${warning.message}`}>
                             {fields.find(({ key }) => key === warning.field)?.label ?? warning.field}:{' '}
-                            {warning.message}
+                            {kept(warning.words, 'message', warning.message)}
                         </li>
                     ))}
                 </ul>

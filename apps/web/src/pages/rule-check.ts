@@ -382,6 +382,7 @@ export function useRuleCheck(
                     const tried = {
                         releases: said.releases,
                         warnings: said.warnings,
+                        warningWords: said.warningWords,
                         document: now.builder.document,
                         sample: sentSample,
                         refusedCode,

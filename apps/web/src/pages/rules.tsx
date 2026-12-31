@@ -15,6 +15,7 @@ import type { DraftWord } from '../draft-saver.ts'
 import { HelpButton } from '../help-button.tsx'
 
 import { failingNote, ruleName, ruleSentence, rulesOf } from '../rule-words.ts'
+import { kept } from '../said.tsx'
 import { countsOf, type RuleHits } from '../tried.ts'
 import { type Builder, useBuilder } from './configure.tsx'
 import { OrderButtons, useOrder } from './order-buttons.tsx'
@@ -181,9 +182,9 @@ export function ProjectRules() {
                 </ol>
             )}
             {counts &&
-                tried?.warnings.map((warning) => (
+                tried?.warnings.map((warning, at) => (
                     <p key={warning} className="soft">
-                        {warning}
+                        {kept(tried.warningWords?.[at], 'message', warning)}
                     </p>
                 ))}
             {order.status}

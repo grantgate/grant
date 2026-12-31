@@ -13,7 +13,7 @@ import { ApiError, retryUnlessRefused, type TagVersion, type TestedTag } from '.
 import { joinAnd } from '../builder-words.ts'
 import { member, strings } from '../draft-document.ts'
 import { arrivalsOf, typeItems, typeName } from '../release-type-facts.ts'
-import { Finding } from '../said.tsx'
+import { Finding, kept } from '../said.tsx'
 import { type BranchSplit, tagVerdict, type Verdict } from '../tag-verdict.ts'
 import { ErrorNote } from '../ui.tsx'
 import { useBuilder } from './configure.tsx'
@@ -297,7 +297,9 @@ export function TagTester({ type }: { type: Item }) {
                     </span>
                 </p>
             )}
-            {test.data?.warning && <p className="soft">{test.data.warning}</p>}
+            {test.data?.warning && (
+                <p className="soft">{kept(test.data.warningWords, 'message', test.data.warning)}</p>
+            )}
             {broken !== undefined ? (
                 <Note tone="error" title={t('releaseTypes.broken')}>
                     <p>

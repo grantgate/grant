@@ -612,6 +612,58 @@ describe('the tag tester', () => {
         expect(said()).not.toContain(first.message)
     })
 
+    it("says why a published configuration cannot be read, the server's reasons marked as English", async () => {
+        await chooseLocale('th', false)
+        releases(['mobile-v2', 'mobile'])
+        const why = 'schemaVersion 9 is newer than this server supports (1)'
+        const detail = `This Grant cannot read the published configuration of project web (schemaVersion 9): ${why}`
+        server.tagTest = () =>
+            problem(409, {
+                code: 'config.unreadable',
+                detail,
+                hint: 'Upgrade Grant.',
+                words: { id: 'config.unreadable.published', params: { project: 'web', version: 9, why } }
+            })
+        await open()
+
+        const quoted = [...main().querySelectorAll('[lang="en"]')].find((each) => each.textContent === why)
+        expect(quoted?.parentElement?.textContent).toContain(`(schemaVersion 9) ไม่ได้: ${why}`)
+        expect(main().textContent).toContain('ให้อัปเกรด Grant')
+        expect(main().textContent).not.toContain(detail)
+        await chooseLocale('en', false)
+    })
+
+    const conclusion: Joined = {
+        message: [{ id: 'release.tag_test.conclusion', params: { sender: 'api' } }]
+    }
+    it.each([
+        [conclusion, 'การแจ้ง Release ไม่ได้บอก `conclusion`', null],
+        [undefined, 'No sender says a conclusion.', 'en']
+    ])(
+        'says in Thai what the source asked about cannot send, else as English',
+        async (words, shown, lang) => {
+            await chooseLocale('th', false)
+            releases(['mobile-v2', 'mobile'])
+            server.tagTest = (body) =>
+                new Response(
+                    JSON.stringify({
+                        warning: 'No sender says a conclusion.',
+                        ...(words && { warningWords: words }),
+                        results: body.tags.map(alone)
+                    }),
+                    { headers: { 'content-type': 'application/json' } }
+                )
+            await open()
+
+            const warning = [...main().querySelectorAll('.tagtest p.soft')].find((each) =>
+                each.textContent?.includes(shown)
+            )
+            expect(warning).toBeDefined()
+            expect(warning?.querySelector('[lang]')?.getAttribute('lang') ?? null).toBe(lang)
+            await chooseLocale('en', false)
+        }
+    )
+
     it('is said in Thai', async () => {
         await chooseLocale('th', false)
         releases(['mobile-v2', 'mobile'])

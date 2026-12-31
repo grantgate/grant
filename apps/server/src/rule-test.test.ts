@@ -318,6 +318,7 @@ describe('testing the rules of a draft', () => {
             }))
         )
         expect(body.warnings).toEqual([expect.stringContaining('archived')])
+        expect(body.warningWords).toEqual([{ id: 'project.archived.rules_test' }])
     })
 
     it('asks nothing of the actions of an archived project, which would leave releases unjudged', async () => {
@@ -362,6 +363,28 @@ describe('testing the rules of a draft', () => {
             http: 422,
             body: { code: 'release.no_matching_type' }
         })
+    })
+
+    it('names each warning of a sample, in the order of the warnings', async () => {
+        const document = await withRules([patch])
+        const [type] = document.releaseTypes as [ProjectConfig['releaseTypes'][number]]
+        const field = { label: 'A field', type: 'text', required: false, default: null }
+        type.fields = [
+            { ...field, key: 'image', required: true },
+            { ...field, key: 'note', default: '{{ release.tag | nope }}' }
+        ] as unknown as typeof type.fields
+        type.lifecycle = { ...type.lifecycle, readyOn: 'fields_complete' }
+
+        const { body } = await tried({ document, sample: { tag: 'v9.0.1' } })
+
+        expect(body.warnings).toEqual([
+            expect.stringContaining('default could not render: '),
+            expect.stringContaining('image is required before')
+        ])
+        expect(body.warningWords).toEqual([
+            { id: 'release.default_not_rendered', params: { why: expect.any(String) } },
+            { id: 'release.field_waits', params: { field: 'image', by: 'announce' } }
+        ])
     })
 
     it('tries the latest ten releases of the types the rules apply to, or of those named', async () => {
@@ -634,7 +657,7 @@ describe('testing the rules of a draft', () => {
         expect(await tried({ config: 'published' })).toMatchObject({ http: 422 })
         expect(await tried({ document: { schemaVersion: SCHEMA_VERSION } })).toMatchObject({
             http: 422,
-            body: { code: 'config.invalid' }
+            body: { code: 'config.invalid', words: { id: 'config.invalid.rule_document' } }
         })
         expect(await tried(`{"document": "${'x'.repeat(520 * 1024)}"}`)).toMatchObject({
             http: 413,
@@ -658,7 +681,11 @@ describe('testing the rules of a draft', () => {
 
         expect(await tried({ document, sample: { tag: 'v1.0.0' } })).toMatchObject({
             http: 422,
-            body: { code: 'config.invalid', errors: [{ code: 'CFG-409' }] }
+            body: {
+                code: 'config.invalid',
+                words: { id: 'config.invalid.sample_patterns' },
+                errors: [{ code: 'CFG-409' }]
+            }
         })
         // Without one, no tag is matched and there is nothing to compile.
         expect((await tried({ document })).http).toBe(200)

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 import { SAMPLE_REFUSALS, sample } from './dry-run.docs.ts'
 import { issue } from './project-config.docs.ts'
+import { words } from './words.docs.ts'
 
 export const testRulesBody = z.strictObject({
     document: z
@@ -135,7 +136,10 @@ export const rulesTested = z.strictObject({
         ),
     warnings: z
         .array(z.string())
-        .describe('What announcing the sample would warn of, and that the project is archived.')
+        .describe('What announcing the sample would warn of, and that the project is archived.'),
+    warningWords: z
+        .array(words.nullable())
+        .describe('What names each of `warnings`, in their order; null where one has no id.')
 })
 
 export const testRules: RouteDoc = {

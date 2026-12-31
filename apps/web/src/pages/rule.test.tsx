@@ -18,6 +18,7 @@ import {
     waitInAct
 } from './project-pages.fixtures.tsx'
 import {
+    answer,
     box,
     choose,
     control,
@@ -97,6 +98,24 @@ describe('the page of a rule in Thai, after a check', () => {
         const faults = [...main().querySelectorAll('.fault')]
         expect(faults).not.toEqual([])
         expect(faults.flatMap((each) => [...each.querySelectorAll('[lang="en"]')])).toEqual([])
+    })
+
+    it('says the warnings of a test in the language shown', async () => {
+        server.ruleTest = () =>
+            answer(200, {
+                rules: [],
+                releases: [],
+                warnings: ['The project is archived.'],
+                warningWords: [{ id: 'project.archived.rules_test' }]
+            })
+        await open()
+        await waitInAct(() => new Promise((resolve) => setTimeout(resolve, TYPING_MS + 100)))
+        await settle()
+        await chooseLocale('th')
+        await settle()
+
+        expect(page()).toContain('โปรเจกต์นี้ Archive อยู่')
+        expect(page()).not.toContain('The project is archived.')
     })
 
     // The list a narrow screen shows is put together from what the fields say.

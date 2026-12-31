@@ -174,7 +174,7 @@ describe('trying the routes of a draft', () => {
         expect(await tried({ ...ready, event: 'environment.frozen' })).toMatchObject({ http: 422 })
         expect(await tried({ document: { schemaVersion: SCHEMA_VERSION }, ...ready })).toMatchObject({
             http: 422,
-            body: { code: 'config.invalid' }
+            body: { code: 'config.invalid', words: { id: 'config.invalid.route_document' } }
         })
         expect(await tried(`{"document": "${'x'.repeat(520 * 1024)}"}`)).toMatchObject({
             http: 413,

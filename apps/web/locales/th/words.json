@@ -681,6 +681,9 @@
             "secret": {
                 "title": "โปรเจกต์ถูก Archive แล้ว",
                 "detail": "โปรเจกต์ {slug} ถูก Archive จึงเปลี่ยน Secret ไม่ได้ กู้คืนโปรเจกต์ก่อน"
+            },
+            "rules_test": {
+                "message": "โปรเจกต์นี้ Archive อยู่ หน้า Release จะไม่เสนอและไม่แนะนำอะไรจนกว่าจะกู้คืน จึงไม่มีอะไรถูกแนะนำที่นี่"
             }
         },
         "slug_taken": {
@@ -1669,6 +1672,11 @@
                 "title": "อ่านรุ่นนี้ไม่ได้",
                 "detail": "schemaVersion {version} ใหม่กว่าที่เซิร์ฟเวอร์นี้รองรับ ({supported}) ให้อัปเกรด Grant เพื่ออ่าน",
                 "hint": "ให้อัปเกรด Grant หรือเปรียบเทียบรุ่นอื่น"
+            },
+            "published": {
+                "title": "อ่านการตั้งค่าที่ Publish ไว้ไม่ได้",
+                "detail": "Grant นี้อ่านการตั้งค่าที่ Publish ไว้ของโปรเจกต์ {project} (schemaVersion {version}) ไม่ได้: {why}",
+                "hint": "ถ้าการตั้งค่าใหม่กว่า Grant ให้อัปเกรด Grant ถ้าไม่ใช่ ให้ Publish การตั้งค่าอีกครั้ง"
             }
         },
         "draft_open": {
@@ -1696,6 +1704,26 @@
             "compare": {
                 "title": "การตั้งค่ามีข้อผิดพลาด",
                 "detail": "อ่านฉบับร่างเป็นการตั้งค่าไม่ได้ จึงเปรียบเทียบไม่ได้ ให้แก้ข้อผิดพลาดเหล่านี้ก่อน"
+            },
+            "tried": {
+                "title": "การตั้งค่ามีข้อผิดพลาด",
+                "detail": "อ่านฉบับร่างเป็นการตั้งค่าไม่ได้ จึงลองอะไรกับฉบับร่างนี้ไม่ได้ ให้แก้ข้อผิดพลาดเหล่านี้ก่อน"
+            },
+            "tag_patterns": {
+                "title": "การตั้งค่ามีข้อผิดพลาด",
+                "detail": "pattern ที่ใช้จับคู่ Tag เกินกว่าที่การตั้งค่าหนึ่งมีได้ จึงยังไม่ได้ทดสอบ Tag ใดกับฉบับร่าง ให้แก้ก่อน หรือส่ง \"config\": \"published\" เพื่อทดสอบสิ่งที่ Publish ไว้"
+            },
+            "sample_patterns": {
+                "title": "การตั้งค่ามีข้อผิดพลาด",
+                "detail": "pattern ที่ใช้จับคู่ Tag เกินกว่าที่การตั้งค่าหนึ่งมีได้ จึงยังไม่ได้สร้างตัวอย่าง ให้แก้ก่อน หรือไม่ต้องใส่ตัวอย่าง"
+            },
+            "route_document": {
+                "title": "การตั้งค่ามีข้อผิดพลาด",
+                "detail": "อ่านเอกสารนี้เป็นการตั้งค่าไม่ได้ จึงยังไม่ได้ลอง Route ใด ให้แก้ข้อผิดพลาดเหล่านี้ก่อน"
+            },
+            "rule_document": {
+                "title": "การตั้งค่ามีข้อผิดพลาด",
+                "detail": "อ่านเอกสารนี้เป็นการตั้งค่าไม่ได้ จึงยังไม่ได้ลอง Rule ใด ให้แก้ข้อผิดพลาดเหล่านี้ก่อน"
             }
         },
         "submitted": {
@@ -3487,6 +3515,63 @@
     "release": {
         "unusable_part": {
             "message": "{part, select, tag {tag pattern} version {version pattern} other {รายการ branch}} ของ Release type {type} ใช้ไม่ได้:"
+        },
+        "version_group": {
+            "message": "version pattern ไม่มี named group `major` หรือ `value` เช่น (?P<major>\\d+)"
+        },
+        "default_not_rendered": {
+            "message": "สร้างค่าเริ่มต้นไม่ได้: {why}"
+        },
+        "tag_test": {
+            "undetected": {
+                "message": "Grant ยังตรวจหา Release จาก `{kind}` ไม่ได้ จึงไม่มี Release ถูกสร้างจากแหล่งนี้ ไม่ว่า Release type ใดจะรับ Tag"
+            },
+            "conclusion": {
+                "message": "{sender, select, api {การแจ้ง Release } other {Release ที่สร้างด้วยมือ}}ไม่ได้บอก `conclusion` การทดสอบนี้จึงตัดค่านี้ออก"
+            },
+            "fields": {
+                "message": "{sender, select, api {การแจ้ง Release } other {Release ที่สร้างด้วยมือ}}ไม่ได้ระบุ {fields} จึงไม่มี Release ถูกสร้างจากแหล่งนี้ ให้ทดสอบโดยไม่ใส่ {fields} เพื่อดูว่าจะเกิดอะไร"
+            }
+        },
+        "field_waits": {
+            "message": "{field} ต้องมีค่าก่อน Release จึงจะพร้อม จะเป็น building ไปจนกว่า{by, select, hand {จะสร้างอีกครั้งโดยใส่ค่านี้} other {การแจ้งจะส่งค่านี้มา}}"
+        },
+        "default_unfit": {
+            "long": {
+                "message": "ค่าเริ่มต้นต้องยาวไม่เกิน {max} ตัวอักษร"
+            },
+            "unsafe": {
+                "message": "ค่าเริ่มต้นต้องไม่มีอักขระควบคุมหรือ Unicode ที่เสีย"
+            },
+            "url": {
+                "message": "ค่าเริ่มต้นต้องเป็น URL แบบ https://"
+            },
+            "number": {
+                "message": "ค่าเริ่มต้นต้องเป็นตัวเลข"
+            },
+            "enum": {
+                "message": "ค่าเริ่มต้นต้องเป็นหนึ่งใน {options}"
+            },
+            "image_ref": {
+                "message": "ค่าเริ่มต้นต้องเป็น image reference เช่น registry.example.com/acme/web:v1.4.2 หรือ acme/web@sha256:… คือชื่อตัวพิมพ์เล็ก ตามด้วย Tag หรือ digest หรือทั้งสองอย่าง"
+            },
+            "json_size": {
+                "message": "ค่าเริ่มต้นต้องเป็น JSON ขนาดไม่เกิน {kb} KB"
+            },
+            "json_unsafe": {
+                "message": "ค่าเริ่มต้นต้องไม่มีอักขระ U+0000 หรือ Unicode ที่เสีย"
+            },
+            "datetime": {
+                "message": "ค่าเริ่มต้นต้องเป็นเวลาแบบ RFC 3339 ที่มี Z หรือ offset"
+            }
+        },
+        "field_unknown": {
+            "message": "{field} ไม่ใช่ field ของ Release type นี้ จึงไม่ได้ใช้"
+        }
+    },
+    "route": {
+        "unexpected_error": {
+            "message": "เงื่อนไขของ Route เจอข้อผิดพลาดที่ไม่ได้คาดไว้"
         }
     }
 }
