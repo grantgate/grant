@@ -5,7 +5,7 @@ summary: Turns the draft into the next revision, which new releases and runs use
 related: [revision.approval, revision.draft]
 ---
 
-Grant checks the draft first. **Errors** have to be fixed. **Warnings** do not stop you, but you tick that you have read them.
+Grant checks the draft first. **Errors** have to be fixed. **Warnings** do not stop you, but you tick that you have read them. A value the project set for itself that a protected environment would newly be sent is listed apart, with a tick of its own.
 
 Once published, the revision is what Grant uses: releases announced after that are read by it, and new runs start from it.
 

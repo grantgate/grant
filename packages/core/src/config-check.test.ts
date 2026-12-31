@@ -819,7 +819,7 @@ describe('a project’s own value that a protected action would newly send (CFG-
             'actions[deploy].executor.config.headers',
             'actions[deploy].executor.config.auth.secret'
         ])
-        expect(found[0]?.message).toContain('an account that can no longer be named set it')
+        expect(found[0]?.message).toContain('An account that can no longer be named set it')
 
         const broken = reading(['production'], (document) => {
             document.actions[0].label = '{{'

@@ -55,6 +55,8 @@ export type SettingsErrorWord =
     | 'config.error.pendingHint'
     | 'config.error.warnings'
     | 'config.error.warningsHint'
+    | 'config.error.values'
+    | 'config.error.valuesHint'
     | 'config.error.rebaseStarting'
     | 'config.error.rebaseStartingHint'
     | 'config.error.rebaseApproving'

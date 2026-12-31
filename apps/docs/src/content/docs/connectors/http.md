@@ -41,7 +41,11 @@ of the connection's own secret of the name. No other project is affected.
 - **A value written before it was protected** may be anyone’s who could set it then, and it is what production
   would be sent. Validating, publishing and approving warn of it (`CFG-719`) where an action that can reach a
   protected environment would newly read the project’s value: they say who set it, when, and its fingerprint.
-  Read that before acknowledging. The warning is not repeated once the configuration is published.
+  Anyone can change their own name, so read it as what the account calls itself. Who may manage access to the
+  project (project admins, and owners and admins of the organization) is told its email address too, where the
+  account has proved it.
+  Publishing and approving ask for these to be confirmed by themselves, apart from other warnings, and again
+  where a value has changed since. The warning is not repeated once the configuration is published.
 - **The audit log** records `secret.written` and `secret.deleted` with the name, connection, version and
   fingerprint.
 

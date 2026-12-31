@@ -57,7 +57,7 @@ export { DEFAULT_GUARDRAILS } from '@grantgate/config-model'
 export interface OwnSecret {
     /** The name of the connection it goes through. */
     connection: string
-    /** Who set it, where the account can still be named. */
+    /** Who set it, as a sentence names them before “set it on”, where the account can still be named. */
     setBy: string | undefined
     setAt: Date
     fingerprint: string
@@ -658,7 +658,7 @@ function newlySent(
             if (!value || was?.of(through, name).protected) continue
 
             const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
-            const by = value.setBy ?? 'an account that can no longer be named'
+            const by = value.setBy ?? 'An account that can no longer be named'
             const why = `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`${once}. ${by} set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
 
             found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))

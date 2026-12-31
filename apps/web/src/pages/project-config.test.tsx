@@ -749,6 +749,170 @@ describe('a project configuration', () => {
         expect(container.textContent).toContain('Published as revision 1.')
     })
 
+    const newlySent = {
+        code: 'CFG-719',
+        severity: 'warning',
+        path: 'actions[deploy].executor.config.headers',
+        message: 'Would send the project’s own value of `TOKEN`'
+    }
+    const noChannel = { code: 'CFG-711', severity: 'warning', path: 'project', message: 'No channel' }
+    const checkedWith = (warnings: unknown[], confirmProductionValues = 'code-1') => ({
+        valid: true,
+        errors: [],
+        warnings,
+        confirmProductionValues
+    })
+    const ticks = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    const tick = (at: number) => act(async () => ticks()[at]?.click())
+    const published = () => sent('POST', '/config/publish').map((request) => request.body)
+
+    it('lists newly sent values apart, above the rest, with a tick that says so to exactly those', async () => {
+        server.draft = draftAt(1)
+        server.check = checkedWith([noChannel, newlySent])
+        await render('/projects/web')
+        await press('Check')
+
+        const said = container.textContent ?? ''
+        const title = 'A protected environment would newly be sent these values of the project’s own'
+        expect(said).toContain(title)
+        expect(said.indexOf(title)).toBeLessThan(said.indexOf('Warnings'))
+        expect(said.indexOf('own value of `TOKEN`')).toBeLessThan(said.indexOf('No channel'))
+        expect(ticks()).toHaveLength(2)
+
+        // The tick to the warnings says nothing of the values.
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.unconfirmed_values',
+                detail: 'Read those warnings.',
+                warnings: [noChannel, newlySent],
+                confirmProductionValues: 'code-1'
+            }
+        }
+        await tick(1)
+        await press('Publish')
+        expect(published()).toEqual([{ acknowledgeWarnings: true }])
+        expect(alert()).toContain('There are values to confirm.')
+
+        server.publish = 'published'
+        await tick(0)
+        await press('Publish')
+        expect(published()[1]).toEqual({ acknowledgeWarnings: true, confirmProductionValues: 'code-1' })
+    })
+
+    it('takes a tick to the values for nothing else', async () => {
+        server.draft = draftAt(1)
+        server.check = checkedWith([noChannel, newlySent])
+        await render('/projects/web')
+        await press('Check')
+        await tick(0)
+        await press('Publish')
+
+        expect(published()).toEqual([{ acknowledgeWarnings: false, confirmProductionValues: 'code-1' }])
+    })
+
+    it('forgets the tick to the values once the text they were told of changes', async () => {
+        server.draft = draftAt(1)
+        server.check = checkedWith([newlySent])
+        await render('/projects/web')
+        await press('Check')
+        await tick(0)
+        await type(editor(), '{"v": "another"}')
+        await press('Check')
+
+        expect(ticks()[0]?.checked).toBe(false)
+    })
+
+    it('does not send again after a passkey what was refused before a tick was taken back', async () => {
+        server.passkey = true
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        server.check = checkedWith([newlySent])
+        await render('/projects/web')
+        await tick(0)
+        server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }
+        await press('Approve and publish')
+        expect(inked()).toEqual(['Confirm with your passkey'])
+        await tick(0)
+
+        expect(button('Confirm with your passkey')).toBeUndefined()
+    })
+
+    it('takes the one tick there is where newly sent values are all there is', async () => {
+        server.draft = draftAt(1)
+        server.check = checkedWith([newlySent])
+        await render('/projects/web')
+        await press('Check')
+
+        expect(ticks()).toHaveLength(1)
+        expect(container.textContent).not.toContain('I have read the warnings')
+        await tick(0)
+        await press('Publish')
+
+        expect(published()).toEqual([{ acknowledgeWarnings: false, confirmProductionValues: 'code-1' }])
+    })
+
+    it.each(['draft', 'pending_approval'] as const)(
+        'lists the values with no tick while errors stop the %s',
+        async (status) => {
+            server.draft = { ...draftAt(4), status, editors: ['u-author'] }
+            server.check = {
+                valid: false,
+                errors: [{ code: 'CFG-204', severity: 'error', path: 'actions', message: 'Unknown type' }],
+                warnings: [newlySent]
+            }
+            await render('/projects/web')
+            if (status === 'draft') await press('Check')
+
+            expect(container.textContent).toContain('own value of `TOKEN`')
+            expect(ticks()).toEqual([])
+        }
+    )
+
+    it('asks again where the values are others than were ticked', async () => {
+        server.draft = draftAt(1)
+        server.check = checkedWith([newlySent])
+        await render('/projects/web')
+        await press('Check')
+        await tick(0)
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.unconfirmed_values',
+                detail: 'Read those warnings.',
+                warnings: [{ ...newlySent, message: 'Would send another value of `TOKEN`' }],
+                confirmProductionValues: 'code-2'
+            }
+        }
+        await press('Publish')
+
+        expect(container.textContent).toContain('another value of `TOKEN`')
+        expect(ticks()[0]?.checked).toBe(false)
+        server.publish = 'published'
+        await press('Publish')
+        expect(published()[1]).toEqual({ acknowledgeWarnings: false })
+    })
+
+    it('does not let an approver approve until the values are ticked', async () => {
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        server.check = checkedWith([newlySent, noChannel])
+        await render('/projects/web')
+        const approve = () => button('Approve and publish') as HTMLButtonElement
+
+        await tick(1)
+        expect(approve().disabled).toBe(true)
+        await tick(0)
+        expect(approve().disabled).toBe(false)
+        await tick(1)
+        expect(approve().disabled).toBe(true)
+        await tick(1)
+        await press('Approve and publish')
+
+        expect(sent('POST', '/revisions/r-1/approve')[0]?.body).toEqual({
+            acknowledgeWarnings: true,
+            confirmProductionValues: 'code-1'
+        })
+    })
+
     it.each([
         ['approving', 'pending_approval', 'Approve and publish', '/revisions/r-1/approve'],
         ['publishing', 'draft', 'Publish', '/config/publish']

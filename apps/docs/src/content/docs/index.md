@@ -135,7 +135,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Validating, publishing and approving warn where a protected environment would newly be sent a value the
   project keeps of its own (`CFG-719`): an action that can reach it reads the name through a connection, and
   the published configuration did not protect that name there. The warning says who set the value, when, and
-  its fingerprint. Like every warning, it is acknowledged, not refused.
+  its fingerprint. An account chooses its own name, so who may manage access to the project is told the
+  account's email address too. It is confirmed apart from the other warnings: the dashboard lists it above them with a tick
+  of its own, and publishing and approving over the API take `confirmProductionValues`, the code given with
+  those warnings. Without it, or once what would be sent has changed, the answer is
+  `422 config.unconfirmed_values`. `acknowledgeWarnings` is asked for the other warnings only.
 - A connection can be [limited](/connections/) to some projects, or to sending only to protected
   environments. Validating, publishing and approving refuse a configuration that newly names a connection the
   project may not use

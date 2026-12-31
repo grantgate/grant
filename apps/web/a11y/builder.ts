@@ -180,6 +180,16 @@ const draft = (state: State) => ({
 })
 
 const done = { state: 'done' as const, skippable: false }
+/** A value of the project's own that a publish would newly send (CFG-719). */
+const newlySent = {
+    code: 'CFG-719',
+    severity: 'warning' as const,
+    path: 'actions[deploy].executor.config.headers',
+    pointer: ['actions', 0, 'executor', 'config', 'headers'],
+    message:
+        'This action can reach a protected environment, and would send the project’s own value of `DEPLOY_KEY`.'
+}
+
 const counted = (count: number) => ({ count, unhealthy: [], refused: null })
 
 export const builderArea: Area = {
@@ -216,6 +226,14 @@ export const builderArea: Area = {
             warnings: [],
             summary,
             requiresApproval: false
+        })),
+        endpoint('POST', 'projects/shop/config/validate', checked, () => ({
+            valid: true as const,
+            errors: [],
+            warnings: [newlySent],
+            summary,
+            requiresApproval: false,
+            confirmProductionValues: '0a1b2c3d'
         })),
         endpoint('GET', 'projects/shop/config/revisions', history, () => ({
             items: [{ revisionId: 'r-0', number: 1, status: 'published' as const, publishedAt: AT }],
@@ -371,6 +389,13 @@ export const builderArea: Area = {
     ],
     scenes: [
         { name: 'project', path: '/projects/shop', ready: 'main textarea' },
+        {
+            name: 'project values to confirm',
+            path: '/projects/shop',
+            ready: 'main textarea',
+            act: press('#configuration-check'),
+            after: 'main input[type="checkbox"]'
+        },
         { name: 'configure', path: '/projects/shop/configure', ready: has('Smoke test') },
         { name: 'environments', path: '/projects/shop/configure/environments', ready: has('Staging') },
         {
