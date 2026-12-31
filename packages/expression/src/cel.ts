@@ -16,6 +16,7 @@
 //   a function registered without charge() for more than its arguments weigh is an uncharged path, and
 //   costs.test.ts lists every one there is.
 
+import { said, type Words } from '@grantgate/words'
 import { type ASTNode, Environment } from '@marcbachmann/cel-js'
 import { REFUSED, refusedCall } from './calls.ts'
 import {
@@ -48,7 +49,7 @@ import {
     timeOfDay,
     withinLargest
 } from './functions.ts'
-import { ExpressionError, type Issue, issue } from './issues.ts'
+import { ExpressionError, type Issue, issue, type Written } from './issues.ts'
 import { checkPattern, MAX_PATTERN } from './re2-library.ts'
 import { CONVERSIONS, LITERALS, ownMethod, registerStrict, STRICT_NAMES } from './strict.ts'
 
@@ -92,8 +93,8 @@ const PROTOTYPE = '__proto__'
 /** Room for what renaming adds, so that LIMITS are on what was written. */
 const COMPILED_LIMITS = { maxAstNodes: LIMITS.astNodes * 3, maxDepth: 500 }
 
-const ONE_GLOB = '`pathsChanged()` takes one glob, as a string'
-const NO_PATHS = '`release.changedPaths` is not a list'
+const ONE_GLOB = said('EXP-121.glob', { message: '`pathsChanged()` takes one glob, as a string' })
+const NO_PATHS = said('EXP-121.paths', { message: '`release.changedPaths` is not a list' })
 /** Which argument of these calls is text. */
 const TEXT_ARGUMENT = new Map([
     ['matches', 1],
@@ -124,7 +125,9 @@ function compiledGlob(glob: string, pattern: string, compile: () => unknown): vo
     if (pattern.length > MAX_PATTERN) {
         const limit = `the pattern it makes may be at most ${MAX_PATTERN} characters`
 
-        throw new ExpressionError('EXP-403', `\`${glob}\` is too long a glob: ${limit}; write a shorter one`)
+        const message = `\`${glob}\` is too long a glob: ${limit}; write a shorter one`
+        // The saying leaves the glob out: such a message is always cut in the middle of it.
+        throw new ExpressionError('EXP-403', said('EXP-403.long', { params: { max: MAX_PATTERN }, message }))
     }
 
     try {
@@ -132,7 +135,9 @@ function compiledGlob(glob: string, pattern: string, compile: () => unknown): vo
     } catch (error) {
         if ((error as ExpressionError).code !== 'EXP-130') throw error
 
-        throw new ExpressionError('EXP-403', `\`${glob}\` is not a valid glob`)
+        const message = `\`${glob}\` is not a valid glob`
+
+        throw new ExpressionError('EXP-403', said('EXP-403.glob', { params: { glob }, message }))
     }
 }
 
@@ -311,8 +316,14 @@ function listBound(receiver: Node, walk: Walk): number {
 }
 
 /** A refusal of what was taken once, as published conditions may hold it. */
-const nowRefused = (message: string, node: Node) =>
-    Object.assign(new ExpressionError('EXP-130', message), { node, wasAllowed: true as const })
+const nowRefused = (name: string, node: Node) =>
+    Object.assign(notAllowed(name), { node, wasAllowed: true as const })
+
+const notAllowed = (name: string) => {
+    const message = `\`${name}\` is not allowed`
+
+    return new ExpressionError('EXP-130', said('EXP-130.refused', { params: { name }, message }))
+}
 
 /** Checks the subset and namespaces, and returns the worst-case cost of the node. */
 function inspect(node: Node, walk: Walk): number {
@@ -335,19 +346,25 @@ function inspect(node: Node, walk: Walk): number {
             }
 
             if (name === 'cel' || name.startsWith(RESERVED_PREFIX)) {
-                throw Object.assign(new ExpressionError('EXP-130', `\`${name}\` is not allowed`), { node })
+                throw Object.assign(notAllowed(name), { node })
             }
 
             if (!isNamespace(name)) {
-                throw Object.assign(new ExpressionError('EXP-110', `Unknown identifier \`${name}\``), {
-                    node
-                })
+                const message = `Unknown identifier \`${name}\``
+
+                throw Object.assign(
+                    new ExpressionError('EXP-110', said('EXP-110', { params: { name }, message })),
+                    {
+                        node
+                    }
+                )
             }
 
             if (!allows(walk.context, name) || name === 'secrets') {
-                throw Object.assign(new ExpressionError('EXP-111', `\`${name}\` is not available here`), {
-                    node
-                })
+                const message = `\`${name}\` is not available here`
+                const written = said('EXP-111.name', { params: { name }, message })
+
+                throw Object.assign(new ExpressionError('EXP-111', written), { node })
             }
 
             return 1
@@ -357,13 +374,14 @@ function inspect(node: Node, walk: Walk): number {
             const [, key] = node.args as [Node, Node | string]
 
             if ((typeof key === 'string' ? key : literal(key)) === PROTOTYPE) {
-                throw nowRefused(`\`${PROTOTYPE}\` is not allowed`, node)
+                throw nowRefused(PROTOTYPE, node)
             }
 
             return 1 + children(node.args)
         }
         case '.?':
         case '[?]':
+            // Not reached while the library parses no optional syntax: it has no words.
             throw Object.assign(
                 new ExpressionError('EXP-130', 'Optional syntax is not allowed; use has() and null'),
                 { node }
@@ -372,7 +390,7 @@ function inspect(node: Node, walk: Walk): number {
             const [name, args] = node.args as [string, Node[]]
 
             if (name.startsWith(RESERVED_PREFIX)) {
-                throw Object.assign(new ExpressionError('EXP-130', `\`${name}()\` is not allowed`), { node })
+                throw Object.assign(notAllowed(`${name}()`), { node })
             }
 
             const refused = refusedCall(name, 'function')
@@ -389,13 +407,10 @@ function inspect(node: Node, walk: Walk): number {
                 }
 
                 if (!allows(walk.context, 'release')) {
-                    throw Object.assign(
-                        new ExpressionError(
-                            'EXP-111',
-                            '`pathsChanged()` reads the release, which is not available here'
-                        ),
-                        { node }
-                    )
+                    const message = '`pathsChanged()` reads the release, which is not available here'
+                    const written = said('EXP-111.paths_changed', { message })
+
+                    throw Object.assign(new ExpressionError('EXP-111', written), { node })
                 }
 
                 // One glob match per changed path.
@@ -409,7 +424,7 @@ function inspect(node: Node, walk: Walk): number {
 
             // No method of `grant_` was ever taken.
             if (name.startsWith(RESERVED_PREFIX)) {
-                throw Object.assign(new ExpressionError('EXP-130', `\`.${name}()\` is not allowed`), { node })
+                throw Object.assign(notAllowed(`.${name}()`), { node })
             }
 
             const refused = refusedCall(name, 'method')
@@ -429,19 +444,17 @@ function inspect(node: Node, walk: Walk): number {
 
             if (COMPREHENSIONS.has(name) && isNode(args[0]) && args[0].op === 'id') {
                 if (walk.depth >= LIMITS.comprehensionDepth) {
-                    throw Object.assign(
-                        new ExpressionError(
-                            'EXP-130',
-                            `Comprehensions nested deeper than ${LIMITS.comprehensionDepth} are not allowed`
-                        ),
-                        { node }
-                    )
+                    const max = LIMITS.comprehensionDepth
+                    const message = `Comprehensions nested deeper than ${max} are not allowed`
+                    const written = said('EXP-130.nested', { params: { max }, message })
+
+                    throw Object.assign(new ExpressionError('EXP-130', written), { node })
                 }
 
                 const variable = args[0].args as string
 
                 if (variable.startsWith(RESERVED_PREFIX)) {
-                    throw nowRefused(`\`${variable}\` is not allowed`, node)
+                    throw nowRefused(variable, node)
                 }
 
                 const iterations = listBound(receiver, walk)
@@ -526,6 +539,12 @@ const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>(
     ].map(([name, index, check]) => [name, [index, check]])
 )
 
+const textOnly = (name: string) => {
+    const message = `\`${name}()\` takes a string`
+
+    return said('EXP-121.text', { params: { name }, message })
+}
+
 /** A literal that is certainly no text. */
 const noText = (node: Node | undefined) =>
     node?.op === 'list' || node?.op === 'map' || (node?.op === 'value' && typeof node.args !== 'string')
@@ -538,9 +557,9 @@ function checkLiteralArguments(name: string, args: Node[]): void {
     const textAt = TEXT_ARGUMENT.get(name)
 
     if (textAt !== undefined && noText(args[textAt])) {
-        const said = name === 'pathsChanged' ? ONE_GLOB : `\`${name}()\` takes a string`
+        const written = name === 'pathsChanged' ? ONE_GLOB : textOnly(name)
 
-        throw Object.assign(new ExpressionError('EXP-121', said), { node: args[textAt] })
+        throw Object.assign(new ExpressionError('EXP-121', written), { node: args[textAt] })
     }
 
     const [index, validate] = LITERAL_CHECKS.get(name) ?? []
@@ -588,7 +607,9 @@ function past(source: string, from: number, token: string, also = ''): number {
     const at = skip(source, from, also)
 
     if (!source.startsWith(token, at)) {
-        throw new ExpressionError('EXP-100', 'The expression cannot be read; write it more simply')
+        const message = 'The expression cannot be read; write it more simply'
+
+        throw new ExpressionError('EXP-100', said('EXP-100.unreadable', { message }))
     }
 
     return at + token.length
@@ -746,7 +767,7 @@ function durationFirst(value: unknown): boolean {
     )
 }
 
-const advice = (message: string): Issue => ({ code: 'EXP-124', severity: 'warning', message })
+const advice = (written: Written): Issue => ({ ...issue('EXP-124', written), severity: 'warning' })
 
 const LIBRARY_CODES: Record<string, string> = {
     division_by_zero: 'EXP-201',
@@ -766,8 +787,20 @@ const LIBRARY_CODES: Record<string, string> = {
  * A message may repeat a number or a text of any length. A long number is cut short, and a long message in
  * the middle: what is wrong is often said after what it quotes.
  */
-const short = (said: string) =>
-    said.replace(/\d{40,}/g, (digits) => `${digits.slice(0, 20)}…`).replace(/^(.{100}).+(.{100})$/su, '$1…$2')
+const short = (text: string) =>
+    text.replace(/\d{40,}/g, (digits) => `${digits.slice(0, 20)}…`).replace(/^(.{100}).+(.{100})$/su, '$1…$2')
+
+/** A message cut short keeps its words only where every name they hold is still in what is left of it. */
+function cutDown(message: string, words: Words | undefined) {
+    const cut = short(message)
+    const whole =
+        cut === message ||
+        Object.values(words?.params ?? {})
+            .flat()
+            .every((value) => typeof value !== 'string' || cut.includes(value))
+
+    return { message: cut, words: whole ? words : undefined }
+}
 
 /**
  * Library errors become EXP issues. Ranges are kept only for errors in the source as written: after
@@ -779,11 +812,12 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     ) as (ExpressionError & { node?: Node }) | undefined
 
     if (found) {
-        const said = issue(found.code, short(found.message), found.node ? range(found.node) : undefined)
+        const where = found.node ? range(found.node) : undefined
+        const read = issue(found.code, cutDown(found.message, found.words), where)
 
         const { wasAllowed, together } = found
 
-        return { ...said, ...(wasAllowed && { wasAllowed }), ...(together && { together }) }
+        return { ...read, ...(wasAllowed && { wasAllowed }), ...(together && { together }) }
     }
 
     const {
@@ -793,14 +827,15 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
         range: where
     } = error as { code?: string; message?: string; summary?: string; range?: Issue['range'] }
     const mapped = /maxAstNodes|maxDepth/.test(message) ? 'EXP-141' : (LIBRARY_CODES[code] ?? fallback)
-    const said = summary ?? message.split('\n')[0] ?? message
+    const told = summary ?? message.split('\n')[0] ?? message
     // What a user wrote, in a message about what was compiled. The library names the argument that was
     // inserted into pathsChanged() as well, which nobody wrote.
-    const text = said.startsWith("found no matching overload for 'grant_paths_changed(")
+    const text = told.startsWith("found no matching overload for 'grant_paths_changed(")
         ? ONE_GLOB
-        : said.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
+        : told.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
+    const written = typeof text === 'string' ? short(text) : text
 
-    return issue(mapped, short(text), original && where ? { start: where.start, end: where.end } : undefined)
+    return issue(mapped, written, original && where ? { start: where.start, end: where.end } : undefined)
 }
 
 /** Workers and browsers have performance.now(); fall back to Date where they do not. */
@@ -852,7 +887,10 @@ export function compileCel(source: string, context: ContextId): Compiled {
 
 function compileUncached(source: string, context: ContextId): Compiled {
     if (source.length > LIMITS.sourceChars) {
-        return { issues: [issue('EXP-140', `Expression is longer than ${LIMITS.sourceChars} characters`)] }
+        const max = LIMITS.sourceChars
+        const message = `Expression is longer than ${max} characters`
+
+        return { issues: [issue('EXP-140', said('EXP-140', { params: { max }, message }))] }
     }
 
     try {
@@ -860,11 +898,13 @@ function compileUncached(source: string, context: ContextId): Compiled {
         const cost = inspect(parsed, { context, bound: new Set(), depth: 0 })
 
         if (!(cost <= LIMITS.cost)) {
-            const said = issue('EXP-142', `Expression may exceed the cost budget (${cost} > ${LIMITS.cost})`)
+            const max = LIMITS.cost
+            const message = `Expression may exceed the cost budget (${cost} > ${max})`
+            const over = issue('EXP-142', said('EXP-142', { params: { cost, max }, message }))
             const before = inspect(parsed, { context, bound: new Set(), depth: 0, asBefore: true })
 
             // Published while it was counted as less: a transfer only warns of it.
-            return { issues: [before > LIMITS.cost ? said : { ...said, wasAllowed: true }] }
+            return { issues: [before > LIMITS.cost ? over : { ...over, wasAllowed: true }] }
         }
 
         let compiled: ReturnType<Environment['parse']>
@@ -885,11 +925,13 @@ function compileUncached(source: string, context: ContextId): Compiled {
         const wrong = givenNoText(compiled.ast)
 
         if (wrong) {
-            return { issues: [issue('EXP-121', `\`${wrong}()\` takes a string`)] }
+            return { issues: [issue('EXP-121', textOnly(wrong))] }
         }
 
         if (BOOLEAN_CONTEXTS.includes(context) && checked.type !== 'bool' && checked.type !== 'dyn') {
-            return { issues: [issue('EXP-122', short(`Expression must return bool, not ${checked.type}`))] }
+            const { message, words } = notBool(checked.type as string)
+
+            return { issues: [issue('EXP-122', cutDown(message, words))] }
         }
 
         markProgram(compiled.ast)
@@ -904,14 +946,20 @@ function compileUncached(source: string, context: ContextId): Compiled {
             ...(groupedOtherwise(source, parsed)
                 ? [
                       advice(
-                          'CEL reads `a == b < c` as `(a == b) < c`, Grant as `a == (b < c)`: add parentheses'
+                          said('EXP-124.grouping', {
+                              message:
+                                  'CEL reads `a == b < c` as `(a == b) < c`, Grant as `a == (b < c)`: add parentheses'
+                          })
                       )
                   ]
                 : []),
             ...(durationFirst(compiled.ast)
                 ? [
                       advice(
-                          'A sum that starts with a duration is taken for a duration: where the other value is a time, write that first, as in `now + duration("1h")`'
+                          said('EXP-124.duration', {
+                              message:
+                                  'A sum that starts with a duration is taken for a duration: where the other value is a time, write that first, as in `now + duration("1h")`'
+                          })
                       )
                   ]
                 : [])
@@ -958,7 +1006,7 @@ function findOversized(
     value: unknown,
     path: string,
     depth: number
-): { path: string; size: number; bound: number; unit: string } | undefined {
+): { path: string; size: number; bound: number; unit: 'characters' | 'items' } | undefined {
     if (typeof value === 'string') {
         return value.length > MAX_STRING
             ? { path, size: value.length, bound: MAX_STRING, unit: 'characters' }
@@ -1023,9 +1071,17 @@ function bounded(context: ContextId, activation: Record<string, unknown>) {
 
     if (!oversized) return { scoped }
 
-    const why = `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}; give it fewer`
+    const { path, size, unit, bound } = oversized
+    const message = `Cost budget exceeded: \`${path}\` has ${size} ${unit}, more than ${bound}; give it fewer`
+    const why = said('EXP-203.oversized', { params: { path, size, unit, bound }, message })
 
-    return { error: { ...issue('EXP-203', why), oversized: oversized.path } }
+    return { error: { ...issue('EXP-203', why), oversized: path } }
+}
+
+const notBool = (type: string) => {
+    const message = `Expression must return bool, not ${type}`
+
+    return said('EXP-122', { params: { type }, message })
 }
 
 function run(
@@ -1044,7 +1100,7 @@ function run(
         const ms = clock.now() - started
 
         if (BOOLEAN_CONTEXTS.includes(program.context) && typeof value !== 'boolean') {
-            return { error: issue('EXP-122', `Expression must return bool, not ${typeof value}`), ms }
+            return { error: issue('EXP-122', notBool(typeof value)), ms }
         }
 
         return { value, ms }
@@ -1077,10 +1133,7 @@ export function conditionsOn(
         const { program, issues } = compileCel(source, context)
 
         if (!program) {
-            throw new ExpressionError(
-                issues[0]?.code ?? 'EXP-100',
-                issues[0]?.message ?? 'Invalid expression'
-            )
+            throw new ExpressionError(issues[0]?.code ?? 'EXP-100', issues[0] ?? 'Invalid expression')
         }
 
         given ??= bounded(context, activation)
@@ -1090,7 +1143,7 @@ export function conditionsOn(
         if (error) {
             const { together, oversized } = error
 
-            throw Object.assign(new ExpressionError(error.code, error.message), { together, oversized })
+            throw Object.assign(new ExpressionError(error.code, error), { together, oversized })
         }
 
         return value as boolean

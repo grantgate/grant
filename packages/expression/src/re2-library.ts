@@ -6,6 +6,7 @@
 // search keeps, and a search without an anchor keeps no more than 32 automata of a pattern's words
 // (Prefilter); and the weights in held() and the count of programBound() still cover what a pattern comes to.
 
+import { said, type Words } from '@grantgate/words'
 import { type Matcher, RE2JS, RE2JSSyntaxException } from 're2js'
 import { payFor, payForSearch } from './compile-cap.ts'
 import { ExpressionError } from './issues.ts'
@@ -33,16 +34,17 @@ let total = 0
  * again: a refusal can take as long as a compile, and many conditions may hold the same one. As many as
  * patterns are kept, each a few KB at the most.
  */
-const refusals = new Map<string, { message: string; reason?: string; wasAllowed?: true }>()
+const refusals = new Map<string, { message: string; words?: Words; reason?: string; wasAllowed?: true }>()
 
 /** Keeps a refusal that the text alone makes: RE2's own, or of a size. */
-function remember(pattern: string, { message, reason, wasAllowed }: ExpressionError): void {
+function remember(pattern: string, { message, words, reason, wasAllowed }: ExpressionError): void {
     if (reason === undefined && !wasAllowed) return
 
     if (refusals.size >= 1000) refusals.delete(refusals.keys().next().value as string)
 
     refusals.set(pattern, {
         message,
+        ...(words && { words }),
         ...(reason !== undefined && { reason }),
         ...(wasAllowed && { wasAllowed })
     })
@@ -256,7 +258,7 @@ export const TOO_LARGE =
 
 const tooLarge = () =>
     Object.assign(
-        new ExpressionError('EXP-130', TOO_LARGE),
+        new ExpressionError('EXP-130', said('EXP-130.too_large', { message: TOO_LARGE })),
         // It was taken before there was a limit.
         { wasAllowed: true as const }
     )
@@ -285,9 +287,12 @@ function compile(pattern: string): Omit<Kept, 'bytes'> {
         }
     } catch (error) {
         const reason = refusal(error, pattern, asked)
-        const said = `\`${pattern}\` is not a valid RE2 regex`
+        const invalid = `\`${pattern}\` is not a valid RE2 regex`
+        const written = reason
+            ? said('EXP-130.regex_reason', { params: { pattern, reason }, message: `${invalid}: ${reason}` })
+            : said('EXP-130.regex', { params: { pattern }, message: invalid })
 
-        throw Object.assign(new ExpressionError('EXP-130', reason ? `${said}: ${reason}` : said), { reason })
+        throw Object.assign(new ExpressionError('EXP-130', written), { reason })
     }
 
     // In case the count from the text was short: nothing larger is kept.
@@ -322,7 +327,9 @@ export const isKept = (pattern: string) => kept.has(pattern)
 function find(pattern: string, glob = false): Kept {
     // Never compiled, so it costs nothing and says what is wrong with it under any cap.
     if (pattern.length > MAX_PATTERN) {
-        throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
+        const message = `Regex is longer than ${MAX_PATTERN} characters`
+
+        throw new ExpressionError('EXP-130', said('EXP-130.long', { params: { max: MAX_PATTERN }, message }))
     }
 
     // Before what is kept is looked at, so that a cap answers the same with it or without.

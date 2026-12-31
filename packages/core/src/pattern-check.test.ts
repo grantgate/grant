@@ -3,6 +3,8 @@ import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
+import { patternCap } from './pattern-cap.ts'
+import { readPatterns } from './pattern-check.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
 const context = {
@@ -185,6 +187,23 @@ describe('CFG-306: a pattern that cannot be read', () => {
         const { errors } = checkConfig(documentOf(pattern), context)
 
         expect(errors.find(({ code }) => code === 'CFG-306')?.words).toEqual({ id: 'CFG-306.too_large' })
+    })
+
+    // A sentence of the engine that no rule above puts its own way is named by the engine's id. A config of
+    // this kind stops at its own limit of 512 characters, so the pattern is given past it.
+    it('names what the engine says of a regex that is too long to be read', () => {
+        const matching = { tagPattern: { syntax: 'regex', value: 'a'.repeat(513) }, branches: [], paths: [] }
+        const long = {
+            releaseTypes: [
+                { matching, version: { scheme: 'semver' }, enrich: { issues: { pattern: null } } }
+            ],
+            actions: []
+        } as never
+        const [refused] = readPatterns(long, true, patternCap()).refused
+
+        expect(refused?.words).toEqual({
+            message: [{ id: 'CFG-306.unreadable' }, { id: 'EXP-130.long', params: { max: 512 } }]
+        })
     })
 
     it('refuses a glob of changed paths, besides saying that paths are not matched yet', () => {

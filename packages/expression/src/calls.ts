@@ -3,6 +3,7 @@
 // called on, so what may be called is listed here: what it and Grant had when this was written, less what is
 // refused on purpose. A name on neither list is refused, one that an update of the library brings included.
 
+import { said } from '@grantgate/words'
 import { ExpressionError } from './issues.ts'
 import { nearestName } from './nearest.ts'
 
@@ -32,18 +33,38 @@ export function refusedCall(name: string, kind: CallKind): ExpressionError | und
     if (CALLABLE[kind].has(name)) return undefined
 
     if (REFUSED[kind].has(name)) {
-        return new ExpressionError('EXP-130', `\`${written(name, kind)}\` is not allowed`)
+        const call = written(name, kind)
+
+        return new ExpressionError(
+            'EXP-130',
+            said('EXP-130.refused', { params: { name: call }, message: `\`${call}\` is not allowed` })
+        )
     }
 
     const near = nearestName(name, CALLABLE[kind])
     const other = kind === 'method' ? 'function' : 'method'
-    let hint = ''
+    const call = written(name, kind)
+    const none = `There is no \`${call}\``
 
     if (near) {
-        hint = `; did you mean \`${written(near, kind)}\`?`
-    } else if (CALLABLE[other].has(name)) {
-        hint = `; write \`${other === 'method' ? `x.${name}()` : `${name}(x)`}\``
+        const meant = written(near, kind)
+        const message = `${none}; did you mean \`${meant}\`?`
+
+        return new ExpressionError(
+            'EXP-121',
+            said('EXP-121.function_meant', { params: { name: call, meant }, message })
+        )
     }
 
-    return new ExpressionError('EXP-121', `There is no \`${written(name, kind)}\`${hint}`)
+    if (CALLABLE[other].has(name)) {
+        const write = other === 'method' ? `x.${name}()` : `${name}(x)`
+        const message = `${none}; write \`${write}\``
+
+        return new ExpressionError(
+            'EXP-121',
+            said('EXP-121.function_other', { params: { name: call, write }, message })
+        )
+    }
+
+    return new ExpressionError('EXP-121', said('EXP-121.function', { params: { name: call }, message: none }))
 }

@@ -5,9 +5,10 @@
 // for a call. What is refused here is an error of the expression, which every guard treats as a refusal. No
 // message repeats a value.
 
+import { said } from '@grantgate/words'
 import type { Environment } from '@marcbachmann/cel-js'
 import { charge, chargeSearching, MAX_ITEMS } from './cel-library.ts'
-import { ExpressionError } from './issues.ts'
+import { ExpressionError, type Written } from './issues.ts'
 
 // ── Conversions ────────────────────────────────────────────────────────────────────────────────────
 
@@ -34,7 +35,19 @@ const LAST_TIME = Date.parse('9999-12-31T23:59:59.999Z')
 const INT_LIMIT = 2 ** 63
 
 /** The code the library's own reading of a value had. Of a text written out, cel.ts says EXP-121. */
-const unreadable = (message: string) => new ExpressionError('EXP-200', message)
+const unreadable = (written: Written) => new ExpressionError('EXP-200', written)
+
+const overflowed = (name: string) => {
+    const message = `${name}() type error: integer overflow`
+
+    return new ExpressionError('EXP-206', said('EXP-206.integer', { params: { name }, message }))
+}
+
+const outOfRange = (what: string) => {
+    const message = `${what}: index out of range`
+
+    return new ExpressionError('EXP-202', said('EXP-202.call', { params: { what }, message }))
+}
 
 /**
  * The number that `text` writes, if it is from `least` to `most`, without the zeros ahead of it: the library
@@ -46,7 +59,7 @@ function within(text: string, least: bigint, most: bigint, name: string): string
     const number = short.length > 21 ? undefined : BigInt(short)
 
     if (number === undefined || number < least || number > most) {
-        throw new ExpressionError('EXP-206', `${name}() type error: integer overflow`)
+        throw overflowed(name)
     }
 
     return String(number)
@@ -54,7 +67,7 @@ function within(text: string, least: bigint, most: bigint, name: string): string
 
 function intText(value: string): string {
     if (!WHOLE.test(value)) {
-        throw unreadable('int() needs a whole number, such as "42"')
+        throw unreadable(said('EXP-200.int', { message: 'int() needs a whole number, such as "42"' }))
     }
 
     return within(value, MIN_INT, MAX_INT, 'int')
@@ -62,7 +75,9 @@ function intText(value: string): string {
 
 function uintText(value: string): string {
     if (!DIGITS.test(value)) {
-        throw unreadable('uint() needs a whole number that is not negative, such as "42"')
+        const message = 'uint() needs a whole number that is not negative, such as "42"'
+
+        throw unreadable(said('EXP-200.uint', { message }))
     }
 
     return within(value, 0n, MAX_UINT, 'uint')
@@ -71,7 +86,9 @@ function uintText(value: string): string {
 /** CEL refuses what is below zero, where the library cut -0.5 to 0. */
 function uintNumber(value: number): number {
     if (!(value >= 0 && value < 2 ** 64)) {
-        throw new ExpressionError('EXP-206', 'uint() type error: unsigned integer overflow')
+        const message = 'uint() type error: unsigned integer overflow'
+
+        throw new ExpressionError('EXP-206', said('EXP-206.uint', { message }))
     }
 
     return value
@@ -79,7 +96,7 @@ function uintNumber(value: number): number {
 
 function intNumber(value: number): number {
     if (!(value > -INT_LIMIT && value < INT_LIMIT)) {
-        throw new ExpressionError('EXP-206', 'int() type error: integer overflow')
+        throw overflowed('int')
     }
 
     return value
@@ -87,11 +104,13 @@ function intNumber(value: number): number {
 
 function doubleText(value: string): string {
     if (!DECIMAL.test(value)) {
-        throw unreadable('double() needs a number, such as "1.5"')
+        throw unreadable(said('EXP-200.double', { message: 'double() needs a number, such as "1.5"' }))
     }
 
     if (!Number.isFinite(Number(value)) && /\d/.test(value)) {
-        throw new ExpressionError('EXP-206', 'double() type error: number out of range')
+        const message = 'double() type error: number out of range'
+
+        throw new ExpressionError('EXP-206', said('EXP-206.double', { message }))
     }
 
     return value
@@ -119,9 +138,10 @@ function timestampText(value: string): string {
         Number(zoneHour ?? 0) > 23 ||
         Number(zoneMinute ?? 0) > 59
     ) {
-        throw unreadable(
+        const message =
             'timestamp() needs a real date and time with Z or an offset, as "2026-01-31T09:00:00Z"'
-        )
+
+        throw unreadable(said('EXP-200.timestamp', { message }))
     }
 
     // With the fraction a Date holds, as ECMAScript writes it: the library reads no more than 30 characters.
@@ -129,7 +149,9 @@ function timestampText(value: string): string {
     const at = Date.parse(written)
 
     if (!(at >= FIRST_TIME && at <= LAST_TIME)) {
-        throw unreadable('timestamp() takes a time in the years 1 to 9999')
+        const message = 'timestamp() takes a time in the years 1 to 9999'
+
+        throw unreadable(said('EXP-200.years', { message }))
     }
 
     return written
@@ -140,7 +162,9 @@ function durationText(value: string): string {
     charge(value.length * 16)
 
     if (!GO_DURATION.test(value)) {
-        throw unreadable('duration() needs units, such as "1h30m"; write days as hours')
+        const message = 'duration() needs units, such as "1h30m"; write days as hours'
+
+        throw unreadable(said('EXP-200.duration', { message }))
     }
 
     let seconds = 0
@@ -150,7 +174,9 @@ function durationText(value: string): string {
     }
 
     if (seconds > MAX_SECONDS) {
-        throw new ExpressionError('EXP-206', 'duration() takes at most 2562047h')
+        const message = 'duration() takes at most 2562047h'
+
+        throw new ExpressionError('EXP-206', said('EXP-206.duration', { message }))
     }
 
     return value
@@ -161,7 +187,9 @@ export function checkDurationLiteral(value: string): void {
     const inHours = value.replace(DAYS, (_, days: string) => `${Number(days) * 24}h`)
 
     if (inHours !== value && GO_DURATION.test(inHours)) {
-        throw unreadable(`duration() does not take days: write \`${inHours}\` for \`${value}\``)
+        const message = `duration() does not take days: write \`${inHours}\` for \`${value}\``
+
+        throw unreadable(said('EXP-200.days', { params: { hours: inHours, value }, message }))
     }
 
     durationText(value)
@@ -203,7 +231,7 @@ function unitAt(text: string, point: number, what: string): number {
     }
 
     if (left !== 0 || point < 0) {
-        throw new ExpressionError('EXP-202', `${what}: index out of range`)
+        throw outOfRange(what)
     }
 
     return units
@@ -214,7 +242,7 @@ function from(text: string, point: bigint, what: string): number {
     const units = unitAt(text, Number(point), what)
 
     if (units >= text.length) {
-        throw new ExpressionError('EXP-202', `${what}: index out of range`)
+        throw outOfRange(what)
     }
 
     return units
@@ -262,7 +290,7 @@ const substring = (text: string, start: bigint) => text.slice(unitAt(text, Numbe
 
 function substringTo(text: string, start: bigint, end: bigint): string {
     if (end < start) {
-        throw new ExpressionError('EXP-202', 'substring(): index out of range')
+        throw outOfRange('substring()')
     }
 
     return text.slice(unitAt(text, Number(start), 'substring()'), unitAt(text, Number(end), 'substring()'))
@@ -347,7 +375,9 @@ function formatFor(zone: string): Intl.DateTimeFormat {
                 second: 'numeric'
             })
         } catch {
-            throw new ExpressionError('EXP-404', `Unknown time zone \`${zone}\``)
+            const message = `Unknown time zone \`${zone}\``
+
+            throw new ExpressionError('EXP-404', said('EXP-404', { params: { zone }, message }))
         }
 
         if (formats.size >= 100) {

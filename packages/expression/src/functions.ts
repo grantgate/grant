@@ -2,6 +2,7 @@
 // Grant extensions to CEL (.plan/07 §3.6) and the RE2-backed regex every pattern goes through (D-07.1).
 // Pure functions only: no I/O, no clock, no randomness.
 
+import { said } from '@grantgate/words'
 import { ExpressionError } from './issues.ts'
 import { checkPattern, groupNames, searched } from './re2-library.ts'
 
@@ -85,7 +86,9 @@ export function globToRe2(glob: string): string {
             const end = glob.indexOf(']', index + 1)
 
             if (end === -1) {
-                throw new ExpressionError('EXP-403', `\`${glob}\` is not a valid glob`)
+                const message = `\`${glob}\` is not a valid glob`
+
+                throw new ExpressionError('EXP-403', said('EXP-403.glob', { params: { glob }, message }))
             }
 
             const body = glob.slice(index + 1, end).replace(/\\/g, '\\\\')
@@ -108,10 +111,9 @@ export const MAX_STRING = 64 * 1024
 
 const capped = (length: number) => {
     if (length > MAX_STRING) {
-        throw new ExpressionError(
-            'EXP-203',
-            `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters; build a shorter one`
-        )
+        const message = `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters; build a shorter one`
+
+        throw new ExpressionError('EXP-203', said('EXP-203.text', { params: { max: MAX_STRING }, message }))
     }
 }
 
@@ -126,7 +128,10 @@ export function replaceAll(value: string, from: string, to: string): string {
 
 export function joinStrings(list: unknown[], separator = ''): string {
     if (!list.every((item) => typeof item === 'string')) {
-        throw new ExpressionError('EXP-121', 'join() needs a list of strings')
+        throw new ExpressionError(
+            'EXP-121',
+            said('EXP-121.join', { message: 'join() needs a list of strings' })
+        )
     }
 
     capped(
@@ -169,11 +174,16 @@ export function semver(value: string): SemVer {
     const [major, minor, patch] = [1, 2, 3].map((at) => match && part(match[at] as string))
 
     if (!match) {
-        throw new ExpressionError('EXP-401', `\`${value}\` is not a valid semantic version`)
+        const message = `\`${value}\` is not a valid semantic version`
+
+        throw new ExpressionError('EXP-401', said('EXP-401.invalid', { params: { value }, message }))
     }
 
     if (typeof major !== 'bigint' || typeof minor !== 'bigint' || typeof patch !== 'bigint') {
-        throw new ExpressionError('EXP-401', `\`${value}\` has a number ${TOO_LARGE}`)
+        const params = { value, max: String(MAX_PART) }
+        const message = `\`${value}\` has a number ${TOO_LARGE}`
+
+        throw new ExpressionError('EXP-401', said('EXP-401.large', { params, message }))
     }
 
     return { major, minor, patch, prerelease: match[4] ?? '', build: match[5] ?? '' }
@@ -279,7 +289,11 @@ const sameTuple = (a: SemVer, b: SemVer) => a.major === b.major && a.minor === b
  */
 export function semverSatisfies(value: string, range: string): boolean {
     const version = semver(value)
-    const invalid = () => new ExpressionError('EXP-402', `\`${range}\` is not a valid version range`)
+    const invalid = () => {
+        const message = `\`${range}\` is not a valid version range`
+
+        return new ExpressionError('EXP-402', said('EXP-402.invalid', { params: { range }, message }))
+    }
 
     const parse = (comparator: string): Bounds => {
         const [, op = '', rest = ''] = /^(\^|~|>=|<=|>|<|=)?(.+)$/.exec(comparator) ?? []
@@ -291,7 +305,10 @@ export function semverSatisfies(value: string, range: string): boolean {
         }
 
         if (parts.some((each) => /^\d+$/.test(each) && part(each) === undefined)) {
-            throw new ExpressionError('EXP-402', `\`${range}\` has a number ${TOO_LARGE}`)
+            const params = { range, max: String(MAX_PART) }
+            const message = `\`${range}\` has a number ${TOO_LARGE}`
+
+            throw new ExpressionError('EXP-402', said('EXP-402.large', { params, message }))
         }
 
         const [major = null, minor = null, patch = null] = parts.map((each) =>
@@ -401,6 +418,8 @@ export function timeOfDay(at: Date, timeZone: string): string {
             hourCycle: 'h23'
         }).format(at)
     } catch {
-        throw new ExpressionError('EXP-404', `Unknown time zone \`${timeZone}\``)
+        const message = `Unknown time zone \`${timeZone}\``
+
+        throw new ExpressionError('EXP-404', said('EXP-404', { params: { zone: timeZone }, message }))
     }
 }
