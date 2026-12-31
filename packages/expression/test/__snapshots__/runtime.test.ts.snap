@@ -31,6 +31,12 @@ exports[`runtime > gives the same golden results in workerd as in Node 1`] = `
       "code": "EXP-200",
       "message": "No such key: missing",
       "severity": "error",
+      "words": {
+        "id": "EXP-200.key",
+        "params": {
+          "name": "missing",
+        },
+      },
     },
     "source": "release.missing == 1",
   },

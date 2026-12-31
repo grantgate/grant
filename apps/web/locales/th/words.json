@@ -2454,6 +2454,42 @@
         },
         "has": {
             "message": "has() ได้รับค่าที่ใช้ไม่ได้"
+        },
+        "variable": {
+            "message": "ไม่รู้จักตัวแปร `{name}`"
+        },
+        "ternary_condition": {
+            "message": "เงื่อนไขหน้า ? ต้องเป็น bool ไม่ใช่ {type}"
+        },
+        "ternary_branches": {
+            "message": "สองด้านของ ?: ต้องเป็นชนิดเดียวกัน แต่เป็น {first} กับ {second}"
+        },
+        "predicate": {
+            "message": "เงื่อนไขของ {macro} ต้องได้ค่า bool ไม่ใช่ {type}"
+        },
+        "elements": {
+            "message": "สมาชิกของ list ต้องเป็นชนิดเดียวกัน ต้องเป็น {expected} แต่เจอ {found}"
+        },
+        "map_keys": {
+            "message": "key ของ map ต้องเป็นชนิดเดียวกัน ต้องเป็น {expected} แต่เจอ {found}"
+        },
+        "map_values": {
+            "message": "ค่าใน map ต้องเป็นชนิดเดียวกัน ต้องเป็น {expected} แต่เจอ {found}"
+        },
+        "logical": {
+            "message": "&& กับ || ใช้กับค่า bool เท่านั้น ไม่ใช่ {type}"
+        },
+        "index_with": {
+            "message": "อ่านค่าชนิด {type} ด้วย key ชนิด {key} ไม่ได้"
+        },
+        "index": {
+            "message": "อ่านสมาชิกของค่าชนิด {type} ไม่ได้"
+        },
+        "list_index": {
+            "message": "ตำแหน่งใน list ต้องเป็น int ไม่ใช่ {type}"
+        },
+        "range": {
+            "message": "ค่าชนิด {type} วนอ่านทีละตัวไม่ได้ ต้องเป็น list map หรือ dynamic"
         }
     },
     "CFG-302": {
@@ -3006,6 +3042,27 @@
     "EXP-100": {
         "unreadable": {
             "message": "อ่านเงื่อนไขนี้ไม่ได้ ให้เขียนให้ง่ายกว่านี้"
+        },
+        "character": {
+            "message": "มีอักขระ `{found}` ตรงนี้ไม่ได้"
+        },
+        "newline": {
+            "message": "ข้อความในเครื่องหมาย ' ขึ้นบรรทัดใหม่ไม่ได้"
+        },
+        "escape": {
+            "message": "escape `{escape}` ใช้ไม่ได้"
+        },
+        "number": {
+            "message": "ตัวเลข `{value}` เขียนไม่ถูก"
+        },
+        "exponent": {
+            "message": "เลขชี้กำลังเขียนไม่ถูก"
+        },
+        "reserved": {
+            "message": "`{name}` เป็นคำสงวน ใช้เป็นชื่อไม่ได้"
+        },
+        "iteration": {
+            "message": "ตัวแปรของ {macro} ใช้ไม่ได้ ให้ใช้ชื่อเดียว"
         }
     },
     "EXP-110": {
@@ -3043,6 +3100,12 @@
         },
         "key": {
             "message": "key ต้องเป็นข้อความ ตัวเลข หรือ bool"
+        },
+        "overload": {
+            "message": "ใช้ตัวดำเนินการกับค่าชนิดนี้ไม่ได้: {what}"
+        },
+        "call": {
+            "message": "ไม่มี {call} ที่รับค่าชนิดนี้"
         }
     },
     "EXP-122": {
@@ -3085,6 +3148,9 @@
     "EXP-141": {
         "types": {
             "message": "ชนิดข้อมูลในเงื่อนไขนี้ยาวเกินกว่าจะตรวจได้ ให้ซ้อน list กับ map น้อยลง"
+        },
+        "limit": {
+            "message": "เงื่อนไขใหญ่เกินไป ({limit} เกิน {max}) ให้เขียนให้สั้นลง"
         }
     },
     "EXP-142": {
@@ -3114,11 +3180,17 @@
         },
         "key": {
             "message": "ไม่มี key {name}"
+        },
+        "bool": {
+            "message": "bool() แปลง \"{value}\" ไม่ได้"
         }
     },
     "EXP-202": {
         "call": {
             "message": "{what}: ตำแหน่งอยู่นอกช่วง"
+        },
+        "index": {
+            "message": "ตำแหน่ง {index} อยู่นอกช่วง"
         }
     },
     "EXP-203": {
@@ -3162,6 +3234,12 @@
         },
         "duration": {
             "message": "duration() รับได้ไม่เกิน 2562047h"
+        },
+        "value": {
+            "message": "ตัวเลข {value} เกินช่วงของจำนวนเต็ม"
+        },
+        "unsigned": {
+            "message": "ตัวเลขเกินช่วงของจำนวนเต็มที่ไม่ติดลบ"
         }
     },
     "EXP-401": {
@@ -3190,5 +3268,29 @@
     },
     "EXP-404": {
         "message": "ไม่รู้จักเขตเวลา `{zone}`"
+    },
+    "EXP-101": {
+        "token": {
+            "message": "{end, select, yes {เงื่อนไขยังเขียนไม่จบ} other {มี {token} ตรงนี้ไม่ได้}}"
+        },
+        "expected": {
+            "message": "{end, select, yes {ต้องมี {expected} ต่อ แต่เงื่อนไขจบก่อน} other {ตรงนี้ต้องเป็น {expected} แต่เจอ {got}}}"
+        }
+    },
+    "EXP-102": {
+        "string": {
+            "message": "ข้อความยังไม่ปิดเครื่องหมายคำพูด"
+        },
+        "triple": {
+            "message": "ข้อความที่เปิดด้วยเครื่องหมายคำพูดสามตัวยังไม่ปิด"
+        }
+    },
+    "EXP-201": {
+        "divide": {
+            "message": "หารด้วยศูนย์ไม่ได้"
+        },
+        "modulo": {
+            "message": "หาเศษจากการหารด้วยศูนย์ไม่ได้"
+        }
     }
 }
