@@ -15,8 +15,36 @@ Each run of an action that uses it sends one request, as described below.
   backslashes or `.` and `..` segments. A private address must be listed in `GRANT_EGRESS_ALLOW_PRIVATE` by
   whoever runs Grant.
 - **Secrets**: the values actions send in headers or auth, under upper-case names such as `API_TOKEN`.
-  Changing the base URL needs every secret typed again, because they are sent there.
+  Changing the base URL needs every secret typed again, because they are sent there, and removes the values
+  projects keep for the connection.
 - **Test** asks the base URL for its headers, without credentials.
+
+## Secrets a project keeps
+
+A project can keep its own value of a secret name for an HTTP connection. Its runs use that value in place
+of the connection's own secret of the name. No other project is affected.
+
+- **Set it** on the project's Variables and secrets page, under Secrets, or with
+  `PUT /api/v1/projects/{project}/secrets/{connectionId}/{name}`. Listing, setting and deleting take a
+  signed-in session: no API or run token reaches them. No route returns a value.
+- **Who:** project admins and builders, and owners and admins of the organization. A name that an action can
+  reach a protected environment with, in the published configuration, the open draft or a run not sent yet,
+  takes a project admin, or an owner or admin of the organization, and a
+  [passkey confirmation](/passkeys/). Where the configuration cannot tell, the name counts as protected.
+- **Sent only to that connection's address.** Changing the base URL removes the values projects keep for it,
+  after saying how many: over the API, send `confirmRemovedProjectSecrets` with the number of values. A project
+  that lost one then uses the connection's own secret of the name, where there is one. Deleting the connection
+  deletes them.
+- **Deleting** a value is refused while the published configuration reads the name and the connection keeps
+  none of that name.
+- **A name neither keeps** is a warning when publishing. A run that needs it stops before anything is sent.
+- **The audit log** records `secret.written` and `secret.deleted` with the name, connection, version and
+  fingerprint.
+
+Protection is about who may change a value, not about which action may send it: an action with no protected
+environment can still send the name through the same connection. A separate connection does not prevent that,
+since any action can name any connection of the organization. Look at a new action that reads such a name
+before you run it.
 
 ## Action settings
 

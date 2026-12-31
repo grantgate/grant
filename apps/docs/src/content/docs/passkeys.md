@@ -13,6 +13,8 @@ Some changes need you to confirm that it is you, now, with a passkey. This is ca
   (lowering a role needs none);
 - making someone `project_admin` of a project, or for longer than they are one
   (`PUT /api/v1/projects/{project}/access/{userId}`). Another role, or taking roles away, needs none;
+- setting or deleting a [secret a project keeps](/connectors/http/#secrets-a-project-keeps) under a name
+  that can reach a protected environment;
 - setting the secret of the [older release route](/older-release-route/).
 
 Cancelling a run needs none: whoever asked for it, a project admin or an organization owner or admin can stop

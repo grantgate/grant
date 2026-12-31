@@ -318,7 +318,7 @@ Each has an `outcome` and a `message` that says why:
 `••••` where a secret or a credential goes, or the instructions and items of a checklist. Where it is `null`,
 `requestError` says why. With `includeGrantContext`, the `x-grant-context` header is encoded text with `••••`
 inside it, not a token, and the answer shows it decoded as `grantContext`. `secrets` lists those the action's
-own settings name and whether each is set (none for GitHub); what the connection itself needs, such as GitHub's
+own settings name and whether the project or the connection keeps each (none for GitHub); what the connection itself needs, such as GitHub's
 private key, is judged by the `connection` check. `notes` says what else to know, such as which values are
 stand-ins.
 

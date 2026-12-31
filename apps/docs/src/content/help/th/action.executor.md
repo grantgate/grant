@@ -9,6 +9,6 @@ related: [action.executor.config.ref, action.mapping, actions]
 - **HTTP request** ส่ง request หนึ่งครั้งผ่าน Connection แบบ HTTP โดย Grant ถามปลายทางแบบนี้ไม่ได้ว่าผลเป็นอย่างไร
 - **Manual checklist** ไม่ส่งอะไร คนติ๊กรายการในหน้าของ Run แล้วบอกเองว่าจบอย่างไร
 
-Connection เก็บที่อยู่และค่าลับ เป็นของทั้งองค์กร ส่วน Action อ้างถึงด้วยชื่อเท่านั้น
+Connection เก็บที่อยู่และค่าลับ เป็นของทั้งองค์กร ส่วน Action อ้างถึงด้วยชื่อเท่านั้น ถ้าเป็น Connection แบบ HTTP โปรเจกต์ตั้งค่าลับของตัวเองได้ด้วย
 
 **ตัวอย่าง:** GitHub workflow ของ repository `acme/web` ไฟล์ `deploy.yml` บน branch `main`

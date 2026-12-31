@@ -9,6 +9,6 @@ related: [action.executor.config.ref, action.mapping, actions]
 - **HTTP request** sends one request through an HTTP connection. Grant cannot ask such a target how it went.
 - **Manual checklist** sends nothing. People work through its items on the run's page and say how it ended.
 
-The connection holds the address and the secrets. It belongs to the organization, and an action only names it.
+The connection holds the address and the secrets. It belongs to the organization, and an action only names it. For an HTTP connection, a project may keep secret values of its own.
 
 **Example:** a GitHub workflow with the repository `acme/web`, the workflow `deploy.yml` and the branch `main`.

@@ -551,6 +551,8 @@ export interface ConnectionFieldSpec {
     required?: boolean
     options?: string[]
     example?: string
+    /** The secrets sent to the address this field holds; `*` for those of any name. */
+    sendsSecrets?: string[]
 }
 
 /** A secret a connector declares for its connections. */
@@ -658,6 +660,8 @@ export interface ConnectionWrite {
     name?: string
     config?: Record<string, unknown>
     secrets?: Record<string, string | null>
+    /** How many values that projects keep a change of address removes, as the refusal before it said. */
+    confirmRemovedProjectSecrets?: number
 }
 
 export interface Imported {

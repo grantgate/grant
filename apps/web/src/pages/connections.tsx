@@ -16,11 +16,13 @@ import {
     type ConnectionWrite,
     type ConnectorKindView
 } from '../api.ts'
+import { Dialog } from '../dialog.tsx'
 import { HelpBox, HelpButton } from '../help-button.tsx'
 import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { useFocusNext } from './order-buttons.tsx'
 
 const MANAGE = 'org.connections.manage'
 /** Each character drawn as a dot, as a password field does (a text area has no `type=password`). */
@@ -604,7 +606,13 @@ function Editor({
                             result={tested}
                             onResult={setTested}
                         />
-                        <Deleter view={view} organization={organization} cacheKey={cacheKey} />
+                        <Deleter
+                            view={view}
+                            // Until the kind is known, it may be one that projects keep values for.
+                            keeps={!kind?.connection || takesProjectSecrets(kind.connection)}
+                            organization={organization}
+                            cacheKey={cacheKey}
+                        />
                     </div>
                 )}
             </div>
@@ -700,6 +708,15 @@ function Changes({
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [fault, setFault] = useState<'formRows' | null>(null)
+    // What a change of address would remove, while the person is asked whether to go on.
+    const [removing, setRemoving] = useState<{ projects: number; values: number } | null>(null)
+    const asks = useRef<HTMLButtonElement>(null)
+    const saveButton = useRef<HTMLButtonElement>(null)
+    const focusNext = useFocusNext()
+    // Each asking starts on the harmless answer, one with other numbers too: they have not been read.
+    useEffect(() => {
+        if (removing) asks.current?.focus()
+    }, [removing])
     const held = new Set(view.secrets.map((secret) => secret.name))
     const declared = new Set(connection.secrets.map((secret) => secret.name))
     const extra = view.secrets.filter((secret) => !declared.has(secret.name))
@@ -726,6 +743,11 @@ function Changes({
             return
         }
 
+        await save()
+    }
+
+    /** `confirmed` says that this many values of projects may be removed, as the person was told. */
+    async function save(confirmed?: number) {
         setBusy(true)
         setError(null)
         setFault(null)
@@ -758,7 +780,8 @@ function Changes({
                         typed
                     )
                 },
-                secrets: changes
+                secrets: changes,
+                ...(confirmed !== undefined && { confirmRemovedProjectSecrets: confirmed })
             }
             const updated = await client.updateConnection(view.id, base, write)
 
@@ -773,11 +796,24 @@ function Changes({
             setRemoved([])
             setOthers([])
             setRows([])
+            setRemoving(null)
+            // The question is gone from the page: back to what began it.
+            if (confirmed !== undefined) focusNext(() => saveButton.current)
             onSaved(true)
         } catch (caught) {
-            askAgain(caught)
-            setFault(null)
-            setError(caught)
+            // Nothing was saved, and going on takes a person's word for what it removes.
+            const asked =
+                caught instanceof ApiError && caught.code === 'connection.project_secrets'
+                    ? (caught.body.projectSecrets as { projects: number; values: number })
+                    : null
+            setRemoving(asked)
+
+            if (!asked) {
+                askAgain(caught)
+                setFault(null)
+                setError(caught)
+                if (confirmed !== undefined) focusNext(() => saveButton.current)
+            }
         } finally {
             setBusy(false)
         }
@@ -884,9 +920,34 @@ function Changes({
             )}
             <ErrorNote error={ownFault ?? error} />
             <Unplaced error={error} claimed={claimed} />
-            <Button type="submit" variant="main" disabled={busy || stopped}>
+            <Button ref={saveButton} type="submit" variant="main" disabled={busy || stopped}>
                 {t('connections.save')}
             </Button>
+            {removing && (
+                <Dialog
+                    // Another count is another question.
+                    key={`${removing.projects} ${removing.values}`}
+                    title={t('connections.projectSecretsTitle')}
+                    stays={busy}
+                    onClose={() => setRemoving(null)}
+                    actions={
+                        <>
+                            <Button ref={asks} disabled={busy} onClick={() => setRemoving(null)}>
+                                {t('connections.cancel')}
+                            </Button>
+                            <Button
+                                variant="danger-main"
+                                disabled={busy || stopped}
+                                onClick={() => void save(removing.values)}
+                            >
+                                {t('connections.projectSecretsSave')}
+                            </Button>
+                        </>
+                    }
+                >
+                    <p>{t('connections.projectSecretsBody', removing)}</p>
+                </Dialog>
+            )}
         </form>
     )
 }
@@ -979,12 +1040,18 @@ function Tester({
     )
 }
 
+/** Whether projects may keep values of their own for a connection of this kind. */
+const takesProjectSecrets = ({ fields, otherSecrets }: NonNullable<ConnectorKindView['connection']>) =>
+    otherSecrets !== undefined && fields.some((field) => field.sendsSecrets?.includes('*'))
+
 function Deleter({
     view,
+    keeps,
     organization,
     cacheKey
 }: {
     view: ConnectionView
+    keeps: boolean
     organization: PinnedOrganization
     cacheKey: readonly unknown[]
 }) {
@@ -998,6 +1065,7 @@ function Deleter({
     const [error, setError] = useState<unknown>(null)
     const ask = useRef<HTMLButtonElement>(null)
     const cancel = useRef<HTMLButtonElement>(null)
+    const notice = useId()
     const wasAsked = useRef(false)
 
     // The button that had the focus is gone: to the harmless one, and back.
@@ -1044,11 +1112,13 @@ function Deleter({
     return (
         <section className="space-y-2">
             <h2 className="h">{t('connections.deleteIt')}</h2>
+            {asked && keeps && <p id={notice}>{t('connections.deleteProjectSecrets')}</p>}
             {asked ? (
                 // Cancel stands where "Delete…" was, so that a second press there cannot delete.
                 <div key="sure" className="stacked">
                     <Button
                         ref={cancel}
+                        aria-describedby={keeps ? notice : undefined}
                         disabled={busy}
                         onClick={() => {
                             setAsked(false)
@@ -1057,7 +1127,12 @@ function Deleter({
                     >
                         {t('connections.cancel')}
                     </Button>
-                    <Button variant="danger-main" onClick={remove} disabled={busy || stopped}>
+                    <Button
+                        variant="danger-main"
+                        aria-describedby={keeps ? notice : undefined}
+                        onClick={remove}
+                        disabled={busy || stopped}
+                    >
                         {t('connections.deleteName', { name: view.name })}
                     </Button>
                 </div>

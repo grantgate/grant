@@ -150,4 +150,25 @@ describe('the places an action reads at', () => {
         expect(reads.of(HERE, 'API_TOKEN')).toEqual(guarded)
         expect(vi.mocked(parseTemplate).mock.calls.length).toBe(once)
     })
+
+    it('asks as little of many actions as of one', () => {
+        const lookups = (actions: number) => {
+            const reads = secretReads([
+                document(Array.from({ length: actions }, (_, index) => ({ ...action(), id: `a-${index}` })))
+            ])
+            const has = vi.spyOn(Set.prototype, 'has')
+            const get = vi.spyOn(Map.prototype, 'get')
+            try {
+                reads.of(HERE, 'API_TOKEN')
+                reads.of(HERE, 'NONE')
+
+                return has.mock.calls.length + get.mock.calls.length
+            } finally {
+                has.mockRestore()
+                get.mockRestore()
+            }
+        }
+
+        expect(lookups(50)).toBe(lookups(1))
+    })
 })
