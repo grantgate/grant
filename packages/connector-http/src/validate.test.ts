@@ -1,13 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ExecutorValidationInput } from '@grantgate/connector-sdk'
+import { untold } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { readConfig, validateHttpRequest } from './config.ts'
 import { http } from './index.ts'
 
+/** Every issue is named, and told nothing its English does not say. */
+const checked = (input: ExecutorValidationInput) => {
+    const issues = validateHttpRequest(input)
+    expect(issues.flatMap(untold)).toEqual([])
+
+    return issues
+}
+
 const codes = (config: unknown, more: Partial<ExecutorValidationInput> = {}) =>
-    validateHttpRequest({ config, mappingKeys: [], resultMode: 'callback', ...more }).map((issue) =>
+    checked({ config, mappingKeys: [], resultMode: 'callback', ...more }).map((issue) =>
         issue.code.replace('executor.http.', '')
     )
+
+/** The ids of an issue's sentences. */
+const sayings = (issue: ReturnType<typeof validateHttpRequest>[number] | undefined) => {
+    const words = issue?.words
+    if (!words) return []
+
+    return 'id' in words
+        ? [words.id]
+        : (words.message ?? []).map((part) => ('id' in part ? part.id : part.english))
+}
 
 // The test runs on Node; the package's own types stay free of it.
 type CpuUsage = { user: number; system: number }
@@ -330,7 +349,7 @@ describe('the check the module offers without a connection (CFG-502)', () => {
 })
 
 const secret = '{{ secrets.API_TOKEN }}'
-const found = (config: unknown) => validateHttpRequest({ config, mappingKeys: [], resultMode: 'manual' })
+const found = (config: unknown) => checked({ config, mappingKeys: [], resultMode: 'manual' })
 
 // `path`, `headers` and the credentials are templates; the choices are written as they are (11 §18.2).
 describe('HTTP settings with templates', () => {
@@ -369,6 +388,8 @@ describe('HTTP settings with templates', () => {
 
         expect(issues.map((issue) => issue.code)).toEqual([`executor.http.${code}`])
         expect(issues[0]?.message).toContain(`${setting} must be chosen directly, not written as a template.`)
+        // And what to write there instead, which is named after it.
+        expect(sayings(issues[0])).toEqual(['executor.setting.template', expect.any(String)])
     })
 
     it.each<[string, object]>([
@@ -388,6 +409,7 @@ describe('HTTP settings with templates', () => {
 
         expect(issues).toHaveLength(1)
         expect(issues[0]?.message).toContain(`A secret cannot be used in ${setting}.`)
+        expect(sayings(issues[0])).toEqual(['executor.setting.secret', expect.any(String)])
     })
 
     // What a template gives is not known yet: the dispatch judges what it renders to.

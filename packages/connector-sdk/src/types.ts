@@ -4,6 +4,7 @@
 
 import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
 import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode, SourceKind } from '@grantgate/config-model'
+import type { Joined, Words } from '@grantgate/words'
 
 export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_source'
 
@@ -408,6 +409,8 @@ export interface ValidationIssue {
     code: string
     severity: 'error' | 'warning'
     message: string
+    /** Which sentence the message is, or which sentences, where Grant has ids for them. */
+    words?: Words | Joined
     /** Relative to the action's executor, such as `config.ref` or `mapping`. */
     path?: string
 }

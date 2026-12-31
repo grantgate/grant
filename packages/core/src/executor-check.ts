@@ -13,6 +13,7 @@ import {
     type ProjectConfig,
     type Segment
 } from '@grantgate/config-model'
+import { said } from '@grantgate/words'
 import type { ExecutorChecks, ExecutorFinding } from './ports.ts'
 
 /** The kinds whose `repo` and `ref` a source gives when an action leaves them out (03 §8.4). */
@@ -131,7 +132,10 @@ export function executorIssues(
                           config,
                           'CFG-502',
                           templated,
-                          'Invalid executor config: a source’s default branch is used as it is written, so it cannot be a template. Write the branch name.'
+                          said('CFG-502.templated_branch', {
+                              message:
+                                  'Invalid executor config: a source’s default branch is used as it is written, so it cannot be a template. Write the branch name.'
+                          })
                       )
                   ]
                 : []
@@ -161,12 +165,16 @@ export function executorIssues(
                     config,
                     'CFG-502',
                     at('executor', 'config'),
-                    `Invalid executor config: the settings of this \`${kind}\` action could not be checked, so it cannot be published. Undo the last change to them; if that does not help, report it as a fault in Grant.`
+                    said('CFG-502.unchecked', {
+                        params: { kind },
+                        message: `Invalid executor config: the settings of this \`${kind}\` action could not be checked, so it cannot be published. Undo the last change to them; if that does not help, report it as a fault in Grant.`
+                    })
                 )
             ]
         }
 
-        const said = findings.flatMap(({ code, severity, message, path }) => {
+        const found = findings.flatMap((finding) => {
+            const { code, severity, path } = finding
             const steps = path?.split('.') ?? []
             // Said where it was written: at the source, for what the action left out.
             const field =
@@ -183,10 +191,10 @@ export function executorIssues(
 
             return unbound || covered(field)
                 ? []
-                : [configIssue(config, code, field, message, undefined, severity)]
+                : [configIssue(config, code, field, finding, undefined, severity)]
         })
 
-        return [...sourced, ...said]
+        return [...sourced, ...found]
     })
 
     // Actions that take a value from the same source find the same thing wrong with it.

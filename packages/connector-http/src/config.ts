@@ -5,8 +5,12 @@
 import {
     base64Encode,
     type ExecutorValidationInput,
+    type Joined,
+    joined,
+    said,
     templatePieces,
-    type ValidationIssue
+    type ValidationIssue,
+    type Words
 } from '@grantgate/connector-sdk'
 import { type Asked, HIDDEN } from './answer.ts'
 import { joinPath } from './url.ts'
@@ -71,18 +75,43 @@ const written: Read = (value) => {
 
 const refersToSecret = (parts: Part[] | undefined) => parts?.some((part) => typeof part !== 'string') ?? false
 
+/** What is wrong, with what names it. */
+export interface Why {
+    message: string
+    words?: Words | Joined
+}
+
+/** One sentence after another, each named. */
+const both = (first: Why, then: Why): Why => {
+    const { message, words } = joined([first, then], [])
+
+    return { message, ...(words && { words }) }
+}
+
+const noSecretIn = (setting: string) =>
+    said('executor.setting.secret', {
+        params: { setting },
+        message: `A secret cannot be used in ${setting}.`
+    })
+
 /**
  * What to say of a setting that is written as it is (11 §18.2) and has no usable value: that it takes no
  * template, or no secret (D-18), when it holds one, and `usual` in any case.
  */
-function said(value: unknown, setting: string, usual: string) {
+function noted(value: unknown, setting: string, usual: Why): Why {
     const held = (Array.isArray(value) ? value : [value]).flatMap((each) =>
         typeof each === 'string' ? templatePieces(each).filter((piece) => typeof piece !== 'string') : []
     )
 
-    if (held.some((piece) => piece.secret)) return `A secret cannot be used in ${setting}. ${usual}`
+    if (held.some((piece) => piece.secret)) return both(noSecretIn(setting), usual)
+    if (held.length === 0) return usual
 
-    return held.length > 0 ? `${setting} must be chosen directly, not written as a template. ${usual}` : usual
+    const template = said('executor.setting.template', {
+        params: { setting },
+        message: `${setting} must be chosen directly, not written as a template.`
+    })
+
+    return both(template, usual)
 }
 
 /** The text of a setting outside its references. */
@@ -114,11 +143,22 @@ const RESERVED =
 export const headerAt = (name: string, place: number) =>
     `Header ${place} of headers (a name of ${name.length} characters)`
 
-function badName(name: string, place: number) {
-    const problem =
-        name.length > 100 ? 'is longer than 100 characters' : 'holds a character HTTP does not allow'
+/** The place and the length that `headerAt` tells of a header. */
+const where = (name: string, at: number) => ({ at, length: name.length })
 
-    return `${headerAt(name, place)} ${problem}. Use letters, digits and !#$%&'*+.^_\`|~- only, as in X-Request-Source.`
+function badName(name: string, place: number) {
+    const use = "Use letters, digits and !#$%&'*+.^_`|~- only, as in X-Request-Source."
+    const params = where(name, place)
+
+    return name.length > 100
+        ? said('executor.http.invalid_header.long_name', {
+              params,
+              message: `${headerAt(name, place)} is longer than 100 characters. ${use}`
+          })
+        : said('executor.http.invalid_header.name', {
+              params,
+              message: `${headerAt(name, place)} holds a character HTTP does not allow. ${use}`
+          })
 }
 
 /** The header that auth sets, if it sets one. */
@@ -131,8 +171,11 @@ const headerOf = (auth: Auth) => {
 /** Headers whose value is a credential. */
 const CREDENTIAL = /^(?:authorization|cookie)$/i
 const AUTH_KEYS = ['type', 'secret', 'username', 'name']
-const NO_SECRET =
-    'auth.secret must refer to a secret, such as {{ secrets.API_TOKEN }}: the configuration holds none.'
+const noSecret = () =>
+    said('executor.http.invalid_auth.no_secret', {
+        message:
+            'auth.secret must refer to a secret, such as {{ secrets.API_TOKEN }}: the configuration holds none.'
+    })
 
 /** RFC 6901, naming something inside the answer. */
 const POINTER = /^(?:\/(?:[^~/]|~[01])*)+$/
@@ -173,14 +216,19 @@ function successOf(success: unknown): HttpConfig['success'] | undefined {
 export function readConfig(input: unknown, read: Read): { config: HttpConfig; issues: ValidationIssue[] } {
     const raw = isPlain(input) ? input : {}
     const issues: ValidationIssue[] = []
-    const error = (code: string, path: string, message: string) => {
-        issues.push({ code: `executor.http.${code}`, severity: 'error', message, path })
+    const error = (code: string, path: string, why: Why) => {
+        issues.push({ code: `executor.http.${code}`, severity: 'error', ...why, path })
     }
     const flag = (key: 'includeGrantContext' | 'retryOnConnectError') => {
         const value = raw[key] ?? true
 
         if (typeof value !== 'boolean') {
-            error('invalid_flag', `config.${key}`, said(value, key, `${key} must be true or false.`))
+            const usual = said('executor.http.invalid_flag', {
+                params: { key },
+                message: `${key} must be true or false.`
+            })
+
+            error('invalid_flag', `config.${key}`, noted(value, key, usual))
         }
 
         return value !== false
@@ -189,27 +237,31 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const method = METHODS.find((each) => each === (raw.method ?? 'POST'))
 
     if (!method) {
-        const usual = `method must be one of ${METHODS.join(', ')}.`
+        const usual = said('executor.http.invalid_method', {
+            params: { methods: [...METHODS] },
+            message: `method must be one of ${METHODS.join(', ')}.`
+        })
 
-        error('invalid_method', 'config.method', said(raw.method, 'method', usual))
+        error('invalid_method', 'config.method', noted(raw.method, 'method', usual))
     }
 
     if (raw.url !== undefined) {
-        error(
-            'url_unsupported',
-            'config.url',
-            'An HTTP action takes `path`, added to the connection’s base URL, not a `url`.'
-        )
+        const why = said('executor.http.url_unsupported', {
+            message: 'An HTTP action takes `path`, added to the connection’s base URL, not a `url`.'
+        })
+
+        error('url_unsupported', 'config.url', why)
     }
 
     const path = raw.path === undefined ? undefined : plainText(read(raw.path))
 
     if (raw.path !== undefined && (!path || !joinPath(new URL('https://base.invalid/base'), path))) {
-        error(
-            'invalid_path',
-            'config.path',
-            'path must start with one /, use URL characters only (percent-encode others), and hold no secret, backslash, #, or . and .. segment.'
-        )
+        const why = said('executor.http.invalid_path', {
+            message:
+                'path must start with one /, use URL characters only (percent-encode others), and hold no secret, backslash, #, or . and .. segment.'
+        })
+
+        error('invalid_path', 'config.path', why)
     }
 
     const headers: HttpConfig['headers'] = []
@@ -217,7 +269,11 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const names = new Map<string, number>()
 
     if (raw.headers !== undefined && !isPlain(raw.headers)) {
-        error('invalid_header', 'config.headers', 'headers must be a map of names to values.')
+        const why = said('executor.http.invalid_header.map', {
+            message: 'headers must be a map of names to values.'
+        })
+
+        error('invalid_header', 'config.headers', why)
     }
 
     for (const [at, [name, value]] of Object.entries(isPlain(raw.headers) ? raw.headers : {}).entries()) {
@@ -226,17 +282,26 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         if (!HEADER_NAME.test(name)) {
             error('invalid_header', 'config.headers', badName(name, at + 1))
         } else if (RESERVED.test(name)) {
-            const told = headerAt(name, at + 1)
+            const why = said('executor.http.reserved_header.set_by_grant', {
+                params: where(name, at + 1),
+                message: `${headerAt(name, at + 1)} is set by Grant. Remove it from headers.`
+            })
 
-            error('reserved_header', 'config.headers', `${told} is set by Grant. Remove it from headers.`)
+            error('reserved_header', 'config.headers', why)
         } else if (names.has(name.toLowerCase())) {
-            error('invalid_header', 'config.headers', `${headerAt(name, at + 1)} is written twice. Keep one.`)
+            const why = said('executor.http.invalid_header.twice', {
+                params: where(name, at + 1),
+                message: `${headerAt(name, at + 1)} is written twice. Keep one.`
+            })
+
+            error('invalid_header', 'config.headers', why)
         } else if (!parts || !headerText(literal(parts))) {
-            error(
-                'invalid_header',
-                'config.headers',
-                `${headerAt(name, at + 1)} must be text of at most 8 KB, without line breaks, control characters or characters outside Latin-1.`
-            )
+            const why = said('executor.http.invalid_header.value', {
+                params: where(name, at + 1),
+                message: `${headerAt(name, at + 1)} must be text of at most 8 KB, without line breaks, control characters or characters outside Latin-1.`
+            })
+
+            error('invalid_header', 'config.headers', why)
         } else {
             headers.push([name, parts])
         }
@@ -249,59 +314,68 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const { type, name, username } = isPlain(given) ? given : {}
 
     if (type === 'standard_webhooks') {
-        error(
-            'standard_webhooks_unsupported',
-            'config.auth',
-            'standard_webhooks signing is not available yet: Grant keeps no webhook keys. Use bearer, basic or header auth.'
-        )
+        const why = said('executor.http.standard_webhooks_unsupported', {
+            message:
+                'standard_webhooks signing is not available yet: Grant keeps no webhook keys. Use bearer, basic or header auth.'
+        })
+
+        error('standard_webhooks_unsupported', 'config.auth', why)
     } else if (type === 'bearer' || type === 'basic' || type === 'header') {
         const secret = isPlain(given) ? read(given.secret) : undefined
         const user = read(username)
 
         if (!secret || !refersToSecret(secret)) {
-            error('invalid_auth', 'config.auth', NO_SECRET)
+            error('invalid_auth', 'config.auth', noSecret())
         } else if (type === 'basic') {
             if (!user || /[:\p{Cc}]/u.test(literal(user))) {
-                error(
-                    'invalid_auth',
-                    'config.auth',
-                    'auth.username is needed, as text without a colon or a line break.'
-                )
+                const why = said('executor.http.invalid_auth.username', {
+                    message: 'auth.username is needed, as text without a colon or a line break.'
+                })
+
+                error('invalid_auth', 'config.auth', why)
             } else if (
                 /\p{Cc}/u.test(literal(secret)) ||
                 !headerText(basicHeader(literal(user), literal(secret)))
             ) {
-                error(
-                    'invalid_auth',
-                    'config.auth',
-                    'auth.username and auth.secret must fit 8 KB, without line breaks or control characters.'
-                )
+                const why = said('executor.http.invalid_auth.basic', {
+                    message:
+                        'auth.username and auth.secret must fit 8 KB, without line breaks or control characters.'
+                })
+
+                error('invalid_auth', 'config.auth', why)
             } else {
                 auth = { type, username: user, secret }
             }
         } else if (!headerText(`${type === 'bearer' ? 'Bearer ' : ''}${literal(secret)}`)) {
-            error(
-                'invalid_auth',
-                'config.auth',
-                'auth.secret must fit 8 KB, without line breaks, control characters or characters outside Latin-1.'
-            )
+            const why = said('executor.http.invalid_auth.secret', {
+                message:
+                    'auth.secret must fit 8 KB, without line breaks, control characters or characters outside Latin-1.'
+            })
+
+            error('invalid_auth', 'config.auth', why)
         } else if (type === 'bearer') {
             auth = { type, secret }
         } else if (typeof name !== 'string' || !HEADER_NAME.test(name)) {
-            const usual = 'auth.name must name the header that carries the secret.'
+            const usual = said('executor.http.invalid_auth.name', {
+                message: 'auth.name must name the header that carries the secret.'
+            })
 
-            error('invalid_auth', 'config.auth', said(name, 'auth.name', usual))
+            error('invalid_auth', 'config.auth', noted(name, 'auth.name', usual))
         } else if (RESERVED.test(name)) {
-            const usual = 'auth.name names a header that Grant sets itself. Choose another header.'
+            const why = said('executor.http.reserved_header.auth', {
+                message: 'auth.name names a header that Grant sets itself. Choose another header.'
+            })
 
-            error('reserved_header', 'config.auth', usual)
+            error('reserved_header', 'config.auth', why)
         } else {
             auth = { type, name, secret }
         }
     } else if (type !== 'none') {
-        const usual = 'auth.type must be none, bearer, basic or header.'
+        const usual = said('executor.http.invalid_auth.type', {
+            message: 'auth.type must be none, bearer, basic or header.'
+        })
 
-        error('invalid_auth', 'config.auth', said(type, 'auth.type', usual))
+        error('invalid_auth', 'config.auth', noted(type, 'auth.type', usual))
     }
 
     const authHeader = headerOf(auth)
@@ -309,20 +383,27 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
 
     if (clash !== undefined) {
         // `authorization` is Grant's own word for bearer and basic; a name written in auth is not repeated.
-        const said =
+        const why =
             auth.type === 'header'
-                ? `${headerAt(auth.name, clash)} is set by auth too`
-                : 'Both auth and headers set authorization'
+                ? said('executor.http.auth_header_conflict.header', {
+                      params: where(auth.name, clash),
+                      message: `${headerAt(auth.name, clash)} is set by auth too. Remove it from one of them.`
+                  })
+                : said('executor.http.auth_header_conflict.authorization', {
+                      message: 'Both auth and headers set authorization. Remove it from one of them.'
+                  })
 
-        error('auth_header_conflict', 'config.auth', `${said}. Remove it from one of them.`)
+        error('auth_header_conflict', 'config.auth', why)
     }
 
     const contentType = raw.contentType ?? 'json'
 
     if (contentType !== 'json' && contentType !== 'form') {
-        const usual = 'contentType must be json or form.'
+        const usual = said('executor.http.invalid_content_type', {
+            message: 'contentType must be json or form.'
+        })
 
-        error('invalid_content_type', 'config.contentType', said(contentType, 'contentType', usual))
+        error('invalid_content_type', 'config.contentType', noted(contentType, 'contentType', usual))
     }
 
     // Not `Number()`: it throws on an object whose own toString and valueOf are not functions.
@@ -330,18 +411,23 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const timeoutMs = typeof asked === 'number' && Number.isInteger(asked) ? asked : 0
 
     if (timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
-        const usual = `timeoutMs must be from 1 to ${MAX_TIMEOUT_MS}.`
+        const usual = said('executor.http.invalid_timeout', {
+            params: { max: MAX_TIMEOUT_MS },
+            message: `timeoutMs must be from 1 to ${MAX_TIMEOUT_MS}.`
+        })
 
-        error('invalid_timeout', 'config.timeoutMs', said(asked, 'timeoutMs', usual))
+        error('invalid_timeout', 'config.timeoutMs', noted(asked, 'timeoutMs', usual))
     }
 
     const success = successOf(raw.success)
 
     if (!success) {
         const codes = isPlain(raw.success) ? raw.success.statusCodes : undefined
-        const usual = 'success.statusCodes must be a list of HTTP statuses or a range such as 200-299.'
+        const usual = said('executor.http.invalid_success_codes', {
+            message: 'success.statusCodes must be a list of HTTP statuses or a range such as 200-299.'
+        })
 
-        error('invalid_success_codes', 'config.success', said(codes, 'success.statusCodes', usual))
+        error('invalid_success_codes', 'config.success', noted(codes, 'success.statusCodes', usual))
     }
 
     let runRef: HttpConfig['runRef']
@@ -353,14 +439,11 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
             runRef = { pointer, ...(urlPointer !== undefined && { urlPointer }) }
         } else {
             const secret = [pointer, urlPointer].some((each) => refersToSecret(read(each)))
-            const usual =
-                'runRef needs a JSON Pointer such as /id in pointer, and may have one in urlPointer.'
+            const usual = said('executor.http.invalid_run_ref', {
+                message: 'runRef needs a JSON Pointer such as /id in pointer, and may have one in urlPointer.'
+            })
 
-            error(
-                'invalid_run_ref',
-                'config.runRef',
-                secret ? `A secret cannot be used in runRef. ${usual}` : usual
-            )
+            error('invalid_run_ref', 'config.runRef', secret ? both(noSecretIn('runRef'), usual) : usual)
         }
     }
 
@@ -380,19 +463,21 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         links.length !== listed.length ||
         links.length > MAX_LINKS
     ) {
-        error(
-            'invalid_links',
-            'config.links',
-            `links takes at most ${MAX_LINKS} entries of a JSON Pointer such as /url and a label of up to 100 characters, without secrets, control or invisible characters.`
-        )
+        const why = said('executor.http.invalid_links', {
+            params: { max: MAX_LINKS },
+            message: `links takes at most ${MAX_LINKS} entries of a JSON Pointer such as /url and a label of up to 100 characters, without secrets, control or invisible characters.`
+        })
+
+        error('invalid_links', 'config.links', why)
     }
 
     if (raw.status !== undefined) {
-        error(
-            'status_unsupported',
-            'config.status',
-            'Grant does not poll HTTP targets yet. Remove status, and use the callback or manual result mode.'
-        )
+        const why = said('executor.http.status_unsupported', {
+            message:
+                'Grant does not poll HTTP targets yet. Remove status, and use the callback or manual result mode.'
+        })
+
+        error('status_unsupported', 'config.status', why)
     }
 
     const config: HttpConfig = {
@@ -414,8 +499,8 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
 
 export function validateHttpRequest(input: ExecutorValidationInput): ValidationIssue[] {
     const { config, issues } = readConfig(input.config, written)
-    const error = (code: string, path: string, message: string) => {
-        issues.push({ code: `executor.http.${code}`, severity: 'error', message, path })
+    const error = (code: string, path: string, why: Why) => {
+        issues.push({ code: `executor.http.${code}`, severity: 'error', ...why, path })
     }
 
     const auth = isPlain(input.config) ? input.config.auth : undefined
@@ -426,18 +511,18 @@ export function validateHttpRequest(input: ExecutorValidationInput): ValidationI
 
         // Not of standard_webhooks, which is refused as a whole and has keys of its own.
         if (type !== 'standard_webhooks' && Object.keys(auth).some((key) => !AUTH_KEYS.includes(key))) {
-            error(
-                'invalid_auth',
-                'config.auth',
-                'auth takes only type, secret, username and name. Remove the others.'
-            )
+            const why = said('executor.http.invalid_auth.keys', {
+                message: 'auth takes only type, secret, username and name. Remove the others.'
+            })
+
+            error('invalid_auth', 'config.auth', why)
         }
 
         // `readConfig` has asked this of the types that send one.
         const sends = type === 'bearer' || type === 'basic' || type === 'header'
 
         if (!sends && secret !== undefined && !refersToSecret(written(secret))) {
-            error('invalid_auth', 'config.auth', NO_SECRET)
+            error('invalid_auth', 'config.auth', noSecret())
         }
     }
 
@@ -449,34 +534,38 @@ export function validateHttpRequest(input: ExecutorValidationInput): ValidationI
             issues.push({
                 code: 'executor.http.header_without_secret',
                 severity: 'warning',
-                message: `${name} refers to no secret, so a credential typed there is stored in the configuration. Use a secret, such as {{ secrets.API_TOKEN }}.`,
+                ...said('executor.http.header_without_secret', {
+                    params: { name },
+                    message: `${name} refers to no secret, so a credential typed there is stored in the configuration. Use a secret, such as {{ secrets.API_TOKEN }}.`
+                }),
                 path: 'config.headers'
             })
         }
     }
 
     if (input.resultMode === 'provider_status') {
-        error(
-            'provider_status_unsupported',
-            'config',
-            'Grant cannot read a status from an HTTP target. Use the callback, manual or fire_and_forget result mode.'
-        )
+        const why = said('executor.http.provider_status_unsupported', {
+            message:
+                'Grant cannot read a status from an HTTP target. Use the callback, manual or fire_and_forget result mode.'
+        })
+
+        error('provider_status_unsupported', 'config', why)
     }
 
     if (input.resultMode === 'callback' && !config.includeGrantContext) {
-        error(
-            'callback_needs_context',
-            'config.includeGrantContext',
-            'The callback result mode needs grant_context. Turn includeGrantContext on.'
-        )
+        const why = said('executor.http.callback_needs_context', {
+            message: 'The callback result mode needs grant_context. Turn includeGrantContext on.'
+        })
+
+        error('callback_needs_context', 'config.includeGrantContext', why)
     }
 
     if (config.method === 'GET' && input.mappingKeys.length > 0) {
-        error(
-            'get_has_no_body',
-            'mapping',
-            'A GET request sends no body. Remove the mapping or change method.'
-        )
+        const why = said('executor.http.get_has_no_body', {
+            message: 'A GET request sends no body. Remove the mapping or change method.'
+        })
+
+        error('get_has_no_body', 'mapping', why)
     }
 
     return issues

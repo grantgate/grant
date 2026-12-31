@@ -173,7 +173,7 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview 
         const advice = said('http.correct_settings', {
             hint: 'Correct the action’s settings, then run it again.'
         })
-        const { message, words } = joined([lead, { message: issues[0].message }], [advice])
+        const { message, words } = joined([lead, issues[0]], [advice])
         const options = { retryable: false, sentToProvider: 'no' as const, hint: advice.hint }
 
         throw new ConnectorError('invalid_request', message, { ...options, ...(words && { words }) })

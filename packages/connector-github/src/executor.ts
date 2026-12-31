@@ -82,6 +82,12 @@ export interface WorkflowDispatchConfig {
     includeGrantContext: boolean
 }
 
+/** What is wrong with a setting, with what names it. */
+interface Why {
+    message: string
+    words?: Words | Joined
+}
+
 /** A sentence and its advice as Grant writes them, with what names both. */
 interface Told {
     message: string
@@ -138,38 +144,53 @@ function readConfig(
 ): { config: Partial<WorkflowDispatchConfig>; issues: ValidationIssue[] } {
     const raw = (config ?? {}) as Record<string, unknown>
     const issues: ValidationIssue[] = []
-    const error = (code: string, message: string, path: string) =>
-        issues.push({ code: `executor.github.${code}`, severity: 'error', message, path })
+    const error = (code: string, why: Why, path: string) =>
+        issues.push({ code: `executor.github.${code}`, severity: 'error', ...why, path })
     const text = (value: unknown) => (typeof value === 'string' ? textOf(value) : undefined)
     const [repo, workflow, ref] = [text(raw.repo), text(raw.workflow), text(raw.ref)]
     // Only a secret keeps a string from being read, and then what to do is to take it out.
-    const said = (key: 'repo' | 'workflow' | 'ref', usual: string) =>
-        typeof raw[key] === 'string' && text(raw[key]) === undefined
-            ? `A secret cannot be used in ${key}. ${usual}`
-            : usual
+    const noted = (key: 'repo' | 'workflow' | 'ref', usual: Why): Why => {
+        if (typeof raw[key] !== 'string' || text(raw[key]) !== undefined) return usual
+
+        const secret = said('executor.setting.secret', {
+            params: { setting: key },
+            message: `A secret cannot be used in ${key}.`
+        })
+        const { message, words } = joined([secret, usual], [])
+
+        return { message, ...(words && { words }) }
+    }
 
     if (!repo || !mayBeRepo(repo)) {
-        error('invalid_repo', said('repo', 'Choose the repository as owner/name.'), 'config.repo')
+        const usual = said('executor.github.invalid_repo', {
+            message: 'Choose the repository as owner/name.'
+        })
+
+        error('invalid_repo', noted('repo', usual), 'config.repo')
     }
 
     if (!workflow || isBlank(workflow) || workflow.some((part) => part.includes('/'))) {
-        const usual = 'Choose the workflow file, such as deploy.yml.'
+        const usual = said('executor.github.workflow_required', {
+            message: 'Choose the workflow file, such as deploy.yml.'
+        })
 
-        error('workflow_required', said('workflow', usual), 'config.workflow')
+        error('workflow_required', noted('workflow', usual), 'config.workflow')
     }
 
     if (raw.ref !== undefined && (!ref || isBlank(ref))) {
-        const usual = 'Set the branch the workflow runs on, or leave ref out to use the default branch.'
+        const usual = said('executor.github.ref_required', {
+            message: 'Set the branch the workflow runs on, or leave ref out to use the default branch.'
+        })
 
-        error('ref_required', said('ref', usual), 'config.ref')
+        error('ref_required', noted('ref', usual), 'config.ref')
     }
 
     if (raw.includeGrantContext !== undefined && typeof raw.includeGrantContext !== 'boolean') {
-        error(
-            'invalid_include_grant_context',
-            'includeGrantContext must be true or false.',
-            'config.includeGrantContext'
-        )
+        const why = said('executor.github.invalid_include_grant_context', {
+            message: 'includeGrantContext must be true or false.'
+        })
+
+        error('invalid_include_grant_context', why, 'config.includeGrantContext')
     }
 
     return {
@@ -193,21 +214,29 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
     }
 
     if (count > MAX_INPUTS) {
+        const including = config.includeGrantContext ? ` including ${GRANT_CONTEXT_INPUT}` : ''
+
         issues.push({
             code: 'executor.github.too_many_inputs',
             severity: 'error',
-            message: `GitHub accepts at most ${MAX_INPUTS} inputs; this action sends ${count}${
-                config.includeGrantContext ? ` including ${GRANT_CONTEXT_INPUT}` : ''
-            }. Combine some into one JSON input.`,
+            ...said('executor.github.too_many_inputs', {
+                params: { max: MAX_INPUTS, n: count, context: including ? 'yes' : 'no' },
+                message: `GitHub accepts at most ${MAX_INPUTS} inputs; this action sends ${count}${including}. Combine some into one JSON input.`
+            }),
             path: 'mapping'
         })
     }
 
     if (input.sampleValues && inputBytes(input.sampleValues) > MAX_INPUT_BYTES) {
+        const kb = MAX_INPUT_BYTES / 1024
+
         issues.push({
             code: 'executor.github.inputs_too_large',
             severity: 'error',
-            message: `The inputs add up to more than ${MAX_INPUT_BYTES / 1024} KB. Send less, or let the workflow fetch it.`,
+            ...said('executor.github.inputs_too_large', {
+                params: { kb },
+                message: `The inputs add up to more than ${kb} KB. Send less, or let the workflow fetch it.`
+            }),
             path: 'mapping'
         })
     }
@@ -216,7 +245,9 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
         issues.push({
             code: 'executor.github.callback_needs_context',
             severity: 'error',
-            message: 'The callback result mode needs grant_context. Turn includeGrantContext on.',
+            ...said('executor.github.callback_needs_context', {
+                message: 'The callback result mode needs grant_context. Turn includeGrantContext on.'
+            }),
             path: 'config.includeGrantContext'
         })
     }
@@ -228,8 +259,10 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
         issues.push({
             code: 'executor.github.correlation_needs_context',
             severity: 'warning',
-            message:
-                'Without grant_context, Grant can follow the run only on a GitHub that reports which run a dispatch started (github.com does; older GitHub Enterprise Server does not). Turn includeGrantContext on.',
+            ...said('executor.github.correlation_needs_context', {
+                message:
+                    'Without grant_context, Grant can follow the run only on a GitHub that reports which run a dispatch started (github.com does; older GitHub Enterprise Server does not). Turn includeGrantContext on.'
+            }),
             path: 'config.includeGrantContext'
         })
     }
@@ -238,8 +271,10 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
         issues.push({
             code: 'executor.github.ref_is_tag',
             severity: 'warning',
-            message:
-                'workflow_dispatch runs the workflow file from this ref. Use a branch, and pass the tag as an input.',
+            ...said('executor.github.ref_is_tag', {
+                message:
+                    'workflow_dispatch runs the workflow file from this ref. Use a branch, and pass the tag as an input.'
+            }),
             path: 'config.ref'
         })
     }
@@ -260,7 +295,7 @@ function requireConfig(raw: unknown): WorkflowDispatchConfig {
 
     if (first) {
         const lead = said('github.incomplete', { message: "The action's GitHub settings are incomplete:" })
-        const { message, words } = joined([lead, { message: first.message }], [])
+        const { message, words } = joined([lead, first], [])
 
         throw notSent({ message, ...(words && { words }) })
     }
@@ -283,7 +318,7 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
 
     if (problem) {
         const where = said('github.in_mapping', { message: "(in the action's input mapping)" })
-        const { message, words } = joined([{ message: problem.message }, where], [])
+        const { message, words } = joined([problem, where], [])
 
         throw notSent({ message, ...(words && { words }) })
     }

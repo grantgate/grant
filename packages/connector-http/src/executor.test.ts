@@ -145,6 +145,18 @@ const everything = (value: unknown) =>
     ])
 
 describe('the request', () => {
+    it('is not sent with settings that are wrong, and says which by the saying publishing uses', async () => {
+        const error = await dispatch({ method: 'HEAD' }).then(
+            () => undefined,
+            (thrown: ConnectorError) => thrown
+        )
+
+        expect(error?.options.words).toMatchObject({
+            message: [{ id: 'http.settings_wrong' }, { id: 'executor.http.invalid_method' }]
+        })
+        expect(sent()).toEqual([])
+    })
+
     it('goes under the base URL with the JSON body and the headers Grant always sends', async () => {
         const result = await dispatch()
         const [only] = sent()

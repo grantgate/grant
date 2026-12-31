@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
+import { untold } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { validateWorkflowDispatch } from './executor.ts'
 import { github } from './index.ts'
 
 const config = { repo: 'acme/app', workflow: 'deploy.yml', ref: 'main' }
-const codes = (input: Parameters<typeof validateWorkflowDispatch>[0]) =>
-    validateWorkflowDispatch(input).map((issue) => `${issue.severity}:${issue.code}`)
+const codes = (input: Parameters<typeof validateWorkflowDispatch>[0]) => {
+    const issues = validateWorkflowDispatch(input)
+    // Every issue is named, and told nothing its English does not say.
+    expect(issues.flatMap(untold)).toEqual([])
+
+    return issues.map((issue) => `${issue.severity}:${issue.code}`)
+}
 
 describe('validateWorkflowDispatch', () => {
     it('accepts a complete config', () => {
@@ -84,6 +90,28 @@ describe('validateWorkflowDispatch', () => {
         expect(
             codes({ config: { ...config, ref: 'refs/tags/v1' }, mappingKeys: [], resultMode: 'manual' })
         ).toEqual(['warning:executor.github.ref_is_tag'])
+    })
+})
+
+describe('what names the sentence of too many inputs', () => {
+    const named = (includeGrantContext: boolean, keys: number) =>
+        validateWorkflowDispatch({
+            config: { ...config, includeGrantContext },
+            mappingKeys: Array.from({ length: keys }, (_, i) => `k${i}`),
+            resultMode: 'manual'
+        }).find((issue) => issue.code === 'executor.github.too_many_inputs')
+
+    it.each([
+        ['counting grant_context', true, 25, 'yes'],
+        ['without grant_context', false, 26, 'no']
+    ])('says it is %s', (_name, includeGrantContext, keys, context) => {
+        const issue = named(includeGrantContext, keys)
+
+        expect(issue?.words).toEqual({
+            id: 'executor.github.too_many_inputs',
+            params: { max: 25, n: 26, context }
+        })
+        expect(untold(issue ?? {})).toEqual([])
     })
 })
 
