@@ -579,6 +579,11 @@ async function connections(url: string, method: string, body: Record<string, any
         ...found,
         ...(body?.name !== undefined && { name: body.name }),
         ...(body?.config !== undefined && { config: body.config }),
+        ...(body?.projectIds !== undefined && {
+            projectIds: body.projectIds,
+            everyProject: body.projectIds === null
+        }),
+        ...(body?.protectedOnly !== undefined && { protectedOnly: body.protectedOnly }),
         secrets: [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)),
         rowVersion: found.rowVersion + 1,
         updatedAt: at

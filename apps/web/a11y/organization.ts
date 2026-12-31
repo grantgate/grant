@@ -13,8 +13,11 @@ import { projectPage } from '../../server/src/projects.docs.ts'
 import { open } from '../../server/src/setup.docs.ts'
 import { templateList } from '../../server/src/templates.docs.ts'
 import { tokenPage } from '../../server/src/tokens.docs.ts'
-import { type Area, endpoint, has, opens, refused, type State } from './area.ts'
+import { type Area, endpoint, has, opens, press, refused, type State } from './area.ts'
 import { AT, CHAT, HTTP, LATER, organization, organizationPermissions, project, signedIn } from './data.ts'
+
+/** The second choice of who may use a connection: only chosen projects. */
+const CHOSEN_PROJECTS = 'main fieldset input[type="radio"] >> nth=1'
 
 const some = <T>(state: State, items: T[]) => (state.empty ? [] : items)
 
@@ -35,6 +38,7 @@ const stored = (id: string, kind: string, kindName: string, name: string, keeps:
     updatedAt: AT,
     hookUrl: null,
     everyProject: true,
+    projectIds: null,
     protectedOnly: false,
     secrets: [secret(keeps)]
 })
@@ -275,6 +279,13 @@ export const organizationArea: Area = {
         },
         { name: 'new connection', path: '/connections/new', ready: 'main form input' },
         { name: 'connection', path: `/connections/${HTTP}`, ready: has('DEPLOY_KEY') },
+        {
+            name: 'connection for chosen projects',
+            path: `/connections/${HTTP}`,
+            ready: has('DEPLOY_KEY'),
+            act: press(CHOSEN_PROJECTS),
+            after: 'main fieldset li input'
+        },
         { name: 'older release route', path: '/older-release-route', ready: 'main form' },
         { name: 'projects', path: '/projects', ready: has('Shop') },
         { name: 'projects empty', path: '/projects', state: { empty: true }, ready: 'main form input' },

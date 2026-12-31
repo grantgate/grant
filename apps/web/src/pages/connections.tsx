@@ -22,6 +22,7 @@ import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { ConnectionLimits, ConnectionLimitsNow } from './connection-limits.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 
 const MANAGE = 'org.connections.manage'
@@ -191,6 +192,7 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
                                         {connection.name}
                                     </Link>
                                     <span className="ledger__under">{connection.kindName}</span>
+                                    <Limited connection={connection} />
                                 </th>
                                 <td data-label={t('connections.healthColumn')}>
                                     <Health status={connection.status} />
@@ -213,6 +215,17 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
             )}
         </div>
     )
+}
+
+/** The mark of a connection that not every project, or not every environment, may use. */
+function Limited({ connection }: { connection: ConnectionView }) {
+    const { t } = useTranslation('operate')
+    const marks = [
+        !connection.everyProject && t('connections.limits.markSome'),
+        connection.protectedOnly && t('connections.limits.markProtected')
+    ].filter(Boolean)
+
+    return marks.length > 0 && <span className="ledger__under">{marks.join(' · ')}</span>
 }
 
 export function NewConnection() {
@@ -473,6 +486,7 @@ export function ConnectionPage() {
                     id={connection}
                     organization={organization}
                     manage={me.permissions.includes(MANAGE)}
+                    viewer={me.user.id}
                     onName={setName}
                 />
             )}
@@ -484,11 +498,13 @@ function Editor({
     id,
     organization,
     manage,
+    viewer,
     onName
 }: {
     id: string
     organization: PinnedOrganization
     manage: boolean
+    viewer: string
     onName: (name: string | undefined) => void
 }) {
     const { t } = useTranslation('operate')
@@ -596,6 +612,17 @@ function Editor({
                     {manage && kinds.data !== undefined && !kind?.connection && (
                         <p className="text-sm">{t('connections.kindUnavailable', { kind: view.kindName })}</p>
                     )}
+                    {manage ? (
+                        <ConnectionLimits
+                            key={`limits ${view.id}`}
+                            view={view}
+                            viewer={viewer}
+                            organization={organization}
+                            cacheKey={cacheKey}
+                        />
+                    ) : (
+                        <ConnectionLimitsNow view={view} />
+                    )}
                 </div>
                 {manage && (
                     <div>
@@ -679,6 +706,10 @@ function Endpoint({ url, service, help }: { url: string; service: string; help?:
 const typedOf = (fields: ConnectionFieldSpec[], view: ConnectionView) =>
     Object.fromEntries(fields.map((spec) => [spec.key, shown(view.config[spec.key])]))
 
+/** What the settings form was filled from: a write that changed none of it, such as of limits, is no matter. */
+const filledOf = (view: ConnectionView) =>
+    JSON.stringify([view.name, view.config, view.secrets.map(({ name, version }) => [name, version])])
+
 function Changes({
     view,
     kind,
@@ -698,7 +729,8 @@ function Changes({
     const askAgain = useAskAgainWhenRefused()
     const connection = kind.connection as NonNullable<ConnectorKindView['connection']>
     // The version the form was filled from: a change made since is someone else's, and saving is refused.
-    const [base, setBase] = useState(view.rowVersion)
+    const [base, setBase] = useState(() => ({ rowVersion: view.rowVersion, from: filledOf(view) }))
+    const version = filledOf(view) === base.from ? view.rowVersion : base.rowVersion
     const [name, setName] = useState(view.name)
     const [typed, setTyped] = useState<Record<string, string>>(() => typedOf(connection.fields, view))
     const [secrets, setSecrets] = useState<Record<string, string>>({})
@@ -783,13 +815,13 @@ function Changes({
                 secrets: changes,
                 ...(confirmed !== undefined && { confirmRemovedProjectSecrets: confirmed })
             }
-            const updated = await client.updateConnection(view.id, base, write)
+            const updated = await client.updateConnection(view.id, version, write)
 
             // A read that started before the save must not put the old connection back.
             await queryClient.cancelQueries({ queryKey: cacheKey })
             queryClient.setQueryData(cacheKey, updated)
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
-            setBase(updated.rowVersion)
+            setBase({ rowVersion: updated.rowVersion, from: filledOf(updated) })
             setName(updated.name)
             setTyped(typedOf(connection.fields, updated))
             setSecrets({})
@@ -840,7 +872,7 @@ function Changes({
     return (
         <form onSubmit={submit} className="form">
             <h2 className="h">{t('connections.changeIt')}</h2>
-            {view.rowVersion !== base && (
+            {view.rowVersion !== version && (
                 <p role="status" className="text-sm">
                     {t('connections.changedElsewhere')}
                 </p>
@@ -1100,7 +1132,7 @@ function Deleter({
             // Gone: going back to its page must not show it from the cache, with a form that saves to nothing.
             queryClient.removeQueries({ queryKey: cacheKey })
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
-            await navigate({ to: '/connections' })
+            await navigate({ to: '/connections', ignoreBlocker: true })
         } catch (caught) {
             askAgain(caught)
             setError(caught)

@@ -673,6 +673,9 @@ export interface ConnectionWrite {
     secrets?: Record<string, string | null>
     /** How many values that projects keep a change of address removes, as the refusal before it said. */
     confirmRemovedProjectSecrets?: number
+    /** The projects that may use it, null for every project. */
+    projectIds?: string[] | null
+    protectedOnly?: boolean
 }
 
 export interface Imported {
