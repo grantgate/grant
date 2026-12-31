@@ -343,24 +343,38 @@ const EMAIL = z.email()
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\u0000-\u001f\u007f]/
 
+const VALUE_PROBLEMS = {
+    empty: 'is empty',
+    lines: 'spans lines or holds control characters',
+    long: 'is longer than 1000 characters',
+    spaces: 'has spaces around it'
+}
+
 /**
- * Why a value could not be given for a value placeholder and bound back as it is, or null when it can:
+ * Which way a value could not be given for a value placeholder and bound back as it is, or null when it can:
  * one line, trimmed, of 1 to 1000 characters (as `misfit` and the import page read a value).
  */
-export function valuePlaceholderProblem(value: string): string | null {
+export function valuePlaceholderFault(value: string): keyof typeof VALUE_PROBLEMS | null {
     if (value === '') {
-        return 'is empty'
+        return 'empty'
     }
 
     if (CONTROL.test(value)) {
-        return 'spans lines or holds control characters'
+        return 'lines'
     }
 
     if (value.length > 1000) {
-        return 'is longer than 1000 characters'
+        return 'long'
     }
 
-    return value.trim() === value ? null : 'has spaces around it'
+    return value.trim() === value ? null : 'spaces'
+}
+
+/** The same, as the sentence says it. */
+export function valuePlaceholderProblem(value: string): string | null {
+    const fault = valuePlaceholderFault(value)
+
+    return fault && VALUE_PROBLEMS[fault]
 }
 
 /** A value placeholder's default, which fills it when no value is given. */

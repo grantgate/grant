@@ -27,8 +27,9 @@ import {
     type Me,
     retryUnlessRefused
 } from '../api.ts'
-import { requireFiniteConfigNumbers } from '../config-json.ts'
+import { requireFiniteConfigNumbers, requireStorableText } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
+import { draftSentence } from '../draft-refusal.ts'
 import { termsHint, termsWord } from '../error-text.ts'
 import type { ErrorTerms, SettingsErrorWord } from '../error-words.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -114,17 +115,16 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
         return Object.assign(error, { saidKey: key, saidValues: values, hintKey, hintValues })
     }
 
+    // What became of the draft, where the refusal is about it.
+    const became = draftSentence(caught) as SettingsErrorWord
+
     // The draft read was closed. With a version, another has been opened since, which may lack the change.
     const closed = (how: 'discarded' | 'published') => {
-        if (caught.body.draftVersion === undefined) {
-            return say(
-                how === 'discarded' ? 'config.error.closedDiscarded' : 'config.error.closedPublished',
-                dirty ? 'config.error.reloadDirty' : 'config.error.reload'
-            )
-        }
+        const saidKey = became
 
-        const saidKey =
-            how === 'discarded' ? 'config.error.closedDiscardedMore' : 'config.error.closedPublishedMore'
+        if (caught.body.draftVersion === undefined) {
+            return say(saidKey, dirty ? 'config.error.reloadDirty' : 'config.error.reload')
+        }
 
         if (standing === 'approving') {
             return say(saidKey, dirty ? 'config.error.reloadDirty' : 'config.error.reload')
@@ -145,32 +145,26 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
 
     switch (caught.code) {
         case 'config.no_draft':
-            return say('config.error.draftGone', 'config.error.draftGoneHint')
+            return say(became, 'config.error.draftGoneHint')
         case 'config.draft_discarded':
             return closed('discarded')
         case 'config.draft_published':
             return closed('published')
         case 'config.draft_conflict':
             // With no version, the draft read is gone; with one, it moved on (or was opened meanwhile).
-            if (caught.body.draftVersion === undefined) {
-                return say('config.error.noDraft', dirty ? 'config.error.reloadDirty' : 'config.error.reload')
-            }
-
-            return standing === 'starting'
+            // Whoever was starting one finds it started, not changed.
+            return standing === 'starting' && caught.body.draftVersion !== undefined
                 ? say('config.error.startedElsewhere', 'config.error.startedElsewhereHint')
-                : say(
-                      'config.error.changedElsewhere',
-                      dirty ? 'config.error.reloadDirty' : 'config.error.reload'
-                  )
+                : say(became, dirty ? 'config.error.reloadDirty' : 'config.error.reload')
         case 'config.pending_approval':
-            return say('config.error.pending', 'config.error.pendingHint')
+            return say(became, 'config.error.pendingHint')
         case 'config.unacknowledged_warnings':
             return say('config.error.warnings', 'config.error.warningsHint')
         case 'config.unconfirmed_values':
             return say('config.error.values', 'config.error.valuesHint')
         case 'config.rebase_required':
             if (standing === 'starting') {
-                return say('config.error.rebaseStarting', 'config.error.rebaseStartingHint')
+                return say(became, 'config.error.rebaseStartingHint')
             }
 
             return standing === 'approving'
@@ -618,6 +612,7 @@ function ConfigEditor({
         }
 
         requireFiniteConfigNumbers(document)
+        requireStorableText(document)
         return document
     }
 

@@ -94,8 +94,11 @@ const tooLarge = bodyLimit({
         problem(c, {
             status: 413,
             code: 'request.too_large',
-            title: 'Export too large',
-            detail: `An export is at most ${IMPORT_BODY_LIMIT / 1024 / 1024} MB; its document at most 256 KB.`
+            ...said('request.too_large.import', {
+                params: { mb: IMPORT_BODY_LIMIT / 1024 / 1024 },
+                title: 'Export too large',
+                detail: `An export is at most ${IMPORT_BODY_LIMIT / 1024 / 1024} MB; its document at most 256 KB.`
+            })
         })
 })
 
@@ -202,14 +205,13 @@ export async function mayImport(c: Context, auth: OrgAuth) {
 
     for (const permission of ['project.create', 'project.configure'] as const) {
         if (!allowed.access.permissions.has(permission)) {
-            return {
-                ok: false as const,
-                response: forbidden(
-                    c,
-                    permission,
-                    'Your role in this organization cannot import projects: it creates a project and writes its configuration.'
-                )
-            }
+            const { detail, words } = said('auth.forbidden.import', {
+                params: { permission },
+                title: `Needs ${permission}`,
+                detail: 'Your role in this organization cannot import projects: it creates a project and writes its configuration.'
+            })
+
+            return { ok: false as const, response: forbidden(c, permission, detail, words) }
         }
     }
 
@@ -245,11 +247,16 @@ export function importRoutes(options: ImportRouteOptions) {
         problem(c, {
             status: 422,
             code: 'validation.failed',
-            title: 'The import is not valid',
             // The project's slug and name are what a person types; the rest is the page's (or a client's) to get right.
-            detail: issues.every((issue) => issue.pointer.startsWith('/project/'))
-                ? 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.'
-                : 'Send {"envelope": {…}} to check an export, and add "project": {"slug", "name"}, "bindings" and "reviewedRisks": true to import it.',
+            ...(issues.every((issue) => issue.pointer.startsWith('/project/'))
+                ? said('validation.failed.import_project', {
+                      title: 'The import is not valid',
+                      detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.'
+                  })
+                : said('validation.failed.import_body', {
+                      title: 'The import is not valid',
+                      detail: 'Send {"envelope": {…}} to check an export, and add "project": {"slug", "name"}, "bindings" and "reviewedRisks": true to import it.'
+                  })),
             errors: atPaths(issues)
         })
 
@@ -284,8 +291,10 @@ export function importRoutes(options: ImportRouteOptions) {
             return problem(c, {
                 status: 422,
                 code: 'import.invalid',
-                title: 'The export has errors',
-                detail: 'Fix them in the file and import it again.',
+                ...said('import.invalid.file', {
+                    title: 'The export has errors',
+                    detail: 'Fix them in the file and import it again.'
+                }),
                 ...summary(read)
             })
         }
@@ -294,8 +303,10 @@ export function importRoutes(options: ImportRouteOptions) {
             return problem(c, {
                 status: 422,
                 code: 'import.risks_not_reviewed',
-                title: 'Review what it would run first',
-                detail: 'Read what the configuration would run and who may run it, then send "reviewedRisks": true.',
+                ...said('import.risks_not_reviewed', {
+                    title: 'Review what it would run first',
+                    detail: 'Read what the configuration would run and who may run it, then send "reviewedRisks": true.'
+                }),
                 ...summary(read)
             })
         }
@@ -311,13 +322,17 @@ export function importRoutes(options: ImportRouteOptions) {
                 ...(misfit
                     ? {
                           code: 'import.invalid',
-                          title: 'The values chosen do not fit',
-                          detail: 'Change each value listed so it fits its placeholder.'
+                          ...said('import.invalid.values', {
+                              title: 'The values chosen do not fit',
+                              detail: 'Change each value listed so it fits its placeholder.'
+                          })
                       }
                     : {
                           code: 'import.unbound',
-                          title: 'Placeholders need values',
-                          detail: 'Give every placeholder that needs one a value that fits it.'
+                          ...said('import.unbound', {
+                              title: 'Placeholders need values',
+                              detail: 'Give every placeholder that needs one a value that fits it.'
+                          })
                       }),
                 errors: bound.issues
             })
@@ -358,8 +373,10 @@ export function importRoutes(options: ImportRouteOptions) {
             return problem(c, {
                 status: 422,
                 code: 'import.invalid',
-                title: 'The values chosen do not fit',
-                detail: 'A value chosen for a placeholder, or the project name, does not fit where it goes.',
+                ...said('import.invalid.placement', {
+                    title: 'The values chosen do not fit',
+                    detail: 'A value chosen for a placeholder, or the project name, does not fit where it goes.'
+                }),
                 errors: broken
             })
         }
@@ -391,8 +408,11 @@ export function importRoutes(options: ImportRouteOptions) {
                 return problem(c, {
                     status: 409,
                     code: 'project.slug_taken',
-                    title: 'Slug taken',
-                    detail: `This organization already has a project ${body.value.project.slug}. Choose another slug.`
+                    ...said('project.slug_taken.import', {
+                        params: { slug: body.value.project.slug },
+                        title: 'Slug taken',
+                        detail: `This organization already has a project ${body.value.project.slug}. Choose another slug.`
+                    })
                 })
             }
 

@@ -11,13 +11,14 @@ import { shownWords } from './server-words.ts'
 /** The sentence of error terms, in the namespace they live in. */
 export function termsWord(terms: ErrorTerms): string {
     if (terms.ns === 'build') return i18n.getFixedT(null, 'build')(terms.key, terms.values as TOptions)
+    if (terms.ns === 'settings') return i18n.getFixedT(null, 'settings')(terms.key, terms.values as TOptions)
 
     return i18n.getFixedT(null, 'errors')(terms.key, terms.values as TOptions)
 }
 
 /** What follows the sentence of error terms, where there is one. */
 export function termsHint(terms: ErrorTerms): string | undefined {
-    if (terms.ns === 'build' || !terms.hintKey) return undefined
+    if (terms.ns === 'build' || terms.ns === 'settings' || !terms.hintKey) return undefined
 
     return i18n.getFixedT(null, 'errors')(terms.hintKey, terms.hintValues as TOptions)
 }

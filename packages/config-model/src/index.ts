@@ -62,6 +62,7 @@ export {
     readExport,
     TEMPLATE_ID,
     targetIsSecretName,
+    valuePlaceholderFault,
     valuePlaceholderProblem
 } from './export.ts'
 export {

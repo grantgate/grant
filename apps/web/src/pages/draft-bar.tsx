@@ -9,6 +9,7 @@ import { useMemo } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { ConfigCheck, PublishedConfig } from '../api.ts'
 import type { Conflict } from '../draft-merge.ts'
+import { saidOfDraft } from '../draft-refusal.ts'
 import type { DraftState } from '../draft-saver.ts'
 import { whyText } from '../error-text.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -29,7 +30,7 @@ const keyFor = ({ path }: Conflict) =>
 
 /** What went wrong and, where the server said, what to do about it. */
 export function why(error: unknown) {
-    return whyText(error)
+    return whyText(saidOfDraft(error))
 }
 
 /** Why a builder page says something is not in the draft yet. */
@@ -86,7 +87,7 @@ export function DraftBar(props: DraftBarProps) {
             <div className="draftbar">
                 <Standing {...props} />
             </div>
-            <ErrorNote error={error} />
+            <ErrorNote error={saidOfDraft(error)} />
             {conflicts.map((conflict) => (
                 <Met key={keyFor(conflict)} conflict={conflict} {...props} />
             ))}

@@ -4085,7 +4085,7 @@ describe('projects and their configuration over HTTP', () => {
                 'a server that takes one',
                 { unavailable: 'passkeys are turned off (GRANT_AUTH_PASSKEY=false)' },
                 'auth.passkey_unavailable',
-                'GRANT_AUTH_PASSKEY=false'
+                'passkeys are turned off (GRANT_AUTH_PASSKEY=false)'
             ]
         ] as const)(
             'refuses a provider sign-in made just now, saying it lacks %s',
@@ -4110,6 +4110,13 @@ describe('projects and their configuration over HTTP', () => {
                     expect(answer.words).toEqual({
                         id: 'auth.passkey_required.config',
                         params: { minutes: 5 }
+                    })
+                }
+                // Why this server takes none is its own to say, and is quoted as it said it.
+                if (code === 'auth.passkey_unavailable') {
+                    expect(answer.words).toEqual({
+                        id: 'auth.passkey_unavailable.config',
+                        params: { minutes: 5, why: said }
                     })
                 }
                 expect(await state(owner)).toEqual(before)

@@ -1030,5 +1030,41 @@ export const SAYINGS = {
     'validation.failed.publish_body': { fields: titled, params: {} },
     'validation.failed.restore_body': { fields: titled, params: {} },
     'validation.failed.rejection_reason': { fields: titled, params: {} },
-    'validation.failed.if_match': { fields: titled, params: {} }
+    'validation.failed.if_match': { fields: titled, params: {} },
+    // What the routes of an export and of an import refuse, beside their findings.
+    'request.too_large.import': { fields: titled, params: { mb: 'number' } },
+    'request.too_large.export': { fields: titled, params: { kb: 'number' } },
+    'validation.failed.import_project': { fields: titled, params: {} },
+    'validation.failed.import_body': { fields: titled, params: {} },
+    'validation.failed.export_body': { fields: titled, params: {} },
+    'validation.failed.export_choices': { fields: titled, params: { number: 'number' } },
+    'validation.failed.unfit_values': { fields: titled, params: { names: 'list' } },
+    'not_found.export_variable': { fields: message, params: { number: 'number', name: 'string' } },
+    'not_found.export_source': { fields: message, params: { number: 'number', name: 'string' } },
+    'invalid.export_value': {
+        fields: message,
+        params: { name: 'string', why: ['empty', 'lines', 'long', 'spaces'] }
+    },
+    'auth.forbidden.import': { fields: titled, params: { permission: 'string' } },
+    'auth.forbidden.export': { fields: titled, params: { project: 'string' } },
+    'auth.passkey_unavailable.config': { fields: titled, params: { minutes: 'number', why: 'string' } },
+    'import.invalid.file': { fields: titled, params: {} },
+    'import.invalid.values': { fields: titled, params: {} },
+    'import.invalid.placement': { fields: titled, params: {} },
+    'import.risks_not_reviewed': { fields: titled, params: {} },
+    'import.unbound': { fields: titled, params: {} },
+    'project.slug_taken.import': { fields: titled, params: { slug: 'string' } },
+    'project.not_published.export': { fields: hinted, params: { slug: 'string' } },
+    'export.revision_changed': { fields: hinted, params: { published: 'number', chosen: 'number' } },
+    'export.invalid.too_large': { fields: titled, params: {} },
+    'export.invalid.unreadable': { fields: titled, params: {} },
+    'export.invalid.file': { fields: titled, params: {} },
+    'export.invalid.placeholders_template': {
+        fields: titled,
+        params: { placeholders: 'number', max: 'number' }
+    },
+    'export.invalid.placeholders_project': {
+        fields: titled,
+        params: { placeholders: 'number', max: 'number' }
+    }
 } as const satisfies Record<string, Saying>
