@@ -375,6 +375,14 @@ describe('connections over HTTP', () => {
 
         expect(await allowed('?project=web')).toEqual({ [open.id]: true, [theirs.id]: false })
         expect(await allowed(`?project=${other}`)).toEqual({ [open.id]: true, [theirs.id]: true })
+        // Whether one being created may, which no list can name yet: never the list itself.
+        const all = (await (await call(member, 'GET', '')).json()) as {
+            items: (View & { everyProject: boolean })[]
+        }
+        expect(Object.fromEntries(all.items.map((each) => [each.id, each.everyProject]))).toEqual({
+            [open.id]: true,
+            [theirs.id]: false
+        })
         // Without a project nothing is judged.
         expect(await allowed('')).toEqual({ [open.id]: undefined, [theirs.id]: undefined })
 

@@ -202,6 +202,8 @@ export const connectionView = (
         kindName: manifest?.displayName ?? row.kind,
         name: row.name,
         config: row.config,
+        // Not which projects: only whether one that is being created, in no list yet, may use it.
+        everyProject: row.projectIds === null,
         status: row.status,
         statusDetail: row.statusDetail,
         connectorVersion: row.connectorVersion,

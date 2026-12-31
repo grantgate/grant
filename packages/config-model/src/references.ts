@@ -3,6 +3,7 @@
 // Checks that need CEL or templates (CFG-209, CFG-210, CFG-3xx, secret use) or members (CFG-700, CFG-713)
 // run in core's publish pipeline, which has @grantgate/expression and the database.
 
+import { connectionLimitIssues, type ProjectInQuestion } from './connection-limits.ts'
 import { isSentKind, narrowedFields, type SentKind, takesSent, unsentFields } from './detection.ts'
 import type { ExecutorKind, ResultMode } from './enums.ts'
 import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
@@ -51,6 +52,11 @@ export interface OrgConnection {
     executorKinds?: readonly string[]
     /** False when this installation no longer offers its connector: it can be used for nothing (CFG-201). */
     offered?: boolean
+    /** As people know it: a limit's finding says it in place of the id. */
+    name?: string
+    /** The limits on who may use it (`ConnectionLimits`); left out, it has none. */
+    projectIds?: readonly string[] | null
+    protectedOnly?: boolean
 }
 
 export interface Guardrails {
@@ -66,6 +72,11 @@ export interface ReferenceContext {
      * Omit only where no organization is in question: a check of the document alone skips them.
      */
     connections?: ReadonlyMap<string, OrgConnection>
+    /**
+     * The project whose configuration it is, for the limits on connections (CFG-215, CFG-216). Omit where
+     * none is in question.
+     */
+    project?: ProjectInQuestion
     guardrails?: Guardrails
     /** Placeholders must all be bound (publish). Import leaves them for the user to bind. */
     requireBound?: boolean
@@ -174,6 +185,10 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
                 kind
             })
         }
+    }
+
+    if (context.connections && context.project) {
+        issues.push(...connectionLimitIssues(config, context.connections, context.project))
     }
 
     // project

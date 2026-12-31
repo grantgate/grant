@@ -457,6 +457,7 @@ export const connectionAt = (overrides: Partial<ConnectionView> = {}): Connectio
     createdAt: '2026-12-11T09:00:00.000Z',
     updatedAt: '2026-12-11T09:00:00.000Z',
     hookUrl: null,
+    everyProject: true,
     secrets: [
         { name: 'PRIVATE_KEY', version: 1, fingerprint: 'a1b2c3d4', updatedAt: '2026-12-11T09:00:00.000Z' }
     ],

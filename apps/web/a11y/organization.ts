@@ -34,6 +34,7 @@ const stored = (id: string, kind: string, kindName: string, name: string, keeps:
     createdAt: AT,
     updatedAt: AT,
     hookUrl: null,
+    everyProject: true,
     secrets: [secret(keeps)]
 })
 

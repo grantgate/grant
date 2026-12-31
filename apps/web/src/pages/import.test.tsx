@@ -372,6 +372,28 @@ describe('importing a project', () => {
         expect(container.textContent).toContain('The file holds only the names of these secrets.')
     })
 
+    it('offers no connection that only some projects may use, and says why and what to do', async () => {
+        server.importCheck = checked()
+        server.connections = [
+            connectionAt({ id: 'c-github', status: 'ok' }),
+            connectionAt({ id: 'c-theirs', name: 'Theirs', status: 'ok', everyProject: false })
+        ]
+        await render('/import')
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+
+        const repo = field('CONNECTION_GITHUB') as HTMLSelectElement
+
+        expect([...repo.options].map((option) => [option.textContent, option.disabled])).toEqual([
+            ['Leave for later', false],
+            ['GitHub (acme) (GitHub)', false],
+            ['Theirs (GitHub): some projects only', true]
+        ])
+        expect(container.textContent).toContain(
+            'A new project cannot use a connection that is for some projects only.'
+        )
+    })
+
     it('does not check an export containing a number that would be sent as null', async () => {
         await render('/import')
         await type(source(), '{"document":{"actions":[{"executor":{"config":{"value":-1e400}}}]}}')

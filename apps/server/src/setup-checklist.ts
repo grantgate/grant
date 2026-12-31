@@ -28,7 +28,7 @@ import { describe } from './api-docs.ts'
 import { configMembers } from './config-members.ts'
 import { type ConfigToolPorts, configurableProject } from './config-tools.ts'
 import { type ConnectionLists, KEPT_MS } from './connection-lookups.ts'
-import { CONNECTORS, EXECUTOR_CHECKS, orgConnectionOf } from './connectors.ts'
+import { CONNECTORS, EXECUTOR_CHECKS, orgConnectionIn } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT } from './project-config.ts'
@@ -115,17 +115,27 @@ type Refusal = Pick<ConfigIssue, 'pointer' | 'code'>
 function keptChecks(clock: Clock) {
     const kept = new Map<string, { errors: Refusal[]; until: number }>()
 
-    return (revision: RevisionRow, rows: readonly ConnectionRow[], take: () => boolean) => {
-        const uses = rows.map(({ id, kind, status }) => `${id} ${kind} ${status}`).sort()
-        const key = JSON.stringify([revision.id, revision.draftVersion, uses])
+    return (
+        revision: RevisionRow,
+        published: RevisionRow | undefined,
+        rows: readonly ConnectionRow[],
+        take: () => boolean
+    ) => {
+        const uses = rows
+            .map(({ id, kind, status, name, projectIds, protectedOnly }) =>
+                JSON.stringify([id, kind, status, name, projectIds, protectedOnly])
+            )
+            .sort()
+        const key = JSON.stringify([revision.id, revision.draftVersion, published?.id, uses])
         const now = clock.now().getTime()
         const known = kept.get(key)
 
         if (known && known.until > now) return known.errors
         if (!take()) return undefined
 
-        const connections = new Map(rows.map((row) => [row.id, orgConnectionOf(row.kind, CONNECTORS)]))
-        const checked = checkConfig(revision.document, { ...CHECK_CONTEXT, connections })
+        const connections = new Map(rows.map((row) => [row.id, orgConnectionIn(row, CONNECTORS)]))
+        const project = { id: revision.projectId, published: published?.document }
+        const checked = checkConfig(revision.document, { ...CHECK_CONTEXT, connections, project })
         const errors = checked.errors.map(({ pointer, code }) => ({ pointer, code }))
         kept.delete(key)
         while (kept.size >= CHECKS_KEPT) kept.delete(kept.keys().next().value as string)
@@ -461,7 +471,7 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
         ])
         // As publishing judges it: connections that exist and can be used, kinds this server runs, settings.
         const take = () => ports.checks.take(allowed.userId)
-        const errors = revision ? publishCheck(revision, rows, take) : []
+        const errors = revision ? publishCheck(revision, published, rows, take) : []
         const unread = (key: api.SetupItem['key'], skippable = false) =>
             ({ key, state: 'not_known', skippable }) as api.SetupItem
         const steps = config && configured(config, connections, errors, project.id)

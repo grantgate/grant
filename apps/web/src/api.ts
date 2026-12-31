@@ -534,6 +534,8 @@ export type SeenSecret = Pick<ProjectSecretValue, 'id' | 'version' | 'fingerprin
 /** A connection whole: its settings, and of each secret only its name, version and fingerprint. */
 export interface ConnectionView extends ConnectionSummary {
     config: Record<string, unknown>
+    /** Every project may use it, also one that is created later. */
+    everyProject: boolean
     statusDetail: string | null
     connectorVersion: string
     lastCheckedAt: string | null

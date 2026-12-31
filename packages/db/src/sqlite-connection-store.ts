@@ -167,11 +167,23 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
         },
 
         async listConnectionKinds(scope: OrgScope) {
-            return db
-                .select({ id: connection.id, kind: connection.kind })
+            const rows = await db
+                .select({
+                    id: connection.id,
+                    kind: connection.kind,
+                    name: connection.name,
+                    projectIds: connection.projectIds,
+                    protectedOnly: connection.protectedOnly
+                })
                 .from(connection)
                 .where(eq(connection.orgId, sameId(scope.orgId)))
                 .orderBy(asc(connection.name))
+
+            return rows.map((row) => ({
+                ...row,
+                projectIds: readProjectIds(row.projectIds),
+                protectedOnly: row.protectedOnly !== 0
+            }))
         },
 
         async createConnection(input: NewConnection) {

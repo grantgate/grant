@@ -625,13 +625,19 @@ describe('whether the workflows are set up', () => {
             channels: [{ id: 'team', kind: 'google_chat', connection: chat, target: 'spaces/AAAA' }]
         })
         await drafted({ sources: [{ id: 'main', kind: 'github', connection: code, repo: 'acme/web' }] })
+        const app = build()
+        expect((await checklist({ app })).item('publish')?.facts).toEqual({ revision: 2, errors: 0 })
         const theirs = { expectedRowVersion: 1, projectIds: [ids.next()], movesAddress: false as const }
         for (const id of [code, chat]) {
             await store.updateConnection(scope, { id, by: requester, now: requestTime, ...theirs })
         }
 
-        const { item } = await checklist({ query: '?check=workflow' })
+        const { item } = await checklist({ query: '?check=workflow', app })
 
+        // Publishing is checked again for the new limits, and refuses only what is not published already.
+        expect(item('publish')?.facts).toEqual({ revision: 2, errors: 1 })
+        expect(item('source')?.facts).toMatchObject({ refused: [{ id: 'main', codes: ['CFG-215'] }] })
+        expect(item('first_action')?.facts).toMatchObject({ refused: [] })
         for (const [key, id, name] of [
             ['source', 'main', 'Code'],
             ['first_action', 'ship', 'Code'],

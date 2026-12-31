@@ -28,6 +28,7 @@ import {
     validateRunInputs
 } from '@grantgate/core'
 import {
+    type ConfigStore,
     type ConnectionStore,
     type ProjectRoleStore,
     type RevisionRow,
@@ -114,12 +115,18 @@ export async function draftErrors(
     revision: RevisionRow,
     project: Tried['project'],
     now: Date,
-    ports: { store: Parameters<typeof orgConnections>[0] & Pick<ProjectRoleStore, 'listApprovalCandidates'> }
+    ports: {
+        store: Parameters<typeof orgConnections>[0] &
+            Pick<ProjectRoleStore, 'listApprovalCandidates'> &
+            Pick<ConfigStore, 'getPublished'>
+    }
 ) {
     const scope = { orgId: project.orgId }
+    const published = project.publishedRevisionId ? await ports.store.getPublished(project.id) : undefined
     const { errors } = checkConfig(revision.document, {
         ...CHECK_CONTEXT,
         connections: await orgConnections(ports.store)(project.orgId),
+        project: { id: project.id, published: published?.document },
         members: configMembers(await ports.store.listApprovalCandidates(scope, project.id, now))
     })
 

@@ -544,6 +544,50 @@ describe('importing a project over HTTP', () => {
         expect(created).toEqual([])
     })
 
+    // A project being created is in no list, so only a connection open to every project can be bound.
+    it('refuses to bind a connection that only some projects may use, and only warns of one named', async () => {
+        const connection = ids.next()
+        await store.createConnection({
+            id: connection,
+            orgId: org,
+            kind: 'github',
+            name: 'Hub',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: 'u-1',
+            now: clock.now(),
+            secrets: [],
+            projectIds: [ids.next()]
+        })
+        const owner = person('owner')
+        const bindings = { REPO: 'acme/shop', CONNECTION_GITHUB: connection }
+
+        const refused = await post('/import', owner.headers, importing({ bindings }))
+
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [
+                {
+                    code: 'CFG-608',
+                    path: 'placeholders.CONNECTION_GITHUB',
+                    message: expect.stringContaining('`Hub` is for some projects only')
+                }
+            ]
+        })
+        expect(created).toEqual([])
+
+        // Named in the file itself, it is moved as it is, and publishing says it.
+        const envelope = exported((changed) => {
+            changed.document.sources[0].connection = connection
+        })
+        const checked = await json(await post('/import/check', owner.headers, { envelope }))
+
+        expect(checked.errors).toEqual([])
+        expect(checked.warnings).toContainEqual(
+            expect.objectContaining({ code: 'CFG-215', path: 'document.sources[repo].connection' })
+        )
+    })
+
     it('announces a project only once it was created with its draft', async () => {
         app = build({
             createProject: async () => {
