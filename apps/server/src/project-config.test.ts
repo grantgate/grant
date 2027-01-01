@@ -748,9 +748,16 @@ describe('projects and their configuration over HTTP', () => {
                 expect(refused.status).toBe(422)
                 expect(await refused.json()).toMatchObject({
                     code: 'validation.failed',
-                    title: 'The draft cannot be stored'
+                    title: 'The draft cannot be stored',
+                    words: { id: 'validation.failed.draft_unstorable' }
                 })
             }
+            const number = await app.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                method: 'PUT',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body: '{"baseRevisionId":null,"document":{"a":1e999}}'
+            })
+            expect(await number.json()).toMatchObject({ words: { id: 'validation.failed.draft_number' } })
 
             // A schemaVersion the column cannot hold is kept in the document, and checked at publish.
             expect((await write(owner, { schemaVersion: 9_999_999_999 })).status).toBe(201)
@@ -3591,7 +3598,10 @@ describe('projects and their configuration over HTTP', () => {
                 })
 
                 expect(refused.status, String(depth)).toBe(422)
-                expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('levels deep') })
+                expect(await refused.json()).toMatchObject({
+                    detail: expect.stringContaining('levels deep'),
+                    words: { id: 'validation.failed.draft_depth' }
+                })
             }
         })
 

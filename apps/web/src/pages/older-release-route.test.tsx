@@ -1042,6 +1042,27 @@ describe('the older release route in Thai', () => {
         expect(thaiSave()).toBeDefined()
     })
 
+    it('says in Thai what is wrong with a secret the server refuses', async () => {
+        server.secret = problem(422, 'validation.failed', 'Fix what is listed and save again.', {
+            words: { id: 'validation.failed.older_release' },
+            errors: [
+                {
+                    pointer: '/value',
+                    message: 'At least 32 characters',
+                    words: { id: 'validation.older_release.short', params: { min: 32 } }
+                }
+            ]
+        })
+        await chooseLocale('th')
+        await render()
+        await type('short')
+        await act(async () => thaiSave()?.click())
+        await settle()
+
+        expect(container.querySelector('[role="alert"] li')?.textContent).toBe('ยาวอย่างน้อย 32 อักขระ')
+        expect(text()).toContain('แก้ตามที่ระบุ แล้วบันทึกอีกครั้ง')
+    })
+
     it('says the repositories form in Thai, and keeps a typed name when switching', async () => {
         await chooseLocale('th')
         await render()

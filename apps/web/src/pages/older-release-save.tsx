@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // How the two forms of the older release route's page save, and say what came of it.
 
+import type { Joined, Words } from '@grantgate/words'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { Finding } from '../said.tsx'
 import { type Confirmation, ErrorNote } from '../ui.tsx'
 
 /** By who asks too: what one person was answered is not shown to the next to sign in. */
@@ -79,15 +81,16 @@ export function Refused({
 }) {
     const errors =
         error instanceof ApiError && Array.isArray(error.body.errors)
-            ? (error.body.errors as Array<{ pointer?: string; message?: string }>)
+            ? (error.body.errors as Array<{ pointer?: string; message?: string; words?: Words | Joined }>)
             : []
 
     return (
         <ErrorNote error={error} confirm={confirm}>
             {errors.length > 0 && (
                 <ul className="list-disc pl-6">
-                    {errors.map(({ pointer = '', message }) => {
+                    {errors.map(({ pointer = '', message = '', words }) => {
                         const control = at?.(pointer)
+                        const said = <Finding issue={{ message, words }} />
 
                         return (
                             <li key={`${pointer} ${message}`}>
@@ -97,10 +100,10 @@ export function Refused({
                                         className="text-start underline"
                                         onClick={() => document.getElementById(control.id)?.focus()}
                                     >
-                                        {control.name}: {message}
+                                        {control.name}: {said}
                                     </button>
                                 ) : (
-                                    message
+                                    said
                                 )}
                             </li>
                         )

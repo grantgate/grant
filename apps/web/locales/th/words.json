@@ -116,6 +116,10 @@
             "audit_project": {
                 "title": "คุณไม่มีสิทธิ์ audit.read",
                 "detail": "คุณไม่มีสิทธิ์ audit.read ในโปรเจกต์นั้น ขอบทบาทที่มีสิทธิ์นี้จากผู้ดูแลโปรเจกต์"
+            },
+            "older_release": {
+                "title": "เฉพาะเจ้าของ",
+                "detail": "เฉพาะเจ้าขององค์กรดูหรือเปลี่ยนการตั้งค่านี้ได้"
             }
         },
         "session_changed": {
@@ -174,6 +178,10 @@
             "admin": {
                 "title": "ยืนยันด้วย Passkey",
                 "detail": "การตั้งใครเป็นผู้ดูแลโปรเจกต์ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันด้วย Passkey แล้วส่งคำขออีกครั้ง"
+            },
+            "older_release": {
+                "title": "ยืนยันด้วย Passkey",
+                "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันด้วย Passkey แล้วบันทึกอีกครั้ง"
             }
         },
         "passkey_required": {
@@ -207,6 +215,10 @@
             "admin": {
                 "title": "เพิ่ม Passkey ก่อน",
                 "detail": "การตั้งใครเป็นผู้ดูแลโปรเจกต์ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มที่หน้า Passkeys ของแดชบอร์ด (/account/passkeys) ยืนยันด้วย Passkey นั้น แล้วส่งคำขออีกครั้ง"
+            },
+            "older_release": {
+                "title": "เพิ่ม Passkey ก่อน",
+                "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มที่หน้า Passkeys ของแดชบอร์ด (/account/passkeys) ยืนยันด้วย Passkey นั้น แล้วบันทึกอีกครั้ง"
             }
         },
         "organization_changed": {
@@ -235,6 +247,10 @@
             "admin": {
                 "title": "ใช้ Passkey ไม่ได้",
                 "detail": "การตั้งใครเป็นผู้ดูแลโปรเจกต์ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+            },
+            "older_release": {
+                "title": "ใช้ Passkey ไม่ได้",
+                "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
             }
         },
         "unauthenticated": {
@@ -771,6 +787,10 @@
         "audit_project": {
             "title": "ไม่พบ",
             "detail": "ไม่มีโปรเจกต์ {project} ในองค์กรนี้"
+        },
+        "older_release": {
+            "title": "ไม่พบ",
+            "detail": "Grant นี้ไม่ได้เปิดเส้นทางรับ Release แบบเก่าให้องค์กรนี้"
         }
     },
     "validation": {
@@ -918,6 +938,26 @@
             "audit_filters": {
                 "title": "ตัวกรองไม่ถูกต้อง",
                 "detail": "{project, select, repeated {ตัวกรอง Project ส่งมาเกินหนึ่งครั้ง } project {ตัวกรอง Project ต้องเป็นรหัสหรือ slug ที่ใช้ได้ } other {}}{actor, select, repeated {ตัวกรอง “ใคร” ส่งมาเกินหนึ่งครั้ง } actor {ตัวกรอง “ใคร” ต้องเป็นรหัสผู้ดำเนินการที่ใช้ได้ } actor_kind {ตัวกรอง “ใคร” ระบุชนิดหน้ารหัสที่ไม่มี } other {}}{action, select, repeated {ตัวกรอง “สิ่งที่ทำ” ส่งมาเกินหนึ่งครั้ง } action {ตัวกรอง “สิ่งที่ทำ” ไม่ใช่รายการที่มี } other {}}{from, select, repeated {ตัวกรอง “ตั้งแต่” ส่งมาเกินหนึ่งครั้ง } time {ตัวกรอง “ตั้งแต่” ต้องเป็นเวลาแบบ ISO 8601 ที่มีวินาทีและโซนเวลา } order {“ตั้งแต่” ต้องไม่อยู่หลัง “ถึง” } other {}}{to, select, repeated {ตัวกรอง “ถึง” ส่งมาเกินหนึ่งครั้ง } time {ตัวกรอง “ถึง” ต้องเป็นเวลาแบบ ISO 8601 ที่มีวินาทีและโซนเวลา } other {}}{limit, select, repeated {limit ส่งมาเกินหนึ่งครั้ง } limit {limit อยู่นอกช่วงที่ใช้ได้ } other {}}{cursor, select, repeated {cursor ส่งมาเกินหนึ่งครั้ง } cursor {cursor นี้ Grant ไม่ได้ให้มา } other {}}แก้แล้วแสดงรายการอีกครั้ง"
+            },
+            "older_release": {
+                "title": "การตั้งค่าไม่ถูกต้อง",
+                "detail": "แก้ตามที่ระบุ แล้วบันทึกอีกครั้ง"
+            },
+            "older_release_if_match": {
+                "title": "อ่าน If-Match ไม่ได้",
+                "detail": "ส่ง If-Match ด้วย ETag ที่ GET ตอบมาตรงตัว ไม่ใช่แบบ weak (W/) และไม่ใช่ *"
+            },
+            "draft_depth": {
+                "title": "บันทึกฉบับร่างไม่ได้",
+                "detail": "เอกสารซ้อนกันลึกเกิน {max} ชั้น ทำให้ตื้นลง แล้วบันทึกอีกครั้ง"
+            },
+            "draft_unstorable": {
+                "title": "บันทึกฉบับร่างไม่ได้",
+                "detail": "เอกสารมีอักขระ U+0000 หรือ surrogate pair ครึ่งเดียวในค่าหรือ key เอาออก แล้วบันทึกอีกครั้ง"
+            },
+            "draft_number": {
+                "title": "บันทึกฉบับร่างไม่ได้",
+                "detail": "เอกสารมีตัวเลขเกินช่วงที่ JSON รองรับ ใช้ตัวเลขจำกัด แล้วบันทึกอีกครั้ง"
             }
         },
         "page_cursor": {
@@ -940,6 +980,26 @@
         },
         "access_end_range": {
             "message": "อยู่ระหว่างตอนนี้ถึง 30 วันจากตอนนี้"
+        },
+        "older_release": {
+            "long": {
+                "message": "ยาวได้ไม่เกิน {max} อักขระ"
+            },
+            "short": {
+                "message": "ยาวอย่างน้อย {min} อักขระ"
+            },
+            "empty": {
+                "message": "ต้องไม่เว้นว่าง"
+            },
+            "edges": {
+                "message": "มีช่องว่างหรือขึ้นบรรทัดที่หัวหรือท้าย เอาออก"
+            },
+            "unfit": {
+                "message": "มีอักขระควบคุมหรือ surrogate pair ครึ่งเดียว เอาออก"
+            },
+            "repositories": {
+                "message": "มี Repository ได้ไม่เกิน {max} รายการ"
+            }
         }
     },
     "project": {
@@ -1908,6 +1968,10 @@
             "project_change": {
                 "title": "คำขอใหญ่เกินไป",
                 "detail": "ส่งแค่ '{\"name\": \"…\"}' หรือ '{\"archived\": true}'"
+            },
+            "older_release": {
+                "title": "คำขอใหญ่เกินไป",
+                "detail": "การตั้งค่านี้มีขนาดได้ไม่เกิน {kb} KB"
             }
         },
         "not_json": {
@@ -4034,6 +4098,51 @@
             "both": {
                 "detail": "ชื่อต้องยาว 1 ถึง {nameMax} อักขระ ไม่มีอักขระควบคุมหรืออักขระจัดรูปแบบที่มองไม่เห็น เช่น \"release pipeline\" และ token มีอายุได้ 1 ถึง {daysMax} วัน เป็นจำนวนเต็ม"
             }
+        }
+    },
+    "legacy_shim": {
+        "changed": {
+            "if_match": {
+                "title": "ต้องส่ง If-Match",
+                "detail": "ส่ง If-Match ด้วย ETag ที่ GET ตอบมา เพื่อไม่ให้ใครย้อนการบันทึกที่ยังไม่เห็น"
+            },
+            "meanwhile": {
+                "title": "ถูกแก้ไประหว่างนั้น",
+                "detail": "มีการบันทึก Repository ใหม่หลังจากที่อ่าน โหลดใหม่ แล้วแก้อีกครั้ง"
+            },
+            "secret": {
+                "title": "ถูกแก้ไประหว่างนั้น",
+                "detail": "Secret ถูกเปลี่ยนในเวลาเดียวกัน ส่งอีกครั้ง"
+            }
+        },
+        "project_not_found": {
+            "message": "องค์กรนี้ไม่มีโปรเจกต์ {project}"
+        },
+        "not_published": {
+            "message": "Publish โปรเจกต์ {project} ก่อน แล้วจึงจับคู่"
+        },
+        "config_unreadable": {
+            "message": "Grant เวอร์ชันนี้อ่านการตั้งค่าที่ Publish แล้วของโปรเจกต์ {project} ไม่ได้ อัปเกรด Grant หรือ Publish การตั้งค่าอีกครั้ง"
+        },
+        "no_api_type": {
+            "message": "ไม่มี Release type ของ {project} ที่รับ Release จาก API ให้เพิ่มแหล่งตรวจจับ `api` ที่ไม่มี `source` หรือ `workflow` ให้สักอัน แล้ว Publish"
+        },
+        "unknown_type": {
+            "message": "{project} ไม่มี Release type {type}"
+        },
+        "type_without_api": {
+            "source": {
+                "message": "{type} ไม่รับ Release จาก API: แหล่ง `api` ระบุ {fields} ซึ่งไม่มีการแจ้งใดส่งมา เอา {fields} ออกจากแหล่งนั้น แล้ว Publish หรือไม่ต้องเลือกช่องให้"
+            },
+            "none": {
+                "message": "{type} ไม่รับ Release จาก API: ไม่มีแหล่งตรวจจับ `api` เพิ่มหนึ่งอัน แล้ว Publish หรือไม่ต้องเลือกช่องให้"
+            }
+        },
+        "unknown_field": {
+            "message": "{type} ไม่มีช่อง {field}"
+        },
+        "field_type": {
+            "message": "ช่อง {field} ต้องเป็นข้อความ URL หรืออ้างอิง image"
         }
     }
 }

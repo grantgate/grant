@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { publishConfig } from './legacy-release.fixtures.ts'
@@ -101,6 +102,15 @@ function person(role: string, organization = org, signedInAt?: Date) {
     return { cookie: `__Host-grant_session=${id}`, origin: BASE }
 }
 
+type Said = Parameters<typeof untold>[0] & { words?: { id: string } }
+
+/** The id of what a refusal says, and of each thing it lists; nothing is told that the English does not. */
+function named(body: Said & { errors?: Said[] }) {
+    expect([body, ...(body.errors ?? []).filter(({ words }) => words)].flatMap(untold)).toEqual([])
+
+    return [body.words?.id, ...(body.errors ?? []).map(({ words }) => words?.id)]
+}
+
 async function call(
     headers: Record<string, string>,
     method: string,
@@ -182,6 +192,7 @@ describe('who may use the older release route’s settings', () => {
             const refused = await call(person(role), method, path, body)
 
             expect([refused.status, refused.body.code]).toEqual([403, 'auth.forbidden'])
+            expect(named(refused.body)).toEqual(['auth.forbidden.older_release'])
         }
 
         for (const [headers, server] of [
@@ -189,7 +200,8 @@ describe('who may use the older release route’s settings', () => {
             [person('owner'), app({})],
             [person('owner'), app({ organization: 'globex' })]
         ] as const) {
-            expect((await call(headers, method, path, body, server)).status).toBe(404)
+            const gone = await call(headers, method, path, body, server)
+            expect([gone.status, named(gone.body)]).toEqual([404, ['not_found.older_release']])
         }
 
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toBeUndefined()
@@ -259,8 +271,14 @@ describe('saving the mapping', () => {
 
         expect([refused.status, refused.body.code]).toEqual([422, 'validation.failed'])
         expect(refused.body.errors).toEqual([
-            { pointer: `/repositories/acme~1web/${at}`, code, message: expect.any(String) }
+            {
+                pointer: `/repositories/acme~1web/${at}`,
+                code,
+                message: expect.any(String),
+                words: expect.objectContaining({ id: `legacy_shim.${code}` })
+            }
         ])
+        expect(named(refused.body)).toEqual(['validation.failed.older_release', `legacy_shim.${code}`])
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toBeUndefined()
     })
 
@@ -280,6 +298,7 @@ describe('saving the mapping', () => {
         const narrowed = typeFrom('narrowed', { kind: 'api', source: 'app' })
         await publish('mixed', [typeFrom('plain', { kind: 'api' }), narrowed])
         await publish('none', [narrowed])
+        await publish('tags', [typeFrom('plain', { kind: 'api' }), typeFrom('tagged', { kind: 'manual' })])
         const owner = person('owner')
 
         const type = await save(owner, {
@@ -297,6 +316,14 @@ describe('saving the mapping', () => {
             ],
             [expect.objectContaining({ code: 'no_api_type' })]
         ])
+        expect([named(type.body)[1], named(project.body)[1]]).toEqual([
+            'legacy_shim.type_without_api.source',
+            'legacy_shim.no_api_type'
+        ])
+        const tags = await save(owner, {
+            'acme/web': { project: 'tags', artifactField: { tagged: 'image' } }
+        })
+        expect(named(tags.body)[1]).toBe('legacy_shim.type_without_api.none')
     })
 
     it('tells a configuration it cannot read from one never published', async () => {
@@ -315,6 +342,7 @@ describe('saving the mapping', () => {
             code: 'not_published',
             message: 'Publish project draft first, then map it.'
         })
+        expect(named(unread.body)[1]).toBe('legacy_shim.config_unreadable')
         expect(unread.body.errors[0]).toMatchObject({
             code: 'config_unreadable',
             message:
@@ -373,6 +401,20 @@ describe('saving the mapping', () => {
                 message: 'Has a space or a line break at an end: remove it'
             })
         ])
+        expect(named(answer.body)[1]).toBe('validation.older_release.edges')
+    })
+
+    // A box of only spaces is trimmed to nothing before the page sends it.
+    it('names an empty name, which a page can send', async () => {
+        const answer = await save(person('owner'), { '': mapping['acme/web'] })
+
+        expect(answer.body.errors).toEqual([
+            expect.objectContaining({
+                pointer: '/repositories/',
+                message: 'Too small: expected string to have >=1 characters'
+            })
+        ])
+        expect(named(answer.body)[1]).toBe('validation.older_release.empty')
     })
 
     it('says how long a name may be in words for the page', async () => {
@@ -382,6 +424,13 @@ describe('saving the mapping', () => {
         expect(answer.body.errors).toEqual([
             expect.objectContaining({ pointer: `/repositories/${name}`, message: 'At most 200 characters' })
         ])
+        expect(named(answer.body)[1]).toBe('validation.older_release.long')
+        const many = Object.fromEntries(
+            Array.from({ length: 101 }, (_, i) => [`acme/r${i}`, mapping['acme/web']])
+        )
+        expect(named((await save(person('owner'), many)).body)[1]).toBe(
+            'validation.older_release.repositories'
+        )
     })
 
     it('takes a save only over the version that was read', async () => {
@@ -396,6 +445,7 @@ describe('saving the mapping', () => {
         // Somebody who read before that save would undo it unseen.
         const late = await saveOver(first.etag, owner, {})
         expect([late.status, late.body.code, late.etag]).toEqual([412, 'legacy_shim.changed', saved.etag])
+        expect(named(late.body)).toEqual(['legacy_shim.changed.meanwhile'])
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toMatchObject({
             repositories: mapping
         })
@@ -411,7 +461,11 @@ describe('saving the mapping', () => {
         const owner = person('owner')
         const headers: Record<string, string> = tag ? { ...owner, 'if-match': tag } : owner
 
-        expect((await call(headers, 'PUT', '', { repositories: {} })).status).toBe(status)
+        const refused = await call(headers, 'PUT', '', { repositories: {} })
+        expect(refused.status).toBe(status)
+        expect(named(refused.body)).toEqual([
+            status === 428 ? 'legacy_shim.changed.if_match' : 'validation.failed.older_release_if_match'
+        ])
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toBeUndefined()
     })
 
@@ -457,7 +511,8 @@ describe('saving the mapping', () => {
     it('refuses a body over the limit', async () => {
         const long = { repositories: { ['x'.repeat(70_000)]: mapping['acme/web'] } }
 
-        expect((await call(person('owner'), 'PUT', '', long)).status).toBe(413)
+        const refused = await call(person('owner'), 'PUT', '', long)
+        expect([refused.status, named(refused.body)]).toEqual([413, ['request.too_large.older_release']])
     })
 
     it('says that a saved setting cannot be read, and lets it be saved again', async () => {
@@ -528,10 +583,22 @@ describe('the shared secret', () => {
         const refused = await setSecret(stale, SECRET)
 
         expect([refused.status, refused.body.code]).toEqual([403, 'auth.step_up_required'])
+        expect(named(refused.body)).toEqual(['auth.step_up_required.older_release'])
         await expect(store.readOrgSecret({ orgId: org }, 'LEGACY_SHARED_SECRET')).resolves.toBeUndefined()
         // Reading and saving the mapping do not: no secret passes.
         expect((await call(stale, 'GET')).status).toBe(200)
         expect((await save(stale, mapping)).status).toBe(200)
+    })
+
+    it('names the route where the server takes no passkey', async () => {
+        const owner = person('owner')
+        const signedIn = people.get(owner.cookie.split('=')[1] as string) as Person
+        signedIn.passkeyAt = null
+        signedIn.lacks = { unavailable: 'no address is set' }
+        const refused = await setSecret(owner, SECRET)
+
+        expect([refused.status, refused.body.code]).toEqual([403, 'auth.passkey_unavailable'])
+        expect(named(refused.body)).toEqual(['auth.passkey_unavailable.older_release'])
     })
 
     it('judges the sign-in the session has once the body is in, however long it is held back', async () => {
@@ -558,18 +625,20 @@ describe('the shared secret', () => {
     })
 
     it.each([
-        ['short', 'x'.repeat(31)],
-        ['long', 'x'.repeat(1025)],
-        ['spaced at an end', `${SECRET} `],
-        ['on two lines', `${SECRET}\n${SECRET}`],
-        ['half a pair', `${SECRET}\uD800`],
-        ['no text', 5]
-    ])('refuses a value that is %s, without saying it back', async (_name, value) => {
+        ['short', 'x'.repeat(31), 'validation.older_release.short'],
+        ['long', 'x'.repeat(1025), 'validation.older_release.long'],
+        ['spaced at an end', `${SECRET} `, 'validation.older_release.edges'],
+        ['on two lines', `${SECRET}\n${SECRET}`, 'validation.older_release.unfit'],
+        ['half a pair', `${SECRET}\uD800`, 'validation.older_release.unfit'],
+        // The library's own sentence, of a value no page can send.
+        ['no text', 5, undefined]
+    ])('refuses a value that is %s, without saying it back', async (_name, value, id) => {
         const refused = await setSecret(person('owner'), value)
 
         expect(refused.status).toBe(422)
         // Said so that it reads on a page too, where no field is called `errors`.
         expect(refused.body.detail).toBe('Fix what is listed and save again.')
+        expect(named(refused.body)[1]).toBe(id)
         expect(refused.text).not.toContain(SECRET)
         await expect(store.readOrgSecret({ orgId: org }, 'LEGACY_SHARED_SECRET')).resolves.toBeUndefined()
     })
@@ -580,6 +649,7 @@ describe('the shared secret', () => {
         const refused = await call(owner, 'PUT', '/secret', { value: SECRET }, server)
 
         expect([refused.status, refused.body.code]).toEqual([409, 'legacy_shim.changed'])
+        expect(named(refused.body)).toEqual(['legacy_shim.changed.secret'])
         expect(events).toEqual([])
     })
 })
