@@ -3,7 +3,7 @@
 // when its link is opened. It only decides whether a confirm step makes sense; whether the run may start is
 // judged where it is started.
 
-import { type Action, type Environment, parseConfig } from '@grantgate/config-model'
+import { type Action, type Channel, type Environment, parseConfig } from '@grantgate/config-model'
 import { matchesActionTarget, type ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, ReleaseStore } from '@grantgate/db'
 
@@ -29,6 +29,8 @@ export interface Pressed {
     action: Action | null
     environment: Environment | null
     outdated: Outdated | null
+    /** The channels of that configuration; empty where it cannot be read. */
+    channels: Channel[]
 }
 
 /** Undefined when the organization has no such release. */
@@ -64,6 +66,7 @@ export async function readPressed(
         revisionId,
         action: found ?? null,
         environment: where ?? null,
+        channels: config?.channels ?? [],
         // First: a newer card or another action would not help while nothing can be run.
         outdated: project.archived
             ? 'project_archived'

@@ -4,6 +4,7 @@
 // privately with a link to confirm in Grant (D-12.23), as Google Chat does not sign what was pressed. A
 // message is answered with what is ready to release (chat-readiness.ts).
 
+import { type Locale, strings } from '@grantgate/card-model'
 import { connectionRefusal } from '@grantgate/config-model'
 import {
     ConnectorError,
@@ -18,6 +19,7 @@ import {
 import { type Clock, grantPage, releaseCardKey } from '@grantgate/core'
 import type { CardMessageStore, ConnectionStore, InboundConnection } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import { localeOf, type SpaceLocales, spaceLocales } from './chat-locale.ts'
 import { type ReadinessOptions, type ReadinessReads, readiness } from './chat-readiness.ts'
 import type { ClientIp } from './client-ip.ts'
 import {
@@ -32,7 +34,7 @@ import { BodyNotReceived, BodyTooLarge, boundedBody } from './hook-body.ts'
 import { confidential } from './link-routes.ts'
 import type { LinkTokens } from './link-token.ts'
 import { cursorUuid } from './paging.ts'
-import { type Outdated, type PressedReads, readPressed } from './pressed.ts'
+import { type PressedReads, readPressed } from './pressed.ts'
 import { type Problem, problem } from './problem.ts'
 import { clientKey, rateLimit } from './rate-limit.ts'
 
@@ -54,7 +56,8 @@ interface HookLog {
     error(fields: object, message: string): void
 }
 
-export interface HookOptions extends Pick<ReadinessOptions, 'auth' | 'readinessTimeoutMs'> {
+export interface HookOptions
+    extends Pick<ReadinessOptions, 'auth' | 'readinessTimeoutMs' | 'localeTimeoutMs'> {
     store: Pick<ConnectionStore, 'getInboundConnection' | 'getConnection'> &
         Pick<CardMessageStore, 'listCardMessages'> &
         PressedReads &
@@ -93,17 +96,10 @@ const tooMany: Problem = {
     detail: 'Send it again in a minute.'
 }
 
-const OUTDATED: Record<Outdated, string> = {
-    project_archived: 'This project is archived, so nothing can be run in it.',
-    release_changed: 'This card is out of date: the release has changed since it was posted.',
-    action_unavailable: 'This card is out of date: that action is not available for this release any more.',
-    config_invalid:
-        'Grant cannot read this project’s published configuration. Ask a project builder to publish it again.'
-}
-
-const only = (text: string, link?: { label: string; url: string }): InteractionReply => ({
+const only = (locale: Locale, text: string, link?: { label: string; url: string }): InteractionReply => ({
     kind: 'ephemeral',
     text,
+    ...(locale !== 'en' && { locale }),
     ...(link && { link })
 })
 
@@ -147,28 +143,27 @@ async function shownElsewhere(
 /** What the person who pressed is told. Reads only. */
 async function answerPress(
     options: HookOptions,
+    spaces: SpaceLocales,
     connection: InboundConnection,
     button: Extract<NormalizedEvent, { type: 'interaction.button' }>['button'],
-    context: InteractionContext
+    context: InteractionContext,
+    signal: AbortSignal
 ): Promise<InteractionReply> {
     const { store, tokens, baseUrl, runActions, log } = options
+    /** An answer that knows of no project: in the language of the space. */
+    const refused = async (what: 'runsOff' | 'notFromChat' | 'unreadableButton' | 'noSuchRelease') => {
+        const locale = await spaces.of(connection, context.channel, signal)
+
+        return only(locale, strings(locale).chat.press[what])
+    }
 
     // Before anything is read of the release: a card posted while runs were on keeps its buttons.
-    if (!runActions) {
-        return only('Runs are not turned on here, so nothing was started. Ask your Grant administrator.')
-    }
+    if (!runActions) return refused('runsOff')
 
     const { op, releaseId, actionId } = button
 
-    if (op !== 'run' && op !== 'request') {
-        return only(
-            'Nothing is approved, rejected or cancelled from chat. Open the run in Grant: the buttons of a newer card lead there.'
-        )
-    }
-
-    if (!releaseId || !actionId) {
-        return only('Grant cannot read this button. Use the buttons on a newer card.')
-    }
+    if (op !== 'run' && op !== 'request') return refused('notFromChat')
+    if (!releaseId || !actionId) return refused('unreadableButton')
 
     const environmentId = button.environmentId ?? null
     const pressed = await readPressed(store, {
@@ -185,27 +180,30 @@ async function answerPress(
             { connectionId: connection.id, reason: 'release_not_in_organization' },
             'a button points at no release of this organization'
         )
-        return only('This button does not match a release here. Use the buttons on a newer card.')
+        return refused('noSuchRelease')
     }
 
     const { release, project, action, environment, outdated } = pressed
     const limits = await store.getConnection({ orgId: connection.orgId }, connection.id)
-
     // The connection may have been limited since the card was posted: a project that may no longer use it is
     // told nothing of its release through it, whatever else is true of the press.
-    if (!limits || connectionRefusal(limits, project.id, 'not_judged')) {
-        return only('This card is no longer connected here. Open Grant instead.')
-    }
+    const disconnected = !limits || connectionRefusal(limits, project.id, 'not_judged') !== undefined
+    // The channel of the pressed card is the project's own, while it may post there; else the space's.
+    const locale =
+        (disconnected ? undefined : localeOf(pressed.channels, connection.id, context.channel)) ??
+        (await spaces.of(connection, context.channel, signal))
+    const t = strings(locale).chat.press
+
+    if (disconnected) return only(locale, t.disconnected)
 
     if (outdated || !action) {
         const elsewhere =
             outdated === 'release_changed' &&
             (await shownElsewhere(options, connection, { projectId: project.id, release }, context))
-        const said = OUTDATED[outdated ?? 'action_unavailable']
-        const next = 'Another card in this space shows where this release stands now.'
+        const why = t.outdated[outdated ?? 'action_unavailable']
 
-        return only(elsewhere ? `${said} ${next}` : said, {
-            label: 'Open the release',
+        return only(locale, elsewhere ? `${why} ${t.elsewhere}` : why, {
+            label: t.openRelease,
             url: grantPage(
                 { baseUrl, orgId: connection.orgId },
                 `/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
@@ -221,12 +219,11 @@ async function answerPress(
         actionId,
         environmentId
     })
-    const where = environment ? ` on ${environment.name}` : ''
 
-    return only(
-        `To run “${action.label}” for ${release.tag}${where}, confirm it in Grant. Sign in with an account of this organization that may run it. The link works for 24 hours.`,
-        { label: 'Confirm in Grant', url: `${baseUrl.replace(/\/+$/, '')}/l/${token}` }
-    )
+    return only(locale, t.confirm(action.label, release.tag, environment?.name), {
+        label: t.confirmButton,
+        url: `${baseUrl.replace(/\/+$/, '')}/l/${token}`
+    })
 }
 
 export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono {
@@ -238,7 +235,8 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
     const outages = perMinute()
     const connectorLines = perMinute()
     const connectionLines = rateLimit({ max: CONNECTOR_LINES_PER_MINUTE, windowMs: 60_000, clock })
-    const answerMessage = readiness(options)
+    const spaces = spaceLocales(store, clock, options.localeTimeoutMs)
+    const answerMessage = readiness(options, spaces)
     const app = new Hono()
 
     /**
@@ -378,23 +376,28 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         }
         if (event?.type !== 'interaction.button') return c.json({})
 
-        return answer(c, notifier, await reply(connection, event.button, event.context), event.context)
+        const replied = await reply(connection, event.button, event.context, signal)
+
+        return answer(c, notifier, replied, event.context)
     })
 
     async function reply(
         connection: InboundConnection,
-        button: Parameters<typeof answerPress>[2],
-        context: InteractionContext
+        button: Parameters<typeof answerPress>[3],
+        context: InteractionContext,
+        signal: AbortSignal
     ): Promise<InteractionReply> {
         try {
-            return await answerPress(options, connection, button, context)
+            return await answerPress(options, spaces, connection, button, context, signal)
         } catch (error) {
             // Chat shows its own vague message for a failure: the person is told what to do instead.
             log.error(
                 { connectionId: connection.id, ...errorFields(error) },
                 'could not answer a button press'
             )
-            return only('Grant could not check this just now. Press the button again in a moment.')
+            const locale = await spaces.of(connection, context.channel, signal)
+
+            return only(locale, strings(locale).chat.press.failed)
         }
     }
 

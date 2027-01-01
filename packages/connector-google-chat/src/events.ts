@@ -3,7 +3,7 @@
 // button's parameters in `commonEventObject`; plain Chat app events carry a `type`. The actor's email is
 // the one thing identity linking trusts (D-19), so it comes from a verified token wherever Chat gives one.
 
-import { BUTTON_OPS, type ButtonOp, type ButtonPayload } from '@grantgate/card-model'
+import { BUTTON_OPS, type ButtonOp, type ButtonPayload, strings } from '@grantgate/card-model'
 import {
     type ChatActor,
     type ConnectorContext,
@@ -89,10 +89,11 @@ function parametersOf(...sources: unknown[]): Record<string, string> {
 }
 
 /** What an administrator checks, where an add-on's message proves no one. Said to who sent it. */
-const NO_EMAIL =
-    'Google Chat sent no email address with it: a Grant admin can check that the add-on asks for the scope to read the user’s email, and the connection’s “User token audiences”.'
-const AUDIENCE_NOT_ALLOWED =
-    'A Grant admin can check that “User token audiences” on the Google Chat connection holds the add-on’s OAuth client ID, as the Google Cloud console shows it.'
+/** The hint in English, and which one it is, so that the answer can be in its channel's language. */
+const identityHint = (kind: 'noEmail' | 'audienceNotAllowed') => ({
+    identityHint: strings('en').chat.identity[kind],
+    identityHintKind: kind
+})
 
 /**
  * The add-on's user, with an email only from the user's ID token, and only when that token is for this
@@ -116,7 +117,7 @@ async function addonActor(
     }
 
     if (!userIdToken) {
-        return { ...base, identityHint: NO_EMAIL }
+        return { ...base, ...identityHint('noEmail') }
     }
 
     let verified: Awaited<ReturnType<typeof verifyIdToken>>
@@ -169,12 +170,12 @@ async function addonActor(
         // A hint only where doing as it says could change the answer.
         const hint =
             problem === 'no email'
-                ? NO_EMAIL
+                ? 'noEmail'
                 : problem === 'audience not allowed' && authoritative
-                  ? AUDIENCE_NOT_ALLOWED
+                  ? 'audienceNotAllowed'
                   : undefined
 
-        return { ...base, ...(hint && { identityHint: hint }) }
+        return { ...base, ...(hint && identityHint(hint)) }
     }
 
     // Google signed this token for this add-on and this user: the press is theirs (D-11.27).

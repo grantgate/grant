@@ -582,7 +582,8 @@ describe('parse', () => {
 
         expect(actorOf(await parse(s, s.chat.addonEvent('button', { parameters: BUTTON })))).toMatchObject({
             emailVerified: false,
-            identityHint: expect.stringContaining('read the user’s email')
+            identityHint: expect.stringContaining('read the user’s email'),
+            identityHintKind: 'noEmail'
         })
 
         for (const [name, userIdToken] of Object.entries(tokens)) {
@@ -606,7 +607,8 @@ describe('parse', () => {
         expect(actorOf(events)).toMatchObject({
             emailVerified: false,
             identityProven: false,
-            identityHint: expect.stringContaining('User token audiences')
+            identityHint: expect.stringContaining('User token audiences'),
+            identityHintKind: 'audienceNotAllowed'
         })
         expect(s.ctx.logs).toEqual([
             expect.objectContaining({
