@@ -1866,5 +1866,32 @@ export const SAYINGS = {
     'run.confirm_required.yes': { fields: titled, params: {} },
     'run.lock_conflict.request': { fields: titled, params: {} },
     'run.lock_conflict.free': { fields: titled, params: {} },
-    'run.rerun_not_allowed.request': { fields: titled, params: {} }
+    'run.rerun_not_allowed.request': { fields: titled, params: {} },
+    // The testers: too often, one already running, too large, not a request, too slow.
+    'rate_limited.tag_tests': { fields: titled, params: { max: 'number' } },
+    'rate_limited.tag_test_running': { fields: titled, params: {} },
+    'request.too_large.tag_test': { fields: titled, params: { tags: 'number', kb: 'number' } },
+    'validation.failed.tag_test': { fields: titled, params: { tags: 'number' } },
+    'release.test_too_slow': { fields: titled, params: { seconds: 'number' } },
+    'rate_limited.route_tests': { fields: titled, params: { max: 'number' } },
+    'rate_limited.route_test_running': { fields: titled, params: {} },
+    'request.too_large.route_test': { fields: titled, params: { kb: 'number' } },
+    'validation.failed.test': { fields: title, params: {} },
+    'validation.failed.route_test': { fields: detail, params: {} },
+    'route.test.status': { fields: detail, params: { event: 'string', statuses: 'list' } },
+    'route.test.absent': {
+        fields: detail,
+        params: { kind: ['releaseType', 'environment', 'action'], id: 'string', ids: 'list' }
+    },
+    'route.test.absent_none': {
+        fields: detail,
+        params: { kind: ['releaseType', 'environment', 'action'], id: 'string' }
+    },
+    'route.test.not_of_release': { fields: detail, params: { what: ['environment', 'action'] } },
+    'rate_limited.rule_tests': { fields: titled, params: { max: 'number' } },
+    'rate_limited.rule_test_running': { fields: titled, params: {} },
+    'request.too_large.rule_test': { fields: titled, params: { kb: 'number' } },
+    'validation.failed.rule_test': { fields: titled, params: {} },
+    'validation.failed.rule_types': { fields: titled, params: { absent: 'list', known: 'list' } },
+    'release.sample_refused': { fields: title, params: {} }
 } as const satisfies Record<string, Saying>

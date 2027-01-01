@@ -480,6 +480,82 @@ describe('a rule tried on the releases', () => {
         expect(samples().at(-1)).toBeUndefined()
     })
 
+    it('says in Thai what the server says of a tag that is no release, and what to do', async () => {
+        const detail = 'nightly does not match any release type. Expected a tag like v*.'
+        server.ruleTest = () => {
+            const { sample } = asked().at(-1) as { sample?: unknown }
+            const words = {
+                message: [
+                    { id: 'release.no_matching_type.any', params: { tag: 'nightly', sender: 'manual' } }
+                ],
+                hint: [{ id: 'release.no_matching_type.expected', params: { patterns: ['v*'] } }]
+            }
+
+            return sample
+                ? answer(422, { code: 'release.no_matching_type', detail, words })
+                : tried([release(['patch'], 'deploy')])
+        }
+        await open()
+        await checked()
+
+        await tryTag('nightly')
+        await act(async () => void (await chooseLocale('th', false)))
+
+        expect(typedRow()?.textContent).toContain(
+            'nightly ไม่ตรงกับ Release type ไหนที่รับ Release ที่สร้างเอง ใช้ Tag ที่ตรงกับรูปแบบใดก็ได้ต่อไปนี้: v*'
+        )
+        expect(typedRow()?.textContent).not.toContain('Expected a tag')
+        await act(async () => void (await chooseLocale('en', false)))
+    })
+
+    it('says in Thai a refusal of the typed tag that has a title and a detail', async () => {
+        const detail = 'The patterns that match a tag are over what a configuration may have.'
+        server.ruleTest = () => {
+            const { sample } = asked().at(-1) as { sample?: unknown }
+
+            return sample
+                ? answer(422, {
+                      code: 'config.invalid',
+                      detail,
+                      words: { id: 'config.invalid.sample_patterns' },
+                      errors: [{ pointer: '/releaseTypes', code: 'CFG-409', message: 'Too many patterns.' }]
+                  })
+                : tried([release(['patch'], 'deploy')])
+        }
+        await open()
+        await checked()
+
+        await tryTag('nightly')
+        await act(async () => void (await chooseLocale('th', false)))
+
+        expect(typedRow()?.textContent).toContain('pattern ที่ใช้จับคู่ Tag เกินกว่าที่การตั้งค่าหนึ่งมีได้')
+        expect(typedRow()?.textContent).not.toContain(detail)
+        await act(async () => void (await chooseLocale('en', false)))
+    })
+
+    it('says in Thai why a sample failed where the page has no words of its own for it', async () => {
+        const detail = 'No release type in this project takes releases from manual.'
+        server.ruleTest = () => {
+            const { sample } = asked().at(-1) as { sample?: unknown }
+            const words = {
+                message: [{ id: 'release.source_not_accepted.any', params: { sender: 'manual' } }]
+            }
+
+            return sample
+                ? answer(422, { code: 'release.source_not_accepted', detail, words })
+                : tried([release(['patch'], 'deploy')])
+        }
+        await open()
+        await checked()
+
+        await tryTag('nightly')
+        await act(async () => void (await chooseLocale('th', false)))
+
+        expect(main().textContent).toContain('ไม่มี Release type ในโปรเจกต์นี้ที่รับ Release ที่สร้างเอง')
+        expect(main().textContent).not.toContain('No release type in this project')
+        await act(async () => void (await chooseLocale('en', false)))
+    })
+
     it('says why a tag is no release, and tries the rest all the same', async () => {
         refusing('release.no_matching_type', 'nightly does not match any release type.')
         await open()

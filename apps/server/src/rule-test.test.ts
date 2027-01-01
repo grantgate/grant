@@ -361,7 +361,14 @@ describe('testing the rules of a draft', () => {
         expect(rows('SELECT id FROM release')).toHaveLength(1)
         expect(await tried({ document, sample: { tag: 'nightly' } })).toMatchObject({
             http: 422,
-            body: { code: 'release.no_matching_type' }
+            body: {
+                code: 'release.no_matching_type',
+                words: {
+                    title: [{ id: 'release.sample_refused' }],
+                    message: [{ id: 'release.no_matching_type.any' }],
+                    hint: [{ id: 'release.no_matching_type.expected' }]
+                }
+            }
         })
     })
 
@@ -419,6 +426,9 @@ describe('testing the rules of a draft', () => {
             body: { code: 'validation.failed', errors: [{ pointer: '/releaseTypes/1' }] }
         })
         expect((mistyped.body as { detail?: string }).detail).toContain('no release type mobil. ')
+        expect(mistyped.body).toMatchObject({
+            words: { id: 'validation.failed.rule_types', params: { absent: ['mobil'] } }
+        })
     })
 
     it('says of a published configuration what the release’s own page says', async () => {
@@ -656,7 +666,10 @@ describe('testing the rules of a draft', () => {
         expect(none).toMatchObject({ http: 404, body: { code: 'config.no_draft' } })
         // This route takes no `config`: it says what it does take.
         expect((none.body as { detail?: string }).detail).toContain('as `document`')
-        expect(await tried('not json')).toMatchObject({ http: 422, body: { code: 'validation.failed' } })
+        expect(await tried('not json')).toMatchObject({
+            http: 422,
+            body: { code: 'validation.failed', words: { id: 'validation.failed.rule_test' } }
+        })
         expect(await tried({ config: 'published' })).toMatchObject({ http: 422 })
         expect(await tried({ document: { schemaVersion: SCHEMA_VERSION } })).toMatchObject({
             http: 422,
@@ -664,7 +677,7 @@ describe('testing the rules of a draft', () => {
         })
         expect(await tried(`{"document": "${'x'.repeat(520 * 1024)}"}`)).toMatchObject({
             http: 413,
-            body: { code: 'request.too_large' }
+            body: { code: 'request.too_large', words: { id: 'request.too_large.rule_test' } }
         })
         expect((await tried({ document: await published() }, { project: 'other' })).http).toBe(404)
     })
@@ -703,7 +716,10 @@ describe('testing the rules of a draft', () => {
 
         const over = await mine()
 
-        expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(over).toMatchObject({
+            http: 429,
+            body: { code: 'rate_limited', words: { id: 'rate_limited.rule_tests', params: { max: 30 } } }
+        })
         expect(over.headers.get('retry-after')).toBe('60')
     })
 
@@ -730,7 +746,10 @@ describe('testing the rules of a draft', () => {
         const second = await tried({ document }, { app })
         held()
 
-        expect(second).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(second).toMatchObject({
+            http: 429,
+            body: { code: 'rate_limited', words: { id: 'rate_limited.rule_test_running' } }
+        })
         expect(second.headers.get('retry-after')).toBe('5')
         expect((await first).http).toBe(200)
         expect((await tried({ document }, { app })).http).toBe(200)

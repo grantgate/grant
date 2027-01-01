@@ -3,11 +3,12 @@
 // releases, as the server judges it, and which rule has its way where two recommend.
 
 import { ApprovalsIcon, CloseIcon, ErrorIcon, LockIcon, Note, StarIcon, WarnIcon } from '@grantgate/ui'
+import type { Joined } from '@grantgate/words'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TriedTag } from '../api.ts'
-import { kept } from '../said.tsx'
+import { Checked, kept } from '../said.tsx'
 import { type Mark, type Table, type Tried, type TriedRow, tableOf } from '../tried.ts'
 import type { CheckView } from './rule-check.ts'
 
@@ -276,10 +277,18 @@ function TryRow({
     const { t } = useTranslation('build')
     const id = useId()
     const current = !edited && settled
+    // A sample that is no release is a message and what to do; another refusal of it has a title and a detail.
+    const words = tried?.refusedWords
+    const asRelease = typeof words === 'object' && words !== null && 'message' in words
     const refused = current
         ? tried?.refusedCode && REFUSALS[tried.refusedCode as keyof typeof REFUSALS]
             ? t(REFUSALS[tried.refusedCode as keyof typeof REFUSALS])
-            : tried?.refusedMessage
+            : tried?.refusedMessage &&
+              (asRelease ? (
+                  <Checked message={tried.refusedMessage} words={words as Joined} />
+              ) : (
+                  kept(words, 'detail', tried.refusedMessage)
+              ))
         : undefined
     const give = (nextKind: string) => {
         const next = tag.trim() ? { tag: tag.trim(), ...(nextKind && { type: nextKind }) } : undefined

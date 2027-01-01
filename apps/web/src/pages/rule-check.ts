@@ -367,6 +367,7 @@ export function useRuleCheck(
                           : kindsOf(document, key)
                     let refusedCode: string | undefined
                     let refusedMessage: string | undefined
+                    let refusedWords: unknown
                     const said = await now.builder.client
                         .testRules(now.builder.project, document, kinds, sentSample)
                         .catch((error: unknown) => {
@@ -376,6 +377,7 @@ export function useRuleCheck(
                             }
                             refusedCode = error.code
                             refusedMessage = error.message
+                            refusedWords = error.body.words
 
                             return now.builder.client.testRules(now.builder.project, document, kinds)
                         })
@@ -393,7 +395,8 @@ export function useRuleCheck(
                         document: now.builder.document,
                         sample: sentSample,
                         refusedCode,
-                        refusedMessage
+                        refusedMessage,
+                        refusedWords
                     }
                     put({
                         ...state.current,

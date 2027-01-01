@@ -813,6 +813,30 @@
                 "title": "สร้าง Release ถี่เกินไป",
                 "detail": "คุณส่ง Release เกิน {max} รายการภายใน {seconds} วินาที รอ {seconds} วินาทีแล้วลองใหม่"
             }
+        },
+        "tag_tests": {
+            "title": "ทดสอบ Tag ถี่เกินไป",
+            "detail": "ทดสอบ Tag ได้นาทีละ {max} ครั้ง รอหนึ่งนาทีแล้วส่งใหม่"
+        },
+        "tag_test_running": {
+            "title": "ทดสอบ Tag ถี่เกินไป",
+            "detail": "มีการทดสอบ Tag อื่นทำงานอยู่ ส่งใหม่ในอีกไม่กี่วินาที"
+        },
+        "route_tests": {
+            "title": "ทดสอบ Route ถี่เกินไป",
+            "detail": "ทดสอบ Route ได้นาทีละ {max} ครั้ง รอหนึ่งนาทีแล้วส่งใหม่"
+        },
+        "route_test_running": {
+            "title": "ทดสอบ Route ถี่เกินไป",
+            "detail": "มีการทดสอบ Route อื่นทำงานอยู่ ส่งใหม่ในอีกไม่กี่วินาที"
+        },
+        "rule_tests": {
+            "title": "ทดสอบ Rule ถี่เกินไป",
+            "detail": "ทดสอบ Rule ได้นาทีละ {max} ครั้ง รอหนึ่งนาทีแล้วส่งใหม่"
+        },
+        "rule_test_running": {
+            "title": "ทดสอบ Rule ถี่เกินไป",
+            "detail": "มีการทดสอบ Rule อื่นทำงานอยู่ ส่งใหม่ในอีกไม่กี่วินาที"
         }
     },
     "not_found": {
@@ -1112,6 +1136,24 @@
             "release": {
                 "title": "Release ไม่ถูกต้อง",
                 "detail": "แก้ field ใน errors แล้วสร้าง Release อีกครั้ง"
+            },
+            "tag_test": {
+                "title": "คำขอทดสอบไม่ถูกต้อง",
+                "detail": "ส่ง '{'\"tags\": [\"v1.2.3\"]'}' ที่มี 1 ถึง {tags} Tag และใส่ \"config\": \"published\" ถ้าจะทดสอบการตั้งค่าที่ Publish แล้ว"
+            },
+            "test": {
+                "title": "คำขอทดสอบไม่ถูกต้อง"
+            },
+            "route_test": {
+                "detail": "ส่ง `event` และ `releaseType` พร้อมข้อมูลอื่นที่เหตุการณ์นั้นมี"
+            },
+            "rule_test": {
+                "title": "คำขอทดสอบไม่ถูกต้อง",
+                "detail": "ส่ง '{}' เพื่อทดสอบฉบับร่างที่เปิดอยู่ หรือ '{'\"document\": '{'…'}}' เพื่อทดสอบการตั้งค่าตามที่เขียน"
+            },
+            "rule_types": {
+                "title": "คำขอทดสอบไม่ถูกต้อง",
+                "detail": "การตั้งค่านี้ไม่มี Release type {absent} ระบุ Release type ด้วย id: {known}"
             }
         },
         "page_cursor": {
@@ -2388,6 +2430,18 @@
             "release": {
                 "title": "ข้อมูลที่ส่งใหญ่เกินไป",
                 "detail": "Release ที่ส่งมีขนาดได้ไม่เกิน {kb} KB"
+            },
+            "tag_test": {
+                "title": "ข้อมูลที่ส่งใหญ่เกินไป",
+                "detail": "ส่งได้ไม่เกิน {tags} Tag และข้อมูลไม่เกิน {kb} KB"
+            },
+            "route_test": {
+                "title": "ข้อมูลที่ส่งใหญ่เกินไป",
+                "detail": "การทดสอบ Route ส่งข้อมูลได้ไม่เกิน {kb} KB"
+            },
+            "rule_test": {
+                "title": "ข้อมูลที่ส่งใหญ่เกินไป",
+                "detail": "การทดสอบ Rule ส่งข้อมูลได้ไม่เกิน {kb} KB"
             }
         },
         "not_json": {
@@ -4627,6 +4681,13 @@
                 "detail": "มี U+0000 หรือ surrogate ครึ่งคู่ ซึ่งไม่มี Tag หรือชนิด ไหนมี"
             }
         },
+        "test_too_slow": {
+            "title": "pattern ช้าเกินไป",
+            "detail": "ทดสอบ Tag ชุดนี้นานเกิน {seconds} วินาทีจึงหยุด มี tag pattern หรือ version pattern ที่จับคู่ช้ามาก ให้ทำให้สั้นลง (มักเกิดจากการซ้ำยาว ๆ เช่น '{'0,1000'}') หรือส่ง Tag ให้น้อยลง"
+        },
+        "sample_refused": {
+            "title": "ตัวอย่างนี้ไม่เป็น Release"
+        },
         "body_too_long": {
             "message": "ยาวได้ไม่เกิน {max} อักขระ"
         }
@@ -4634,6 +4695,20 @@
     "route": {
         "unexpected_error": {
             "message": "เงื่อนไขของ Route เจอข้อผิดพลาดที่ไม่ได้คาดไว้"
+        },
+        "test": {
+            "status": {
+                "detail": "{event} ทดสอบได้กับสถานะ {statuses}"
+            },
+            "absent": {
+                "detail": "การตั้งค่านี้ไม่มี {kind, select, releaseType {Release type} environment {Environment} other {Action}} {id} ที่มีคือ {ids}"
+            },
+            "absent_none": {
+                "detail": "การตั้งค่านี้ไม่มี {kind, select, releaseType {Release type} environment {Environment} other {Action}} {id} และยังไม่มีสักตัว"
+            },
+            "not_of_release": {
+                "detail": "เหตุการณ์ของ Release ไม่มี {what, select, environment {Environment} other {Action}} ไม่ต้องส่งมา"
+            }
         }
     },
     "internal": {

@@ -1335,10 +1335,13 @@ describe('projects and their configuration over HTTP', () => {
 
             expect(over.status).toBe(429)
             expect(over.headers.get('retry-after')).toBe('60')
-            expect(await over.json()).toMatchObject({
+            const limited = (await over.json()) as Record<string, string>
+            expect(limited).toMatchObject({
                 code: 'rate_limited',
-                detail: expect.stringContaining('30 tag tests per minute')
+                detail: expect.stringContaining('30 tag tests per minute'),
+                words: { id: 'rate_limited.tag_tests', params: { max: 30 } }
             })
+            expect(untold(limited)).toEqual([])
             // Counted for each person: another may still test.
             expect((await test(person('owner'), { tags: ['v1.0.0'] })).status).toBe(200)
         })
@@ -1419,7 +1422,8 @@ describe('projects and their configuration over HTTP', () => {
             expect(refused?.headers.get('retry-after')).toBe('5')
             expect(await refused?.json()).toMatchObject({
                 code: 'rate_limited',
-                detail: expect.stringContaining('Another tag test is running')
+                detail: expect.stringContaining('Another tag test is running'),
+                words: { id: 'rate_limited.tag_test_running' }
             })
             expect((await test(owner, { tags })).status).toBe(200)
         })
@@ -1438,10 +1442,13 @@ describe('projects and their configuration over HTTP', () => {
                 const response = await test(owner, { tags: ['v1.0.0', 'v1.0.1', 'v1.0.2'] })
 
                 expect(response.status).toBe(422)
-                expect(await response.json()).toMatchObject({
+                const slowed = (await response.json()) as Record<string, string>
+                expect(slowed).toMatchObject({
                     code: 'release.test_too_slow',
-                    detail: expect.stringMatching(/took more than 5 seconds.*shorten it.*send fewer tags/)
+                    detail: expect.stringMatching(/took more than 5 seconds.*shorten it.*send fewer tags/),
+                    words: { id: 'release.test_too_slow', params: { seconds: 5 } }
                 })
+                expect(untold(slowed)).toEqual([])
             } finally {
                 slow.mockRestore()
             }
@@ -1694,14 +1701,20 @@ describe('projects and their configuration over HTTP', () => {
                 { tags: ['v1'], document: {} }
             ]) {
                 const refused = await test(owner, body)
+                expect(await refused.clone().json()).toMatchObject({
+                    words: { id: 'validation.failed.tag_test', params: { tags: 50 } }
+                })
                 expect([refused.status, await codeOf(refused)]).toEqual([422, 'validation.failed'])
             }
             const large = await test(owner, { tags: ['v1'], type: 'x'.repeat(600_000) })
             expect(large.status).toBe(413)
-            expect(await large.json()).toMatchObject({
+            const body = (await large.json()) as Record<string, string>
+            expect(body).toMatchObject({
                 code: 'request.too_large',
-                detail: 'Send at most 50 tags, in a body of at most 512 KB.'
+                detail: 'Send at most 50 tags, in a body of at most 512 KB.',
+                words: { id: 'request.too_large.tag_test', params: { tags: 50, kb: 512 } }
             })
+            expect(untold(body)).toEqual([])
         })
 
         it('is for someone who may configure the project, and is a plain 404 elsewhere', async () => {
