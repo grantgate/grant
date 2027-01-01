@@ -9,6 +9,7 @@ import type { ProjectRole } from '@grantgate/config-model'
 import { type OrgScope, uuidv7Generator } from '@grantgate/core'
 import type { AuditNameQuery } from '@grantgate/db'
 import { openSqlite } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -278,5 +279,41 @@ describe('GET /api/v1/audit', () => {
         expect((await page(owner, `?actor=robot:me`)).status).toBe(422)
         expect((await page(owner, '?from=2026-12-29T10:00:00.000Z&to=2026-12-29T09:00:00Z')).status).toBe(422)
         expect((await page(owner, '?project=nope')).status).toBe(404)
+    })
+
+    it.each([
+        ['?limit=1&limit=2', 'validation.failed.audit_repeated', { filter: 'limit' }],
+        ['?actor=', 'validation.failed.audit_actor', { max: 200 }],
+        [
+            '?actor=robot:me',
+            'validation.failed.audit_actor_kind',
+            { kinds: ['user', 'token', 'run_token', 'system', 'connection', 'agent'] }
+        ],
+        ['?action=run.exploded', 'validation.failed.audit_action', undefined],
+        ['?project=', 'validation.failed.audit_project', { max: 200 }],
+        ['?from=today', 'validation.failed.audit_time', { filter: 'From' }],
+        ['?to=today', 'validation.failed.audit_time', { filter: 'To' }],
+        ['?from=2026-12-29T10:00:00Z&to=2026-12-29T09:00:00Z', 'validation.failed.audit_order', undefined],
+        ['?limit=101', 'validation.failed.audit_limit', { max: 100 }],
+        ['?cursor=no', 'validation.failed.audit_cursor', undefined],
+        ['?limit=0&cursor=no', 'validation.failed.audit_filters', { limit: 'limit', cursor: 'cursor' }],
+        [
+            '?actor=team:x&from=then&from=now&to=later',
+            'validation.failed.audit_filters',
+            { actor: 'actor_kind', from: 'repeated', to: 'time', project: 'none' }
+        ],
+        ['?project=nope', 'not_found.audit_project', { project: 'nope' }]
+    ])('names why %s cannot be listed', async (query, id, params) => {
+        const { body } = await page(owner, query)
+
+        expect(body.words).toMatchObject({ id, ...(params && { params }) })
+        expect(untold(body)).toEqual([])
+    })
+
+    it('names who may not read', async () => {
+        expect((await page(outsider)).body.words).toEqual({ id: 'auth.forbidden.audit' })
+        expect((await page(approver, '?project=api')).body.words).toEqual({
+            id: 'auth.forbidden.audit_project'
+        })
     })
 })

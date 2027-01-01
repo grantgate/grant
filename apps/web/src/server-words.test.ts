@@ -100,6 +100,17 @@ describe('what the server says, as a page shows it', () => {
         expect(shown.text).not.toContain('Wait')
     })
 
+    it('says of several filters which each one is and what is wrong with it', async () => {
+        await chooseLocale('th')
+        const none = { project: 'none', action: 'none', to: 'none', limit: 'none', cursor: 'none' }
+        const filters = { ...none, actor: 'actor', from: 'order' }
+        const words = { id: 'validation.failed.audit_filters', params: filters }
+
+        expect(shownWords(words, 'detail', '').text).toBe(
+            'ตัวกรอง “ใคร” ต้องเป็นรหัสผู้ดำเนินการที่ใช้ได้ “ตั้งแต่” ต้องไม่อยู่หลัง “ถึง” แก้แล้วแสดงรายการอีกครั้ง'
+        )
+    })
+
     it('writes a list as the language does', async () => {
         await chooseLocale('th')
         const items = {

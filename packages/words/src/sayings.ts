@@ -1389,5 +1389,34 @@ export const SAYINGS = {
     'project.slug_taken.create': { fields: titled, params: { slug: 'string' } },
     'validation.failed.project_change': { fields: titled, params: {} },
     'project.name_from_config': { fields: titled, params: { project: 'string' } },
-    'template.not_found': { fields: titled, params: {} }
+    'template.not_found': { fields: titled, params: {} },
+    // Audit: filters that cannot be used, and who may read
+    'validation.failed.audit_repeated': {
+        fields: titled,
+        params: { filter: ['Project', 'Actor', 'Action', 'From', 'To', 'limit', 'cursor'] }
+    },
+    'validation.failed.audit_actor': { fields: titled, params: { max: 'number' } },
+    'validation.failed.audit_actor_kind': { fields: titled, params: { kinds: 'list' } },
+    'validation.failed.audit_action': { fields: titled, params: {} },
+    'validation.failed.audit_project': { fields: titled, params: { max: 'number' } },
+    'validation.failed.audit_time': { fields: titled, params: { filter: ['From', 'To'] } },
+    'validation.failed.audit_order': { fields: titled, params: {} },
+    'validation.failed.audit_limit': { fields: titled, params: { max: 'number' } },
+    'validation.failed.audit_cursor': { fields: titled, params: {} },
+    // Several at once: what is wrong with each, or 'none'
+    'validation.failed.audit_filters': {
+        fields: titled,
+        params: {
+            project: ['none', 'repeated', 'project'],
+            actor: ['none', 'repeated', 'actor', 'actor_kind'],
+            action: ['none', 'repeated', 'action'],
+            from: ['none', 'repeated', 'time', 'order'],
+            to: ['none', 'repeated', 'time'],
+            limit: ['none', 'repeated', 'limit'],
+            cursor: ['none', 'repeated', 'cursor']
+        }
+    },
+    'not_found.audit_project': { fields: titled, params: { project: 'string' } },
+    'auth.forbidden.audit': { fields: titled, params: {} },
+    'auth.forbidden.audit_project': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

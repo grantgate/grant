@@ -1,7 +1,7 @@
 {
     "apps/server/src/action-snippet.ts": 6,
     "apps/server/src/api-token-auth.ts": 9,
-    "apps/server/src/audit-routes.ts": 3,
+    "apps/server/src/audit-routes.ts": 2,
     "apps/server/src/config-tools.ts": 1,
     "apps/server/src/config.ts": 1,
     "apps/server/src/connection-form.ts": 8,
