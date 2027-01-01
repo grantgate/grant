@@ -9,7 +9,8 @@ import {
     createTestContext,
     type FakeChatFailure,
     type FakeChatRoute,
-    fakeGoogleChat
+    fakeGoogleChat,
+    untold
 } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { MAX_TARGETS } from './health.ts'
@@ -224,9 +225,36 @@ describe('the channels that send through the connection', () => {
             {
                 id: 'space:spaces/ZZZZ',
                 status: 'fail',
-                message: expect.stringMatching(/Used by web\/ops\.$/)
+                message: expect.stringMatching(/Used by web\/ops\.$/),
+                words: {
+                    message: [{ id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } }],
+                    // Said last, after what to do, as the English has it.
+                    hint: [
+                        { id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } },
+                        { id: 'google_chat.used_by', params: { channels: ['web/ops'] } }
+                    ]
+                }
             }
         ])
+
+        for (const { words, message } of checks) {
+            if (words) expect(untold({ message, hint: message, words }), message).toEqual([])
+        }
+    })
+
+    it('counts the channels a check leaves unnamed', async () => {
+        const many = Array.from({ length: 12 }, (_, at) => [`web/c${at}`, 'spaces/ZZZZ'] as [string, string])
+        const [check] = await channelChecks(await test(await setUp(), uses(...many)))
+        const channels = many.slice(0, 10).map(([usedBy]) => usedBy)
+
+        expect(check?.message).toMatch(/and 2 more\.$/)
+        expect(check?.words).toMatchObject({
+            hint: [
+                { id: 'google_chat.not_member' },
+                { id: 'google_chat.used_by_more', params: { channels, more: 2 } }
+            ]
+        })
+        expect(untold({ message: check?.message, hint: check?.message, words: check?.words })).toEqual([])
     })
 
     it('checks that a channel’s webhook secret holds a webhook, without showing it', async () => {

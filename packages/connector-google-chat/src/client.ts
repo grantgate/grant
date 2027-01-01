@@ -2,7 +2,13 @@
 // Google Chat API calls as the posting service account (.plan/11 §20.6). Access tokens come from the
 // JWT bearer grant and are cached for 55 minutes in ctx.kv; every error says what to fix (BH-16).
 
-import { type ConnectorContext, ConnectorError, parseRetryAfter } from '@grantgate/connector-sdk'
+import {
+    type ConnectorContext,
+    ConnectorError,
+    parseRetryAfter,
+    said,
+    type Words
+} from '@grantgate/connector-sdk'
 
 export const CHAT_API = 'https://chat.googleapis.com/v1'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -15,8 +21,8 @@ export const SPACE = /^spaces\/[A-Za-z0-9_-]+$/
 /** `spaces/AAAA/messages/BBBB.CCCC`. */
 export const MESSAGE = /^spaces\/[A-Za-z0-9_-]+\/messages\/[A-Za-z0-9_.-]+$/
 
-const notConfigured = (message: string, hint: string) =>
-    new ConnectorError('auth_failed', message, { retryable: false, sentToProvider: 'no', hint })
+const notConfigured = ({ message, hint, words }: { message: string; hint: string; words: Words }) =>
+    new ConnectorError('auth_failed', message, { retryable: false, sentToProvider: 'no', hint, words })
 
 export class ChatClient {
     readonly #ctx: ConnectorContext
@@ -38,9 +44,14 @@ export class ChatClient {
         const { pem, clientEmail: fromKey } = this.#ctx.crypto.readPrivateKey(raw, 'SERVICE_ACCOUNT_KEY')
 
         if (fromKey && this.#configuredEmail && fromKey !== this.#configuredEmail) {
+            const params = { key: fromKey, connection: this.#configuredEmail }
+
             throw notConfigured(
-                `The service account key is for ${fromKey}, but the connection says ${this.#configuredEmail}.`,
-                'Clear the client email on the connection, or paste the key of the account it names.'
+                said('google_chat.key_of_another', {
+                    params,
+                    message: `The service account key is for ${fromKey}, but the connection says ${this.#configuredEmail}.`,
+                    hint: 'Clear the client email on the connection, or paste the key of the account it names.'
+                })
             )
         }
 
@@ -48,8 +59,10 @@ export class ChatClient {
 
         if (!clientEmail) {
             throw notConfigured(
-                'The Google Chat connection does not say which service account posts messages.',
-                'Paste the service account’s JSON key, which includes its email, or set the client email on the connection.'
+                said('google_chat.no_account', {
+                    message: 'The Google Chat connection does not say which service account posts messages.',
+                    hint: 'Paste the service account’s JSON key, which includes its email, or set the client email on the connection.'
+                })
             )
         }
 
@@ -93,17 +106,23 @@ export class ChatClient {
         if (limited || response.status === 408 || response.status >= 500) {
             const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), this.#ctx.clock.now())
 
-            throw new ConnectorError(
-                limited ? 'rate_limited' : 'unavailable',
-                `Google ${limited ? 'is limiting sign-ins' : 'is unavailable'} (HTTP ${response.status}), so ${clientEmail} could not sign in.`,
+            const { message, hint, words } = said(
+                limited ? 'google_chat.sign_in_limited' : 'google_chat.sign_in_unavailable',
                 {
-                    retryable: true,
-                    sentToProvider: 'yes',
-                    providerStatus: response.status,
-                    ...(retryAfterMs !== undefined && { retryAfterMs }),
+                    params: { status: response.status, email: clientEmail },
+                    message: `Google ${limited ? 'is limiting sign-ins' : 'is unavailable'} (HTTP ${response.status}), so ${clientEmail} could not sign in.`,
                     hint: 'Keep the key: this says nothing about it, and signing in works again once this passes.'
                 }
             )
+
+            throw new ConnectorError(limited ? 'rate_limited' : 'unavailable', message, {
+                retryable: true,
+                sentToProvider: 'yes',
+                providerStatus: response.status,
+                ...(retryAfterMs !== undefined && { retryAfterMs }),
+                hint,
+                words
+            })
         }
 
         if (!response.ok) {
@@ -111,23 +130,42 @@ export class ChatClient {
             // Google says so when iat/exp are outside its window: the host's clock, not the key, is wrong.
             const clock = typeof description === 'string' && /timeframe|\biat\b|\bexp\b/i.test(description)
 
-            throw new ConnectorError('auth_failed', `Google refused the sign-in of ${clientEmail}.`, {
+            const refusal = {
+                params: { email: clientEmail },
+                message: `Google refused the sign-in of ${clientEmail}.`
+            }
+            const { message, hint, words } = clock
+                ? said('google_chat.sign_in_clock', {
+                      ...refusal,
+                      hint: 'Check the clock of the server Grant runs on (NTP): Google refuses sign-ins from a clock more than a minute off.'
+                  })
+                : said('google_chat.sign_in_refused', {
+                      ...refusal,
+                      hint: 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
+                  })
+
+            throw new ConnectorError('auth_failed', message, {
                 retryable: false,
                 sentToProvider: 'yes',
                 providerStatus: response.status,
-                hint: clock
-                    ? 'Check the clock of the server Grant runs on (NTP): Google refuses sign-ins from a clock more than a minute off.'
-                    : 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
+                hint,
+                words
             })
         }
 
         const token = (await jsonObject(response))?.access_token
 
         if (typeof token !== 'string') {
-            throw new ConnectorError('unknown', 'Google answered the sign-in without an access token.', {
+            const { message, hint, words } = said('google_chat.no_access_token', {
+                message: 'Google answered the sign-in without an access token.',
+                hint: 'Check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
+            })
+
+            throw new ConnectorError('unknown', message, {
                 retryable: true,
                 sentToProvider: 'yes',
-                hint: 'Check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
+                hint,
+                words
             })
         }
 
@@ -158,18 +196,19 @@ export class ChatClient {
             try {
                 return await this.#token(fresh)
             } catch (error) {
-                throw error instanceof ConnectorError
-                    ? error.amended({ sentToProvider: 'no' })
-                    : new ConnectorError(
-                          'unknown',
-                          'Signing in to Google failed unexpectedly.',
-                          {
-                              retryable: true,
-                              sentToProvider: 'no',
-                              hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.'
-                          },
-                          error
-                      )
+                if (error instanceof ConnectorError) throw error.amended({ sentToProvider: 'no' })
+
+                const { message, hint, words } = said('google_chat.sign_in_failed', {
+                    message: 'Signing in to Google failed unexpectedly.',
+                    hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.'
+                })
+
+                throw new ConnectorError(
+                    'unknown',
+                    message,
+                    { retryable: true, sentToProvider: 'no', hint, words },
+                    error
+                )
             }
         }
         const auth = options.auth ?? true
@@ -200,21 +239,27 @@ export class ChatClient {
 
         // A 403 Google marks as quota is a rate limit: Grant waits and retries, it is not a permission.
         if (response.status === 403 && info.status === 'RESOURCE_EXHAUSTED') {
-            throw new ConnectorError(
-                'rate_limited',
-                explained.message ?? 'Google Chat is limiting requests.',
-                {
-                    retryable: true,
-                    sentToProvider: 'yes',
-                    providerStatus: 403,
-                    ...(info.message && { providerMessage: info.message }),
-                    ...(explained.hint && { hint: explained.hint })
-                }
-            )
+            const limiting = said('google_chat.limiting', { message: 'Google Chat is limiting requests.' })
+
+            throw new ConnectorError('rate_limited', explained.message ?? limiting.message, {
+                retryable: true,
+                sentToProvider: 'yes',
+                providerStatus: 403,
+                ...(info.message && { providerMessage: info.message }),
+                ...(explained.hint && { hint: explained.hint }),
+                words: explained.words ?? limiting.words
+            })
         }
 
-        throw await ConnectorError.fromResponse(response, `Google Chat ${options.operation}`, {
+        const operation = `Google Chat ${options.operation}`
+        const failed = said('google_chat.failed', {
+            params: { operation: options.operation, status: response.status },
+            message: `${operation} failed: the provider answered HTTP ${response.status}.`
+        }).words
+
+        throw await ConnectorError.fromResponse(response, operation, {
             ...explained,
+            failed,
             now: this.#ctx.clock.now()
         })
     }
@@ -267,8 +312,9 @@ function explain(
     status: number,
     google: GoogleErrorInfo,
     options: { what: string; operation: string }
-): { message?: string; hint?: string } {
+): { message?: string; hint?: string; words?: Words } {
     const { what, operation } = options
+    const params = { what }
 
     // A webhook whose URL no longer works; a card Chat finds invalid (400) or a quota is not that.
     if (
@@ -277,10 +323,11 @@ function explain(
         google.status !== 'RESOURCE_EXHAUSTED'
     ) {
         // A webhook needs no app membership: its URL is its credential.
-        return {
+        return said('google_chat.webhook_refused', {
+            params,
             message: `Google Chat refused the incoming webhook for ${what}: it may have been deleted or its token revoked.`,
             hint: 'Create a webhook again in the space’s Apps & integrations > Webhooks and save its URL in the secret.'
-        }
+        })
     }
 
     const disabled =
@@ -289,49 +336,63 @@ function explain(
 
     // The service account's project has the Chat API but no Chat app: no space or user can be reached.
     if (appMissing(google)) {
-        return {
+        return said('google_chat.no_app', {
             message: 'The service account’s Cloud project has no Google Chat app configured.',
             hint: 'In Google Cloud > APIs & Services > Google Chat API > Configuration, set up the app in the same project as the service account.'
-        }
+        })
     }
 
     if (status === 403 && disabled) {
-        return {
+        return said('google_chat.api_disabled', {
             message: 'The Google Chat API is not enabled in the service account’s Cloud project.',
             hint: 'Enable it in Google Cloud > APIs & Services > Library > Google Chat API, then try again.'
-        }
+        })
     }
 
+    // The list of spaces has no one space to name: its `what` is a phrase, which no language can take into a
+    // sentence of its own, so these have sentences of their own.
+    const listing = operation === 'google_chat.spaces'
+
     if (google.status === 'RESOURCE_EXHAUSTED' || status === 429) {
-        return {
+        const limited = {
             message: `Google Chat is limiting requests for ${what}.`,
             hint: 'Chat allows about one message per second in a space.'
         }
+
+        return listing
+            ? said('google_chat.limiting_list', limited)
+            : said('google_chat.limiting_for', { params, ...limited })
     }
 
     switch (status) {
-        case 400:
+        case 400: {
+            const invalid = {
+                message: `Google Chat refused the request for ${what} as invalid.`,
+                hint: 'Check the name: a space looks like spaces/AAAA and a user like users/123.'
+            }
+
+            if (listing) return said('google_chat.invalid_list_request', invalid)
+
             // Only a post or an update carries a card; a lookup's 400 is about the name it asked for.
             return ['google_chat.post', 'google_chat.update', 'google_chat.webhook'].includes(operation)
-                ? {
+                ? said('google_chat.invalid_message', {
+                      params,
                       message: `Google Chat refused the message for ${what} as invalid.`,
                       hint: 'Check the card in the Card Designer; if it shows no warning, report it with the card’s event.'
-                  }
-                : {
-                      message: `Google Chat refused the request for ${what} as invalid.`,
-                      hint: 'Check the name: a space looks like spaces/AAAA and a user like users/123.'
-                  }
+                  })
+                : said('google_chat.invalid_request', { params, ...invalid })
+        }
         case 401:
-            return {
+            return said('google_chat.token_not_accepted', {
                 message: 'Google Chat did not accept Grant’s access token, even after signing in again.',
                 hint: 'Check that the Google Chat API is enabled in the service account’s Cloud project, or create a new key for the service account.'
-            }
+            })
         case 403:
             if (operation === 'google_chat.spaces') {
-                return {
+                return said('google_chat.may_not_list', {
                     message: 'Google Chat did not permit the app to list its spaces.',
                     hint: 'Check that the Google Chat API is enabled and its app is configured in the service account’s Cloud project. The app needs no further scope.'
-                }
+                })
             }
 
             // Only when Chat says so: a 403 on update can also mean the app left the space.
@@ -339,36 +400,46 @@ function explain(
                 operation === 'google_chat.update' &&
                 /did not create|(created|sent|posted) by|not the (author|creator)/i.test(google.message ?? '')
             ) {
-                return {
+                return said('google_chat.not_its_message', {
+                    params,
                     message: `Grant cannot update ${what}: an app can only update messages it posted itself.`,
                     hint: 'The card was posted another way; Grant posts a new one instead.'
-                }
+                })
             }
 
             return operation === 'google_chat.find_dm'
-                ? {
+                ? said('google_chat.no_direct_message', {
+                      params,
                       message: `Grant cannot look up a direct message with ${what}.`,
                       hint: 'Check that the user is in the same Google Workspace as the app and may use it (the app’s visibility in the Chat API configuration).'
-                  }
-                : {
+                  })
+                : said('google_chat.not_member', {
+                      params,
                       message: `The Grant app cannot reach ${what}: it is not a member of it.`,
                       hint: 'Open the space in Google Chat, choose Apps & integrations, and add the app.'
-                  }
-        case 404:
+                  })
+        case 404: {
+            const missing = { params, message: `${what} was not found in Google Chat.` }
+            const spaceHint =
+                'Check the space name on the channel, such as spaces/AAAA, and that the space still exists.'
+
+            if (listing) {
+                return said('google_chat.list_not_found', { message: missing.message, hint: spaceHint })
+            }
+
             return operation === 'google_chat.find_dm'
-                ? {
-                      message: `${what} was not found in Google Chat.`,
+                ? said('google_chat.user_not_found', {
+                      ...missing,
                       hint: 'The user may have left the organization; link the Grant account to the user’s current Chat identity.'
-                  }
+                  })
                 : operation === 'google_chat.update'
-                  ? {
+                  ? said('google_chat.message_gone', {
+                        params,
                         message: `${what} was not found in Google Chat: it may have been deleted.`,
                         hint: 'Grant posts the card again as a new message.'
-                    }
-                  : {
-                        message: `${what} was not found in Google Chat.`,
-                        hint: 'Check the space name on the channel, such as spaces/AAAA, and that the space still exists.'
-                    }
+                    })
+                  : said('google_chat.space_not_found', { ...missing, hint: spaceHint })
+        }
         default:
             return {}
     }

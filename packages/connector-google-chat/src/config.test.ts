@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { ConnectorError } from '@grantgate/connector-sdk'
+import { untold } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { CHAT_SYSTEM_SIGNER, detectRegistration, parseConfig } from './config.ts'
 
@@ -62,6 +64,15 @@ describe('parseConfig', () => {
                 options: expect.objectContaining({ hint: expect.stringContaining(hint) })
             })
         )
+
+        // And is named, with nothing its English does not hold.
+        try {
+            parseConfig(config, HOOK)
+        } catch (thrown) {
+            const { message, options } = thrown as ConnectorError
+
+            expect(untold({ message, hint: options.hint, words: options.words })).toEqual([])
+        }
     })
 
     it('treats a cleared registration as absent, as the hints say', () => {

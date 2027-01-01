@@ -417,7 +417,8 @@ describe('post and update', () => {
             options: {
                 retryable: true,
                 sentToProvider: 'no',
-                hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.'
+                hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.',
+                words: { id: 'google_chat.sign_in_failed' }
             },
             cause: expect.any(Error)
         })
@@ -458,11 +459,11 @@ describe('post and update', () => {
     })
 
     it.each([
-        [429, 'rate_limited', 'is limiting sign-ins'],
-        [408, 'unavailable', 'is unavailable']
+        [429, 'rate_limited', 'is limiting sign-ins', 'google_chat.sign_in_limited'],
+        [408, 'unavailable', 'is unavailable', 'google_chat.sign_in_unavailable']
     ] as const)(
         'takes HTTP %i from the token endpoint as passing, and keeps the key',
-        async (status, code, said) => {
+        async (status, code, said, id) => {
             const { chat, notifier } = await setup()
 
             chat.failNext('token', { status, headers: { 'retry-after': '30' } })
@@ -476,6 +477,7 @@ describe('post and update', () => {
                 code,
                 message: `Google ${said} (HTTP ${status}), so ${chat.serviceAccount.clientEmail} could not sign in.`,
                 options: {
+                    words: { id, params: { status, email: chat.serviceAccount.clientEmail } },
                     retryable: true,
                     sentToProvider: 'no',
                     retryAfterMs: 30_000,
@@ -495,6 +497,10 @@ describe('post and update', () => {
         expect(check?.message).toBe(
             'Google answered the sign-in without an access token. Check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
         )
+        expect(check?.words).toEqual({
+            message: [{ id: 'google_chat.no_access_token' }],
+            hint: [{ id: 'google_chat.no_access_token' }]
+        })
     })
 
     it('warns, and does not fail, while an outage keeps the checks from passing', async () => {
@@ -639,7 +645,12 @@ describe('post and update', () => {
                 { mode: 'app', address: 'spaces/AAAA' },
                 notifier.render(readyCard(), { mode: 'app' })
             )
-        ).rejects.toMatchObject({ options: { hint: expect.stringContaining('new JSON key') } })
+        ).rejects.toMatchObject({
+            options: {
+                hint: expect.stringContaining('new JSON key'),
+                words: { id: 'google_chat.sign_in_refused' }
+            }
+        })
     })
 
     it('signs in with a base64 JSON key, and still notices it names another account', async () => {
@@ -707,7 +718,9 @@ describe('post and update', () => {
                 { mode: 'app', address: 'spaces/AAAA' },
                 notifier.render(readyCard(), { mode: 'app' })
             )
-        ).rejects.toMatchObject({ options: { hint: expect.stringContaining('NTP') } })
+        ).rejects.toMatchObject({
+            options: { hint: expect.stringContaining('NTP'), words: { id: 'google_chat.sign_in_clock' } }
+        })
     })
 
     it('refuses a target that is not a space name before calling Chat', async () => {
